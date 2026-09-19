@@ -323,14 +323,23 @@
 ;; 0 and says "No mutants to filter" on stderr (measured on a doc-comment-only
 ;; change). Without `--in-diff` the same case prints `[]`. Either way 0 is
 ;; judged by mg:judge: `empty` for a diff run, blind for a full one.
+;;
+;; The `try` covers the PARSE alone, for the reason given at mg:nix-probe
+;; below: -1 is reported to the operator as "printed something that is not a
+;; JSON list", and only a parse that actually failed has observed that. The
+;; shape check that follows cannot raise on any parse output — `and`
+;; short-circuits on `list?`, and mg:get guards its own argument — so this is
+;; the same answer for every reachable input, with a future error inside the
+;; check surfacing as itself instead of as a false reason.
 (define (mg:listed-count stdout)
   (let ((text (string-trim stdout)))
     (if (equal? text "")
       0
-      (try
-        (let ((v (json-parse text)))
-          (if (and (list? v) (every? (fn (m) (not (equal? (mg:get m "file") ""))) v)) (length v) -1))
-        (catch (e) -1)))))
+      (let ((parsed (try (list "ok" (json-parse text)) (catch (e) (list "unparsable" (list))))))
+        (if (equal? (car parsed) "unparsable")
+          -1
+          (let ((v (car (cdr parsed))))
+            (if (and (list? v) (every? (fn (m) (not (equal? (mg:get m "file") ""))) v)) (length v) -1)))))))
 
 ;; ── Effects ──────────────────────────────────────────────────────────────
 
@@ -385,8 +394,66 @@
     (mg:output! (string-append "reason=" (mg:get sel "reason")))
     (exit 0)))
 
-(define (mg:nix-present?)
-  (try (= (status-of (exec-capture "nix" "--version")) 0) (catch (e) false)))
+;; ── The `nix` probe ──────────────────────────────────────────────────────
+;;
+;; The mutation tools come from `nix shell`, so a runner without `nix` can
+;; only be blind. The probe therefore resolves THREE states, never two:
+;;
+;;   present  `nix --version` ran and exited 0
+;;   absent   the process could not be SPAWNED — the one state allowed to say
+;;            "not on PATH", because it is the only one that observed it
+;;   failed   anything else: `nix` answered non-zero, or the probe itself
+;;            blew up. The caught error's own message is carried out.
+;;
+;; The `try` covers the SPAWN ALONE. It used to wrap the whole expression —
+;;
+;;   (try (= (status-of (exec-capture "nix" "--version")) 0) (catch (e) false))
+;;
+;; — so EVERY error raised inside it came out as `false`, and `false` was read
+;; as "`nix` is not on PATH". On 2026-09-19 an unbound `status-of` (integration
+;; item I22) took that path: every leg reported a missing `nix` on runners that
+;; had `nix` installed and working, and the real fault — a symbol this script
+;; called that the pinned tatara-script did not bind — was never printed. A
+;; catch-all around a value read is how an unobserved state becomes a
+;; confident verdict.
+;;
+;; The reason text belongs to the probe, not to the call site: "not on PATH"
+;; is reachable from the spawn-failure branch and from nowhere else, so no
+;; caller can attach it to a state that never observed a missing binary.
+;;
+;; The stdlib's `proc:run` draws the same spawn/ran line and is the fleet
+;; primitive for it, but pleme-io/actions/tatara-script runs this file ALONE
+;; (no stdlib is prepended, unlike tlisp-test), so naming it here would be one
+;; more unbound symbol of exactly the kind above.
+
+;; The message of a caught error: an interpreter error carries one, a value a
+;; `throw` raised is its own message.
+(define (mg:error-text e) (if (error? e) (error-message e) (string e)))
+
+(define (mg:probe state why) (list (list "state" state) (list "why" why)))
+
+;; run: a thunk that spawns the probe process and returns its capture result.
+;; status: reads the exit code out of that result. Both are injected so the
+;; suite can drive all three states on a runner where `nix` is present.
+(define (mg:nix-probe run status)
+  (let ((spawn (try (list "ran" (run)) (catch (e) (list "spawn-failed" (mg:error-text e))))))
+    (if (equal? (car spawn) "spawn-failed")
+      (mg:probe "absent"
+        (string-append "`nix` is not on PATH; the tools come from `nix shell` "
+          "(install it with pleme-io/actions/nix-setup) -- the spawn failed: "
+          (car (cdr spawn))))
+      (try
+        (let ((code (status (car (cdr spawn)))))
+          (if (= code 0)
+            (mg:probe "present" "")
+            (mg:probe "failed"
+              (string-append "`nix --version` exited " (mg:n code)
+                "; `nix` is on PATH but did not answer"))))
+        (catch (e)
+          (mg:probe "failed" (string-append "the `nix` probe failed: " (mg:error-text e))))))))
+
+(define (mg:nix-probe-here)
+  (mg:nix-probe (fn () (exec-capture "nix" "--version")) status-of))
 
 (define (mg:mutants-argv tail)
   (append (list "nix" "shell" "--inputs-from" "." mg:MUTANTS-REF mg:NEXTEST-REF "--command" "cargo" "mutants") tail))
@@ -419,8 +486,9 @@
     (when (not (member? file seams))
       (print-line (string-append "FAIL MUTATION_GATE_FILE `" file "` is not listed in " mg:SEAMS))
       (exit 1))
-    (when (not (mg:nix-present?))
-      (mg:blind! file "`nix` is not on PATH; the tools come from `nix shell` (install it with pleme-io/actions/nix-setup)"))
+    (let ((probe (mg:nix-probe-here)))
+      (when (not (equal? (mg:get probe "state") "present"))
+        (mg:blind! file (mg:get probe "why"))))
     (rm-rf out)
     (mkdir-p out)
     (when (equal? mode "diff")

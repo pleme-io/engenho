@@ -288,3 +288,68 @@
   (assert (= (mg:listed-count "[{\"file\":\"a.rs\"},{\"file\":\"a.rs\"}]") 2) "a list counts its entries")
   (assert (= (mg:listed-count "{\"file\":\"a.rs\"}") -1) "an object is not a listing")
   (assert (= (mg:listed-count "error: no such flag") -1) "text is not a listing"))
+
+;; ── The `nix` probe ──────────────────────────────────────────────────────
+;;
+;; mg:run-main blinds on any state that is not `present`, carrying the probe's
+;; own reason, so asserting the reason IS asserting the line CI prints. The
+;; probe's two seams are injected: `run` spawns the process, `status` reads the
+;; exit code out of what it returned.
+;;
+;; The defect these pin (integration item I22): the probe was
+;; `(try (= (status-of (exec-capture "nix" "--version")) 0) (catch (e) false))`,
+;; one catch-all over both the spawn AND the status read, so an unbound
+;; `status-of` — an error that observed nothing about `nix` — was reported as
+;; `nix` missing from PATH, and every leg went blind under a false reason.
+
+(define (t:why p) (mg:get p "why"))
+(define (t:probe-line p) (car (mg:get (mg:blind (t:why p)) "lines")))
+
+;; Neither of these is ever read: `status` is injected, so the capture result
+;; only has to be passed along.
+(define t:CAPTURE "the capture result mg:nix-probe hands to `status`")
+
+(deftest "an error that is not a failed spawn keeps its own message and never claims `nix` is missing"
+  (for-each
+    (fn (c)
+      (let* ((p (mg:nix-probe (fn () t:CAPTURE) (car c)))
+             (line (t:probe-line p)))
+        (assert (equal? (mg:get p "state") "failed")
+          (string-append (car (cdr (cdr c))) ": an error that observed no spawn is `failed`, not `absent`"))
+        (assert (string-contains? line (car (cdr c)))
+          (string-append (car (cdr (cdr c))) ": the caught error's own message reaches the log"))
+        (assert (not (string-contains? line "not on PATH"))
+          (string-append (car (cdr (cdr c))) ": a probe that never observed a missing `nix` does not report one"))))
+    (list
+      ;; The I22 shape itself: reading the status calls a symbol this runtime
+      ;; does not bind. `eval` of a string is how the suite raises that
+      ;; without writing an unbound symbol `tatara-script lint` would reject.
+      (list (fn (r) (eval (read-string "(status-of-is-unbound-on-this-runtime r)")))
+            "unbound symbol" "interpreter error")
+      ;; And a raised value, which carries its own text rather than an error.
+      (list (fn (r) (throw "the status reader refused")) "the status reader refused" "raised value"))))
+
+(deftest "a spawn that fails is the one state that may say `nix` is not on PATH"
+  (let* ((p (mg:nix-probe (fn () (exec-capture "engenho-no-such-nix-2c4f" "--version")) status-of))
+         (line (t:probe-line p)))
+    (assert (equal? (mg:get p "state") "absent") "a process that cannot be spawned is `absent`")
+    (assert (string-contains? line "not on PATH") "and only this state tells the operator to install it")
+    (assert (string-contains? line "the spawn failed: ") "with the spawn error that observed it")))
+
+(deftest "a `nix` that ran and answered non-zero is a failure, not an absence"
+  (let ((p (mg:nix-probe (fn () t:CAPTURE) (fn (r) 127))))
+    (assert (equal? (mg:get p "state") "failed") "it ran, so it is not absent")
+    (assert (string-contains? (t:why p) "exited 127") "the status is named")
+    (assert (not (string-contains? (t:why p) "not on PATH")) "a binary that ran is on PATH")))
+
+(deftest "a probe that ran and exited 0 is present, and says nothing"
+  (let ((p (mg:nix-probe (fn () t:CAPTURE) (fn (r) 0))))
+    (assert (equal? (mg:get p "state") "present") "exit 0 is present")
+    (assert (equal? (t:why p) "") "a present probe blinds nothing")))
+
+(deftest "the probe the gate actually runs resolves one of the three states, and never blinds without a reason"
+  (let ((p (mg:nix-probe-here)))
+    (assert (member? (mg:get p "state") (list "present" "absent" "failed"))
+      "mg:run-main's probe is wired and resolves a state")
+    (assert (or (equal? (mg:get p "state") "present") (not (equal? (t:why p) "")))
+      "a state that blinds always carries why")))
