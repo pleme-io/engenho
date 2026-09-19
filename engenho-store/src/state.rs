@@ -36,6 +36,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use engenho_types::SpecInt;
 use engenho_types::patch::PatchType;
 
 use crate::command::{
@@ -746,7 +747,7 @@ impl ResourceCatalog {
         // common via Patch) thus leaves generation untouched. Computed in
         // the deterministic apply path so every Raft node stamps the
         // identical value.
-        let next_generation = compute_generation_on_put(prior_value.as_ref(), value);
+        let next_generation = compute_generation_on_put(key, prior_value.as_ref(), value);
         stamp_revision(&mut new_value, rev, next_generation);
 
         // Finalizer release: a Put that empties `metadata.finalizers` on a
@@ -878,7 +879,7 @@ impl ResourceCatalog {
         // load-bearing invariant the controllers' observedGeneration
         // convergence relies on: a status-only write never advances the
         // generation it is meant to be catching up to.
-        let next_generation = compute_generation_on_put(Some(&prior_value), &merged);
+        let next_generation = compute_generation_on_put(key, Some(&prior_value), &merged);
         stamp_revision(&mut merged, rev, next_generation);
 
         // Finalizer release (same rule as apply_put): a patch that empties
@@ -986,7 +987,7 @@ impl ResourceCatalog {
             return ApplyOutcome::no_change(ResourceOp::Unchanged);
         }
 
-        let next_generation = compute_generation_on_put(prior_value.as_ref(), &merged);
+        let next_generation = compute_generation_on_put(key, prior_value.as_ref(), &merged);
         stamp_revision(&mut merged, rev, next_generation);
 
         // Finalizer release (same rule as apply_put/apply_patch): an apply
@@ -1827,15 +1828,52 @@ fn stamp_deletion_timestamp(value: &mut serde_json::Value, ts: &str) {
     }
 }
 
-/// Read `metadata.generation` off a stored object (the value already in
-/// hand). `0` (the "no generation" sentinel) when absent or non-integer —
-/// the very first create's prior is `None`, not a zero-generation object.
-fn generation_of(value: &serde_json::Value) -> i64 {
-    value
-        .get("metadata")
-        .and_then(|m| m.get("generation"))
-        .and_then(serde_json::Value::as_i64)
-        .unwrap_or(0)
+/// What a prior object's `metadata.generation` says — three states, not
+/// two (T1.6, the `SpecInt` class).
+///
+/// ★ THE DEFECT. The reader this replaces was
+/// `.and_then(Value::as_i64).unwrap_or(0)`, which folds two different
+/// facts into the same `0`: the prior carries NO generation (a
+/// pre-generation object, and `1` is then the right reading of its
+/// spec-intent), and the prior carries a generation that is NOT AN
+/// INTEGER (`"7"`, `3.5`, `{}` — an object no upstream apiserver would
+/// have stored). The second is a corrupt stored object, and it read as
+/// the first with no word to anyone.
+///
+/// ★ THE SHAPE. The classifier names all three and collapses none: a
+/// caller has to say, per arm, what it does. `Malformed` deliberately
+/// carries no value — the numeric answer for it is fixed (see
+/// [`compute_generation_on_put`]); what the arm buys is that the state is
+/// SAID rather than inferred from a sentinel shared with `Absent`.
+///
+/// Tier-honest: this is a classification, not a prohibition. It makes the
+/// malformed case nameable and loggable; it does not make a corrupt
+/// stored object unrepresentable, and a fresh `.as_i64().unwrap_or(0)`
+/// elsewhere would still compile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PriorGeneration {
+    /// No `metadata.generation` on the prior (or it is `null`): the
+    /// object predates the field.
+    Absent,
+    /// The prior object declares this generation.
+    At(i64),
+    /// `metadata.generation` — or a step above it — holds something that
+    /// is not an integer. The stored object is corrupt.
+    Malformed,
+}
+
+impl PriorGeneration {
+    /// The path this classifier reads, named once.
+    const PATH: &'static [&'static str] = &["metadata", "generation"];
+
+    /// Classify the prior object's `metadata.generation`.
+    fn of(prior: &serde_json::Value) -> Self {
+        match SpecInt::at(prior, Self::PATH) {
+            SpecInt::Absent => Self::Absent,
+            SpecInt::Int(n) => Self::At(n),
+            SpecInt::Malformed(_) => Self::Malformed,
+        }
+    }
 }
 
 /// Compute the `metadata.generation` to stamp on a create/replace/patch.
@@ -1846,15 +1884,38 @@ fn generation_of(value: &serde_json::Value) -> i64 {
 ///     pre-generation object is logically at its first spec-intent).
 ///   * Prior exists + `spec` CHANGED → prior generation + 1.
 ///
+/// A prior whose `metadata.generation` is [`PriorGeneration::Malformed`]
+/// is read as no prior generation — the SAME number as
+/// [`PriorGeneration::Absent`], deliberately. This runs inside `apply` on
+/// every replica and again on replay, so the arm may not change the
+/// replicated result; what it adds is a `warn` naming the key, so the
+/// corrupt object is visible instead of silently scoring a `1`.
+///
 /// `spec`-equality is a structural deep compare of the two `spec`
 /// subtrees (both-absent counts as equal). Pure + deterministic so every
 /// Raft node stamps the identical generation.
 #[must_use]
-fn compute_generation_on_put(prior: Option<&serde_json::Value>, next: &serde_json::Value) -> i64 {
+fn compute_generation_on_put(
+    key: &ResourceKey,
+    prior: Option<&serde_json::Value>,
+    next: &serde_json::Value,
+) -> i64 {
     match prior {
         None => 1,
         Some(prior_value) => {
-            let prior_gen = generation_of(prior_value).max(1);
+            let prior_gen = match PriorGeneration::of(prior_value) {
+                PriorGeneration::At(n) => n,
+                PriorGeneration::Absent => 0,
+                PriorGeneration::Malformed => {
+                    tracing::warn!(
+                        key = key.label(),
+                        "prior metadata.generation is not an integer; \
+                         treated as no prior generation"
+                    );
+                    0
+                }
+            }
+            .max(1);
             if spec_of(prior_value) == spec_of(next) {
                 prior_gen
             } else {
@@ -2489,6 +2550,115 @@ mod tests {
             1,
             index,
         )
+    }
+
+    /// A prior's `metadata.generation` has THREE states and the
+    /// classifier says which — it never reports a corrupt field as an
+    /// absent one (T1.6).
+    #[test]
+    fn prior_generation_names_all_three_states() {
+        let cases: &[(serde_json::Value, PriorGeneration)] = &[
+            // Present and an integer: read it.
+            (
+                serde_json::json!({"metadata": {"generation": 3}}),
+                PriorGeneration::At(3),
+            ),
+            (
+                serde_json::json!({"metadata": {"generation": 0}}),
+                PriorGeneration::At(0),
+            ),
+            // Nothing declared: the object predates the field.
+            (serde_json::json!({}), PriorGeneration::Absent),
+            (serde_json::json!({"metadata": {}}), PriorGeneration::Absent),
+            (
+                serde_json::json!({"metadata": {"generation": null}}),
+                PriorGeneration::Absent,
+            ),
+            (
+                serde_json::json!({"metadata": null}),
+                PriorGeneration::Absent,
+            ),
+            // Declared, and NOT an integer: the stored object is corrupt.
+            // This is the arm the old `unwrap_or(0)` reported as Absent.
+            (
+                serde_json::json!({"metadata": {"generation": "7"}}),
+                PriorGeneration::Malformed,
+            ),
+            (
+                serde_json::json!({"metadata": {"generation": 3.5}}),
+                PriorGeneration::Malformed,
+            ),
+            (
+                serde_json::json!({"metadata": {"generation": {}}}),
+                PriorGeneration::Malformed,
+            ),
+            // A step above the field is not an object: the field cannot
+            // be read, which is not the same as nothing being declared.
+            (
+                serde_json::json!({"metadata": "oops"}),
+                PriorGeneration::Malformed,
+            ),
+        ];
+        for (prior, want) in cases {
+            assert_eq!(
+                PriorGeneration::of(prior),
+                *want,
+                "classifying metadata.generation of {prior}"
+            );
+        }
+    }
+
+    /// The number `compute_generation_on_put` stamps, for every arm of
+    /// the classifier crossed with spec-changed / spec-unchanged.
+    ///
+    /// ★ A malformed prior generation stamps the SAME number an absent
+    /// one stamps. That is deliberate and load-bearing: this runs inside
+    /// `apply` on every replica and again on replay, so classifying the
+    /// third state may add a log line and must NOT move the replicated
+    /// result. The `Malformed` rows below are the ones that pin it.
+    #[test]
+    fn compute_generation_on_put_is_unmoved_by_the_malformed_arm() {
+        let key = pod_key("gen-table");
+        let spec_a = serde_json::json!({"spec": {"replicas": 1}});
+        let spec_b = serde_json::json!({"spec": {"replicas": 2}});
+
+        let prior_at_3 =
+            serde_json::json!({"metadata": {"generation": 3}, "spec": {"replicas": 1}});
+        let prior_absent = serde_json::json!({"metadata": {}, "spec": {"replicas": 1}});
+        let prior_malformed =
+            serde_json::json!({"metadata": {"generation": "7"}, "spec": {"replicas": 1}});
+
+        // (prior, next, expected generation)
+        let cases: &[(Option<&serde_json::Value>, &serde_json::Value, i64)] = &[
+            // No prior at all: the first create.
+            (None, &spec_a, 1),
+            // An integer prior generation: preserved, or bumped by one.
+            (Some(&prior_at_3), &spec_a, 3),
+            (Some(&prior_at_3), &spec_b, 4),
+            // No prior generation: a pre-generation object sits at 1.
+            (Some(&prior_absent), &spec_a, 1),
+            (Some(&prior_absent), &spec_b, 2),
+            // A malformed prior generation: the same two numbers.
+            (Some(&prior_malformed), &spec_a, 1),
+            (Some(&prior_malformed), &spec_b, 2),
+        ];
+        for (prior, next, want) in cases {
+            assert_eq!(
+                compute_generation_on_put(&key, *prior, next),
+                *want,
+                "generation for prior {prior:?} → next {next}"
+            );
+        }
+
+        // Stated once more as the invariant it is, rather than as two
+        // rows that happen to agree.
+        for next in [&spec_a, &spec_b] {
+            assert_eq!(
+                compute_generation_on_put(&key, Some(&prior_malformed), next),
+                compute_generation_on_put(&key, Some(&prior_absent), next),
+                "a malformed prior generation must stamp what an absent one stamps"
+            );
+        }
     }
 
     #[test]
