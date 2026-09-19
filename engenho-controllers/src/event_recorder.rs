@@ -77,6 +77,29 @@ pub enum Reason {
     Started,
     /// A container terminated unexpectedly, or could not be started.
     Failed,
+    /// A volume could not be set up, so no container ran: a `ConfigMap`,
+    /// `Secret` or claim the pod names does not resolve, or its
+    /// `ServiceAccount` credential could not be minted or written.
+    ///
+    /// Upstream's `pkg/kubelet/events.FailedMountVolume`, whose string is
+    /// `FailedMount` — not `FailedMountVolume`, which is the Go constant's
+    /// name and matches nothing on the wire.
+    ///
+    /// Distinct from [`Reason::Failed`] because the pod is in a different
+    /// state: nothing was started, and the pod is held Pending waiting for
+    /// a source that may still appear. Under `Failed`, "the `ConfigMap` is
+    /// missing" is indistinguishable from "the process exited 1" to
+    /// `kubectl describe` and to every rule matching on the reason.
+    ///
+    /// Emitter: none in this crate, and none yet in the kubelet. It waits
+    /// on two sites in `engenho-kubelet/src/kubelet.rs`, both on the node
+    /// lane: `start_bound_pod`'s `ServiceAccount`-projection arm, which
+    /// announces a credential it could not mount under `Failed`, and
+    /// `resolve_or_pending`, which announces an unresolvable volume with no
+    /// Event at all. Both fire on a counted miss of the pod's
+    /// `VOLUME_PENDING` streak, so the Event follows that curve's cadence
+    /// rather than the reconcile loop's.
+    FailedMount,
     /// A container was killed (delete, probe failure, restart).
     Killing,
     /// A liveness/readiness/startup probe failed.
@@ -166,6 +189,7 @@ impl Reason {
             Self::Created => "Created",
             Self::Started => "Started",
             Self::Failed => "Failed",
+            Self::FailedMount => "FailedMount",
             Self::Killing => "Killing",
             Self::Unhealthy => "Unhealthy",
             Self::ProbeBlind => "ProbeBlind",
@@ -199,6 +223,7 @@ impl Reason {
     pub fn severity(self) -> Severity {
         match self {
             Self::Failed
+            | Self::FailedMount
             | Self::Unhealthy
             | Self::ProbeBlind
             | Self::BackOff
@@ -332,6 +357,9 @@ mod tests {
         assert_eq!(Reason::FailedScheduling.as_str(), "FailedScheduling");
         assert_eq!(Reason::ScalingReplicaSet.as_str(), "ScalingReplicaSet");
         assert_eq!(Reason::SuccessfulCreate.as_str(), "SuccessfulCreate");
+        // pkg/kubelet/events.FailedMountVolume — the constant is named for
+        // the volume, the string an operator greps for is not.
+        assert_eq!(Reason::FailedMount.as_str(), "FailedMount");
         // k8s.io/kubernetes pkg/controller/volume/events.ProvisioningFailed.
         assert_eq!(Reason::ProvisioningFailed.as_str(), "ProvisioningFailed");
         // k8s.io/kubernetes pkg/controller/volume/events.VolumeFailedDelete.
@@ -357,6 +385,7 @@ mod tests {
         // A per-call-site Normal/Warning is exactly where drift appears.
         for r in [
             Reason::Failed,
+            Reason::FailedMount,
             Reason::Unhealthy,
             Reason::BackOff,
             Reason::FailedScheduling,
@@ -413,6 +442,32 @@ mod tests {
         assert_ne!(
             rec(Reason::ProbeBlind).event_name(),
             rec(Reason::Unhealthy).event_name()
+        );
+    }
+
+    #[test]
+    fn a_volume_that_never_mounted_does_not_read_as_a_container_that_died() {
+        // pkg/kubelet/events.FailedMountVolume. The pod is Pending with no
+        // container started, waiting on a ConfigMap/Secret/claim or a
+        // ServiceAccount credential that may still appear — a different
+        // state from a process that ran and exited, and one an operator
+        // acts on differently.
+        assert_eq!(Reason::FailedMount.as_str(), "FailedMount");
+        assert_ne!(
+            Reason::FailedMount.as_str(),
+            Reason::Failed.as_str(),
+            "a volume that never mounted and a container that died must be \
+             told apart on the wire"
+        );
+        let v = rec(Reason::FailedMount).to_value();
+        assert_eq!(v["reason"], "FailedMount");
+        // Nothing is running that should be: an operator has to see it.
+        assert_eq!(v["type"], "Warning");
+        // A mount failure and a container failure about one pod at one
+        // instant are two objects, not one overwriting the other.
+        assert_ne!(
+            rec(Reason::FailedMount).event_name(),
+            rec(Reason::Failed).event_name()
         );
     }
 

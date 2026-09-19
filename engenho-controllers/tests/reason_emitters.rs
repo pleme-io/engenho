@@ -34,11 +34,21 @@ use std::path::{Path, PathBuf};
 /// emitter it waits for is named there only where the code knows, and is not
 /// guessed at here.
 ///
-/// `ProbeBlind`'s row is the one in motion: the kubelet's `report_blindness`
-/// is being switched from `Unhealthy` to it (T1.1 / I27). When that lands
-/// this gate goes red naming `ProbeBlind`, and the fix is to delete its row.
+/// Two rows are in motion, both waiting on the kubelet, which is a different
+/// lane's crate — so each landed here as a vocabulary entry first, and this
+/// gate is what makes the other half arrive rather than be forgotten. When
+/// either emitter lands the gate goes red naming its variant, and the fix is
+/// to delete that row.
+///
+/// * `ProbeBlind`: the kubelet's `report_blindness` is being switched from
+///   `Unhealthy` to it (T1.1 / I27).
+/// * `FailedMount`: the kubelet's `start_bound_pod` announces a credential it
+///   could not mount under `Failed`, and its `resolve_or_pending` announces an
+///   unresolvable `ConfigMap`/`Secret`/claim with no Event at all (I7). Both
+///   move to `FailedMount` on a counted `VOLUME_PENDING` miss.
 const AWAITING_EMITTER: &[&str] = &[
     "Created",
+    "FailedMount",
     "FailedScheduling",
     "ProbeBlind",
     "ProvisioningSucceeded",
