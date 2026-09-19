@@ -1143,10 +1143,11 @@ impl ResourceCatalog {
         // deletionTimestamp from the REPLICATED scalar (deterministic).
         // A None scalar here means we have no timestamp to stamp — leave
         // the object untouched (NoOp) rather than invent a non-replicated
-        // value. Since T3.6 `ResourceCommand::delete()` always carries a
-        // clock, so None arrives only from `delete_at(.., None)`, a struct
-        // literal, or a log entry written before T3.6 — and that entry
-        // must replay exactly as it did when it was written.
+        // value. Since T3.6 neither constructor can build that shape —
+        // `delete()` reads the clock and `delete_at()` takes a required
+        // `String` — so None arrives only from a struct literal or from a
+        // log entry written before T3.6, and that entry must replay
+        // exactly as it did when it was written.
         let Some(ts) = deletion_timestamp else {
             return ApplyOutcome::no_change(ResourceOp::NoOp);
         };
@@ -2840,7 +2841,7 @@ mod tests {
                 pod_key("d"),
                 None,
                 Reason::Operator,
-                Some("2026-06-08T12:34:56Z".to_string()),
+                "2026-06-08T12:34:56Z".to_string(),
             ),
         ];
         let replay = |cmds: &[ResourceCommand]| {

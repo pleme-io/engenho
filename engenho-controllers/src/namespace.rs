@@ -164,7 +164,7 @@ impl NamespaceController {
                         key,
                         None,
                         Reason::GarbageCollector,
-                        Some(deletion_ts.clone()),
+                        deletion_ts.clone(),
                     ))
                     .await?;
                 // Only a real removal / Terminating stamp counts as a change.

@@ -1361,7 +1361,7 @@ impl ResourceHandler for StoreBackedHandler {
                 key,
                 expected,
                 Reason::Operator,
-                Some(engenho_types::time::now_rfc3339_utc()),
+                engenho_types::time::now_rfc3339_utc(),
             ))
             .await
             .map_err(|e| ApiError::StorageError(e.to_string()))?;

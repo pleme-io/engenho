@@ -134,7 +134,7 @@ impl GcEnv for StoreEnv<'_> {
                 key.clone(),
                 Some(pinned),
                 Reason::GarbageCollector,
-                Some(engenho_types::time::now_rfc3339_utc()),
+                engenho_types::time::now_rfc3339_utc(),
             ))
             .await?;
         Ok(Effect::of(applied.op))

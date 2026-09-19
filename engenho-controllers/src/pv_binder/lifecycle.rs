@@ -365,7 +365,7 @@ impl PvBinderController {
                         pv_key.clone(),
                         Some(revision),
                         Reason::Controller,
-                        Some(engenho_types::time::now_rfc3339_utc()),
+                        engenho_types::time::now_rfc3339_utc(),
                     ))
                     .await?;
                 Ok(ObjectOutcome::from(Effect::of(applied.op)))

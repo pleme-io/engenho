@@ -1125,7 +1125,7 @@ async fn replay_scenario(rec: &mut Recorder) {
     // Finalizers: a stamped delete goes Terminating, a second delete is a
     // no-op, clearing the finalizers removes; an unstamped delete of a
     // finalizer-bearing object (the clockless shape logs from before T3.6
-    // hold, which `delete()` no longer builds); a GC `delete()`, which
+    // hold, which no constructor builds any more); a GC `delete()`, which
     // carries its clock and goes Terminating.
     for name in ["fin", "fin-unstamped", "fin-gc"] {
         rec.write(ResourceCommand::put(
@@ -1146,7 +1146,7 @@ async fn replay_scenario(rec: &mut Recorder) {
             pod("fin"),
             None,
             op,
-            Some("2026-09-19T00:00:01Z".into()),
+            "2026-09-19T00:00:01Z".into(),
         ))
         .await;
     }
@@ -1156,12 +1156,16 @@ async fn replay_scenario(rec: &mut Recorder) {
         Reason::Controller,
     ))
     .await;
-    rec.write(ResourceCommand::delete_at(
-        pod("fin-unstamped"),
-        None,
-        Reason::GarbageCollector,
-        None,
-    ))
+    // The clockless shape only a struct literal can build since T3.6 —
+    // `delete_at` takes a required String. Recorded on purpose: the log
+    // holds pre-T3.6 entries like this one and they must keep replaying to
+    // a NoOp on a finalizer-bearing object.
+    rec.write(ResourceCommand::Delete {
+        key: pod("fin-unstamped"),
+        expected: None,
+        reason: Reason::GarbageCollector,
+        deletion_timestamp: None,
+    })
     .await;
     rec.write(ResourceCommand::delete(
         pod("fin-gc"),
@@ -1183,18 +1187,20 @@ async fn replay_scenario(rec: &mut Recorder) {
             op,
         ))
         .await;
+    // cm("a") carries no finalizers, so the stamp is never read: the CAS
+    // miss is still a Conflict and the CAS hit still removes the object.
     rec.write(ResourceCommand::delete_at(
         cm("a"),
         Some(Revision(created.revision)),
         op,
-        None,
+        "2026-09-19T00:00:02Z".into(),
     ))
     .await;
     rec.write(ResourceCommand::delete_at(
         cm("a"),
         Some(Revision(live.revision)),
         op,
-        None,
+        "2026-09-19T00:00:02Z".into(),
     ))
     .await;
     rec.write(ResourceCommand::delete(cm("a"), op)).await;

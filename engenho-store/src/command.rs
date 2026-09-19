@@ -140,9 +140,12 @@ pub enum ResourceCommand {
     /// wire because the log already holds `None` entries — written before
     /// the field existed, or by the clockless `delete()` before T3.6 — and
     /// those must replay exactly as they did: a finalizer-free object is
-    /// removed, a finalizer-bearing one is left untouched (`NoOp`). `None`
-    /// is still reachable from [`Self::delete_at`] and a struct literal; it
-    /// is no longer reachable from the default constructor.
+    /// removed, a finalizer-bearing one is left untouched (`NoOp`). No
+    /// CONSTRUCTOR can build that shape any more: [`Self::delete`] reads the
+    /// clock itself and [`Self::delete_at`] takes a required `String`, so a
+    /// clockless delete is a type error rather than a silent `NoOp`. `None`
+    /// is reachable only from a struct literal — deliberate and greppable —
+    /// or from decoding a log entry that predates the field.
     Delete {
         key: ResourceKey,
         expected: Option<Revision>,
@@ -280,15 +283,10 @@ impl ResourceCommand {
     /// finalizer-free object is removed immediately; a finalizer-bearing one
     /// goes Terminating with this `deletionTimestamp` instead of the silent
     /// `NoOp` a clockless delete gets (see the variant docs). Equivalent to
-    /// [`Self::delete_at`] with `expected: None` and `Some(now)`.
+    /// [`Self::delete_at`] with `expected: None` and that instant.
     #[must_use]
     pub fn delete(key: ResourceKey, reason: Reason) -> Self {
-        Self::delete_at(
-            key,
-            None,
-            reason,
-            Some(engenho_types::time::now_rfc3339_utc()),
-        )
+        Self::delete_at(key, None, reason, engenho_types::time::now_rfc3339_utc())
     }
 
     /// Construct a `Delete` carrying a FROZEN boundary `deletion_timestamp`
@@ -296,22 +294,55 @@ impl ResourceCommand {
     /// this so the finalizer gate stamps `metadata.deletionTimestamp` from
     /// the replicated scalar — deterministic across replicas.
     ///
-    /// Passing `None` builds the clockless shape the log still holds from
-    /// before T3.6; a finalizer-bearing object then stays untouched. The
-    /// plan's destination is a required `String` here — that signature
-    /// change lands with its callers in other crates.
+    /// ★ THE CLOCK IS REQUIRED (T3.6). The parameter is a `String`, not an
+    /// `Option<String>`, so the clockless shape — the one that leaves a
+    /// finalizer-bearing object untouched while its proposer reads success —
+    /// cannot be PROPOSED at all. The wire field stays `Option` (see the
+    /// variant docs) purely so log entries written before the field existed
+    /// replay exactly as they did; building one today takes a struct literal.
+    ///
+    /// ```
+    /// use engenho_store::{Reason, ResourceCommand, ResourceKey};
+    ///
+    /// let cmd = ResourceCommand::delete_at(
+    ///     ResourceKey::namespaced("", "v1", "ConfigMap", "default", "cm"),
+    ///     None,
+    ///     Reason::Operator,
+    ///     "2026-09-19T00:00:00Z".to_string(),
+    /// );
+    /// let ResourceCommand::Delete {
+    ///     deletion_timestamp, ..
+    /// } = cmd
+    /// else {
+    ///     panic!("delete_at builds a Delete");
+    /// };
+    /// assert_eq!(deletion_timestamp.as_deref(), Some("2026-09-19T00:00:00Z"));
+    /// ```
+    ///
+    /// Proposing one with no clock does not compile:
+    ///
+    /// ```compile_fail,E0308
+    /// use engenho_store::{Reason, ResourceCommand, ResourceKey};
+    ///
+    /// let _ = ResourceCommand::delete_at(
+    ///     ResourceKey::namespaced("", "v1", "ConfigMap", "default", "cm"),
+    ///     None,
+    ///     Reason::Operator,
+    ///     None,
+    /// );
+    /// ```
     #[must_use]
     pub fn delete_at(
         key: ResourceKey,
         expected: Option<Revision>,
         reason: Reason,
-        deletion_timestamp: Option<String>,
+        deletion_timestamp: String,
     ) -> Self {
         Self::Delete {
             key,
             expected,
             reason,
-            deletion_timestamp,
+            deletion_timestamp: Some(deletion_timestamp),
         }
     }
 }
@@ -667,7 +698,7 @@ mod tests {
             ResourceKey::namespaced("", "v1", "ConfigMap", "default", "fz"),
             None,
             Reason::Operator,
-            Some("2026-06-08T00:00:00Z".into()),
+            "2026-06-08T00:00:00Z".into(),
         );
         match cmd {
             ResourceCommand::Delete {
