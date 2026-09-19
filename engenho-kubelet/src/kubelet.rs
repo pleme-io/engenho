@@ -3201,8 +3201,22 @@ impl Kubelet {
     /// `Pending`, nothing started, and a requeue at the pod's next due miss
     /// on [`crate::backoff::VOLUME_PENDING`].
     ///
-    /// Returns the retry, so a caller that announces the failure does it on
-    /// a counted miss — at the curve's cadence, not the loop's.
+    /// ── ★ THE ANNOUNCE IS WELDED TO THE HOLD ────────────────────────────
+    /// The Warning used to be the CALLER's to send: `hold_unmounted` returned
+    /// the retry and whoever held the pod decided whether to announce it. One
+    /// of the two callers did (the `ServiceAccount` projection), the other did
+    /// not — so a pod stuck on a `ConfigMap`, `Secret` or `PersistentVolumeClaim`
+    /// that never appears sat `Pending` with a `waiting.reason` and NOTHING in
+    /// `kubectl describe`/`get events` to say why, for its whole life. The
+    /// announce now happens here, on the counted miss, and the return type is
+    /// `()`: a caller cannot see the retry, so it cannot hold a pod and forget
+    /// to say so, and it cannot announce on a second cadence of its own.
+    ///
+    /// The reason is [`engenho_controllers::event_recorder::Reason::Failed`],
+    /// which is what the credentials path has always sent. Upstream's is
+    /// `FailedMount` (`events.FailedMountVolume`); once that variant exists in
+    /// `engenho-controllers` this ONE site changes to it — there is no second
+    /// emitter left to keep in step.
     #[allow(clippy::too_many_arguments)]
     async fn hold_unmounted(
         &self,
@@ -3213,25 +3227,35 @@ impl Kubelet {
         cause: &(dyn std::fmt::Display + Sync),
         report: &mut ReconcileReport,
         soonest_requeue: &mut Option<Duration>,
-    ) -> Result<crate::backoff::VolumeRetry, ControllerError> {
+    ) -> Result<(), ControllerError> {
         let retry = self
             .volume_pending
             .lock()
             .await
             .unresolved(&key.label(), self.now());
         match retry {
-            // Logged at the curve's cadence, not the loop's.
+            // Logged AND announced at the curve's cadence, not the loop's:
+            // every Event is a store write, and a pod waiting on a source
+            // that never appears would otherwise write one per tick.
             crate::backoff::VolumeRetry::Missed {
                 consecutive,
                 next_attempt_in,
-            } => warn!(
-                pod = %key.label(),
-                error = %cause,
-                reason = reason,
-                consecutive,
-                retry_in_ms = next_attempt_in.as_millis(),
-                "pod volumes could not be set up; pod stays Pending (no container started)"
-            ),
+            } => {
+                warn!(
+                    pod = %key.label(),
+                    error = %cause,
+                    reason = reason,
+                    consecutive,
+                    retry_in_ms = next_attempt_in.as_millis(),
+                    "pod volumes could not be set up; pod stays Pending (no container started)"
+                );
+                self.emit(
+                    key,
+                    engenho_controllers::event_recorder::Reason::Failed,
+                    cause.to_string(),
+                )
+                .await;
+            }
             crate::backoff::VolumeRetry::Early {
                 consecutive,
                 remaining,
@@ -3250,7 +3274,7 @@ impl Kubelet {
         // without a write this kubelet sees is still found.
         Self::accumulate_requeue(soonest_requeue, retry.next_attempt_in());
         report.objects_skipped += 1;
-        Ok(retry)
+        Ok(())
     }
 
     /// Mint `pod`'s `ServiceAccount` credentials and write them where its
@@ -3551,27 +3575,20 @@ impl Kubelet {
                 // nothing else. Both are now what a volume that cannot be
                 // set up is: the pod Pending with the reason on every
                 // container, a Warning on the pod at the retry curve's
-                // cadence, and a requeue on that curve.
+                // cadence, and a requeue on that curve — all of it inside
+                // `hold_unmounted`, which is why this arm no longer sends the
+                // Warning itself.
                 Err(failed) => {
-                    let retry = self
-                        .hold_unmounted(
-                            key,
-                            value,
-                            &cnames,
-                            failed.pending_reason(),
-                            &failed,
-                            report,
-                            soonest_requeue,
-                        )
-                        .await?;
-                    if matches!(retry, crate::backoff::VolumeRetry::Missed { .. }) {
-                        self.emit(
-                            key,
-                            engenho_controllers::event_recorder::Reason::Failed,
-                            failed.to_string(),
-                        )
-                        .await;
-                    }
+                    self.hold_unmounted(
+                        key,
+                        value,
+                        &cnames,
+                        failed.pending_reason(),
+                        &failed,
+                        report,
+                        soonest_requeue,
+                    )
+                    .await?;
                     return Ok(());
                 }
             }

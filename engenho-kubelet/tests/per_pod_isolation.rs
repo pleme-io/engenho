@@ -24,7 +24,12 @@
 //!       silently;
 //!   (d) the Warning follows the retry curve, not the loop: a tick that comes
 //!       back before the pod is due does not announce it again;
-//!   (e) a held pod starts once its credentials can be written.
+//!   (e) a held pod starts once its credentials can be written;
+//!   (f) a pod held for a volume source that is not there — a `ConfigMap`,
+//!       `Secret` or PVC — is announced the same way and on the same curve.
+//!       It was not: the announce belonged to the caller, and only the
+//!       credentials caller sent it, so an unresolvable source left the pod
+//!       `Pending` with nothing in its event stream to say why.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -188,6 +193,36 @@ impl Node {
                         "nodeName": "node-A",
                         "serviceAccountName": "sa-1",
                         "containers": [ { "name": "main", "image": "busybox" } ]
+                    }
+                }),
+                expected: None,
+                reason: WriteReason::Operator,
+            })
+            .await
+            .unwrap();
+    }
+
+    /// A pod that mounts a `ConfigMap` which is NOT in the store — the
+    /// volume-resolution half of "the pod's volumes cannot be set up", the
+    /// half whose credentials sibling above has always been announced.
+    async fn put_pod_mounting_absent_configmap(&self, name: &str, config_map: &str) {
+        self.store
+            .propose(ResourceCommand::Put {
+                key: key(name),
+                value: json!({
+                    "kind": "Pod", "apiVersion": "v1",
+                    "metadata": { "name": name, "namespace": "default",
+                                  "uid": (["uid-", name].concat()) },
+                    "spec": {
+                        "nodeName": "node-A",
+                        "serviceAccountName": "sa-1",
+                        "volumes": [ { "name": "cfg-vol",
+                                       "configMap": { "name": config_map } } ],
+                        "containers": [ {
+                            "name": "main", "image": "busybox",
+                            "volumeMounts": [ { "name": "cfg-vol",
+                                                "mountPath": "/etc/cfg" } ]
+                        } ]
                     }
                 }),
                 expected: None,
@@ -428,6 +463,79 @@ async fn a_held_pod_starts_once_its_credentials_can_be_written() {
     assert!(
         materializer.inner.files_for(SA_VOLUME).await.is_some(),
         "its credentials were written before it started"
+    );
+
+    node.teardown().await;
+}
+
+// ── (f) an unresolvable volume source is announced too, on the same curve ──
+
+/// A pod naming a `ConfigMap` that is not there gets the SAME Warning as a
+/// pod whose credentials cannot be written, at the SAME cadence.
+///
+/// It used to get none. The announce lived in the caller that handled the
+/// `ServiceAccount` projection; the caller that resolved `spec.volumes[]`
+/// held the pod and said nothing, so a `ConfigMap`, `Secret` or PVC that
+/// never appeared left the pod `Pending` with a `waiting.reason` and an
+/// empty event stream — the operator's first question ("why is it Pending?")
+/// answerable only by reading the kubelet's own log.
+///
+/// Pinned as behaviour, not as placement: one Warning naming the pod and the
+/// cause on the first counted miss, NONE on a tick that comes back before the
+/// pod is due, one more when the curve says it is due again.
+#[tokio::test]
+async fn a_pod_whose_volume_source_is_missing_is_announced_on_its_retry_curve() {
+    let clock = TestClock::new();
+    let node = Node::boot(
+        "i7-unresolvable",
+        Arc::new(Projector::default()),
+        Arc::new(FakeVolumeMaterializer::new()),
+        &clock,
+    )
+    .await;
+    node.put_pod_mounting_absent_configmap("p1", "absent").await;
+
+    node.kubelet.tick().await.expect("the tick succeeds");
+
+    let pod = node.pod("p1").await;
+    assert_eq!(pod["status"]["phase"], "Pending", "{pod}");
+    assert_eq!(
+        waiting_reason(&pod),
+        Some("ConfigMapNotFound"),
+        "premise: the pod is held for the missing source: {pod}"
+    );
+    assert_eq!(node.starts("p1").await, 0, "premise: nothing started");
+
+    let warnings = node.warnings();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "a pod held for a missing volume source is announced, exactly once: {warnings:?}"
+    );
+    let w = &warnings[0];
+    assert_eq!(w.involved.kind, "Pod");
+    assert_eq!(w.involved.name, "p1");
+    assert!(
+        w.message.contains("absent"),
+        "the Warning names the source that is missing: {}",
+        w.message
+    );
+
+    // Woken again before the pod is due: the same failure is not a new Event.
+    node.kubelet.tick().await.unwrap();
+    assert_eq!(
+        node.warnings().len(),
+        0,
+        "a tick before the pod is due does not announce it again"
+    );
+
+    // Past the wait the curve owes: announced again.
+    clock.advance(Duration::from_secs(5));
+    node.kubelet.tick().await.unwrap();
+    assert_eq!(
+        node.warnings().len(),
+        1,
+        "a source still missing when the pod is due is announced again"
     );
 
     node.teardown().await;
