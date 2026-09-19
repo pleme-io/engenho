@@ -1,6 +1,11 @@
 //! WatchDriver integration — proves event-driven reconcile actually
 //! fires when a Put hits the store.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test harness: a driver spawned here is owned by the test that awaits or aborts its handle, not by the daemon's catalog"
+)]
+
 use std::sync::Arc;
 use std::time::Duration;
 

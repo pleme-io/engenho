@@ -108,6 +108,10 @@ impl ControllerRuntime {
     /// a type error here too. A controller that belongs in the daemon gets
     /// a catalog row, not a spawn through this.
     #[must_use]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "not a production path: embedders and tests only; the daemon spawns every controller through engenho-runtime's Child catalog (T2.6)"
+    )]
     pub fn spawn(self) -> Vec<JoinHandle<Infallible>> {
         self.controllers
             .into_iter()

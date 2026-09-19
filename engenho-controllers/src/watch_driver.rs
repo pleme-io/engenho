@@ -756,6 +756,10 @@ async fn observed<F: std::future::Future>(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test harness: a driver spawned here is owned by the test that awaits or aborts its handle, not by the daemon's catalog"
+)]
 mod tests {
     use super::*;
     use serde_json::Value;

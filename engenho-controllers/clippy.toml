@@ -1,0 +1,33 @@
+# engenho-controllers — crate-local clippy config.
+#
+# clippy reads ONE clippy.toml per crate (the first found walking up from
+# the manifest), so this REPLACES the workspace root's rather than
+# extending it. The root carries no settings today (comments only), so
+# nothing is lost. That "copy it here" instruction is prose, and prose
+# binds nothing — `tests/clippy_toml_shadowing.rs` fails the moment the
+# root declares a key this file does not re-declare.
+#
+# Same shape as ../engenho-kubelet/clippy.toml.
+#
+# ── A task is spawned by the daemon's catalog, not by a call site (T2.6) ──
+# The daemon runs every controller as a `Child` of engenho-runtime's closed
+# catalog, owned by one child set that `main` watches: a child that exits
+# has, by construction, panicked or been aborted, and that is visible.
+# A task spawned outside the catalog is owned by nobody — nothing notices
+# when it dies, and nothing can stop it.
+#
+# This crate holds exactly one non-test spawn, `ControllerRuntime::spawn`,
+# which is not a production path (embedders and tests only) and carries a
+# targeted `#[expect]` saying so. Anything new that trips this lint is a
+# task the daemon cannot see: give it a catalog row instead.
+#
+# Scope note for T0.4: when the workspace root declares the full gating set,
+# fold it in here (the shadowing test will say so) or delete this file if
+# the root's set is a superset.
+disallowed-methods = [
+  { path = "tokio::spawn", reason = "the daemon owns every task through engenho-runtime's Child catalog (T2.6); a spawn here is a task nothing watches" },
+  { path = "tokio::task::spawn_blocking", reason = "the daemon owns every task through engenho-runtime's Child catalog (T2.6); a spawn here is a task nothing watches" },
+  { path = "tokio::task::JoinSet::spawn", reason = "the daemon owns every task through engenho-runtime's Child catalog (T2.6); a spawn here is a task nothing watches" },
+  { path = "tokio::runtime::Handle::spawn", reason = "the daemon owns every task through engenho-runtime's Child catalog (T2.6); a spawn here is a task nothing watches" },
+  { path = "std::thread::spawn", reason = "the daemon owns every task through engenho-runtime's Child catalog (T2.6); a thread here is a thread nothing watches" },
+]

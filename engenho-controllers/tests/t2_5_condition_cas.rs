@@ -13,6 +13,11 @@
 //!     pod every tick ticks at most three times in two seconds. The
 //!     scheduler that rewrote its condition every tick did 38 (2026-09-18).
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test harness: a driver spawned here is owned by the test that awaits or aborts its handle, not by the daemon's catalog"
+)]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
