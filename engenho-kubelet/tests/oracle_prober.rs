@@ -343,9 +343,9 @@ const PARTIAL: &[Partial] = &[
             "prober_handler_unknown_with_error_is_discarded",
         ],
         why: "upstream's kubelet records an Unhealthy Warning on every failed or errored run. \
-              engenho's records Unhealthy when a probe goes blind and when one trips, not on \
-              every run: fewer events, no different verdict. Not driven here (the kubelet, not \
-              the prober, records events)",
+              engenho's records ProbeBlind when a probe goes blind and Unhealthy when one \
+              trips, not on every run: fewer events, no different verdict. Not driven here \
+              (the kubelet, not the prober, records events)",
     },
     Partial {
         key: "error_text_prefix",
