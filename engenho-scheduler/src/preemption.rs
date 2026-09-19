@@ -170,7 +170,7 @@ mod tests {
         p
     }
 
-    fn victim<'a>(p: &'a Value) -> Victim<'a> {
+    fn victim(p: &Value) -> Victim<'_> {
         Victim {
             pod: p,
             priority: priority_of(p),
@@ -247,7 +247,7 @@ mod tests {
             &[victim(&a), victim(&b), victim(&c)],
         ) {
             PreemptionPlan::Evict(v) => assert_eq!(v.len(), 1, "one is enough, got {v:?}"),
-            other => panic!("expected an eviction, got {other:?}"),
+            other @ PreemptionPlan::Infeasible => panic!("expected an eviction, got {other:?}"),
         }
     }
 

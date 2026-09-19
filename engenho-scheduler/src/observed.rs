@@ -48,8 +48,12 @@ use crate::ledger::node_name_of;
 
 /// A Node whose `Ready` condition was derived from its Lease.
 ///
-/// The field is private and [`Self::project`] is the only constructor, so
-/// every value of this type has been through the projection.
+/// The field is private and BOTH constructors project: [`Self::project`],
+/// which takes the Lease from its caller, and [`Self::observe`], which reads
+/// the node's own from the store. So every value of this type has been through
+/// the projection — that is the guarantee the type carries. WHICH Lease a
+/// value was judged against is a property of the constructor used, not of the
+/// type; see the module doc.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObservedNode {
     value: Value,
@@ -82,6 +86,7 @@ impl ObservedNode {
     ///
     /// `now` is the caller's instant, taken once per tick so every node in a
     /// batch is judged against one clock rather than drifting across the loop.
+    #[must_use]
     pub async fn observe(store: &StoreMesh, node: Value, now: &str) -> Self {
         let lease = match node_name_of(&node) {
             Some(name) => store.get(&lease_key(name)).await,

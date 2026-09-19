@@ -179,10 +179,9 @@ pub fn tolerates(pod: &Value, taint: &Taint) -> bool {
             .get("effect")
             .and_then(Value::as_str)
             .filter(|e| !e.is_empty())
+            && TaintEffect::parse(e) != Some(taint.effect)
         {
-            if TaintEffect::parse(e) != Some(taint.effect) {
-                return false;
-            }
+            return false;
         }
         match op {
             "Exists" => key.is_empty() || key == taint.key,
@@ -217,7 +216,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn node(name: &str, extra: Value) -> Value {
+    fn node(name: &str, extra: &Value) -> Value {
         let mut n = json!({ "metadata": { "name": name }, "spec": {}, "status": {} });
         if let (Some(o), Some(e)) = (n.as_object_mut(), extra.as_object()) {
             for (k, v) in e {
@@ -227,7 +226,7 @@ mod tests {
         n
     }
 
-    fn pod(spec: Value) -> Value {
+    fn pod(spec: &Value) -> Value {
         json!({ "metadata": { "name": "p" }, "spec": spec })
     }
 
@@ -239,7 +238,7 @@ mod tests {
     fn a_bare_pod_passes_every_predicate_on_a_bare_node() {
         // Anti-vacuity: predicates that rejected everything would pass every
         // negative test below.
-        let (p, n) = (pod(json!({})), node("n", json!({})));
+        let (p, n) = (pod(&json!({})), node("n", &json!({})));
         assert!(!is_cordoned(&n));
         assert!(node_name_matches(&p, &n));
         assert!(matches_node_selector(&p, &n));
@@ -253,7 +252,7 @@ mod tests {
         // absent or non-boolean field is not a cordon.
         assert!(is_cordoned(&node(
             "n",
-            json!({ "spec": { "unschedulable": true } })
+            &json!({ "spec": { "unschedulable": true } })
         )));
         for spec in [
             json!({}),
@@ -261,7 +260,7 @@ mod tests {
             json!({ "unschedulable": "true" }),
         ] {
             assert!(
-                !is_cordoned(&node("n", json!({ "spec": spec.clone() }))),
+                !is_cordoned(&node("n", &json!({ "spec": spec.clone() }))),
                 "{spec}"
             );
         }
@@ -271,18 +270,18 @@ mod tests {
     fn node_selector_requires_every_key_to_match_exactly() {
         let gpu = node(
             "gpu",
-            json!({ "metadata": { "name": "gpu", "labels": { "gpu": "true", "zone": "a" } } }),
+            &json!({ "metadata": { "name": "gpu", "labels": { "gpu": "true", "zone": "a" } } }),
         );
-        let plain = node("plain", json!({}));
+        let plain = node("plain", &json!({}));
 
-        let wants_gpu = pod(json!({ "nodeSelector": { "gpu": "true" } }));
+        let wants_gpu = pod(&json!({ "nodeSelector": { "gpu": "true" } }));
         assert!(matches_node_selector(&wants_gpu, &gpu));
         assert!(!matches_node_selector(&wants_gpu, &plain));
 
         // AND across keys, and EXACT value — not a subset, not a prefix.
-        let wants_two = pod(json!({ "nodeSelector": { "gpu": "true", "zone": "b" } }));
+        let wants_two = pod(&json!({ "nodeSelector": { "gpu": "true", "zone": "b" } }));
         assert!(!matches_node_selector(&wants_two, &gpu));
-        let wrong_value = pod(json!({ "nodeSelector": { "gpu": "yes" } }));
+        let wrong_value = pod(&json!({ "nodeSelector": { "gpu": "yes" } }));
         assert!(!matches_node_selector(&wrong_value, &gpu));
     }
 
@@ -290,12 +289,12 @@ mod tests {
     fn an_untolerated_taint_is_found_and_named() {
         let tainted = node(
             "cp",
-            json!({ "spec": { "taints": [
+            &json!({ "spec": { "taints": [
                 { "key": "node-role.kubernetes.io/control-plane", "effect": "NoSchedule" }
             ] } }),
         );
         assert_eq!(
-            untolerated_key(&pod(json!({})), &tainted).as_deref(),
+            untolerated_key(&pod(&json!({})), &tainted).as_deref(),
             Some("node-role.kubernetes.io/control-plane")
         );
     }
@@ -304,13 +303,13 @@ mod tests {
     fn the_first_untolerated_taint_in_node_order_is_the_one_named() {
         let tainted = node(
             "n",
-            json!({ "spec": { "taints": [
+            &json!({ "spec": { "taints": [
                 { "key": "tolerated", "effect": "NoSchedule" },
                 { "key": "second", "effect": "NoSchedule" },
                 { "key": "third", "effect": "NoExecute" }
             ] } }),
         );
-        let p = pod(json!({ "tolerations": [ { "key": "tolerated", "operator": "Exists" } ] }));
+        let p = pod(&json!({ "tolerations": [ { "key": "tolerated", "operator": "Exists" } ] }));
         assert_eq!(untolerated_key(&p, &tainted).as_deref(), Some("second"));
     }
 
@@ -318,17 +317,17 @@ mod tests {
     fn a_matching_toleration_admits_the_pod() {
         let tainted = node(
             "cp",
-            json!({ "spec": { "taints": [
+            &json!({ "spec": { "taints": [
                 { "key": "dedicated", "value": "db", "effect": "NoSchedule" }
             ] } }),
         );
-        let exact = pod(json!({ "tolerations": [
+        let exact = pod(&json!({ "tolerations": [
             { "key": "dedicated", "operator": "Equal", "value": "db", "effect": "NoSchedule" }
         ] }));
         assert_eq!(untolerated_taint(&exact, &tainted), None);
 
         // Wrong value must NOT tolerate.
-        let wrong = pod(json!({ "tolerations": [
+        let wrong = pod(&json!({ "tolerations": [
             { "key": "dedicated", "operator": "Equal", "value": "cache" }
         ] }));
         assert!(untolerated_taint(&wrong, &tainted).is_some());
@@ -340,12 +339,12 @@ mod tests {
         // very nodes they must run on.
         let tainted = node(
             "cp",
-            json!({ "spec": { "taints": [
+            &json!({ "spec": { "taints": [
                 { "key": "anything", "effect": "NoSchedule" },
                 { "key": "else", "effect": "NoExecute" }
             ] } }),
         );
-        let wildcard = pod(json!({ "tolerations": [ { "operator": "Exists" } ] }));
+        let wildcard = pod(&json!({ "tolerations": [ { "operator": "Exists" } ] }));
         assert_eq!(untolerated_taint(&wildcard, &tainted), None);
     }
 
@@ -355,11 +354,11 @@ mod tests {
         // an outage when every node carries it.
         let soft = node(
             "n",
-            json!({ "spec": { "taints": [
+            &json!({ "spec": { "taints": [
                 { "key": "spot", "effect": "PreferNoSchedule" }
             ] } }),
         );
-        assert_eq!(untolerated_taint(&pod(json!({})), &soft), None);
+        assert_eq!(untolerated_taint(&pod(&json!({})), &soft), None);
         assert!(blocking_taints(&soft).is_empty());
     }
 
@@ -369,19 +368,19 @@ mod tests {
         // understand this restriction" is to obey it.
         let weird = node(
             "n",
-            json!({ "spec": { "taints": [ { "key": "k", "effect": "Mystery" } ] } }),
+            &json!({ "spec": { "taints": [ { "key": "k", "effect": "Mystery" } ] } }),
         );
-        assert!(untolerated_taint(&pod(json!({})), &weird).is_some());
+        assert!(untolerated_taint(&pod(&json!({})), &weird).is_some());
     }
 
     #[test]
     fn an_effect_scoped_toleration_does_not_tolerate_other_effects() {
         let no_execute = node(
             "n",
-            json!({ "spec": { "taints": [ { "key": "k", "effect": "NoExecute" } ] } }),
+            &json!({ "spec": { "taints": [ { "key": "k", "effect": "NoExecute" } ] } }),
         );
         // Tolerates NoSchedule only — must NOT admit a NoExecute taint.
-        let scoped = pod(json!({ "tolerations": [
+        let scoped = pod(&json!({ "tolerations": [
             { "key": "k", "operator": "Exists", "effect": "NoSchedule" }
         ] }));
         assert!(untolerated_taint(&scoped, &no_execute).is_some());
@@ -389,16 +388,16 @@ mod tests {
 
     #[test]
     fn a_node_name_pin_matches_only_its_own_node() {
-        let target = node("target", json!({}));
+        let target = node("target", &json!({}));
         assert!(node_name_matches(
-            &pod(json!({ "nodeName": "target" })),
+            &pod(&json!({ "nodeName": "target" })),
             &target
         ));
         assert!(!node_name_matches(
-            &pod(json!({ "nodeName": "other" })),
+            &pod(&json!({ "nodeName": "other" })),
             &target
         ));
         // An empty pin is no pin.
-        assert!(node_name_matches(&pod(json!({ "nodeName": "" })), &target));
+        assert!(node_name_matches(&pod(&json!({ "nodeName": "" })), &target));
     }
 }
