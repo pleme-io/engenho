@@ -806,11 +806,11 @@ async fn a_liveness_probe_the_runtime_cannot_run_never_restarts_and_says_so() {
         .and_then(|cs| cs.iter().find(|c| c["type"] == "ProbeBlind"))
         .and_then(|c| c["reason"].as_str());
     assert_eq!(reason, Some("RuntimeUnavailable"));
-    let blind_warnings: Vec<String> = events
-        .drain()
-        .into_iter()
-        .filter(|e| e.reason == EventReason::Unhealthy)
-        .map(|e| e.message)
+    let blind_phase = events.drain();
+    let blind_warnings: Vec<&str> = blind_phase
+        .iter()
+        .filter(|e| e.reason == EventReason::ProbeBlind)
+        .map(|e| e.message.as_str())
         .collect();
     assert_eq!(
         blind_warnings.len(),
@@ -820,6 +820,18 @@ async fn a_liveness_probe_the_runtime_cannot_run_never_restarts_and_says_so() {
     assert!(
         blind_warnings[0].contains("liveness probe of container main observed nothing"),
         "{blind_warnings:?}"
+    );
+    // The reason is the whole point: a rule matching `Unhealthy` is hunting a
+    // failing workload, and nothing here failed — nothing was even asked. A
+    // blind streak that reported `Unhealthy` would page for the wrong thing.
+    let miscalled: Vec<&str> = blind_phase
+        .iter()
+        .filter(|e| e.reason == EventReason::Unhealthy)
+        .map(|e| e.message.as_str())
+        .collect();
+    assert!(
+        miscalled.is_empty(),
+        "a probe that observed nothing must not be reported as Unhealthy: {miscalled:?}"
     );
 
     // The runtime recovers and the probe now OBSERVES the workload failing.
@@ -839,6 +851,25 @@ async fn a_liveness_probe_the_runtime_cannot_run_never_restarts_and_says_so() {
         condition_status(&pod, "ProbeBlind").as_deref(),
         Some("False"),
         "seeing again resolves the condition rather than deleting it: {pod}"
+    );
+    // The other half of the distinction, on the same pod: once the prober can
+    // see, a real failure IS `Unhealthy`. Without this the blind assertion
+    // above would also pass if `Unhealthy` had simply stopped being emitted.
+    let seeing_phase = events.drain();
+    let observed: Vec<&str> = seeing_phase
+        .iter()
+        .filter(|e| e.reason == EventReason::Unhealthy)
+        .map(|e| e.message.as_str())
+        .collect();
+    assert!(
+        !observed.is_empty(),
+        "control: an OBSERVED probe failure is still reported as Unhealthy: {seeing_phase:?}"
+    );
+    assert!(
+        seeing_phase
+            .iter()
+            .all(|e| e.reason != EventReason::ProbeBlind),
+        "a prober that can see is not blind: {seeing_phase:?}"
     );
 
     teardown(store, kubelet).await;
@@ -912,11 +943,11 @@ async fn a_probe_whose_port_does_not_resolve_runs_the_pod_and_holds_the_probe() 
         .unwrap_or_default();
     assert_eq!(blind["status"], "True", "{pod}");
     assert_eq!(blind["reason"], "UnresolvablePort", "{pod}");
-    let warnings: Vec<String> = events
-        .drain()
-        .into_iter()
-        .filter(|e| e.reason == EventReason::Unhealthy)
-        .map(|e| e.message)
+    let recorded = events.drain();
+    let warnings: Vec<&str> = recorded
+        .iter()
+        .filter(|e| e.reason == EventReason::ProbeBlind)
+        .map(|e| e.message.as_str())
         .collect();
     assert_eq!(
         warnings.len(),
@@ -928,6 +959,18 @@ async fn a_probe_whose_port_does_not_resolve_runs_the_pod_and_holds_the_probe() 
             .iter()
             .all(|w| w.contains("does not resolve to a port of the container")),
         "{warnings:?}"
+    );
+    // The workload answers 200/true here: it would pass if it were asked. A
+    // port that never resolved is the prober's blindness, not the container's
+    // health, so nothing on this pod may be reported as `Unhealthy`.
+    let miscalled: Vec<&str> = recorded
+        .iter()
+        .filter(|e| e.reason == EventReason::Unhealthy)
+        .map(|e| e.message.as_str())
+        .collect();
+    assert!(
+        miscalled.is_empty(),
+        "an unresolvable port must not be reported as Unhealthy: {miscalled:?}"
     );
 
     teardown(store, kubelet).await;

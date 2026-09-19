@@ -3863,9 +3863,15 @@ impl Kubelet {
     }
 
     /// A probe that cannot see the workload says so, and restarts nothing —
-    /// only a [`ProbeTrip`] does. One `Unhealthy` Warning per probe that went
+    /// only a [`ProbeTrip`] does. One `ProbeBlind` Warning per probe that went
     /// blind this tick (once per streak, not once per period), and the first
     /// sustained blindness (manifest order) is kept for the pod condition.
+    ///
+    /// The reason is `ProbeBlind` and not `Unhealthy` because nothing was
+    /// asked, so nothing failed: an operator rule matching `Unhealthy` is
+    /// looking for a failing workload, and a blind prober is not one. The
+    /// Warning shares its word with the `ProbeBlind` pod condition raised
+    /// beside it, so the event and the condition are found together.
     async fn report_blindness(
         &self,
         key: &ResourceKey,
@@ -3881,7 +3887,7 @@ impl Kubelet {
             };
             self.emit(
                 key,
-                engenho_controllers::event_recorder::Reason::Unhealthy,
+                engenho_controllers::event_recorder::Reason::ProbeBlind,
                 notice.to_string(),
             )
             .await;
