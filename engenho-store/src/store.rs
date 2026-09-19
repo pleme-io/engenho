@@ -13,6 +13,7 @@ use std::io::Cursor;
 use std::ops::RangeBounds;
 use std::sync::Arc;
 
+use engenho_substrate::TaskStop;
 use openraft::storage::{LogFlushed, LogState, RaftLogStorage, RaftStateMachine, Snapshot};
 use openraft::{
     Entry, EntryPayload, LogId, OptionalSend, RaftLogReader, RaftSnapshotBuilder, SnapshotMeta,
@@ -20,7 +21,6 @@ use openraft::{
 };
 use tokio::sync::Mutex;
 
-use crate::owned_task::TaskStop;
 use crate::state::ResourceCatalog;
 use crate::type_config::{ApplyResult, RaftNodeId, TypeConfig};
 use crate::watch_backend::{

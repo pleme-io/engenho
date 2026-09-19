@@ -61,9 +61,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use engenho_substrate::{OwnedTask, TaskStop};
 use tokio::sync::mpsc;
 
-use crate::owned_task::{OwnedTask, TaskStop};
 use crate::revision::{Change, CompactedTooOld, Revision};
 use crate::state::ResourceCatalog;
 use crate::watch::{ChangeShape, WatchEvent};

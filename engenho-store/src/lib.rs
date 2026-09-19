@@ -105,7 +105,6 @@ pub mod nats_listener;
 #[cfg(feature = "teia-nats")]
 pub mod nats_network;
 pub mod network;
-pub mod owned_task;
 pub mod pagination;
 pub mod patch_apply;
 pub mod read;
@@ -133,6 +132,11 @@ pub use drv_committal::{
     DRV_GROUP, DRV_KIND, DRV_VERSION, delete_drv_command, drv_resource_key, put_drv_command,
     render_drv_resource,
 };
+/// The task-ownership vocabulary is the substrate's, re-exported rather than
+/// re-declared: the store's `Quiesced` report names the SAME `TaskStop` as
+/// every other crate that owns a task, so a stop crosses a crate boundary
+/// with no conversion and no second look-alike enum to keep in step.
+pub use engenho_substrate::{OwnedTask, TaskStop};
 pub use fjall_store::{FjallStore, Flushed, IMAGE_GATE, ImageInconsistency, ImageTripwire};
 pub use mesh::{MeshFlushed, Quiesced, StoreError, StoreMesh, default_config};
 #[cfg(feature = "teia-nats")]
@@ -140,7 +144,6 @@ pub use nats_listener::NatsListener;
 #[cfg(feature = "teia-nats")]
 pub use nats_network::{NatsRaftNetwork, NatsRaftNetworkFactory, NatsRpcEnvelope};
 pub use network::InProcessRouter;
-pub use owned_task::{OwnedTask, TaskStop};
 pub use pagination::{ContinueInvalid, ContinueToken, ListPage, PageAtRevision};
 pub use patch_apply::{
     Gvk, JsonPath, ListMergeStrategy, MockPatchEnv, OpenApiPatchEnv, PatchBody, PatchDirective,

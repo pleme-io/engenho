@@ -8,11 +8,13 @@
 //! | the report names how each task ended: `Cancelled`, then `AlreadyStopped` | a shutdown reads it; a panicked task must never read as a clean stop |
 //! | after quiesce a peer RPC is refused at the send (`Unreachable`) | a request accepted into a queue nobody drains is lost silently; a refused one is retried elsewhere |
 //! | after quiesce the mesh terminates, and a durable dir reopens at once | quiesce is the first step of a stop, not a dead end |
+//! | a task owned through `engenho_substrate` reports a stop this crate's `Quiesced` takes unconverted | the store re-exports the substrate's `OwnedTask`/`TaskStop`; a private copy makes the same four names two incompatible enums |
 //!
 //! The strong-count half — a task parked mid-tick with an upgraded `Arc` is
 //! awaited, not leaked, so the count is back to 1 when quiesce returns —
 //! needs the stores' private state, so it lives in the unit tests of
-//! `owned_task`, `watch_backend`, `store` and `fjall_store`.
+//! `engenho_substrate::owned_task`, `watch_backend`, `store` and
+//! `fjall_store`.
 
 use std::time::Duration;
 
@@ -93,6 +95,39 @@ async fn quiesce_case(mesh: &StoreMesh, router: &InProcessRouter) {
         },
         "quiesce is idempotent and says so"
     );
+}
+
+/// The store's task-ownership vocabulary IS the substrate's, not a
+/// look-alike copy of it.
+///
+/// Stated as behaviour a caller can observe rather than as "the module is
+/// gone": a task owned through `engenho_substrate` reports a stop that
+/// compares against this crate's `TaskStop` variants and populates this
+/// crate's `Quiesced` report with no conversion — which is exactly what
+/// `engenho-runtime` does when it reads a quiesce while owning its own
+/// tasks through the substrate. While `engenho-store` kept a private copy,
+/// the four names existed twice as two unrelated enums and none of the
+/// lines below compiled.
+#[tokio::test]
+async fn a_substrate_owned_task_reports_the_stop_the_store_reports() {
+    let task = engenho_substrate::OwnedTask::spawn(std::future::pending::<()>());
+
+    // The annotations are the assertion: a substrate stop IS a store stop.
+    let first: TaskStop = task.stop().await;
+    let second: TaskStop = task.stop().await;
+    assert_eq!(first, TaskStop::Cancelled, "the first stop cancelled it");
+    assert_eq!(
+        second,
+        TaskStop::AlreadyStopped,
+        "the second stop says the first already took it"
+    );
+
+    // …and the same values populate the store's own shutdown report.
+    let report = Quiesced {
+        rpc_pump: first,
+        bookmark_ticker: second,
+    };
+    assert!(!report.any_panicked(), "neither stop reports a panic");
 }
 
 #[tokio::test]
