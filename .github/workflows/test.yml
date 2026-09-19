@@ -41,26 +41,36 @@ name: test
 # SECOND, divergent Rust build path; Operating Principle #1 forbids that.
 #
 # ─────────────────────────────────────────────────────────────────────────────
-# PRIVATE DEPENDENCIES AND WHAT IS STILL RED — measured on main in runs
+# NO PRIVATE DEPENDENCIES, AND WHAT IS STILL RED — measured on main in runs
 # 35418242848 and 35421804575 (2026-09-19). Both used `cargo test`; the test
 # leg below now runs nextest over the same tests.
 #
 # Cargo.lock has no git dependency: none of its 765 sources is git (counted
 # 2026-09-19). The last 24, on nine pleme-io repos (caixa · cofre · gen ·
 # promessa · shigoto · shikumi · sui · tameshi · tatara), left in e1986fa
-# (2026-08-04). So cargo fetches from crates.io alone, and the
-# `git-credentials` steps below, which rewrite github.com URLs to carry
-# BOT_PAT, have no private dependency to carry today.
-# In both runs BOT_PAT arrived non-empty (the step log prints `bot-pat: ***`),
-# the engenho-diff compile leg was green, and the test leg built and ran the
-# whole workspace.
+# (2026-08-04). Cargo fetches from crates.io alone.
 #
-# Why it arrives: engenho is PUBLIC (`gh repo view` -> PUBLIC; the org posture
-# catalog, pangea-architectures workspaces/pleme-io-opensource/org.yaml,
-# declares `visibility: public`), and on the GitHub Free plan an org secret
-# reaches public repos. No repo-level secret is needed, and the catalog
-# declares none (`actions_secrets: []`). If engenho is ever made private, the
-# fix is an `actions_secrets` row in that catalog, never `gh secret set` (★★
+# So the eight `pleme-io/actions/git-credentials` steps, the three
+# `CARGO_NET_GIT_FETCH_WITH_CLI` envs and `.cargo/config.toml`'s
+# `[net] git-fetch-with-cli` are gone (integration item I36): each existed to
+# carry BOT_PAT to a private git dependency, and there is none to carry it to.
+# They were not inert. `pleme-io/actions/git-credentials` installs the DEFAULT
+# tatara-script (v0.2.5) into the job, and `pleme-io/actions/tatara-script`
+# reuses whatever is already on PATH — so a credentials step ahead of a
+# `version: v0.3.58` step silently downgraded it, which is what made
+# replay-backward die on `unbound symbol status-of` and every mutants leg
+# report BLIND.
+# ci/nix-on-runner.tlisp now refuses a credentials step while Cargo.lock holds
+# no `source = "git+` entry, so the pair cannot drift apart again: the day a
+# private git dependency returns, the rule stops refusing on its own.
+#
+# BOT_PAT is still read, by nix-setup, as a GitHub API token. It arrives
+# because engenho is PUBLIC (`gh repo view` -> PUBLIC; the org posture catalog,
+# pangea-architectures workspaces/pleme-io-opensource/org.yaml, declares
+# `visibility: public`), and on the GitHub Free plan an org secret reaches
+# public repos. No repo-level secret is needed, and the catalog declares none
+# (`actions_secrets: []`). If engenho is ever made private, the fix is an
+# `actions_secrets` row in that catalog, never `gh secret set` (★★
 # PLATFORM-MEDIATED INFRASTRUCTURE).
 #
 # The test leg's reds, identical in both runs: 7 tests in 4 binaries.
@@ -93,11 +103,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  # Load-bearing: makes cargo shell out to the real git binary, which honours
-  # the `url.insteadOf` rewrite that `git-credentials` installs. Cargo's
-  # bundled libgit2 backend does NOT honour it, so without this the private
-  # deps stay unfetchable even with a valid PAT.
-  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
   # ───────────────────────────────────────────────────────────────────────────
@@ -108,15 +113,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      # Reuse of the fleet primitive, not a hand-rolled two-liner. It owns the
-      # BOT_PAT > GITHUB_TOKEN order AND the checkout-`extraheader` unset that
-      # actually makes the rewrite take effect — getting that second part wrong
-      # looks identical to having no fix at all.
-      - uses: pleme-io/actions/git-credentials@main
-        with:
-          bot-pat: ${{ secrets.BOT_PAT }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -221,10 +217,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: pleme-io/actions/git-credentials@main
-        with:
-          bot-pat: ${{ secrets.BOT_PAT }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -352,8 +344,8 @@ jobs:
   # ENGENHO_REPLAY_FIXTURE_DIR, checks the previous release out into a git
   # worktree, and runs THAT release's case 5 on it. The previous release is
   # the newest `v*` tag reachable from HEAD^, which is why the checkout
-  # fetches full history. Both builds fetch the private git dependencies,
-  # hence git-credentials.
+  # fetches full history. Neither build fetches a private git dependency:
+  # Cargo.lock has no git source, and neither does the previous release's.
   # Verdicts: replayed (0) · predates-harness (0, with a ::warning:: and a
   # step-summary line saying nothing ran; it lasts only until the first
   # release that contains the harness, v0.53.118 and older predate it) ·
@@ -370,10 +362,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: pleme-io/actions/git-credentials@main
-        with:
-          bot-pat: ${{ secrets.BOT_PAT }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

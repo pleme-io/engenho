@@ -4,9 +4,9 @@
 ;;
 ;; The first tests read the real repository: this tree's harness must carry
 ;; every name the check drives, and test.yml must run the check in a job that
-;; can resolve a previous release and fetch the private dependencies. So a
-;; rename in restart_is_a_kill.rs, or a deleted job, fails here in seconds,
-;; not in the slow job. The rest run each decision on small inputs: every
+;; can resolve a previous release and that carries no credentials step ahead
+;; of it. So a rename in restart_is_a_kill.rs, or a deleted job, fails here in
+;; seconds, not in the slow job. The rest run each decision on small inputs: every
 ;; verdict is reached, and each near miss stays on its side of the line.
 ;; The slow path itself (build, record, worktree, replay) runs only in the
 ;; replay-backward job.
@@ -39,7 +39,15 @@
          (list -1 0)
          steps)))
 
-(deftest "test.yml runs the check once, with full history and the private-dependency credentials"
+;; The credentials assertion here is the reverse of what it was. It used to
+;; require a git-credentials step ahead of the script, for private git deps
+;; this tree has not had since e1986fa (2026-08-04). That step installs the
+;; DEFAULT tatara-script (v0.2.5) and pleme-io/actions/tatara-script reuses
+;; whatever is on PATH, so it silently downgraded the `version: v0.3.58` below
+;; it and this job died on `unbound symbol status-of` (integration items I22,
+;; I36). Its ABSENCE is now the behaviour worth pinning; the general rule,
+;; over every workflow, is ci/nix-on-runner.tlisp's `credentials`.
+(deftest "test.yml runs the check once, with full history and no credentials step to downgrade its tatara-script"
   (let ((jobs (t:replay-jobs)))
     (assert (= (length jobs) 1) "exactly one test.yml job runs ci/replay-backward.tlisp")
     (let* ((steps (alist-get (car (cdr (car jobs))) "steps" (list)))
@@ -50,7 +58,7 @@
            (depth (if (< checkout 0) "" (string-format "{}" (alist-get (alist-get (nth checkout steps) "with" (list)) "fetch-depth" "")))))
       (assert (and (>= checkout 0) (< checkout script)) "a checkout precedes the script")
       (assert (equal? depth "0") "and fetches full history: `git describe` needs the tags, `git log -S` the history")
-      (assert (and (>= creds 0) (< creds script)) "git-credentials precedes the script: both builds fetch private git deps")
+      (assert (< creds 0) "no git-credentials step: it would install tatara-script v0.2.5 and shadow the version below")
       (assert (string-starts-with? (alist-get (nth script steps) "uses" "") "pleme-io/actions/tatara-script@")
         "the script runs through pleme-io/actions/tatara-script"))))
 

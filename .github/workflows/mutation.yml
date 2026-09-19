@@ -61,9 +61,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  # Load-bearing, as in test.yml: cargo must shell out to git so the
-  # git-credentials url rewrite reaches the private git dependencies.
-  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   # Every mutant is a fresh dev build of one package. Debuginfo is not read by
   # any test and roughly doubles the target directory.
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -114,10 +111,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: pleme-io/actions/git-credentials@main
-        with:
-          bot-pat: ${{ secrets.BOT_PAT }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: dtolnay/rust-toolchain@stable
       # The gate mutates this checkout in place in Actions, so this cache is
       # the target every mutant builds in.

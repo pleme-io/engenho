@@ -17,10 +17,27 @@
 ;; and puts it on PATH, so a nextest step's tool comes from the same declared
 ;; step as its Nix.
 ;;
+;; The same class again, for credentials (integration items I22 + I36).
+;; `pleme-io/actions/git-credentials` exists to rewrite github.com URLs so
+;; cargo can fetch a PRIVATE git dependency. Cargo.lock has had no git source
+;; since e1986fa (2026-08-04), so eight such steps carried nothing — and they
+;; were not inert while they carried nothing: the action installs the DEFAULT
+;; tatara-script (v0.2.5), and pleme-io/actions/tatara-script reuses whatever
+;; is already on PATH rather than the `version:` it was asked for. A
+;; credentials step ahead of a `version: v0.3.58` step therefore downgraded
+;; it, which is what made replay-backward die on `unbound symbol status-of`
+;; and every mutants leg report BLIND "nix is not on PATH". So this file
+;; governs a third way a tool reaches a job by accident, and the rule reads
+;; the ONE fact that decides whether the step has a job to do.
+;;
 ;; RULES, per job of every .github/workflows/*.yml:
 ;;   seam     no step uses DeterminateSystems/nix-installer-action directly.
 ;;            Nix is installed only by pleme-io/actions/nix-setup, which owns
 ;;            the installer pin and the nix.conf (sandbox = relaxed, tokens).
+;;   creds    no step uses pleme-io/actions/git-credentials while Cargo.lock
+;;            holds no `source = "git+` entry. The rule is CONDITIONAL, not a
+;;            ban: the day a private git dependency is locked again, it stands
+;;            down on its own and the step may come back.
 ;;   profile  no step writes a Nix profile (`nix profile install|add|upgrade|
 ;;            remove`, `nix-env -i`/`--install`). Tools come from nix-setup.
 ;;   nextest  a step that runs nextest (`cargo nextest`, `cargo llvm-cov
@@ -34,11 +51,14 @@
 ;; TIER: a CI gate, not a type. It reads the YAML the runner reads, so it
 ;; catches a removed or misordered step. It matches commands by text, so a
 ;; test run or a profile write hidden behind a script or an alias is
-;; invisible to it.
+;; invisible to it. `creds` is the same tier: it reads Cargo.lock's text, so
+;; a git dependency reached some other way than a locked git source is
+;; invisible to it too.
 ;;
 ;; Exit codes: 0 clean · 1 a rule is broken · 3 the scan examined nothing
-;; (no workflow, or no step that needs Nix): the gate proved nothing, which is
-;; not the same as finding nothing wrong.
+;; (no workflow, or no step that needs Nix), or there is no Cargo.lock to
+;; decide `creds` from: the gate proved nothing, which is not the same as
+;; finding nothing wrong.
 ;;
 ;; Tests: ci/nix-on-runner.test.tlisp (tlisp-test sets TLISP_TEST=1, which
 ;; loads these definitions and skips the main at the bottom). The main runs in
@@ -47,6 +67,12 @@
 
 (define nor:SEAM-PREFIX "pleme-io/actions/nix-setup@")
 (define nor:BARE-INSTALLER "DeterminateSystems/nix-installer-action")
+(define nor:CREDENTIALS-PREFIX "pleme-io/actions/git-credentials@")
+(define nor:LOCK "Cargo.lock")
+;; Cargo writes a git-sourced package as `source = "git+https://…"`. A
+;; crates.io package is `source = "registry+https://github.com/rust-lang/…"`,
+;; which also names github.com — hence the `git+` scheme, not the host.
+(define nor:GIT-SOURCE "source = \"git+")
 ;; Each pattern is searched in the step's `run` text with a space appended,
 ;; so a command at the very end of the text still ends in whitespace.
 (define nor:CALLS-NIX "(^|\\s)nix\\s")
@@ -71,6 +97,18 @@
 
 (define (nor:seam? st) (string-starts-with? (alist-get st "uses" "") nor:SEAM-PREFIX))
 
+(define (nor:credentials? st)
+  (string-starts-with? (alist-get st "uses" "") nor:CREDENTIALS-PREFIX))
+
+;; Whether a lockfile's TEXT locks at least one package to a git source.
+(define (nor:lock-has-git-source? lock-text) (string-contains? lock-text nor:GIT-SOURCE))
+
+;; The real tree's answer. Callers that must tell "no git dependency" apart
+;; from "no lockfile to read" check nor:LOCK for themselves first; this reads
+;; a missing lockfile as no git dependency, and nor:main refuses to run on one.
+(define (nor:git-deps?)
+  (and (path-exists? nor:LOCK) (nor:lock-has-git-source? (read-file nor:LOCK))))
+
 ;; `with: nextest: "true"` parses as a string; an unquoted `true` as a boolean.
 ;; GitHub hands the action the string "true" for both.
 (define (nor:seam-with-nextest? st)
@@ -88,8 +126,10 @@
   (string-append wf " job `" job "`: " (nor:step-label st) " " msg))
 
 ;; Fold one job's steps in order. State: (seen-seam seen-nextest findings
-;; consumers). Returns (findings consumers).
-(define (nor:check-job wf job steps)
+;; consumers). Returns (findings consumers). `git-deps?` is true when the
+;; tree locks a git dependency, which is the one thing that makes a
+;; credentials step legitimate.
+(define (nor:check-job wf job steps git-deps?)
   (let ((final
           (reduce
             (fn (state st)
@@ -103,6 +143,13 @@
                     (list seen seen-nextest
                       (append found (list (nor:finding wf job st
                         (string-append "installs Nix directly; use " nor:SEAM-PREFIX "main"))))
+                      consumers))
+                  ((and (nor:credentials? st) (not git-deps?))
+                    (list seen seen-nextest
+                      (append found (list (nor:finding wf job st
+                        (string-append "uses " nor:CREDENTIALS-PREFIX
+                          "main, but " nor:LOCK " holds no `" nor:GIT-SOURCE
+                          "` entry: there is no private git dependency for it to carry, and it installs the default tatara-script over a later `version:`"))))
                       consumers))
                   ((nor:seam? st)
                     (list true (or seen-nextest (nor:seam-with-nextest? st)) found consumers))
@@ -136,19 +183,19 @@
 ;; workflow has no `steps` and contributes nothing. yaml-parse yields each
 ;; mapping entry as a two-element list (key value), not a dotted pair, so the
 ;; value is (car (cdr entry)).
-(define (nor:check-workflow wf doc)
+(define (nor:check-workflow wf doc git-deps?)
   (reduce
     (fn (acc entry)
-      (let ((r (nor:check-job wf (car entry) (alist-get (car (cdr entry)) "steps" (list)))))
+      (let ((r (nor:check-job wf (car entry) (alist-get (car (cdr entry)) "steps" (list)) git-deps?)))
         (list (append (car acc) (car r)) (+ (car (cdr acc)) (car (cdr r))))))
     (list (list) 0)
     (alist-get doc "jobs" (list))))
 
 ;; (findings consumers) summed over (path parsed-doc) pairs.
-(define (nor:check-all pairs)
+(define (nor:check-all pairs git-deps?)
   (reduce
     (fn (acc p)
-      (let ((r (nor:check-workflow (car p) (car (cdr p)))))
+      (let ((r (nor:check-workflow (car p) (car (cdr p)) git-deps?)))
         (list (append (car acc) (car r)) (+ (car (cdr acc)) (car (cdr r))))))
     (list (list) 0)
     pairs))
@@ -159,7 +206,8 @@
 
 (define (nor:main)
   (let* ((pairs (nor:workflows))
-         (r (nor:check-all pairs))
+         (git-deps (nor:git-deps?))
+         (r (nor:check-all pairs git-deps))
          (found (car r))
          (consumers (car (cdr r))))
     (for-each (fn (f) (print-line (string-append "FAIL " f))) found)
@@ -167,7 +215,16 @@
       (string-append
         "workflows examined: " (string-format "{}" (length pairs))
         " · steps needing Nix: " (string-format "{}" consumers)
+        " · " nor:LOCK ": "
+        (if git-deps
+          "a git dependency is locked, so credentials steps are allowed"
+          "no git dependency is locked, so credentials steps are refused")
         " · failures: " (string-format "{}" (length found))))
+    (when (not (path-exists? nor:LOCK))
+      (print-line
+        (string-append "FATAL: no " nor:LOCK
+          "; whether a credentials step has a dependency to carry could not be decided"))
+      (exit 3))
     (when (or (= (length pairs) 0) (= consumers 0))
       (print-line
         "FATAL: nothing to check -- no workflow, or no step that needs Nix; the scan proved nothing")

@@ -17,14 +17,17 @@
   (assert (string-contains? text from) (string-append "fixture no longer contains: " from))
   (string-replace text from to))
 
-;; (findings consumers) for one workflow text.
-(define (t:check text) (nor:check-all (list (list "fixture.yml" (yaml-parse text)))))
+;; (findings consumers) for one workflow text, in the tree's own credentials
+;; mode unless a test names the other one.
+(define (t:check-with text git-deps?)
+  (nor:check-all (list (list "fixture.yml" (yaml-parse text))) git-deps?))
+(define (t:check text) (t:check-with text (nor:git-deps?)))
 (define (t:found text) (car (t:check text)))
 
 ;; ── The real workflows ───────────────────────────────────────────────────
 
 (deftest "every real workflow keeps every rule"
-  (let ((r (nor:check-all (nor:workflows))))
+  (let ((r (nor:check-all (nor:workflows) (nor:git-deps?))))
     (for-each (fn (f) (print-line (string-append "  " f))) (car r))
     (assert (= (length (car r)) 0) "no findings in .github/workflows")
     (assert (> (car (cdr r)) 0) "and the scan examined at least one step that needs Nix")))
@@ -43,6 +46,27 @@
                  (nor:workflows))))
     (assert (>= (length (filter (fn (st) (nor:runs-nextest? (alist-get st "run" ""))) steps)) 4)
       "at least four steps run nextest")))
+
+;; Every step of every real workflow, as one list.
+(define (t:real-steps)
+  (reduce
+    (fn (acc p)
+      (reduce (fn (acc2 entry) (append acc2 (alist-get (car (cdr entry)) "steps" (list))))
+        acc
+        (alist-get (car (cdr p)) "jobs" (list))))
+    (list)
+    (nor:workflows)))
+
+;; Integration item I36. The behaviour, not the rule: no workflow carries a
+;; credentials step. The second assertion is what keeps the first from being
+;; a coincidence — it pins that the rule is in its REFUSING mode, so a green
+;; first assertion means "the steps are gone", never "the rule stood down".
+(deftest "no real workflow carries a credentials step, and the rule is in its refusing mode"
+  (assert (= (length (filter nor:credentials? (t:real-steps))) 0)
+    "no step uses pleme-io/actions/git-credentials")
+  (assert (path-exists? nor:LOCK) "Cargo.lock exists, so the mode was read rather than assumed")
+  (assert (not (nor:git-deps?))
+    "and it locks no git dependency, so a credentials step would be refused, not permitted"))
 
 ;; ── Fixture: one job that keeps every rule ───────────────────────────────
 
@@ -92,6 +116,37 @@ jobs:
   (assert (not (nor:writes-profile? "nix profile list")) "listing writes nothing")
   (assert (not (nor:writes-profile? "nix-env -q")) "a nix-env query writes nothing")
   (assert (not (nor:writes-profile? "nix build --out-link x .#y")) "an out-link is not a profile"))
+
+;; ── creds: the shape I36 removed ─────────────────────────────────────────
+
+(define t:CREDS-STEP
+  "      - uses: pleme-io/actions/git-credentials@main\n        with:\n          bot-pat: x\n")
+
+(define (t:with-creds)
+  (t:swap t:WORKFLOW "      - uses: actions/checkout@v4\n"
+    (string-append "      - uses: actions/checkout@v4\n" t:CREDS-STEP)))
+
+(deftest "a credentials step is refused while no git dependency is locked"
+  (let ((found (car (t:check-with (t:with-creds) false))))
+    (assert (= (length found) 1) "one finding")
+    (assert (t:has? found "step `pleme-io/actions/git-credentials@main`") "names the step")
+    (assert (t:has? found "Cargo.lock holds no `source = \"git+` entry")
+      "and the fact it read: no git dependency for the step to carry")))
+
+(deftest "the same step is allowed once a git dependency is locked: the rule stands down, it does not ban"
+  (assert (= (length (car (t:check-with (t:with-creds) true))) 0)
+    "no finding when the tree locks a git source"))
+
+(deftest "a git source is read by scheme, not by host: a crates.io line is not one"
+  (assert (nor:lock-has-git-source? "source = \"git+https://github.com/pleme-io/tameshi?tag=v1\"")
+    "a git+ source")
+  (assert (nor:lock-has-git-source? "source = \"git+ssh://git@github.com/pleme-io/cofre\"")
+    "over ssh too")
+  (assert (not (nor:lock-has-git-source?
+                 "source = \"registry+https://github.com/rust-lang/crates.io-index\""))
+    "the crates.io registry names github.com and is not a git dependency")
+  (assert (not (nor:lock-has-git-source? "name = \"git2\"\nversion = \"0.19.0\""))
+    "and neither is a package whose NAME contains git"))
 
 ;; ── nextest ──────────────────────────────────────────────────────────────
 
