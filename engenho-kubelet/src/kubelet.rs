@@ -1709,17 +1709,26 @@ impl Kubelet {
                     // `restartPolicy` on an APP container is rejected — upstream
                     // forbids it, and accepting it would silently imply a
                     // semantic engenho does not implement.
+                    // ★ The field is read as JSON. `and_then(Value::as_str)`
+                    // stood here until 2026-09-19 and turned every NON-string
+                    // — `restartPolicy: 1`, `true`, `[]` — into `None`, which
+                    // both arms below read as ABSENT: the init container ran
+                    // as a plain one and the app-container refusal never
+                    // fired. Both are the silent-accept this block exists to
+                    // prevent, so the string-only door is gone.
                     init_kind: {
-                        let raw = c.get("restartPolicy").and_then(Value::as_str);
+                        let raw = c.get("restartPolicy");
                         if optional {
-                            crate::lifecycle::InitKind::from_spec_str(raw).map_err(|e| {
+                            crate::lifecycle::InitKind::from_json(raw).map_err(|e| {
                                 KubeletError::InvalidPod {
                                     pod: format!("{namespace}/{name}"),
                                     reason: format!("initContainers[{cname}]: {e}"),
                                 }
                             })?
                         } else {
-                            if raw.is_some() {
+                            // `null` is how an explicitly-unset field arrives;
+                            // it is absence, not a present value.
+                            if raw.is_some_and(|v| !v.is_null()) {
                                 return Err(KubeletError::InvalidPod {
                                     pod: format!("{namespace}/{name}"),
                                     reason: format!(
@@ -5910,6 +5919,67 @@ mod tests {
         assert_eq!(init[0].1.pod.container_name, "setup");
         let app = Kubelet::pod_to_container_specs("ns", "p", &pod, &BTreeMap::new()).unwrap();
         assert!(!app[0].1.pod.init);
+    }
+
+    #[test]
+    fn a_non_string_restart_policy_is_refused_not_read_as_absent() {
+        // `restartPolicy` was read with `and_then(Value::as_str)`, so ANY
+        // non-string arrived as `None`, and both arms below read `None` as
+        // ABSENT. An init container carrying `restartPolicy: 1` was therefore
+        // admitted and run as a plain init container, and an app container
+        // carrying it slipped past the "not permitted on an app container"
+        // refusal entirely. Neither was reported anywhere.
+        let pod = json!({
+            "metadata": {"uid": "u1"},
+            "spec": {
+                "initContainers": [{"name": "setup", "image": "i", "restartPolicy": 1}],
+                "containers": [{"name": "app", "image": "i"}]
+            }
+        });
+        let err = Kubelet::pod_to_init_container_specs("ns", "p", &pod, &BTreeMap::new())
+            .expect_err("`restartPolicy: 1` is not a kind engenho can run");
+        match err {
+            KubeletError::InvalidPod { reason, .. } => {
+                assert!(reason.contains("setup"), "names the container: {reason}");
+                assert!(reason.contains('1'), "names the value: {reason}");
+            }
+            other => panic!("expected InvalidPod, got {other:?}"),
+        }
+
+        // The same hole, on the app-container side of the same read.
+        let pod = json!({
+            "metadata": {"uid": "u1"},
+            "spec": {"containers": [{"name": "app", "image": "i", "restartPolicy": 1}]}
+        });
+        let err = Kubelet::pod_to_container_specs("ns", "p", &pod, &BTreeMap::new())
+            .expect_err("restartPolicy is not permitted on an app container");
+        assert!(
+            matches!(&err, KubeletError::InvalidPod { reason, .. }
+                     if reason.contains("app container")),
+            "{err:?}"
+        );
+
+        // …and the three legal shapes still pass, so the refusal above is not
+        // just "anything with a restartPolicy is rejected": absent and an
+        // explicit `null` are both absence, `Always` is a sidecar.
+        let pod = json!({
+            "metadata": {"uid": "u1"},
+            "spec": {
+                "initContainers": [
+                    {"name": "plain", "image": "i"},
+                    {"name": "nulled", "image": "i", "restartPolicy": null},
+                    {"name": "side", "image": "i", "restartPolicy": "Always"}
+                ],
+                "containers": [{"name": "app", "image": "i", "restartPolicy": null}]
+            }
+        });
+        let init = Kubelet::pod_to_init_container_specs("ns", "p", &pod, &BTreeMap::new())
+            .expect("absent, null and Always are all legal on an init container");
+        assert_eq!(init[0].1.init_kind, crate::lifecycle::InitKind::Regular);
+        assert_eq!(init[1].1.init_kind, crate::lifecycle::InitKind::Regular);
+        assert_eq!(init[2].1.init_kind, crate::lifecycle::InitKind::Sidecar);
+        Kubelet::pod_to_container_specs("ns", "p", &pod, &BTreeMap::new())
+            .expect("an explicit null on an app container is absence, not a value");
     }
 
     #[test]

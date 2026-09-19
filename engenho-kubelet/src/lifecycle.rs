@@ -433,7 +433,7 @@ pub enum InitKind {
 }
 
 impl InitKind {
-    /// Read `initContainers[i].restartPolicy`.
+    /// Read `initContainers[i].restartPolicy` as it stands in the Pod JSON.
     ///
     /// ── ★ AN UNRECOGNISED VALUE IS AN ERROR, NEVER A DEFAULT ──────────────
     /// `Always` is the only value the API permits on an init container.
@@ -444,14 +444,35 @@ impl InitKind {
     /// hang this whole feature exists to remove, now triggered by a typo and
     /// with no error anywhere.
     ///
+    /// ── ★ THE FIELD IS READ AS JSON, NOT THROUGH `as_str` ─────────────────
+    /// This takes the raw [`serde_json::Value`] rather than an
+    /// `Option<&str>`, and no string-only entry point exists. A `&str`-shaped
+    /// door reads every NON-string — `restartPolicy: 1`, `true`, `[]` — as
+    /// `None`, i.e. as ABSENT, which is exactly the default the paragraph
+    /// above forbids: the malformed pod is admitted and runs with blocking
+    /// semantics, silently. Deleting the door is what stops that reading
+    /// being written a third time; the scheduler's `RequestReader::init_role`
+    /// already matches on the `Value` for the same reason.
+    ///
+    /// `null` is absence — that is how a client that spells an unset field
+    /// explicitly sends it, and upstream decodes both to the same thing.
+    ///
     /// # Errors
-    /// [`InitKindError`] naming the offending value.
-    pub fn from_spec_str(raw: Option<&str>) -> Result<Self, InitKindError> {
+    /// [`InitKindError`] naming the offending value, rendered as JSON.
+    pub fn from_json(raw: Option<&serde_json::Value>) -> Result<Self, InitKindError> {
         match raw {
-            None => Ok(Self::Regular),
-            Some("Always") => Ok(Self::Sidecar),
+            None | Some(serde_json::Value::Null) => Ok(Self::Regular),
+            Some(serde_json::Value::String(s)) if s == "Always" => Ok(Self::Sidecar),
             Some(other) => Err(InitKindError(other.to_string())),
         }
+    }
+
+    /// [`Self::from_json`] of a container object's `restartPolicy` member.
+    ///
+    /// # Errors
+    /// [`InitKindError`] naming the offending value, rendered as JSON.
+    pub fn from_container(c: &serde_json::Value) -> Result<Self, InitKindError> {
+        Self::from_json(c.get("restartPolicy"))
     }
 
     /// Whether this is a sidecar.
@@ -461,9 +482,12 @@ impl InitKind {
     }
 }
 
-/// An `initContainers[i].restartPolicy` value Kubernetes does not permit.
+/// An `initContainers[i].restartPolicy` value Kubernetes does not permit,
+/// carrying that value rendered as JSON — so the number `1` reads as `1` and
+/// the string `"1"` reads as `"1"`, which a `{:?}` of a pre-stringified value
+/// could not tell apart.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("initContainers[].restartPolicy must be absent or \"Always\", got {0:?}")]
+#[error("initContainers[].restartPolicy must be absent or \"Always\", got {0}")]
 pub struct InitKindError(pub String);
 
 /// One container's observed shape — the per-element input to
@@ -1776,16 +1800,41 @@ mod tests {
         // `restartPolicy: always` (lowercase) silently revert to blocking
         // semantics: the forever-Pending hang, triggered by a typo, with no
         // error anywhere.
-        assert_eq!(InitKind::from_spec_str(None), Ok(InitKind::Regular));
-        assert_eq!(
-            InitKind::from_spec_str(Some("Always")),
-            Ok(InitKind::Sidecar)
-        );
-        assert!(InitKind::from_spec_str(Some("always")).is_err());
-        assert!(InitKind::from_spec_str(Some("OnFailure")).is_err());
-        // The error names the offending value, so the log says what to fix.
-        let e = InitKind::from_spec_str(Some("always")).unwrap_err();
+        //
+        // The NON-string rows (`1`, `true`) are the ones that regressed: the
+        // kubelet read the field with `and_then(Value::as_str)`, so they
+        // arrived here as `None` — as ABSENT — and the pod ran as if it had
+        // asked for nothing. `None` below means "must be refused".
+        let cases: [(serde_json::Value, Option<InitKind>); 7] = [
+            (serde_json::json!({}), Some(InitKind::Regular)),
+            (
+                serde_json::json!({"restartPolicy": null}),
+                Some(InitKind::Regular),
+            ),
+            (
+                serde_json::json!({"restartPolicy": "Always"}),
+                Some(InitKind::Sidecar),
+            ),
+            (serde_json::json!({"restartPolicy": "always"}), None),
+            (serde_json::json!({"restartPolicy": "OnFailure"}), None),
+            (serde_json::json!({"restartPolicy": 1}), None),
+            (serde_json::json!({"restartPolicy": true}), None),
+        ];
+        for (container, want) in cases {
+            let got = InitKind::from_container(&container);
+            match want {
+                Some(kind) => assert_eq!(got, Ok(kind), "{container}"),
+                None => assert!(got.is_err(), "{container} must be refused, not defaulted"),
+            }
+        }
+        // The error names the offending value, so the log says what to fix —
+        // and names it AS JSON, because `restartPolicy: 1` and
+        // `restartPolicy: "1"` are different manifests.
+        let e =
+            InitKind::from_container(&serde_json::json!({"restartPolicy": "always"})).unwrap_err();
         assert!(format!("{e}").contains("always"), "{e}");
+        let e = InitKind::from_container(&serde_json::json!({"restartPolicy": 1})).unwrap_err();
+        assert_eq!(e.0, "1", "a number must be named as a number");
     }
 
     #[test]

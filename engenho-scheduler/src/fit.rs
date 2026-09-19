@@ -143,7 +143,8 @@ impl Pair {
 /// How an init container runs, read from `initContainers[i].restartPolicy`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InitRole {
-    /// Absent: runs to completion before the next one starts.
+    /// Absent, or an explicit `null`: runs to completion before the next one
+    /// starts.
     Plain,
     /// `Always`: a native sidecar (KEP-753) that keeps running beside the
     /// app containers.
@@ -198,6 +199,16 @@ impl RequestReader {
     /// An init container's role. A `restartPolicy` other than `Always` is
     /// rejected upstream; here it is malformed, and it is charged as a
     /// sidecar, which is never less than the plain reading.
+    ///
+    /// ── ★ SECOND COPY OF ONE RULE — CHANGE NEITHER ALONE ──────────────────
+    /// The same three-way reading lives in `engenho-kubelet`'s
+    /// `lifecycle::InitKind::from_json`, which REFUSES the pod this charges.
+    /// The two agreed on strings but not on non-strings until 2026-09-19: the
+    /// kubelet read the field through `Value::as_str`, so `restartPolicy: 1`
+    /// was absent to it and PLAIN, while it is malformed and a sidecar here.
+    /// They now agree on every input, with a table test on each side. They
+    /// are still two copies; the shared type belongs in `engenho-types`
+    /// beside `PodPhase`, which is a different crate than this lane owns.
     fn init_role(&mut self, c: &Value) -> InitRole {
         match c.get("restartPolicy") {
             None | Some(Value::Null) => InitRole::Plain,
@@ -493,6 +504,33 @@ mod tests {
         let req = pod_requests(&pod);
         assert!(req.unparseable, "only `Always` is a sidecar");
         assert_eq!(req.cpu_milli, 300, "the larger of the two readings");
+    }
+
+    #[test]
+    fn a_non_string_init_restart_policy_is_malformed_and_null_is_absence() {
+        // The rows the kubelet used to read differently. `restartPolicy: 1`
+        // is not a string, so the kubelet's `as_str` read turned it into
+        // absence and ran the container as plain, while the scheduler has
+        // always charged it as a malformed sidecar. The scheduler's reading
+        // is the one that survived; this pins it, so the two copies cannot
+        // drift apart again unnoticed.
+        let mut init = container("200m", "0", None);
+        init["restartPolicy"] = json!(1);
+        let req = pod_requests(&pod_of(&[container("100m", "0", None)], &[init]));
+        assert!(req.unparseable, "a non-string restartPolicy is malformed");
+        assert_eq!(
+            req.cpu_milli, 300,
+            "charged as a sidecar: the larger reading"
+        );
+
+        // An explicit `null` is absence, not a value: a plain init container,
+        // and NOT malformed — otherwise a pod that spells an unset field out
+        // would fit no node at all.
+        let mut init = container("200m", "0", None);
+        init["restartPolicy"] = json!(null);
+        let req = pod_requests(&pod_of(&[container("100m", "0", None)], &[init]));
+        assert!(!req.unparseable, "an explicit null is absence");
+        assert_eq!(req.cpu_milli, 200, "a plain init container's own maximum");
     }
 
     #[test]
