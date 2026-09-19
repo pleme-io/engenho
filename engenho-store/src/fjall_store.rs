@@ -206,6 +206,51 @@ pub enum ImageInconsistency {
 }
 
 impl ImageInconsistency {
+    /// Every kind, in declaration order.
+    ///
+    /// Anything that reports a whole [`ImageTripwire`] has to walk every kind
+    /// — the T0.10 census folds one hit-count per kind out of a data
+    /// directory. Before this, the census carried its own copy of this list;
+    /// a copy is where a new variant goes missing, because the enum still
+    /// compiles and every exhaustive `match` still gets its arm. One list,
+    /// here, beside the enum it lists.
+    ///
+    /// Held to the enum at compile time from two sides: [`Self::index`]
+    /// matches the enum exhaustively, so a variant added without a row there
+    /// is E0004, and the `const` block below proves entry `i` reports index
+    /// `i`, so a reordered or duplicated `ALL` does not compile either.
+    ///
+    /// Tier-honest about what is left: a variant given an index past this
+    /// list's end, and not added to it, is still only caught by review — the
+    /// `const` block below walks this list, so it never sees such a variant.
+    /// No hand-authored list can close that; only generating the enum and its
+    /// list from ONE token list can, which is what `closed_enum!` does. That
+    /// macro lives in `engenho-controllers`, which depends on this crate, so
+    /// this crate cannot reach it. When it is promoted into
+    /// `engenho-substrate` (which this crate already depends on) this
+    /// constant is DELETED rather than rewritten: the generated `ALL` has the
+    /// same type, the same order, and the same name.
+    pub const ALL: &'static [Self] = &[
+        Self::SnapshotNewerThanBlob,
+        Self::SnapshotUnreadable,
+        Self::BlobAheadOfLastApplied,
+        Self::ReplayGap,
+        Self::AlreadyApplied,
+    ];
+
+    /// Where this kind sits in [`Self::ALL`]: `ALL[kind.index()]` is `kind`,
+    /// for every kind. A fixed-size table indexed by kind can rely on it.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::SnapshotNewerThanBlob => 0,
+            Self::SnapshotUnreadable => 1,
+            Self::BlobAheadOfLastApplied => 2,
+            Self::ReplayGap => 3,
+            Self::AlreadyApplied => 4,
+        }
+    }
+
     /// The `reason` label a hit is logged, and will be counted, under.
     #[must_use]
     pub const fn reason(self) -> &'static str {
@@ -218,6 +263,20 @@ impl ImageInconsistency {
         }
     }
 }
+
+/// [`ImageInconsistency::ALL`] holds each kind at its own index. A reordered
+/// entry, or one listed twice, fails here — at compile time, not in a census
+/// that would have silently skipped or double-counted a kind.
+const _: () = {
+    let mut i = 0;
+    while i < ImageInconsistency::ALL.len() {
+        assert!(
+            ImageInconsistency::ALL[i].index() == i,
+            "ImageInconsistency::ALL is out of order"
+        );
+        i += 1;
+    }
+};
 
 impl std::fmt::Display for ImageInconsistency {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2236,12 +2295,9 @@ mod tests {
             Some(log_id(4)),
             "the applied position must not move backwards over a skipped entry"
         );
-        assert_eq!(
-            s.image_tripwire()
-                .await
-                .count(ImageInconsistency::AlreadyApplied),
-            2
-        );
+        let tripwire = s.image_tripwire().await;
+        assert_eq!(tripwire.count(ImageInconsistency::AlreadyApplied), 2);
+        all_accounts_for_every_hit(&tripwire);
     }
 
     /// (d) An image a release before T3.4 wrote — the snapshot ahead of the
@@ -2271,6 +2327,7 @@ mod tests {
         let tripwire = reopened.image_tripwire().await;
         assert_eq!(tripwire.count(ImageInconsistency::SnapshotNewerThanBlob), 1);
         assert_eq!(tripwire.total(), 1);
+        all_accounts_for_every_hit(&tripwire);
         assert_eq!(
             reopened.flush().await.unwrap(),
             Flushed::Persisted {
@@ -2471,6 +2528,7 @@ mod tests {
             u64::try_from(WRITES - 1).unwrap(),
             "every write after the rolled-back position was re-offered and skipped"
         );
+        all_accounts_for_every_hit(&tripwire);
     }
 
     /// (e) Shadow: a snapshot ahead of the blob whose data cannot be decoded
@@ -2497,13 +2555,9 @@ mod tests {
         let reopened = FjallStore::open(&dir).expect("open must not refuse the boot");
         assert_eq!(reopened.current_revision().await, blob_at);
         assert_eq!(reopened.inner.state.lock().await.last_applied, blob_applied);
-        assert_eq!(
-            reopened
-                .image_tripwire()
-                .await
-                .count(ImageInconsistency::SnapshotUnreadable),
-            1
-        );
+        let tripwire = reopened.image_tripwire().await;
+        assert_eq!(tripwire.count(ImageInconsistency::SnapshotUnreadable), 1);
+        all_accounts_for_every_hit(&tripwire);
     }
 
     /// (e) Shadow: a purge past an image no snapshot covers is the one state
@@ -2523,5 +2577,64 @@ mod tests {
         let tripwire = reopened.image_tripwire().await;
         assert_eq!(tripwire.count(ImageInconsistency::ReplayGap), 1);
         assert_eq!(tripwire.total(), 1);
+        all_accounts_for_every_hit(&tripwire);
+    }
+
+    /// [`ImageInconsistency::ALL`] must account for every hit a tripwire
+    /// holds: folding `count` over the list has to reach `total`. That fold
+    /// is what a census does, so a kind missing from `ALL` shows up here as a
+    /// fold falling short of the hits the store really recorded — instead of
+    /// as a finding the census silently never reports. Called from each
+    /// scenario above, so between them every kind the store can trip is
+    /// checked against the list by behaviour, not by re-reading the list.
+    fn all_accounts_for_every_hit(tripwire: &ImageTripwire) {
+        let folded: u64 = ImageInconsistency::ALL
+            .iter()
+            .map(|&kind| tripwire.count(kind))
+            .sum();
+        assert_eq!(
+            folded,
+            tripwire.total(),
+            "ImageInconsistency::ALL does not cover every kind this tripwire holds"
+        );
+    }
+
+    /// Walking `ALL` reports each kind exactly once, under a label no other
+    /// kind answers to. A kind listed twice would double-count one and drop
+    /// another; two kinds sharing a `reason` would merge two findings into
+    /// one.
+    #[test]
+    fn all_holds_each_kind_once_under_its_own_label() {
+        let mut tripwire = ImageTripwire::default();
+        for &kind in ImageInconsistency::ALL {
+            tripwire.hit(kind, 1);
+        }
+        for &kind in ImageInconsistency::ALL {
+            assert_eq!(
+                tripwire.count(kind),
+                1,
+                "{kind} took one hit per entry of ALL, so any other count means ALL \
+                 lists it more than once"
+            );
+        }
+        assert_eq!(
+            tripwire.total(),
+            u64::try_from(ImageInconsistency::ALL.len()).unwrap()
+        );
+        all_accounts_for_every_hit(&tripwire);
+
+        let labels: std::collections::BTreeSet<&str> = ImageInconsistency::ALL
+            .iter()
+            .map(|&kind| kind.reason())
+            .collect();
+        assert_eq!(
+            labels.len(),
+            ImageInconsistency::ALL.len(),
+            "two kinds answer to one reason label, so two findings would report as one"
+        );
+
+        for (i, &kind) in ImageInconsistency::ALL.iter().enumerate() {
+            assert_eq!(kind.index(), i, "ALL[{i}] does not report index {i}");
+        }
     }
 }
