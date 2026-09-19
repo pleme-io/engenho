@@ -2700,9 +2700,27 @@ const KUBELET_READS: &[GroupVersionKind] = &[
     gvk("", "v1", "PersistentVolume"),
 ];
 
-/// What the scheduler's tick reads: the Pods it binds and the Nodes it
-/// binds them to.
-const SCHEDULER_READS: &[GroupVersionKind] = &[gvk("", "v1", "Pod"), gvk("", "v1", "Node")];
+/// What the scheduler's tick reads: the Pods it binds, the Nodes it binds
+/// them to, and the node Leases its readiness is derived from.
+///
+/// A node's `Ready` is NOT read off the Node — it is projected from that
+/// node's Lease, read by [`engenho_controllers::node_lease::lease_key`]
+/// straight from the store (`Scheduler::observe`). The key is computed from
+/// the node's name, so the census counts that read without naming its kind;
+/// the declaration is what the wake filter is built from, so the Lease row
+/// has to be here. Without it the driver sleeps through the renewal that
+/// makes a node Ready, and a pod skipped for a missing or stale lease waits
+/// for the next Pod/Node event or the fallback tick instead.
+///
+/// The filter is by kind, as the kubelet's is, so every node's renewal wakes
+/// the scheduler and not just the ones whose readiness changed; the driver's
+/// debounce bounds how often that becomes a tick. A filter narrowed to a
+/// readiness TRANSITION is not built yet.
+const SCHEDULER_READS: &[GroupVersionKind] = &[
+    gvk("", "v1", "Pod"),
+    gvk("", "v1", "Node"),
+    gvk("coordination.k8s.io", "v1", "Lease"),
+];
 
 /// What every catalog child is built from, assembled ONCE before the walk.
 ///
@@ -4264,8 +4282,21 @@ mod tests {
         ] {
             assert!(kubelet.contains(kind), "the kubelet census missed {kind}");
         }
+        let scheduler = Census::of(&controller_sources(Driver::Scheduler));
+        // The Lease is read through `lease_key`, which takes the node's name
+        // as an argument: the census counts that read as computed and cannot
+        // name it, exactly as it cannot name the kubelet's Node. So the
+        // declaration the wake filter is built from is checked directly.
+        assert!(
+            scheduler.computed >= 1,
+            "the scheduler's Lease read through lease_key is still seen as a read"
+        );
+        assert!(
+            SCHEDULER_READS.iter().any(|g| g.kind == "Lease"),
+            "the scheduler declares the Lease it derives Ready from"
+        );
         assert_eq!(
-            seen(Driver::Scheduler).into_iter().collect::<Vec<_>>(),
+            scheduler.kinds.into_iter().collect::<Vec<_>>(),
             ["Node", "Pod"]
         );
         let registrar = Census::of(&controller_sources(Driver::CsiRegistrar));
@@ -4289,6 +4320,39 @@ mod tests {
         assert_eq!(wiring.reads().kinds(), Some(&[][..]));
         assert!(!wiring.wakes().wakes_on("CSINode"));
         assert!(!wiring.wakes().wakes_on("Pod"));
+    }
+
+    /// The scheduler's node readiness is projected from the node's Lease,
+    /// not read off the Node, so a Lease renewal is the event that makes a
+    /// node start admitting the pods it was refusing. The spawned driver has
+    /// to wake on it: otherwise a pod skipped for a missing or stale lease
+    /// sits until the next Pod/Node event or the fallback tick, with the
+    /// node already Ready in the store the whole time.
+    ///
+    /// Held against the driver the runtime SPAWNED, not against
+    /// `SCHEDULER_READS`, so a declaration the filter is not built from
+    /// fails here too.
+    #[tokio::test]
+    async fn the_scheduler_wakes_on_the_lease_it_derives_readiness_from() {
+        let rt = Runtime::start(ephemeral_test_config()).await.unwrap();
+        let wiring = rt
+            .children()
+            .get(Child::Driver(Driver::Scheduler))
+            .and_then(ChildHandle::wiring)
+            .cloned()
+            .expect("the scheduler is spawned with its wiring");
+        rt.shutdown().await.unwrap();
+        assert!(
+            wiring.wakes().wakes_on("Lease"),
+            "the scheduler sleeps through the Lease renewal that makes a node Ready"
+        );
+        assert!(
+            wiring.reads().includes("Lease"),
+            "the scheduler wakes on a Lease it does not declare it reads"
+        );
+        // Still the Pods and Nodes it binds: the Lease is an addition, not a
+        // replacement.
+        assert!(wiring.wakes().wakes_on("Pod") && wiring.wakes().wakes_on("Node"));
     }
 
     // ── T5.11: every controller type is spawned or declared dormant ──────
