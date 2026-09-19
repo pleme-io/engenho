@@ -750,6 +750,64 @@ mod tests {
         }
     }
 
+    /// This conversion builds the WHOLE outcome off one tally: `report` is
+    /// derived from it, the tally is kept beside it, and the requeue is the
+    /// retry it owes. This is the construction the field doc on
+    /// [`ReconcileOutcome::sweep`] names as the one where the two tallies
+    /// agree — a controller that fills `report` itself (the kubelet) does
+    /// not come through here, so nothing pinned below may be read as true
+    /// of every outcome.
+    #[tokio::test]
+    async fn an_outcome_built_from_a_sweep_derives_its_report_and_keeps_the_tally() {
+        let sweep = sweep_with(Arc::new(CollectingEventSink::new()));
+        // One object per outcome kind, with a second failure so a count
+        // cannot pass by coinciding with another.
+        let objects = objs(&["a", "settled", "waiting", "broken", "flaky"]);
+        let tally = run(&sweep, &objects).await.unwrap();
+        assert_eq!(
+            (
+                tally.changed(),
+                tally.unchanged(),
+                tally.skipped(),
+                tally.failed()
+            ),
+            (1, 1, 1, 2),
+            "the mix this test is written against"
+        );
+
+        let outcome = ReconcileOutcome::from(tally);
+
+        assert_eq!(
+            outcome.sweep,
+            Some(tally),
+            "the tally the report was derived from is kept beside it"
+        );
+        assert_eq!(
+            (
+                outcome.report.objects_examined,
+                outcome.report.objects_changed,
+                outcome.report.objects_skipped
+            ),
+            (tally.examined(), tally.changed(), tally.skipped()),
+            "report is derived from that tally, field for field"
+        );
+        assert_eq!(
+            outcome.result,
+            ReconcileResult::Requeue(tally.retry_after().expect("the transient failure owes one")),
+            "the requeue is the retry the tally owes"
+        );
+        // What the derived report cannot account for — examined minus the
+        // two kinds it has fields for — is exactly the unchanged and failed
+        // objects, which survive only on the tally beside it.
+        assert_eq!(
+            outcome.report.objects_examined
+                - outcome.report.objects_changed
+                - outcome.report.objects_skipped,
+            tally.unchanged() + tally.failed(),
+            "unchanged and failed are readable only from the tally"
+        );
+    }
+
     /// An object is changed only if its write landed: a `NoOp` is unchanged
     /// and a refused write is a skip naming the refusal, and neither is
     /// tallied as a change.

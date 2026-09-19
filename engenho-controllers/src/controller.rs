@@ -188,8 +188,18 @@ pub struct ReconcileOutcome {
     pub report: ReconcileReport,
     pub result: ReconcileResult,
     /// The per-object tally, when the tick ran through a
-    /// [`crate::sweep::Sweep`]. `report` is derived from it; this keeps the
-    /// counts `ReconcileReport` has no field for (unchanged, failed).
+    /// [`crate::sweep::Sweep`] — it carries the counts `ReconcileReport`
+    /// has no field for (unchanged, failed).
+    ///
+    /// Whether `report` agrees with it depends on how the outcome was
+    /// built. A controller that builds its outcome from a [`SweepReport`]
+    /// (`ReconcileOutcome::from`) derives `report` from that same tally, so
+    /// the two agree by construction. The kubelet does not: it keeps
+    /// `report` as its own per-write count — still incremented by hand
+    /// (T1.8's `NOT_YET_MIGRATED` ceiling), and counting the orphan
+    /// cleanups that run before the sweep as well — and fills this field
+    /// beside it. So read the two as two tallies of one tick, not as one
+    /// derived from the other, unless the construction says otherwise.
     pub sweep: Option<SweepReport>,
 }
 
