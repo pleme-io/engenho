@@ -54,7 +54,7 @@ use engenho_substrate::{Clock as _, Liveness, WallClock};
 use shikumi::TieredConfig as _;
 use tokio::time::Instant;
 
-use crate::boot_config::BootConfig;
+use crate::boot_config::{BootConfig, Validated};
 use crate::child::{
     Child, ChildState, ChildTask, Children, DeathCause, Fault, Listener, Supervision, TickLoop,
 };
@@ -154,7 +154,9 @@ impl World {
         let mut config = EngenhoConfig::prescribed_default();
         config.runtime.kubelet_listen_addr.clone_from(&addr);
         config.runtime.etcd_listen_addr = addr;
-        let boot = BootConfig::read(&config).expect("the prescribed default is run");
+        let validated =
+            Validated::check(&config).expect("a held loopback port leaves the config valid");
+        let boot = BootConfig::read(validated).expect("the prescribed default is run");
         // Every loop, the scheduler's included, falls back every FALLBACK.
         let windows = boot
             .windows(FALLBACK)

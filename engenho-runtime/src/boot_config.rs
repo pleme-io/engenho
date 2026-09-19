@@ -17,6 +17,11 @@
 //! `scheduler` is handed on whole: [`engenho_scheduler::Scheduler::from_config`]
 //! is its one reader and destructures it the same way.
 //!
+//! ── ★ AND IT IS READ ONLY AFTER IT IS JUDGED ─────────────────────────────
+//! `read` takes a [`Validated`], never a bare `EngenhoConfig`, so every boot
+//! step below it — the podman preflight first — happens after
+//! `EngenhoConfig::validate` passed. See [`Validated`] (I38).
+//!
 //! ── ★ WHAT THIS DOES NOT MAKE IMPOSSIBLE ─────────────────────────────────
 //! A field can still be bound as `field: _` beside a false comment; only
 //! review catches that. The tier is "forced decision", not "proved use".
@@ -29,17 +34,73 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use engenho_config::{
-    ClusterConfig, ConsistencyConfig, ConsistencyTierKind, ControllerEnable, ControllersConfig,
-    DatapathMode, EngenhoConfig, Fabric, KubeconfigVisibility, KubeletBackendKind,
-    LegacyTeiaSection, NetworkingConfig, RevoadaConfig, RuntimeConfig, SchedulerConfig, TlsConfig,
-    TopologyConfig, TopologyStrategyKind,
+    ClusterConfig, ConfigError, ConsistencyConfig, ConsistencyTierKind, ControllerEnable,
+    ControllersConfig, DatapathMode, EngenhoConfig, Fabric, KubeconfigVisibility,
+    KubeletBackendKind, LegacyTeiaSection, NetworkingConfig, RevoadaConfig, RuntimeConfig,
+    SchedulerConfig, TlsConfig, TopologyConfig, TopologyStrategyKind,
 };
 
 use crate::health::Windows;
 
+/// An [`EngenhoConfig`] that has passed [`EngenhoConfig::validate`].
+///
+/// ── ★ THE CONFIG IS JUDGED BEFORE THE HOST IS TOUCHED ────────────────────
+/// This token is the only argument [`BootConfig::read`] takes, and every boot
+/// step — the podman preflight, the backend build, the store, the PKI, every
+/// listener — takes a [`BootConfig`]. So a boot path that probes the host
+/// before the operator's config is judged has nothing to hand it: it does not
+/// compile (I38).
+///
+/// Before the token, [`Runtime::start`](crate::Runtime::start) probed podman
+/// and built the backend first, and `validate` ran a step later. A node whose
+/// `runtime.kubelet_listen_addr` was not loopback — a config `validate`
+/// refuses on its own, with no host in it — failed instead with
+/// `ContainerRuntimeUnavailable { backend: "podman" }`: the host blamed for
+/// the operator's field, on a machine that had nothing wrong with it. The two
+/// public constructors also disagreed, because only one of them probed:
+/// `start_with_backend` refused a `cri` config with its [`ConfigError`] while
+/// `start` refused it as a backend.
+///
+/// ── ★ WHAT THIS DOES NOT MAKE IMPOSSIBLE ─────────────────────────────────
+/// [`Validated::unchecked`] exists under `#[cfg(test)]`, so the preflight's
+/// own tests can build a [`BootConfig`] for a backend `validate` refuses and
+/// pin what the preflight does with it. It is compiled out of the shipped
+/// crate, where `check` is the only constructor.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Validated<'a>(&'a EngenhoConfig);
+
+impl<'a> Validated<'a> {
+    /// Judge `config`. The returned token IS the verdict — there is no way to
+    /// hold one for a config that was not judged.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError`] naming the violated invariant, exactly as
+    /// [`EngenhoConfig::validate`] names it.
+    pub(crate) fn check(config: &'a EngenhoConfig) -> Result<Self, ConfigError> {
+        config.validate()?;
+        Ok(Self(config))
+    }
+}
+
+#[cfg(test)]
+impl<'a> Validated<'a> {
+    /// A token for a config that has NOT been judged.
+    ///
+    /// `#[cfg(test)]` only: the preflight tests select `cri` — a backend
+    /// [`EngenhoConfig::validate`] refuses — precisely to check that the
+    /// preflight refuses it too, and they cannot do that through `check`.
+    /// No shipped path can reach this, so the ordering the token enforces
+    /// holds in the binary whatever the tests do.
+    pub(crate) const fn unchecked(config: &'a EngenhoConfig) -> Self {
+        Self(config)
+    }
+}
+
 /// Everything the runtime runs, read from [`EngenhoConfig`] in one place.
 ///
-/// Built only by [`BootConfig::read`].
+/// Built only by [`BootConfig::read`], and so only from a [`Validated`]
+/// config.
 #[derive(Clone, Debug)]
 pub(crate) struct BootConfig {
     /// `cluster.name`: the store's raft cluster name, and the cluster every
@@ -102,11 +163,15 @@ impl BootConfig {
     /// Read `config`: every field of every section, each run, refused or
     /// recorded as not run.
     ///
+    /// Takes a [`Validated`] config, not an [`EngenhoConfig`]: this is the
+    /// gate that puts `validate` ahead of every host probe and every write
+    /// (I38).
+    ///
     /// # Errors
     ///
     /// [`Unhonoured`] for a field that asks for something this runtime
     /// does not do.
-    pub(crate) fn read(config: &EngenhoConfig) -> Result<Self, Unhonoured> {
+    pub(crate) fn read(config: Validated<'_>) -> Result<Self, Unhonoured> {
         // ★ No `..` here or in the section readers it calls. A new field is
         // E0027 until it is run, refused or recorded as not run.
         let EngenhoConfig {
@@ -119,7 +184,7 @@ impl BootConfig {
             consistency,
             networking,
             runtime,
-        } = config;
+        } = config.0;
         let ClusterConfig { name, region } = cluster;
         // Section order: the not-run records read in the order the config does.
         let not_run = [
@@ -448,7 +513,9 @@ impl BootConfig {
     /// and has no opinion starts here.
     pub(crate) fn prescribed() -> Self {
         use shikumi::TieredConfig as _;
-        Self::read(&EngenhoConfig::prescribed_default()).expect("the prescribed default is run")
+        let config = EngenhoConfig::prescribed_default();
+        let validated = Validated::check(&config).expect("the prescribed default is valid");
+        Self::read(validated).expect("the prescribed default is run")
     }
 
     /// The windows the prescribed default runs on, the scheduler's fallback
@@ -466,12 +533,17 @@ mod tests {
     use engenho_config::{ConsistencyTierKind, EngenhoConfig, TopologyStrategyKind};
     use shikumi::TieredConfig as _;
 
-    use super::{ApiserverTls, BootConfig, NotRun, PkiField, Unhonoured};
+    use super::{ApiserverTls, BootConfig, NotRun, PkiField, Unhonoured, Validated};
 
+    /// The edited config, read. Every edit here keeps the config VALID —
+    /// what these tests separate is run from refused-as-unhonoured, which is
+    /// a different question from valid vs invalid — so `check` holding is
+    /// part of what each case asserts.
     fn read(edit: impl FnOnce(&mut EngenhoConfig)) -> Result<BootConfig, Unhonoured> {
         let mut config = EngenhoConfig::prescribed_default();
         edit(&mut config);
-        BootConfig::read(&config)
+        let validated = Validated::check(&config).expect("the edit leaves the config valid");
+        BootConfig::read(validated)
     }
 
     /// The prescribed default boots, and says what it reads and does not

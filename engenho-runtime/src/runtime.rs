@@ -42,7 +42,7 @@ use engenho_types::generated_v1_34::types::{NamespaceSpec, NamespaceStatus};
 use engenho_types::kind::GroupVersionKind;
 use tracing::{error, info, warn};
 
-use crate::boot_config::{ApiserverTls, BootConfig};
+use crate::boot_config::{ApiserverTls, BootConfig, Validated};
 use crate::child::{Child, ChildTask, Children, DeadChild, Driver, Listener, TickLoop, Wiring};
 use crate::error::{RuntimeError, ShutdownStage, StrongCounts};
 use crate::health::{Health, Row, Tallied, Tally, Windows};
@@ -87,14 +87,18 @@ impl Runtime {
     ///
     /// # Errors
     ///
-    /// See [`RuntimeError`] — a config field this runtime does not run
-    /// ([`RuntimeError::Unhonoured`]), config invalid, store start /
-    /// leadership failure, apiserver bind failure, or an unparseable listen
-    /// addr.
+    /// See [`RuntimeError`], in the order they are decided: an invalid config
+    /// ([`RuntimeError::Config`]) first — before the host is touched — then a
+    /// config field this runtime does not run ([`RuntimeError::Unhonoured`]),
+    /// an unreachable container runtime, store start / leadership failure,
+    /// apiserver bind failure, or an unparseable listen addr.
     pub async fn start(config: EngenhoConfig) -> Result<Self, RuntimeError> {
-        // Every field read once, before anything is probed or written: a
-        // field this runtime cannot honour is refused here (I21).
-        let boot = BootConfig::read(&config)?;
+        // ★ The config is JUDGED before the host is touched (I38). The token
+        // `check` returns is the only way to a `BootConfig`, and everything
+        // below takes one, so "probe podman, then validate" does not compile.
+        // Every field is then read once, before anything is probed or
+        // written: a field this runtime cannot honour is refused here (I21).
+        let boot = BootConfig::read(Validated::check(&config)?)?;
         // Fail LOUDLY here if the configured runtime cannot be reached, rather
         // than discovering it one warn-per-tick at a time forever.
         preflight_backend(&boot)?;
@@ -114,7 +118,9 @@ impl Runtime {
         config: EngenhoConfig,
         backend: Arc<dyn ContainerRuntime>,
     ) -> Result<Self, RuntimeError> {
-        let boot = BootConfig::read(&config)?;
+        // The same gate as `start`, so both constructors judge the config
+        // first and give the SAME error for the same bad config (I38).
+        let boot = BootConfig::read(Validated::check(&config)?)?;
         Self::start_inner(config, boot, backend).await
     }
 
@@ -137,10 +143,13 @@ impl Runtime {
         //     filters do not judge through a `Gate` yet.
         let would_reject = Arc::new(WouldRejectLedger::new(log_would_reject));
 
-        // 1. Validate the whole config (every section + cross-section).
-        //    Every field was already read into `boot`; what it read and does
-        //    not run is said once, here.
-        config.validate()?;
+        // 1. Say once what the config read and does not run. There is no
+        //    `validate` call here any more and no way to reach this without
+        //    one: `boot` exists, and a `BootConfig` is read only from a
+        //    `Validated` config, which is `EngenhoConfig::validate` having
+        //    passed. Both public constructors therefore validate FIRST —
+        //    before the podman preflight, the backend, the store, the PKI
+        //    (I38) — and give the same error for the same bad config.
         for not_run in &boot.not_run {
             info!(field = not_run.field(), why = %not_run, "config read, not run");
         }
@@ -878,6 +887,15 @@ fn preflight_backend(boot: &BootConfig) -> Result<(), RuntimeError> {
     // naming a runtime it was configured not to use, and only a node that
     // happened to have a working podman got as far as the refusal that says
     // why (I38, node T5.9).
+    //
+    // A node that BOOTS no longer arrives here on a refused kind at all:
+    // `EngenhoConfig::validate` refuses the same kinds by policy and now runs
+    // before this (`Validated`), so an operator's `cri` config fails with
+    // `ConfigError::KubeletBackendRefused` from either constructor. This stays
+    // because it is the refusal from EVIDENCE — the kubelet's own outstanding
+    // gap list — and it is what the preflight's tests read; a caller reaching
+    // the preflight by some other route is still refused here rather than
+    // probed.
     if let Some(refused) =
         engenho_kubelet::config_bridge::construction_refusal(boot.kubelet_backend)
     {
@@ -3338,8 +3356,14 @@ fn make_service_router(resolved: ResolvedDatapath) -> Arc<dyn ServiceRouter> {
 #[cfg(test)]
 mod tests {
     /// `config` as the runtime reads it.
+    ///
+    /// `unchecked`: these tests hand [`super::preflight_backend`] backends
+    /// `EngenhoConfig::validate` refuses — `cri` above all — which is the
+    /// case they exist to pin. `Validated::check` would refuse to build the
+    /// `BootConfig` first and the preflight would never be reached.
     fn read(config: &super::EngenhoConfig) -> super::BootConfig {
-        super::BootConfig::read(config).expect("the runtime runs this config")
+        super::BootConfig::read(super::Validated::unchecked(config))
+            .expect("the runtime runs this config")
     }
 
     /// ★ A backend with no podman under it must NOT be podman-probed.
@@ -4546,8 +4570,8 @@ mod authenticator_wiring {
 #[cfg(test)]
 mod advertised_address {
     use super::{
-        ApiserverTls, BootConfig, RuntimeError, SanEntry, advertised_host, advertised_server_url,
-        server_sans,
+        ApiserverTls, BootConfig, RuntimeError, SanEntry, Validated, advertised_host,
+        advertised_server_url, server_sans,
     };
     use engenho_config::EngenhoConfig;
     use shikumi::TieredConfig;
@@ -4556,7 +4580,8 @@ mod advertised_address {
         let mut c = EngenhoConfig::prescribed_default();
         c.runtime.advertise_address = advertise.to_string();
         c.runtime.tls.extra_sans = extra.iter().map(|s| (*s).to_string()).collect();
-        BootConfig::read(&c).expect("the runtime runs this config")
+        let validated = Validated::check(&c).expect("an advertise address leaves the config valid");
+        BootConfig::read(validated).expect("the runtime runs this config")
     }
 
     /// The SANs the serving certificate is issued with.
