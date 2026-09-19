@@ -10,9 +10,7 @@ use engenho_apiserver::{
     handlers_from_catalog_with_admission, issue_admin_client_material, issue_server_material,
     load_or_generate_ca, metrics::log_would_reject,
 };
-use engenho_config::{
-    EngenhoConfig, KubeconfigVisibility, KubeletBackendKind as CfgBackendKind, ResolvedDatapath,
-};
+use engenho_config::{EngenhoConfig, KubeconfigVisibility, KubeletBackendKind, ResolvedDatapath};
 use engenho_controllers::{
     Controller, ControllerError, ControllerType, CrdController, CronJobController,
     DaemonSetController, DeclaresReads, DeploymentController, DynamicHandlerSink,
@@ -26,7 +24,6 @@ use engenho_controllers::{
     gvk,
 };
 use engenho_kube_client::{emit_kubeconfig, emit_kubeconfig_with_admin};
-use engenho_kubelet::config_bridge::KubeletBackendKind;
 use engenho_kubelet::{
     ContainerRuntime, Kubelet, LogOptions, make_container_runtime_with_apiserver,
 };
@@ -856,11 +853,10 @@ fn stderr_tail(stderr: &[u8]) -> String {
 /// Verify at BOOT that a configured container runtime is actually usable.
 ///
 /// A backend the kubelet refuses to construct
-/// ([`KubeletBackendKind::refusal`], T5.9) is refused here FIRST, with that
-/// refusal, before anything is probed. The `Fake` and `Native` backends need
-/// nothing. For `Podman` this runs `podman info`,
-/// which requires a working CONNECTION to the runtime — not merely a binary on
-/// disk.
+/// ([`engenho_kubelet::config_bridge::construction_refusal`], T5.9) is refused
+/// here FIRST, with that refusal, before anything is probed. The `Fake` and
+/// `Native` backends need nothing. For `Podman` this runs `podman info`, which
+/// requires a working CONNECTION to the runtime — not merely a binary on disk.
 ///
 /// `--version` was the first cut and it was too weak, proven by running it:
 /// with a redirected `XDG_CONFIG_HOME` the binary answered `--version` happily
@@ -882,9 +878,9 @@ fn preflight_backend(boot: &BootConfig) -> Result<(), RuntimeError> {
     // naming a runtime it was configured not to use, and only a node that
     // happened to have a working podman got as far as the refusal that says
     // why (I38, node T5.9).
-    if let Some(refused) = engenho_kubelet::config_bridge::construction_refusal(
-        kubelet_backend_kind(boot.kubelet_backend),
-    ) {
+    if let Some(refused) =
+        engenho_kubelet::config_bridge::construction_refusal(boot.kubelet_backend)
+    {
         return Err(RuntimeError::BackendRefused(refused));
     }
     // Exhaustive on purpose. This used to be `if matches!(.., Fake)`, which
@@ -895,12 +891,12 @@ fn preflight_backend(boot: &BootConfig) -> Result<(), RuntimeError> {
     // `backend="podman"` in the log, and a daemon that refused to come up.
     match boot.kubelet_backend {
         // Runs no containers at all.
-        CfgBackendKind::Fake => return Ok(()),
+        KubeletBackendKind::Fake => return Ok(()),
         // No container runtime underneath: a host process out of a Nix
         // closure. There is no podman to probe, and probing one would make a
         // node that cannot reach podman unable to run the backend that does
         // not need it.
-        CfgBackendKind::Native => return Ok(()),
+        KubeletBackendKind::Native => return Ok(()),
         // Reached only once the kubelet ADMITS CRI, which today is never: the
         // refusal above returns while `cri_backend::UNSUPPORTED` is
         // non-empty. CRI dials its own endpoint (containerd / CRI-O), so there
@@ -910,8 +906,8 @@ fn preflight_backend(boot: &BootConfig) -> Result<(), RuntimeError> {
         // socket answers (`make_container_runtime_with_apiserver`), so the
         // probe that matches what gets built is "a CRI socket, else podman".
         // The `a_cri_node_*` tests fail the day CRI is admitted, and say so.
-        CfgBackendKind::Cri => return Ok(()),
-        CfgBackendKind::PodmanApi | CfgBackendKind::Podman => {}
+        KubeletBackendKind::Cri => return Ok(()),
+        KubeletBackendKind::PodmanApi | KubeletBackendKind::Podman => {}
     }
     let binary = boot
         .podman_binary
@@ -1141,17 +1137,19 @@ fn apiserver_reachability(boot: &BootConfig) -> ApiserverReachability {
         // Both podman backends drive the same container store, so pods reach
         // the apiserver by the same route regardless of how the kubelet talks
         // to podman. The seam that changed is client-side only.
-        CfgBackendKind::PodmanApi | CfgBackendKind::Podman => ApiserverReachability::HostGateway {
-            host: PODMAN_HOST_GATEWAY.to_string(),
-            port,
-        },
+        KubeletBackendKind::PodmanApi | KubeletBackendKind::Podman => {
+            ApiserverReachability::HostGateway {
+                host: PODMAN_HOST_GATEWAY.to_string(),
+                port,
+            }
+        }
         // ★ NATIVE: a pod IS a host process, so it shares the host's network
         // and reaches the apiserver on LOOPBACK directly. This is the one
         // backend where the address the kubelet listens on is literally the
         // address a pod can use — there is no VM boundary to cross and no
         // gateway name to translate. Stated as its own arm rather than folded
         // in with podman's: the two are the same shape and a different fact.
-        CfgBackendKind::Native => ApiserverReachability::HostGateway {
+        KubeletBackendKind::Native => ApiserverReachability::HostGateway {
             host: "127.0.0.1".to_string(),
             port,
         },
@@ -1165,36 +1163,19 @@ fn apiserver_reachability(boot: &BootConfig) -> ApiserverReachability {
         // rule this function already states for an unparseable port: a guessed
         // address is worse than none, because it removes the fallback and turns
         // a clear failure into a connection timeout.
-        CfgBackendKind::Cri => ApiserverReachability::Unknown,
+        KubeletBackendKind::Cri => ApiserverReachability::Unknown,
         // Nothing is dialled under the fake backend, so there is nothing to
         // be reachable. Injecting the conventional VIP keeps the env shape
         // that tests assert on.
-        CfgBackendKind::Fake => ApiserverReachability::ServiceVip {
+        KubeletBackendKind::Fake => ApiserverReachability::ServiceVip {
             ip: DEFAULT_KUBERNETES_SERVICE_IP.to_string(),
             port: 443,
         },
     }
 }
 
-/// The kubelet's name for the configured backend.
-///
-/// One mapping, read by [`preflight_backend`] for the refusal and by
-/// [`build_backend`] for construction, so the kind that is checked is the kind
-/// that is built. pending-I39: the two enums have identical arms and are to
-/// collapse into one.
-const fn kubelet_backend_kind(kind: CfgBackendKind) -> KubeletBackendKind {
-    match kind {
-        CfgBackendKind::Cri => KubeletBackendKind::Cri,
-        CfgBackendKind::PodmanApi => KubeletBackendKind::PodmanApi,
-        CfgBackendKind::Podman => KubeletBackendKind::Podman,
-        CfgBackendKind::Fake => KubeletBackendKind::Fake,
-        CfgBackendKind::Native => KubeletBackendKind::Native,
-    }
-}
-
 /// Construct the container backend from the operator's config choice.
 fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, RuntimeError> {
-    let kind = kubelet_backend_kind(boot.kubelet_backend);
     // A node-level fact, set once here rather than resolved per pod — and it
     // must reach the backend, because the kubelet has THREE `backend.start`
     // call sites and stamping any one of them misses the restart path.
@@ -1224,7 +1205,7 @@ fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, Runtime
         }
     }
     Ok(make_container_runtime_with_apiserver(
-        kind,
+        boot.kubelet_backend,
         boot.podman_binary.as_deref(),
         reachability.injectable(),
     )?)
@@ -3374,7 +3355,7 @@ mod tests {
     #[test]
     fn the_native_backend_is_not_podman_probed() {
         let mut config = super::EngenhoConfig::prescribed_default();
-        config.runtime.kubelet_backend = super::CfgBackendKind::Native;
+        config.runtime.kubelet_backend = super::KubeletBackendKind::Native;
         config.runtime.podman_binary = Some("/nonexistent/definitely-not-podman".to_string());
         super::preflight_backend(&read(&config))
             .expect("native must skip the podman probe entirely");
@@ -3385,7 +3366,7 @@ mod tests {
     #[test]
     fn a_podman_backend_with_an_unusable_binary_still_fails_preflight() {
         let mut config = super::EngenhoConfig::prescribed_default();
-        config.runtime.kubelet_backend = super::CfgBackendKind::Podman;
+        config.runtime.kubelet_backend = super::KubeletBackendKind::Podman;
         config.runtime.podman_binary = Some("/nonexistent/definitely-not-podman".to_string());
         let verdict = super::preflight_backend(&read(&config));
         assert!(
@@ -3411,7 +3392,7 @@ mod tests {
     #[test]
     fn a_cri_node_is_refused_before_any_podman_probe() {
         let mut config = super::EngenhoConfig::prescribed_default();
-        config.runtime.kubelet_backend = super::CfgBackendKind::Cri;
+        config.runtime.kubelet_backend = super::KubeletBackendKind::Cri;
         config.runtime.podman_binary = Some("/nonexistent/definitely-not-podman".to_string());
         let expected =
             engenho_kubelet::config_bridge::construction_refusal(super::KubeletBackendKind::Cri)
@@ -3429,13 +3410,120 @@ mod tests {
         }
     }
 
+    /// Every backend an operator can select.
+    ///
+    /// Tier, stated plainly: the LIST is hand-written, the VISIT is not.
+    /// [`backend_position`] just below matches exhaustively, so a sixth
+    /// variant does not compile until someone writes its arm — and the arm is
+    /// its index in this array, which puts them in front of it. Not a type:
+    /// nothing forces the array to GROW, which is what
+    /// [`the_backend_table_holds_every_selectable_backend_once`] checks.
+    const EVERY_BACKEND: [KubeletBackendKind; 5] = [
+        KubeletBackendKind::Cri,
+        KubeletBackendKind::PodmanApi,
+        KubeletBackendKind::Podman,
+        KubeletBackendKind::Fake,
+        KubeletBackendKind::Native,
+    ];
+
+    /// Where `kind` sits in [`EVERY_BACKEND`]. The forcing function: a new
+    /// variant has no arm here until someone writes one.
+    const fn backend_position(kind: KubeletBackendKind) -> usize {
+        match kind {
+            KubeletBackendKind::Cri => 0,
+            KubeletBackendKind::PodmanApi => 1,
+            KubeletBackendKind::Podman => 2,
+            KubeletBackendKind::Fake => 3,
+            KubeletBackendKind::Native => 4,
+        }
+    }
+
+    #[test]
+    fn the_backend_table_holds_every_selectable_backend_once() {
+        for (index, kind) in EVERY_BACKEND.iter().enumerate() {
+            assert_eq!(
+                backend_position(*kind),
+                index,
+                "EVERY_BACKEND is out of step with backend_position at {index}"
+            );
+        }
+    }
+
+    /// ★ I39: the kind the preflight REFUSES is the kind the kubelet is
+    /// asked to CONSTRUCT, for every backend — because there is no longer a
+    /// translation between the two.
+    ///
+    /// The runtime used to convert `engenho_config::KubeletBackendKind` into
+    /// a same-shaped enum of the kubelet's, arm by arm, on the way to both
+    /// `construction_refusal` and `make_container_runtime_with_apiserver`. A
+    /// mismapped arm was a node that refused the wrong backend and then ran
+    /// a different one than it checked: with `Cri => Podman`, a node
+    /// configured `cri` passes the refusal and boots podman — the exact
+    /// failure T5.9 exists to prevent, wearing a passing preflight.
+    ///
+    /// The kubelet re-exports the config's enum (`config_bridge::
+    /// KubeletBackendKind`), so the conversion is gone and the mismap has no
+    /// code path. This holds the resulting behaviour: preflight's verdict is
+    /// the kubelet's verdict, kind for kind.
+    #[test]
+    fn every_backend_is_preflighted_as_the_kind_the_kubelet_would_construct() {
+        for kind in EVERY_BACKEND {
+            let mut config = super::EngenhoConfig::prescribed_default();
+            config.runtime.kubelet_backend = kind;
+            // A binary that cannot work, so a backend that reaches the probe
+            // fails the probe: the refusal and the probe give different
+            // errors and the match below tells them apart.
+            config.runtime.podman_binary = Some("/nonexistent/definitely-not-podman".to_string());
+            let kubelet = engenho_kubelet::config_bridge::construction_refusal(kind);
+            let verdict = super::preflight_backend(&read(&config));
+            match (&verdict, kubelet) {
+                (Err(super::RuntimeError::BackendRefused(refused)), Some(expected)) => {
+                    assert_eq!(
+                        *refused, expected,
+                        "{kind:?}: preflight refused with a different refusal than \
+                         the kubelet's own"
+                    );
+                }
+                (_, None) => assert!(
+                    !matches!(verdict, Err(super::RuntimeError::BackendRefused(_))),
+                    "{kind:?}: the kubelet would construct this backend, but \
+                     preflight refused it: {verdict:?}"
+                ),
+                (_, Some(expected)) => panic!(
+                    "{kind:?}: the kubelet refuses this backend ({expected}), so a \
+                     node must never get past preflight on it. Got {verdict:?}"
+                ),
+            }
+        }
+    }
+
+    /// The positive control for the test above: at least one backend really
+    /// is refused, so the loop is not agreeing that nothing is refused. The
+    /// day CRI is admitted, `cri_backend::UNSUPPORTED` empties and this fails
+    /// — which is the signal to name whichever backend is refused then, not
+    /// to delete the control.
+    #[test]
+    fn some_backend_is_refused_or_the_preflight_loop_proves_nothing() {
+        let refused: Vec<KubeletBackendKind> = EVERY_BACKEND
+            .into_iter()
+            .filter(|kind| engenho_kubelet::config_bridge::construction_refusal(*kind).is_some())
+            .collect();
+        assert_eq!(
+            refused,
+            vec![KubeletBackendKind::Cri],
+            "cri is the refused backend (T5.9, pending-cri); if that changed, \
+             every_backend_is_preflighted_as_the_kind_the_kubelet_would_construct \
+             is now exercising a different set of arms"
+        );
+    }
+
     /// ★ The invariant this exists for: pods are never told an address that
     /// routes nowhere. Under podman they get the host gateway, because no
     /// service datapath installs the cluster VIP.
     #[test]
     fn podman_pods_are_told_the_host_gateway_not_the_unrouted_service_vip() {
         let mut cfg = EngenhoConfig::default();
-        cfg.runtime.kubelet_backend = CfgBackendKind::Podman;
+        cfg.runtime.kubelet_backend = KubeletBackendKind::Podman;
         cfg.runtime.listen_addr = "127.0.0.1:6443".to_string();
 
         let r = super::apiserver_reachability(&read(&cfg));
@@ -3468,7 +3556,7 @@ mod tests {
     #[test]
     fn an_unknown_address_injects_nothing_so_the_kubeconfig_fallback_survives() {
         let mut cfg = EngenhoConfig::default();
-        cfg.runtime.kubelet_backend = CfgBackendKind::Podman;
+        cfg.runtime.kubelet_backend = KubeletBackendKind::Podman;
         cfg.runtime.listen_addr = "not-a-socket-address".to_string();
 
         let r = super::apiserver_reachability(&read(&cfg));
@@ -3484,7 +3572,7 @@ mod tests {
     #[test]
     fn the_advertised_port_follows_the_configured_listen_port() {
         let mut cfg = EngenhoConfig::default();
-        cfg.runtime.kubelet_backend = CfgBackendKind::Podman;
+        cfg.runtime.kubelet_backend = KubeletBackendKind::Podman;
         cfg.runtime.listen_addr = "127.0.0.1:16443".to_string();
         let (_, port) = super::apiserver_reachability(&read(&cfg))
             .injectable()
@@ -3535,7 +3623,6 @@ mod tests {
     use crate::child::{ChildHandle, ChildState};
     use crate::impl_census::{Implementors, workspace_sources};
     use crate::read_census::{Census, Section};
-    use engenho_config::KubeletBackendKind as CfgKind;
     use engenho_controllers::{Beat, KindFilter, TickClass};
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -3607,7 +3694,7 @@ mod tests {
         cfg.runtime.listen_addr = "127.0.0.1:0".into();
         cfg.runtime.durable = false;
         cfg.runtime.node_name = "node-A".into();
-        cfg.runtime.kubelet_backend = CfgKind::Fake;
+        cfg.runtime.kubelet_backend = KubeletBackendKind::Fake;
         cfg.runtime.leadership_timeout_seconds = 5;
         // Plaintext: these unit tests assert subsystem assembly, not TLS.
         cfg.runtime.tls.enabled = false;

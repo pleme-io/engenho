@@ -19,11 +19,18 @@
 //! count whatever their target: the binaries ship to Linux and macOS, and a
 //! crate linked on either is shipped.
 //!
+//! Every normal edge is kept, crates.io ones included. The closure walks the
+//! ones that land on a workspace member; the dependency gates at the end of
+//! this file read the ones that land outside — which is where `async-nats`,
+//! `tokio` and `serde_yaml` live, and the whole reason two of the catalog
+//! moves above happened.
+//!
 //! ## Tier, stated plainly
 //!
 //! A CI gate, not a type: a closure change is caught by this test, not made
-//! impossible. It follows workspace crates only; which crates.io crates a
-//! shipped crate pulls in is not checked here.
+//! impossible. It reads what the manifests DECLARE, not what a build links,
+//! so a crate reached only through a feature nobody enables is correctly
+//! absent and a `cfg`-gated `use` is invisible to it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
@@ -111,10 +118,12 @@ struct Package {
     deps: Vec<Dep>,
 }
 
-/// A normal dependency edge to another workspace member.
+/// A normal (linked) dependency edge — to a workspace member or to
+/// crates.io. One parse serves both planes: [`closure`] keeps the edges that
+/// land on a member, the dependency gates keep the ones that do not.
 #[derive(Debug)]
 struct Dep {
-    /// The member's package name.
+    /// The dependency's package name.
     package: String,
     /// The name the manifest refers to it by (its rename, or its name).
     key: String,
@@ -128,7 +137,6 @@ fn members(metadata: &Value) -> BTreeMap<String, Package> {
     let packages = metadata["packages"]
         .as_array()
         .expect("cargo metadata lists packages");
-    let names: BTreeSet<&str> = packages.iter().filter_map(|p| p["name"].as_str()).collect();
     packages
         .iter()
         .map(|p| {
@@ -159,7 +167,7 @@ fn members(metadata: &Value) -> BTreeMap<String, Package> {
                 .filter(|d| d["kind"].is_null())
                 .filter_map(|d| {
                     let package = d["name"].as_str()?;
-                    names.contains(package).then(|| Dep {
+                    Some(Dep {
                         package: package.to_owned(),
                         key: d["rename"].as_str().unwrap_or(package).to_owned(),
                         optional: d["optional"].as_bool().unwrap_or(false),
@@ -227,6 +235,12 @@ fn closure(members: &BTreeMap<String, Package>, roots: &[&str]) -> BTreeSet<Stri
             let entry = enabled.entry(name.clone()).or_default();
             entry.extend(own);
             for dep in &package.deps {
+                // A crates.io edge is parsed (the gates below read it) but
+                // is not part of a WORKSPACE closure, and nothing it enables
+                // can reach back into the workspace.
+                if !members.contains_key(&dep.package) {
+                    continue;
+                }
                 if dep.optional && !activated.contains(&dep.key) {
                     continue;
                 }
@@ -326,6 +340,117 @@ fn every_workspace_member_is_declared_shipped_or_not() {
     for (name, why) in UNSHIPPED {
         assert!(!why.trim().is_empty(), "{name} gives no reason");
     }
+}
+
+/// ★ T5.6: the fenced incubator is in no shipped binary, and the core it was
+/// carved out of IS.
+///
+/// The catalog above says so, so the gate would catch either moving — but it
+/// would catch it as a diff against a list. This says the two facts out loud,
+/// which is what the carve was FOR: the core is the part a shipped binary
+/// links, the incubator is the part that had no shipped consumer, and the
+/// `engenho-substrate-props` tests are the only thing that reaches it.
+#[test]
+fn the_carve_keeps_the_incubator_out_and_the_core_in() {
+    let members = members(&workspace_metadata());
+    let linked = closure(&members, &ROOTS);
+    assert!(
+        !linked.contains("engenho-substrate-incubator"),
+        "the incubator is fenced: nothing a binary ships may depend on it. \
+         Linked: {linked:?}"
+    );
+    assert!(
+        linked.contains("engenho-substrate-core"),
+        "the core is the carved-out half a shipped binary DOES link; if it \
+         left, the carve moved and this file must say where. Linked: {linked:?}"
+    );
+}
+
+/// The NATS client. Reachable in this workspace only through `engenho-teia`,
+/// behind `engenho-store`'s `teia-nats` feature — which is off by default.
+const NATS_CLIENT: &str = "async-nats";
+
+/// ★ T5.2: no shipped crate links the NATS client unconditionally.
+///
+/// `engenho-teia` left the shipped closure by having its NATS edge made
+/// optional, not by being removed — so "teia is unshipped" holds only while
+/// nothing else declares `async-nats` as a plain dependency. A shipped crate
+/// adding one would put the whole NATS stack back in the daemon while the
+/// closure catalog above still read `engenho-teia: unshipped`, because that
+/// catalog is about WORKSPACE edges and this is a crates.io one.
+///
+/// This is why [`members`] keeps crates.io edges: dropping them made this
+/// question unanswerable from the same parse.
+#[test]
+fn no_shipped_crate_links_the_nats_client_unconditionally() {
+    let members = members(&workspace_metadata());
+    let carrying: Vec<&str> = SHIPPED
+        .iter()
+        .filter(|name| {
+            members.get(**name).is_some_and(|package| {
+                package
+                    .deps
+                    .iter()
+                    .any(|d| d.package == NATS_CLIENT && !d.optional)
+            })
+        })
+        .copied()
+        .collect();
+    assert!(
+        carrying.is_empty(),
+        "{carrying:?} link {NATS_CLIENT} unconditionally: the daemon ships the \
+         NATS stack again. Make the edge optional behind a feature that is off \
+         by default, as engenho-teia's is"
+    );
+    // The control. If the reader sees no `async-nats` edge ANYWHERE, the
+    // assertion above is agreeing with a blind parse rather than with the
+    // manifests.
+    assert!(
+        members["engenho-teia"]
+            .deps
+            .iter()
+            .any(|d| d.package == NATS_CLIENT && d.optional),
+        "engenho-teia declares {NATS_CLIENT} optional; reading no such edge \
+         means this gate cannot see crates.io dependencies at all"
+    );
+}
+
+/// Crates [`engenho-substrate-core`] must not link, and what each would cost:
+/// `tokio` is an async runtime in the crate whose promise is not having one
+/// (T5.6), `serde_yaml` is a config parser in the crate that exists to be
+/// below config.
+const CORE_FORBIDS: [&str; 2] = ["tokio", "serde_yaml"];
+/// A crate the core really does link — the control for the gate below.
+const CORE_LINKS: &str = "blake3";
+
+/// ★ T5.6: the core's promise is its dependency set.
+///
+/// `engenho-substrate-core/tests/tokio_free.rs` reads that crate's own
+/// manifest text; this reads the same fact from cargo's resolution of the
+/// workspace, so a dependency arriving by workspace inheritance or a
+/// `[target.*]` table is seen here too. It also covers `serde_yaml`, which
+/// that test does not name.
+#[test]
+fn the_substrate_core_links_no_async_runtime_and_no_yaml_parser() {
+    let members = members(&workspace_metadata());
+    let core = &members["engenho-substrate-core"];
+    let forbidden: Vec<&str> = core
+        .deps
+        .iter()
+        .filter_map(|d| CORE_FORBIDS.iter().copied().find(|f| *f == d.package))
+        .collect();
+    assert!(
+        forbidden.is_empty(),
+        "engenho-substrate-core links {forbidden:?}; the core is the half that \
+         has neither, so whatever needs them belongs in engenho-substrate"
+    );
+    // The control: this crate's edges are all crates.io edges, so a parse
+    // that dropped them would pass the assertion above with an empty list.
+    assert!(
+        core.deps.iter().any(|d| d.package == CORE_LINKS),
+        "engenho-substrate-core links {CORE_LINKS}; reading none of its \
+         dependencies means the gate above proved nothing"
+    );
 }
 
 // ── the closure computation, on manifests built to exercise it ───────────

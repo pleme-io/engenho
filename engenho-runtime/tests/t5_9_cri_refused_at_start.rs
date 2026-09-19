@@ -34,14 +34,15 @@ async fn a_cri_node_fails_start_with_the_typed_refusal_not_a_podman_error() {
     cfg.runtime.kubelet_backend = KubeletBackendKind::Cri;
     cfg.runtime.podman_binary = Some("/nonexistent/definitely-not-podman".into());
 
-    let expected = engenho_kubelet::config_bridge::construction_refusal(
-        engenho_kubelet::config_bridge::KubeletBackendKind::Cri,
-    )
-    .expect(
-        "CRI is refused while cri_backend::UNSUPPORTED is non-empty. Once it is \
-         admitted this premise is gone: give preflight_backend's Cri arm the probe \
-         its pending-cri note names, then rewrite this test",
-    );
+    // The same enum the config parses into: the kubelet re-exports it rather
+    // than mirroring it (I39), so the kind a node configures is the kind the
+    // refusal is decided from, with nothing in between to mismap.
+    let expected = engenho_kubelet::config_bridge::construction_refusal(KubeletBackendKind::Cri)
+        .expect(
+            "CRI is refused while cri_backend::UNSUPPORTED is non-empty. Once it is \
+             admitted this premise is gone: give preflight_backend's Cri arm the probe \
+             its pending-cri note names, then rewrite this test",
+        );
 
     match Runtime::start(cfg).await {
         Err(RuntimeError::BackendRefused(refused)) => assert_eq!(
