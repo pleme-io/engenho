@@ -46,6 +46,56 @@ let
     default = null;
   };
 
+  # ── T4.9: the loopback-only rule, stated as a TYPE ─────────────────────
+  # Two listeners bind on the node without being able to authenticate their
+  # callers — the kubelet HTTP surface (:10250, which serves container logs
+  # and runs `exec` inside containers) and the etcd v3 facade (:2379, which
+  # reads the whole cluster state, Secrets included). Upstream binds both on
+  # every interface because upstream gates both; engenho has neither gate
+  # yet, so `engenho-config`'s `LoopbackAddr` refuses any other address and
+  # the daemon will not start on one (`ConfigError::NodeLocalListener`).
+  #
+  # Without this type that refusal arrives LATE: `nixos-rebuild` goes green,
+  # the closure deploys, and the node discovers at boot that its config is
+  # one engenho declines. The rule belongs where the value is written.
+  #
+  # ★ A HOSTNAME IS REFUSED, and that is not pedantry. `localhost:10250`
+  # usually resolves to loopback, but a name is resolved when it is BOUND,
+  # not when it is parsed, and `/etc/hosts` can point it anywhere. Only an
+  # `IP:port` literal can be proven loopback here — so `localhost:2379`
+  # fails eval exactly as the daemon fails it.
+  #
+  # ★ NARROWER THAN THE DAEMON IN SPELLING, NEVER IN CAPABILITY. The daemon
+  # accepts any literal whose IP canonicalises to loopback, which includes
+  # spellings an ERE cannot reasonably carry (`[0:0:0:0:0:0:0:1]`, a port
+  # written `:010250`). Every address those express has a spelling this type
+  # accepts — they are synonyms, not capabilities — so nothing is
+  # unreachable, unlike an enum that rejects the one correct value. The
+  # inclusion direction that MATTERS is the other one: this type accepts
+  # nothing `LoopbackAddr` refuses, so a green eval is never a config the
+  # node will decline.
+  #
+  # Every literal is written as a BRACKET EXPRESSION rather than a backslash
+  # escape: nix's POSIX engine accepts `\.` but rejects `\[` and `\]` outright
+  # ("invalid regular expression"), which is a build failure rather than a
+  # mis-match, and mixing the two styles invites reintroducing one.
+  octet = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])";
+  port = "(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}|0)";
+  v4Loopback = "127([.]${octet}){3}";
+  # IPv4 `127.0.0.0/8`, IPv6 `::1`, and the IPv4-mapped form — the three
+  # families `IpAddr::to_canonical().is_loopback()` answers true for.
+  loopbackAddr = types.strMatching
+    "(${v4Loopback}|[[]::1[]]|[[]::ffff:${v4Loopback}[]]):${port}";
+
+  # The etcd facade, and ONLY it, reads the empty string as "do not bind"
+  # (`Listener::enabled`). The kubelet listener has no such arm — it is
+  # `=> true` unconditionally — so an empty kubelet address is not a
+  # disable but an unbindable one, and the rebinding supervisor would
+  # retry it forever. Absence (`null`) is how either one is left to
+  # engenho's own fold; empty is a different statement, and legal for one
+  # listener only.
+  loopbackAddrOrDisabled = types.either loopbackAddr (types.enum [ "" ]);
+
   controllerToggles = {
     replicaset = true; deployment = true; statefulset = true; daemonset = true;
     job = true; cronjob = true; endpoints = true; service_routing = true;
@@ -70,8 +120,47 @@ in
     runtime = {
       listenAddr = optional types.str
         "apiserver bind address. `127.0.0.1:6443` keeps it node-local.";
-      kubeletListenAddr = optional types.str
-        "kubelet HTTP surface bind address (default `127.0.0.1:10250`). Override when another kubelet on the same host — notably k3s, which binds `0.0.0.0:10250` — would collide.";
+      kubeletListenAddr = optional loopbackAddr ''
+        Where the kubelet HTTP surface binds, as a LOOPBACK `IP:port` literal
+        (default `127.0.0.1:10250`).
+
+        The reason to set it is a collision: k3s binds `0.0.0.0:10250` on the
+        same host, so a node running both moves engenho's to
+        `127.0.0.1:10251`. The reason it is not a free-form string is T4.9 —
+        this surface serves container logs and runs `exec` inside containers,
+        and it has no authentication of its own, so engenho refuses to start
+        on any address it cannot prove is loopback. Widening it is not an
+        operator decision until :10250 authenticates; it is a config the
+        daemon declines.
+
+        `0.0.0.0:10250`, a LAN or tailnet address, and `localhost:10250`
+        (a name, resolved at bind time, provable only then) all fail here
+        rather than on the node.
+      '';
+      etcdListenAddr = optional loopbackAddrOrDisabled ''
+        Where the etcd v3 facade binds, as a LOOPBACK `IP:port` literal
+        (default `127.0.0.1:2379`). The empty string disables it.
+
+        engenho runs no etcd and its own apiserver never speaks it. The
+        facade exists because nothing in the ecosystem asks "do you have
+        etcd?" — it asks to `Range` a keyspace, to `snapshot save`, to be
+        pointed at `--etcd-servers`. Serving those verbs makes engenho
+        substitutable for k3s to every backup tool and runbook that drives
+        them.
+
+        Loopback-only for the same reason as :10250, and a sharper one: the
+        facade is read-only today, which bounds the exposure to disclosure
+        rather than mutation, but what it discloses is the whole cluster
+        state with Secrets in it. Upstream etcd gates :2379 behind mutual
+        TLS and engenho does not yet, so `[::]:2379` fails eval here exactly
+        as it fails the daemon's parse.
+
+        ★ The empty string is legal HERE ONLY. It is the documented disable
+        for this listener; the kubelet's listener has no disable arm, so the
+        same value there is an address that cannot be bound. Leave either
+        unset (`null`) to defer to engenho's own default — absence and empty
+        are different statements.
+      '';
       # ── NOT `optional`: an unprivileged agent CANNOT use the default ──
       # engenho's own prescribed default is `/var/lib/engenho`, which is
       # right for a system daemon and impossible for a per-user launchd
@@ -446,6 +535,7 @@ in
       runtime = {
         listen_addr = cfg.runtime.listenAddr;
         kubelet_listen_addr = cfg.runtime.kubeletListenAddr;
+        etcd_listen_addr = cfg.runtime.etcdListenAddr;
         data_dir = cfg.runtime.dataDir;
         durable = cfg.runtime.durable;
         node_name = cfg.runtime.nodeName;

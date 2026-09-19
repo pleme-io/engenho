@@ -97,6 +97,47 @@ let
   };
   teiaDeprecated = w: lib.any (lib.hasInfix "services.engenho.config.teia is deprecated") w;
 
+  # ── T4.9 fixtures: the node-local listener corpus ───────────────────────
+  # `deepSeq` rather than a bare `tryEval`: tryEval only catches what it
+  # FORCES, and an option's type check runs when its value is forced. A
+  # rejection check that forces to WHNF alone would report "rejected" for a
+  # type that never ran — a green row proving nothing.
+  evalRejects = userConfig:
+    !(builtins.tryEval (builtins.deepSeq (evalWith userConfig) true)).success;
+  rejectsAs = option: addr:
+    evalRejects { services.engenho.config.runtime.${option} = addr; };
+
+  # Copied from `engenho-config/src/node_local.rs`'s own accept/reject tests.
+  # Keeping the corpora identical is the point: if the daemon's `LoopbackAddr`
+  # and this typed surface ever disagree about an address, a row here fails.
+  nonLoopbackAddrs = [
+    "0.0.0.0:10250" # the widening an operator actually reaches for
+    "[::]:2379" # its IPv6 twin
+    "10.0.0.5:10250" # LAN
+    "192.168.1.10:2379" # LAN
+    "100.64.0.1:10250" # tailnet
+    "[fe80::1]:10250" # link-local
+    "[::ffff:10.0.0.5]:10250" # a LAN address wearing an IPv6 spelling
+  ];
+  # Refused because they cannot be PROVEN loopback here: a name is resolved
+  # when it is bound, not when it is parsed, and /etc/hosts can move it.
+  unprovableAddrs = [ "localhost:10250" "node.example:2379" "127.0.0.1" "::1" ];
+  loopbackAddrs = [
+    "127.0.0.1:10250" # the prescribed default
+    "127.0.0.1:10251" # the real k3s-collision override
+    "127.0.0.1:0" # an OS-assigned port
+    "127.255.255.254:10250" # the far end of 127.0.0.0/8
+    "[::1]:10250"
+    "[::ffff:127.0.0.1]:10250"
+  ];
+  # A loopback address on each listener, at its wire key.
+  nodeLocal = evalWith {
+    services.engenho.config.runtime = {
+      kubeletListenAddr = "127.0.0.1:10251";
+      etcdListenAddr = "127.0.0.1:12379";
+    };
+  };
+
   checks = [
     # An empty config renders EXACTLY ONE key, and that exception is
     # deliberate. `podman_binary` is derived rather than deferred because
@@ -204,6 +245,89 @@ let
         (evalWith { services.engenho.config.scheduler.strategy = "random"; })
       ).success;
       got = "expected eval failure for scheduler.strategy=random"; }
+
+    # ── T4.9: a node-local listener binds loopback, or eval fails ────────
+    # Two listeners bind on the node without being able to authenticate who
+    # calls them: the kubelet surface (:10250) runs `exec` inside containers,
+    # and the etcd facade (:2379) reads the whole cluster state with Secrets
+    # in it. engenho-config refuses to start on any other address
+    # (`ConfigError::NodeLocalListener`).
+    #
+    # Untyped, that refusal arrived LATE and in the worst place: the rebuild
+    # goes green, the closure deploys, and the node finds out at boot that
+    # its config is one the daemon declines. These rows move the refusal to
+    # `nixos-rebuild`.
+    { name = "non-loopback-kubelet-listen-addr-is-rejected-at-eval";
+      ok = lib.all (rejectsAs "kubeletListenAddr") nonLoopbackAddrs;
+      got = builtins.toJSON {
+        leaked-through = lib.filter (a: !(rejectsAs "kubeletListenAddr" a))
+          nonLoopbackAddrs;
+      }; }
+
+    { name = "non-loopback-etcd-listen-addr-is-rejected-at-eval";
+      ok = lib.all (rejectsAs "etcdListenAddr") nonLoopbackAddrs;
+      got = builtins.toJSON {
+        leaked-through = lib.filter (a: !(rejectsAs "etcdListenAddr" a))
+          nonLoopbackAddrs;
+      }; }
+
+    # A NAME is refused even though `localhost` almost always resolves to
+    # loopback: it is resolved when it is BOUND, not when it is parsed, so
+    # `/etc/hosts` can point it anywhere between this eval and that bind.
+    { name = "hostname-etcd-listen-addr-is-rejected-at-eval";
+      ok = lib.all (rejectsAs "etcdListenAddr") unprovableAddrs
+        && lib.all (rejectsAs "kubeletListenAddr") unprovableAddrs;
+      got = builtins.toJSON {
+        leaked-through = lib.filter
+          (a: !(rejectsAs "etcdListenAddr" a && rejectsAs "kubeletListenAddr" a))
+          unprovableAddrs;
+      }; }
+
+    # The other direction, and the one that keeps this type honest: every
+    # address the daemon ACCEPTS must evaluate here. A gate that rejects a
+    # valid config is not a stricter gate, it is a broken one — it would send
+    # an operator to raw `services.engenho.settings` and out of the typed
+    # surface entirely.
+    { name = "every-loopback-address-the-daemon-accepts-evaluates";
+      ok = lib.all (a: !(rejectsAs "kubeletListenAddr" a)) loopbackAddrs
+        && lib.all (a: !(rejectsAs "etcdListenAddr" a)) loopbackAddrs;
+      got = builtins.toJSON {
+        wrongly-rejected = lib.filter
+          (a: rejectsAs "kubeletListenAddr" a || rejectsAs "etcdListenAddr" a)
+          loopbackAddrs;
+      }; }
+
+    { name = "loopback-listener-addrs-reach-their-wire-keys";
+      ok = nodeLocal.runtime.kubelet_listen_addr or null == "127.0.0.1:10251"
+        && nodeLocal.runtime.etcd_listen_addr or null == "127.0.0.1:12379";
+      got = builtins.toJSON (nodeLocal.runtime or { }); }
+
+    # ── The empty string is legal for ONE listener ───────────────────────
+    # `Listener::enabled` reads an empty `etcd_listen_addr` as "do not bind".
+    # Its kubelet arm is `=> true` unconditionally — there is no disable —
+    # so the same value there is an address that cannot be bound, and the
+    # rebinding supervisor would retry it for the life of the process.
+    # Asserting BOTH halves is what makes this a claim about the asymmetry
+    # rather than a claim that empty strings are fine.
+    { name = "empty-etcd-listen-addr-disables-the-facade";
+      ok = (evalWith {
+             services.engenho.config.runtime.etcdListenAddr = "";
+           }).runtime.etcd_listen_addr or null == "";
+      got = builtins.toJSON (evalWith {
+              services.engenho.config.runtime.etcdListenAddr = "";
+            }).runtime or { }; }
+
+    { name = "empty-kubelet-listen-addr-is-rejected-at-eval";
+      ok = rejectsAs "kubeletListenAddr" "";
+      got = "the kubelet listener has no disable arm: empty is unbindable, not off"; }
+
+    # Absence and empty are different statements: unset must stay ABSENT so
+    # engenho's own fold supplies the default, rather than rendering a key
+    # that overrides it.
+    { name = "unset-listener-addrs-stay-absent";
+      ok = !(((evalWith { }).runtime or { }) ? kubelet_listen_addr)
+        && !(((evalWith { }).runtime or { }) ? etcd_listen_addr);
+      got = builtins.toJSON (evalWith { }); }
 
     # ── 4. data_dir is user-appropriate ON THE HM ARM ONLY ──────────────
     # The defect this pins: `/var/lib/engenho` is engenho's own prescribed
