@@ -148,7 +148,7 @@ non-determinism vector, and even Rust's randomized `HashMap` seeding counts.
 why: *"replaying the same command sequence must reproduce the same bytes. A
 `uuid::new_v4()` would break that."*
 
-**The clock is already a typed seam.** `engenho-substrate/src/relogio.rs`
+**The clock is already a typed seam.** `engenho-substrate-core/src/relogio.rs`
 ships a `Clock` trait with `WallClock`, `FrozenClock`, `LogicalClock` and an
 HLC. And the codebase already treats wall-time as a non-replicated input
 that must be frozen at boundaries — `EventRecord.timestamp` carries the

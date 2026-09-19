@@ -3,11 +3,11 @@
 ;; stdlib + unit + this file with TLISP_TEST=1, from the repository root.
 ;;
 ;; The first tests read the real repository: the documents in src:DOCS keep
-;; every rule, STATE-MACHINES.md's SM ③ and SM ⑥ rows name the code that
-;; implements them, and engenho-machines is gone. The rest run the check
-;; against a small fixture repository that keeps every rule, then against
-;; one mutation per rule, so each rule is shown to fire on the defect it
-;; names and to stay quiet on its near miss.
+;; every rule, docs/WHY-ENGENHO.md keeps them too, STATE-MACHINES.md's SM ③
+;; and SM ⑥ rows name the code that implements them, and engenho-machines is
+;; gone. The rest run the check against a small fixture repository that keeps
+;; every rule, then against one mutation per rule, so each rule is shown to
+;; fire on the defect it names and to stay quiet on its near miss.
 
 (define (t:has? vs needle) (any? (fn (v) (string-contains? v needle)) vs))
 
@@ -20,6 +20,20 @@
     (assert (= (length (filter src:doc-present? docs)) (length src:DOCS)) "every listed document was read")
     (assert (> (src:ref-count docs) 0) "path references were found")
     (assert (= (length vs) 0) "no violation in the repository")))
+
+;; docs/WHY-ENGENHO.md is not in src:DOCS, so the test above does not read
+;; it. The substrate carve moved relogio.rs to engenho-substrate-core and
+;; that document kept naming the old path; nothing was red, because nothing
+;; looked. This holds that one document to the same rules until src:DOCS is
+;; computed from a directory listing and covers every document.
+(deftest "docs/WHY-ENGENHO.md names only code that exists"
+  (let ((doc "docs/WHY-ENGENHO.md"))
+    (assert (path-exists? doc) "docs/WHY-ENGENHO.md is present")
+    (let* ((text (read-file doc))
+           (vs (src:doc-violations doc text (src:real-fs) (src:load-members))))
+      (for-each (fn (v) (print-line v)) vs)
+      (assert (> (length (src:refs doc text)) 0) "path references were found")
+      (assert (= (length vs) 0) "no violation in docs/WHY-ENGENHO.md"))))
 
 ;; The index row for one machine, found by its number (③, ⑥).
 (define (t:index-row text marker)

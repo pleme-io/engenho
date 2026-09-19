@@ -308,11 +308,12 @@ jobs:
   # `--release` or without the stress profile; or if a workflow env or a
   # cargo config overrides either profile from outside Cargo.toml.
   # doc-sources has no job of its own either: its suite's first tests run the
-  # check against docs/STATE-MACHINES.md and docs/TYPESCAPE.md (improvement
-  # plan T5.3). They fail if either names a path that does not exist, a path
-  # into a crate that is not a workspace member, a `path.rs::Item` that file
-  # does not declare, or an index row with no source; and if
-  # engenho-machines comes back.
+  # check against docs/STATE-MACHINES.md and docs/TYPESCAPE.md (the two in
+  # src:DOCS) and against docs/WHY-ENGENHO.md, which is not in src:DOCS and is
+  # read by a test of its own (improvement plan T5.3). They fail if one of the
+  # three names a path that does not exist, a path into a crate that is not a
+  # workspace member, a `path.rs::Item` that file does not declare, or an
+  # index row with no source; and if engenho-machines comes back.
   # no-c-tls has no job of its own either: its suite's first tests run the
   # check against the real Cargo.toml, every member manifest and Cargo.lock
   # (improvement plan T0.8). They fail if the workspace reqwest line stops
