@@ -4,7 +4,6 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use engenho_controllers::node_lease::lease_key;
 use engenho_controllers::{Controller, ControllerError, ReconcileOutcome, ReconcileReport};
 use engenho_store::{
     StoreMesh,
@@ -17,7 +16,7 @@ use tracing::{debug, info, warn};
 use crate::error::SchedulerError;
 use crate::filter::{Diagnosis, Filtered, filter};
 use crate::fit::pod_requests;
-use crate::ledger::{NodeLedger, node_name_of};
+use crate::ledger::NodeLedger;
 use crate::observed::ObservedNode;
 use crate::scope::NamespaceScope;
 use crate::strategy::SchedulingStrategy;
@@ -189,25 +188,22 @@ impl Scheduler {
 
     /// Derive each Node's `Ready` condition from its Lease.
     ///
-    /// This is the apiserver's Node read path, run by the scheduler: the
-    /// Lease is read by [`lease_key`] straight from the store and handed to
-    /// the one projection
-    /// ([`engenho_controllers::node_lease::project_ready_condition`], through
-    /// [`ObservedNode::project`]). The scheduler therefore places pods by the
-    /// same `Ready` that `kubectl get node` shows, never by the condition
-    /// storage happens to hold.
+    /// This is the apiserver's Node read path, run by the scheduler: reading
+    /// the Lease and projecting from it is one step, [`ObservedNode::observe`],
+    /// which keys the Lease by the node's own name and hands it to the one
+    /// projection ([`engenho_controllers::node_lease::project_ready_condition`]).
+    /// The scheduler therefore places pods by the same `Ready` that
+    /// `kubectl get node` shows, never by the condition storage happens to
+    /// hold — and it cannot judge a node against a heartbeat that is not its
+    /// own, because it no longer names the key.
     ///
-    /// One `now` for the whole tick, so every node is judged at one instant.
-    /// A node with no name has no Lease to look up and reads `Unknown`.
+    /// One `now` for the whole tick, so every node is judged at one instant
+    /// rather than each at the moment the loop reached it.
     async fn observe(&self, nodes: Vec<Value>) -> Vec<ObservedNode> {
         let now = engenho_types::time::now_rfc3339_utc();
         let mut observed = Vec::with_capacity(nodes.len());
         for node in nodes {
-            let lease = match node_name_of(&node) {
-                Some(name) => self.store.get(&lease_key(name)).await,
-                None => None,
-            };
-            observed.push(ObservedNode::project(node, lease.as_ref(), &now));
+            observed.push(ObservedNode::observe(&self.store, node, &now).await);
         }
         observed
     }

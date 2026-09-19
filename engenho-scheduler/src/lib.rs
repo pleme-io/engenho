@@ -24,7 +24,7 @@
 //!   filter: spec.nodeName missing OR empty
 //!         ↓
 //!   candidates ← StoreMesh::list("", "v1", "Node", None)
-//!     each Node's Ready derived from its Lease (ObservedNode::project)
+//!     each Node's Ready derived from its own Lease (ObservedNode::observe)
 //!         ↓
 //!   for each pending pod:
 //!     filter(pod, nodes): every FilterPlugin, in order

@@ -14,19 +14,34 @@
 //! scheduler kept placing pods on the node. And a node nobody had ever heard
 //! from was schedulable outright.
 //!
-//! [`ObservedNode`] has one constructor, [`ObservedNode::project`], and it runs
-//! that same projection. The Filter stage ([`crate::filter`]) judges only
-//! `ObservedNode`s, and its `NodeReady` plugin reads [`ObservedNode::is_ready`],
-//! so no node reaches a strategy on the strength of a stored readiness.
+//! Every `ObservedNode` has been through that projection: both constructors
+//! run it and the field is private. The Filter stage ([`crate::filter`])
+//! judges only `ObservedNode`s, and its `NodeReady` plugin reads
+//! [`ObservedNode::is_ready`], so no node reaches a strategy on the strength
+//! of a stored readiness.
 //!
-//! ## What the type does NOT guarantee
+//! ## Which constructor carries which guarantee
 //!
-//! It proves the projection RAN. It does not prove the projection ran against
-//! the right Lease: [`crate::Scheduler`] looks the Lease up at one call site,
-//! keyed by [`engenho_controllers::node_lease::lease_key`] just as the
-//! apiserver's Node read path is. Tests pin that lookup. The type does not.
+//! [`ObservedNode::observe`] is the one that reads storage, and it owns the
+//! lookup: it keys the Lease by the node's OWN `metadata.name` through
+//! [`engenho_controllers::node_lease::lease_key`], so a value it returns
+//! cannot have been projected against another node's heartbeat. Before this
+//! the lookup lived in [`crate::Scheduler`] beside the call, where only a test
+//! held the key and the node together.
+//!
+//! [`ObservedNode::project`] takes the Lease from its caller instead, which is
+//! what the pure tests want — no store, no clock, every heartbeat age reachable
+//! by construction.
+//!
+//! Tier-honest, because two constructors is not one: what the TYPE makes
+//! unrepresentable is an UNPROJECTED node reaching the Filter stage. "Judged
+//! against its own Lease" is a property of `observe` alone, and that
+//! [`crate::Scheduler`] takes that route rather than `project` is neither a
+//! type nor a lint — `tests/observed_lease_lookup.rs` pins the attribution
+//! `observe` performs, and the tick tests pin the placement it produces.
 
-use engenho_controllers::node_lease::{find_ready_condition, project_ready_condition};
+use engenho_controllers::node_lease::{find_ready_condition, lease_key, project_ready_condition};
+use engenho_store::StoreMesh;
 use serde_json::Value;
 
 use crate::ledger::node_name_of;
@@ -52,6 +67,27 @@ impl ObservedNode {
     pub fn project(mut node: Value, lease: Option<&Value>, now: &str) -> Self {
         project_ready_condition(&mut node, lease, now);
         Self { value: node }
+    }
+
+    /// Read `node`'s own Lease from the store, then project `Ready` from it.
+    ///
+    /// This is the constructor for a Node that came out of storage, and the
+    /// lookup is half of what it does: the key is derived from the node's own
+    /// `metadata.name`, so the heartbeat judged here belongs to the node being
+    /// judged. A caller cannot pass the wrong one because it does not pass one.
+    ///
+    /// A node with no readable name has no Lease to look up, and reads
+    /// `Unknown` — the same answer as a node nobody has ever heard from, which
+    /// is what it is. Not-found is `Unknown` too, never ready by default.
+    ///
+    /// `now` is the caller's instant, taken once per tick so every node in a
+    /// batch is judged against one clock rather than drifting across the loop.
+    pub async fn observe(store: &StoreMesh, node: Value, now: &str) -> Self {
+        let lease = match node_name_of(&node) {
+            Some(name) => store.get(&lease_key(name)).await,
+            None => None,
+        };
+        Self::project(node, lease.as_ref(), now)
     }
 
     /// The projected Node, as the apiserver would serve it.
