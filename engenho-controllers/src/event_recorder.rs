@@ -49,11 +49,16 @@ impl Severity {
 
 /// The upstream reason vocabulary, closed.
 ///
-/// Only reasons engenho can actually emit are listed. A reason with no
-/// emitting site would be a promise the cluster does not keep — the same
-/// "advertised with zero behaviour" pattern this codebase otherwise avoids.
-/// The two exceptions, [`Reason::ProbeBlind`] and [`Reason::WouldReject`],
-/// say on their variant which emitter they are waiting for.
+/// A reason with no emitting site is a promise the cluster does not keep —
+/// the same "advertised with zero behaviour" pattern this codebase otherwise
+/// avoids. Several variants here are still in that state. Which ones is not
+/// restated in this doc: `tests/reason_emitters.rs` reads the `as_str` match
+/// below for the variant list, scans every crate's `src/` for the sites that
+/// construct each one, and fails unless the set with no site equals the
+/// ledger it carries. An emitter landing, or a variant added with none, moves
+/// a row there — where it is checked — rather than leaving a sentence here to
+/// go quietly stale. Where the code knows which emitter a variant is waiting
+/// for, its own doc says so.
 ///
 /// Three reasons are engenho's own, each for a state upstream does not
 /// have: [`Reason::NetworkPolicyNotEnforced`], [`Reason::ProbeBlind`] and
@@ -87,8 +92,8 @@ pub enum Reason {
     /// after the kubelet's `ProbeBlind` pod condition, raised once the
     /// blindness is sustained.
     ///
-    /// Emitter: the kubelet's blind report, once per blind streak, on the
-    /// pod — which at this commit still records `Unhealthy` (T1.1).
+    /// Emitter: the kubelet's `report_blindness`, once per blind streak, on
+    /// the pod.
     ProbeBlind,
     /// The container is in a crash-restart backoff.
     BackOff,
