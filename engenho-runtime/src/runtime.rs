@@ -4162,12 +4162,17 @@ mod tests {
             Driver::PodDisruptionBudget => vec![file!("engenho-controllers/src/pdb.rs")],
             Driver::Endpoints => vec![file!("engenho-controllers/src/endpoints.rs")],
             Driver::ServiceRouting => vec![file!("engenho-controllers/src/service_router.rs")],
-            Driver::Gc => vec![file!("engenho-controllers/src/gc.rs")],
+            Driver::Gc => vec![
+                file!("engenho-controllers/src/gc.rs"),
+                file!("engenho-controllers/src/gc/collect.rs"),
+                file!("engenho-controllers/src/gc/served.rs"),
+            ],
             Driver::Namespace => vec![file!("engenho-controllers/src/namespace.rs")],
             Driver::PvcProtection => vec![file!("engenho-controllers/src/pvc_protection.rs")],
             Driver::PvBinder => vec![
                 file!("engenho-controllers/src/pv_binder.rs"),
                 file!("engenho-controllers/src/pv_binder/identity.rs"),
+                file!("engenho-controllers/src/pv_binder/lifecycle.rs"),
             ],
             Driver::VolumeSnapshot => vec![file!("engenho-controllers/src/volume_snapshot.rs")],
             Driver::Crd => vec![file!("engenho-controllers/src/crd.rs")],
@@ -4188,6 +4193,71 @@ mod tests {
             Driver::CniStatus => vec![file!("engenho-controllers/src/cni_status.rs")],
             Driver::Kubelet => vec![file!("engenho-kubelet/src/kubelet.rs")],
         }
+    }
+
+    /// A module listed for a driver is listed WHOLE: when a listed
+    /// `…/<m>.rs` has a `…/<m>/` directory beside it, every source file
+    /// under that directory is part of the same controller, so every one
+    /// of them is listed too.
+    ///
+    /// The census only reads the sources it is pointed at, so a submodule
+    /// nobody listed is a blind spot that reads exactly like a clean
+    /// census: the controller's reads in that file are never counted, and
+    /// `every_driver_wakes_on_every_kind_its_controller_reads` passes
+    /// while the driver sleeps through them. Splitting a controller into
+    /// submodules is the routine move that opens the hole — `gc.rs` grew
+    /// `gc/collect.rs` + `gc/served.rs`, `pv_binder.rs` grew
+    /// `pv_binder/lifecycle.rs` — so the split itself has to fail here.
+    #[test]
+    fn every_submodule_file_of_a_listed_module_is_listed() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the crate directory sits inside the workspace root");
+        let mut unlisted: BTreeSet<(Driver, String)> = BTreeSet::new();
+        for &driver in Driver::ALL {
+            let listed: BTreeSet<&'static str> = controller_sources(driver)
+                .iter()
+                .map(|section| section.path)
+                .collect();
+            // Every listed `<m>.rs` whose `<m>/` exists, walked whole: a
+            // nested `<m>/<n>/` belongs to the same controller too.
+            let mut dirs: Vec<std::path::PathBuf> = listed
+                .iter()
+                .map(|path| root.join(path.trim_end_matches(".rs")))
+                .filter(|dir| dir.is_dir())
+                .collect();
+            while let Some(dir) = dirs.pop() {
+                let entries = std::fs::read_dir(&dir)
+                    .unwrap_or_else(|e| panic!("reading {}: {e}", dir.display()));
+                for entry in entries {
+                    let path = entry
+                        .unwrap_or_else(|e| panic!("reading an entry of {}: {e}", dir.display()))
+                        .path();
+                    if path.is_dir() {
+                        dirs.push(path);
+                        continue;
+                    }
+                    if path.extension().and_then(std::ffi::OsStr::to_str) != Some("rs") {
+                        continue;
+                    }
+                    let relative = path
+                        .strip_prefix(root)
+                        .unwrap_or_else(|e| {
+                            panic!("{} is under the workspace root: {e}", path.display())
+                        })
+                        .to_string_lossy()
+                        .into_owned();
+                    if !listed.contains(relative.as_str()) {
+                        unlisted.insert((driver, relative));
+                    }
+                }
+            }
+        }
+        assert!(
+            unlisted.is_empty(),
+            "a submodule of a listed controller module is missing from \
+             controller_sources, so its reads are never censused: {unlisted:?}"
+        );
     }
 
     /// For every spawned driver, every kind its controller reads wakes it:
