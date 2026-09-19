@@ -34,6 +34,26 @@ use write_plan::WriteRequest;
 /// bookmarks (`allowWatchBookmarks=true`). Mirrors the store default.
 const WATCH_BOOKMARK_EVERY: Duration = Duration::from_secs(5);
 
+/// Ceiling on the capacity a LIST page reserves UP FRONT, before a single
+/// item has been read.
+///
+/// `?limit=` is a number the CLIENT chose, so it is a request size, never
+/// an allocation size: `Vec::with_capacity(limit)` hands one unauthenticated
+/// query the power to pick this process's next allocation. `?limit=` at
+/// `usize::MAX` overflows the capacity computation (a `capacity overflow`
+/// panic that takes the connection task with it) and a merely large one —
+/// `1_000_000_000` — asks for ~32 GiB and aborts the process at
+/// `handle_alloc_error`, both before any store read has said how many items
+/// actually exist.
+///
+/// 500 is kubectl's default chunk size, so the common page still lands in a
+/// single allocation and a bigger page simply grows. The store reached the
+/// same rule from the other side and resolved it by reserving nothing at all
+/// (`engenho-store`'s `list_page_at_revision`: "`limit` is the client's
+/// number"); same rule, different shape, because only this side has a
+/// worthwhile common case to preallocate for.
+const MAX_PAGE_PREALLOC: usize = 500;
+
 /// Typed K8s-resource CRUD trait. Each registered kind implements
 /// this; the router dispatches REST routes to the trait methods.
 ///
@@ -1081,7 +1101,10 @@ impl ResourceHandler for StoreBackedHandler {
         // have `limit` matches or the GVK set is exhausted. The over-fetch
         // chunk is `limit` (a reasonable default; with no selectors it is
         // exactly one store page per accepted page).
-        let mut accepted: Vec<Value> = Vec::with_capacity(limit);
+        // Bounded by `MAX_PAGE_PREALLOC`, never by `limit` itself: the
+        // client's number sizes the PAGE, it must never size an allocation
+        // made before the store has been read.
+        let mut accepted: Vec<Value> = Vec::with_capacity(limit.min(MAX_PAGE_PREALLOC));
         // `last_emitted_key` is the key of the last ACCEPTED item — the
         // basis for the next continue token (must be the last EMITTED key,
         // not the last SCANNED key).

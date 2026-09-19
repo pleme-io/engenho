@@ -640,3 +640,61 @@ async fn pagination_continue_excludes_pre_cursor_late_insert() {
 
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn pagination_huge_limit_serves_the_whole_set_without_preallocating_it() {
+    // `?limit=` is a number the client picked. It must size the PAGE and
+    // nothing else — in particular it must never size an allocation the
+    // handler makes BEFORE reading the store, which is a request-sized
+    // `Vec::with_capacity` away from letting any unauthenticated LIST
+    // choose this process's next allocation.
+    //
+    // Two shapes of "huge", both legal `?limit=` values that K8s answers
+    // normally:
+    //   * `usize::MAX` — the capacity COMPUTATION overflows (`capacity
+    //     overflow` panic), so the connection dies before any item is read.
+    //   * `1_000_000_000` — the computation is fine and the ALLOCATION is
+    //     ~32 GiB, so the process aborts at `handle_alloc_error`.
+    // Asserted as behaviour: the LIST answers 200 with every item and no
+    // continuation, exactly as `limit=100` over the same set does.
+    let (_store, server) = boot_store_and_server().await;
+    let addr = server.local_addr();
+    let client = reqwest::Client::new();
+
+    let mut expected: Vec<String> = Vec::new();
+    for i in 0..7 {
+        let name = format!("h{i}");
+        post_pod(&client, addr, "default", &pod_body(&name)).await;
+        expected.push(name);
+    }
+
+    for limit in ["18446744073709551615", "1000000000"] {
+        let resp = list_at(&client, addr, &format!("limit={limit}"))
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("LIST ?limit={limit} never answered: {e}"));
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::OK,
+            "LIST ?limit={limit} is a normal 200, not a rejection"
+        );
+        let list: serde_json::Value = resp.json().await.unwrap();
+
+        let mut names = item_names(&list);
+        names.sort();
+        assert_eq!(
+            names, expected,
+            "LIST ?limit={limit} serves every item in the set"
+        );
+        assert!(
+            continue_of(&list).is_none(),
+            "LIST ?limit={limit} has no continuation: the set fits in one page"
+        );
+        assert!(
+            remaining_of(&list).is_none(),
+            "LIST ?limit={limit} reports no remainder"
+        );
+    }
+
+    server.shutdown().await.unwrap();
+}
