@@ -145,7 +145,9 @@ pub use engenho_substrate::{OwnedTask, TaskStop};
 pub use fjall_store::{
     DurableImage, FjallStore, Flushed, IMAGE_GATE, ImageInconsistency, ImageTripwire,
 };
-pub use mesh::{MeshFlushed, NotFenced, Quiesced, StoreError, StoreMesh, default_config};
+pub use mesh::{
+    MeshFlushed, NotFenced, Quiesced, SETTLE_WITHIN, Settled, StoreError, StoreMesh, default_config,
+};
 #[cfg(feature = "teia-nats")]
 pub use nats_listener::NatsListener;
 #[cfg(feature = "teia-nats")]

@@ -1285,7 +1285,9 @@ impl FjallStore {
     /// Not covered: an apply that runs AFTER this returns. openraft's
     /// state-machine worker is not joined by `Raft::shutdown`, so an entry it
     /// applies late is batched as usual — durable through the log, replayed
-    /// on the next boot, never lost.
+    /// on the next boot, never lost. Closing that window is the caller's
+    /// move, not this one's: `StoreMesh::settle` waits for the worker to
+    /// reach the head of the log before the stop flushes.
     ///
     /// # Errors
     ///

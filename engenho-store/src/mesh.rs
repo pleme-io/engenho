@@ -287,6 +287,42 @@ impl Quiesced {
     }
 }
 
+/// How long [`StoreMesh::terminate`] waits for the state machine to catch up
+/// to the log before it flushes anyway — and says at WARN that it did.
+///
+/// Long enough for a batch of applies a stop found in flight; short enough
+/// that a replica whose uncommitted tail can never commit (its RPC pump is
+/// stopped by [`StoreMesh::quiesce`], so no leader can advance its commit
+/// index again) does not hold the stop open for the full wait every time.
+pub const SETTLE_WITHIN: Duration = Duration::from_secs(2);
+
+/// How far the state machine got before [`StoreMesh::settle`] stopped
+/// waiting for it.
+///
+/// Two arms rather than a `bool`, because the two outcomes ask different
+/// things of the caller: [`Self::Caught`] means a flush now leaves the next
+/// boot nothing to replay, while [`Self::TimedOut`] means the stop is about
+/// to defer `last_log - applied` entries to the next boot — durable, never
+/// lost, but not the clean stop it looks like from the outside. A `bool`
+/// would log the same line for both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum Settled {
+    /// The state machine has applied every entry the log holds.
+    Caught {
+        /// The index both positions met at.
+        applied: u64,
+    },
+    /// The wait ran out — or raft stopped publishing metrics — with the
+    /// state machine still behind the log.
+    TimedOut {
+        /// Where the state machine stood when the wait gave up.
+        applied: u64,
+        /// The last index the log holds: what `applied` had to reach.
+        last_log: u64,
+    },
+}
+
 /// Raft-replicated K8s resource store.
 pub struct StoreMesh {
     raft: Raft<TypeConfig>,
@@ -1152,6 +1188,64 @@ impl StoreMesh {
         }
     }
 
+    /// Wait until the state machine has applied every entry the log holds,
+    /// or `within` elapses — so that a flush made after this returns
+    /// [`Settled::Caught`] leaves the next boot nothing to replay.
+    ///
+    /// The gap this closes: openraft applies on a state-machine worker that
+    /// `Raft::shutdown` does not join, so an entry a driver had in flight
+    /// when it was aborted can be applied AFTER a stop has flushed. Nothing
+    /// is lost — the log holds every entry and the next boot replays it —
+    /// but a stop that meant to leave nothing behind left something, and a
+    /// replay is exactly what makes rolling back across a change to apply
+    /// semantics unsafe.
+    ///
+    /// Woken by raft's metrics, the same watch [`Self::wait_for_revision`]
+    /// uses. `last_applied` there is published by the raft core when the
+    /// state-machine worker reports an apply, so this OBSERVES the worker
+    /// instead of guessing at it, and both positions are read from one
+    /// borrow, so they are never half a tick apart. The metrics are marked
+    /// seen BEFORE the comparison, so an apply that lands between the check
+    /// and the wait still wakes it.
+    ///
+    /// Not a fence against new writes: it settles the log as it stands, and
+    /// a proposal accepted while it waits extends the log it is chasing.
+    /// Call it once the writers are gone — [`Self::terminate`] calls it
+    /// after [`Self::quiesce`].
+    ///
+    /// The target is the last LOG index, not the last committed one, because
+    /// that is the same pair the next boot compares
+    /// ([`crate::DurableImage::nothing_to_replay`]). A replica holding an
+    /// uncommitted tail no leader can advance any more therefore waits out
+    /// `within` and answers [`Settled::TimedOut`] — honest about the replay
+    /// it is leaving, rather than reporting a clean stop it did not make.
+    pub async fn settle(&self, within: Duration) -> Settled {
+        let deadline = tokio::time::Instant::now() + within;
+        let mut metrics = self.raft.metrics();
+        loop {
+            let (applied, last_log) = {
+                let m = metrics.borrow_and_update();
+                (
+                    m.last_applied.map_or(0, |id| id.index),
+                    m.last_log_index.unwrap_or(0),
+                )
+            };
+            if applied >= last_log {
+                return Settled::Caught { applied };
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Settled::TimedOut { applied, last_log };
+            }
+            match tokio::time::timeout(remaining, metrics.changed()).await {
+                Ok(Ok(())) => {}
+                // The time is up, or raft published its last metrics (the
+                // core stopped): this is as far as the state machine goes.
+                Ok(Err(_)) | Err(_) => return Settled::TimedOut { applied, last_log },
+            }
+        }
+    }
+
     /// Bring the durable image up to the applied state, so the next boot
     /// replays nothing applied before this call — see
     /// [`FjallStore::flush`]. The in-memory backend answers
@@ -1182,16 +1276,24 @@ impl StoreMesh {
     }
 
     /// Deregister from the router, [`Self::quiesce`] (awaiting both owned
-    /// tasks), shut raft down, then [`Self::flush`] — so a clean stop leaves
-    /// the next boot nothing to replay. A task that had panicked is logged at
-    /// ERROR rather than read as a clean stop.
+    /// tasks), [`Self::settle`] the state machine, shut raft down, then
+    /// [`Self::flush`] — so a clean stop leaves the next boot nothing to
+    /// replay. A task that had panicked is logged at ERROR rather than read
+    /// as a clean stop.
     ///
-    /// The flush runs after `Raft::shutdown`, when raft no longer drives
-    /// applies. Not guaranteed on return: openraft's state-machine worker
-    /// holds a store clone and `Raft::shutdown` does not join it, so that
-    /// clone is released when that worker next runs, not necessarily before
-    /// this returns; an entry it applies after the flush is durable in the
-    /// log and replayed on the next boot.
+    /// `settle` runs BEFORE `Raft::shutdown` on purpose: the state-machine
+    /// worker is not joined by it, so an entry a driver had in flight when
+    /// it was aborted would otherwise be applied after the flush below and
+    /// replayed on the next boot. The wait is bounded by [`SETTLE_WITHIN`],
+    /// and one that gives up is logged at WARN naming the gap it leaves —
+    /// never rounded up to a clean stop. Nothing is lost either way: the log
+    /// holds every entry.
+    ///
+    /// Still true on return, and unrelated to durability: the state-machine
+    /// worker holds a store clone that `Raft::shutdown` does not join, so
+    /// that clone is released when the worker next runs, not necessarily
+    /// before this returns. That is a fact about the `Arc` count a caller
+    /// may be about to unwrap.
     ///
     /// # Errors
     ///
@@ -1204,6 +1306,16 @@ impl StoreMesh {
                 node_id = self.node_id,
                 ?quiesced,
                 "a store background task had panicked before terminate"
+            );
+        }
+        if let Settled::TimedOut { applied, last_log } = self.settle(SETTLE_WITHIN).await {
+            tracing::warn!(
+                node_id = self.node_id,
+                applied,
+                last_log,
+                within = ?SETTLE_WITHIN,
+                "the state machine did not catch up to the log before terminate; \
+                 the next boot replays the gap"
             );
         }
         let _ = self.raft.shutdown().await;

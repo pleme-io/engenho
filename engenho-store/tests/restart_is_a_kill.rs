@@ -12,9 +12,10 @@
 //! | 3 | SIGKILL of a child process mid-propose | every ack present at the revision it was acknowledged at |
 //! | 4 | a clean stop (`StoreMesh::terminate`) | nothing is left to replay, the revision is continuous |
 //! | 4b | killed right after `StoreMesh::flush`, with no terminate | the same as case 4: the flush alone is the clean stop's durability |
+//! | 4c | the same kill, with `IN_FLIGHT` aborted drivers' applies still landing | `StoreMesh::settle` before the flush leaves nothing to replay |
 //! | 5 | — (replay compatibility) | a log recorded by a released binary replays through this tree to the same revisions and catalog bytes |
 //!
-//! Cases 4 and 4b stop a bare `StoreMesh`. The same oracle at the level the
+//! Cases 4, 4b and 4c stop a bare `StoreMesh`. The same oracle at the level the
 //! daemon actually stops at — children awaited, apiserver stopped, store
 //! quiesced, store FLUSHED, then `terminate` — is
 //! `engenho-runtime/tests/clean_stop_restart.rs`, which also pins the stop
@@ -60,8 +61,8 @@ use std::time::{Duration, Instant};
 use engenho_store::command::{ApplyMeta, LoggedCommand, PatchType, TxnCompare, TxnOp};
 use engenho_store::{
     ApplyResult, DurableImage, FjallStore, Flushed, InMemoryStore, InProcessRouter, MeshFlushed,
-    Reason, ResourceCommand, ResourceKey, Revision, StoreError, StoreMesh, TypeConfig, WatchGone,
-    WatchOpts, WatchSignal, default_config,
+    Reason, ResourceCommand, ResourceKey, Revision, Settled, StoreError, StoreMesh, TypeConfig,
+    WatchGone, WatchOpts, WatchSignal, default_config,
 };
 use openraft::storage::{RaftLogStorage as _, RaftStateMachine as _};
 use openraft::{
@@ -652,6 +653,128 @@ fn clean_stop_leaves_nothing_to_replay(stop: CleanStop, cluster: &str) {
             .await
             .expect("write after the clean restart");
         assert_eq!(next.revision, head + 1, "the revision is not continuous");
+        mesh.terminate().await.expect("terminate");
+    });
+}
+
+// ── case 4c: the stop settles what the kill caught in flight ──────────────
+
+/// How many proposes are in flight when their drivers are killed. Enough
+/// that openraft's state-machine worker is still behind the log when the
+/// last one is aborted — the precondition the case asserts rather than
+/// assumes.
+const IN_FLIGHT: usize = 200;
+
+/// A stop flushes what the state machine has APPLIED. openraft applies on a
+/// worker `Raft::shutdown` does not join, so an entry a driver had in flight
+/// when it was aborted can be applied after the flush: durable in the log,
+/// never lost, but replayed on the next boot — so a stop that reported
+/// itself clean was not.
+///
+/// Fire `IN_FLIGHT` proposes, abort every driver at once so the log runs
+/// ahead of the state machine, then `settle` + `flush` and end the lifetime
+/// WITHOUT `terminate` — case 4b's kill, with applies still in flight. The
+/// next boot must have nothing to replay.
+///
+/// The durable image is the end-to-end oracle, but on this single-threaded
+/// harness it is not the DISCRIMINATING one: `flush` awaits the same state
+/// lock the apply worker holds, so a backlog this small drains while flush
+/// is waiting for that lock, and the image lands complete even when nothing
+/// settled. So what settling buys is asserted directly as well — the head
+/// the log already held at the kill is read first, and `settle` has to
+/// report reaching it.
+#[test]
+fn case4c_a_stop_settles_the_applies_a_kill_caught_in_flight() {
+    let (_tmp, dir) = store_dir();
+    let (in_flight, settled, revision) = lifetime(async {
+        let (mesh, fresh) = StoreMesh::start_or_resume(
+            NODE,
+            ADDR.into(),
+            InProcessRouter::new(),
+            default_config("restart-oracle-c4c").expect("raft config"),
+            &dir,
+        )
+        .await
+        .expect("first boot");
+        assert!(fresh);
+        let mesh = Arc::new(mesh);
+        assert!(mesh.wait_for_leadership(LEADERSHIP).await);
+
+        let drivers: Vec<_> = names("c4c", IN_FLIGHT)
+            .into_iter()
+            .map(|name| {
+                let mesh = Arc::clone(&mesh);
+                tokio::spawn(async move {
+                    let _ = mesh.propose(put_pod(&name)).await;
+                })
+            })
+            .collect();
+        // This runtime is current-thread, so the drivers run only while this
+        // task is parked. Park long enough for every one of them to hand its
+        // write to raft, then kill them all mid-propose: the entries are in
+        // raft, and nothing is left to await them.
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        for driver in &drivers {
+            driver.abort();
+        }
+
+        // `settle(ZERO)` reports the two positions without waiting: the
+        // state machine must be BEHIND the log here, or the case proves
+        // nothing about settling.
+        let in_flight = mesh.settle(Duration::ZERO).await;
+        let settled = mesh.settle(Duration::from_secs(5)).await;
+        let flushed = mesh.flush().await.expect("the stop path's flush");
+        assert!(
+            matches!(flushed, MeshFlushed::Durable(Flushed::Persisted { .. })),
+            "HARNESS PRECONDITION: the applies must still be waiting on the persist \
+             cadence when flush runs, or this case proves nothing about flush: {flushed:?}"
+        );
+        let revision = mesh.current_revision().await.get();
+        // Dropped here with the runtime, drivers and all: no terminate.
+        (in_flight, settled, revision)
+    });
+
+    let Settled::TimedOut {
+        applied: at_the_kill,
+        last_log,
+    } = in_flight
+    else {
+        panic!(
+            "HARNESS PRECONDITION: killing {IN_FLIGHT} drivers must leave the log ahead of \
+             the state machine, or there is nothing to settle and this case proves nothing: \
+             {in_flight:?}"
+        );
+    };
+    let Settled::Caught { applied } = settled else {
+        panic!("settle left the state machine behind the log: {settled:?}");
+    };
+    // Checked against the head the FIRST observation saw, not against
+    // whatever the second one chose to report: a settle that answered
+    // `Caught` without waiting is caught here, not taken at its word.
+    assert!(
+        applied >= last_log,
+        "settle answered Caught at {applied}, short of the {last_log} the log already held \
+         when the drivers were killed (the state machine stood at {at_the_kill} then)"
+    );
+    let image = durable_image(&dir);
+    assert!(
+        image.nothing_to_replay(),
+        "a stop that settled first still left log entries for the next boot to replay: \
+         {image:?} (settle answered {settled:?}, having found {in_flight:?})"
+    );
+
+    lifetime(async {
+        let mesh = boot(&dir, "restart-oracle-c4c")
+            .await
+            .expect("reopen after a settled stop");
+        assert!(mesh.wait_for_leadership(LEADERSHIP).await);
+        assert_eq!(
+            mesh.current_revision().await.get(),
+            revision,
+            "the boot did not land at the revision the settled stop flushed"
+        );
         mesh.terminate().await.expect("terminate");
     });
 }
