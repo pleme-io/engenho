@@ -115,7 +115,7 @@ pub use attestation::{
     tameshi_attestation_webhook,
 };
 pub use build_backend_roceiro::BuildBackendRoceiro;
-pub use contain::{PanicMessage, TickState};
+pub use contain::{PanicMessage, TickState, contained};
 pub use controller::{
     Controller, ControllerType, ReconcileOutcome, ReconcileReport, ReconcileResult,
 };

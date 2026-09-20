@@ -109,7 +109,21 @@ impl fmt::Display for PanicMessage {
 /// `AssertUnwindSafe` is the whole question, and the answer is the caller's:
 /// only a [`TickState::Stateless`] tick may be run through this, because
 /// only its state is all re-read from the store on the next tick.
-pub(crate) async fn contained<F: Future>(fut: F) -> Result<F::Output, PanicMessage> {
+///
+/// This is the workspace's one containment primitive, and it is `pub` so
+/// that a crate outside this one — the runtime's listener rebind (W6), whose
+/// attempt is contained for the same reason a Stateless tick is — reaches it
+/// by `use` rather than by copying it. A second copy is a second answer to
+/// "is a panic after the first poll caught", and the two drift apart
+/// silently, because each one's tests only ever exercise its own.
+///
+/// # Errors
+///
+/// `Err` means a poll of `fut` panicked, and carries what the payload said:
+/// its text, or [`PanicMessage::Opaque`] when the payload was not text. A
+/// future that runs to completion is always `Ok` — this returns `Err` for
+/// nothing else.
+pub async fn contained<F: Future>(fut: F) -> Result<F::Output, PanicMessage> {
     let mut fut = std::pin::pin!(fut);
     std::future::poll_fn(move |cx| {
         match std::panic::catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
