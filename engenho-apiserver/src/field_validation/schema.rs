@@ -334,3 +334,134 @@ mod tests {
         assert!(matches!(quota.shape(*value), Shape::Leaf));
     }
 }
+
+/// The two `OpenAPI` resolutions this process runs, checked against each other.
+///
+/// The lowering above resolves `$ref`/`allOf` to decide which keys a kind
+/// declares; `engenho_store`'s `OpenApiPatchEnv` walks the same vendored
+/// documents again, with its own `$ref` resolution, to decide which key a
+/// list merges on. Nothing makes the two agree — they are two answers to one
+/// question, equal today only because both were written correctly. These
+/// tests turn that convention into a check: a merge key the store names must
+/// be a field this lowering declares on the element it reached at the same
+/// path, so either resolution losing its way is a red build rather than a
+/// patch that silently replaces a list it should have merged.
+///
+/// The type-level fix — one lowered index in `engenho_types::openapi_v3` that
+/// both crates read — is a cross-crate promotion; this is the gate until then.
+#[cfg(test)]
+mod one_resolution_tests {
+    use super::*;
+    use engenho_store::{Gvk, JsonPath, ListMergeStrategy, OpenApiPatchEnv, PatchSchemaEnv};
+
+    /// The shape this lowering reaches by following `dotted` from a kind's
+    /// root through its struct fields. `None` when a segment is missing, so
+    /// an agreement assertion can never pass on a walk that found nothing.
+    fn walk(row: Row<'_>, dotted: &str) -> Option<ShapeId> {
+        let mut id = row.root();
+        for seg in dotted.split('.') {
+            let Shape::Struct(fields) = row.shape(id) else {
+                return None;
+            };
+            id = fields.get(seg).copied()?;
+        }
+        Some(id)
+    }
+
+    /// The struct fields of the element of the list at `dotted`.
+    fn element_fields(row: Row<'_>, dotted: &str) -> Option<Vec<String>> {
+        let Shape::List(element) = row.shape(walk(row, dotted)?) else {
+            return None;
+        };
+        let Shape::Struct(fields) = row.shape(*element) else {
+            return None;
+        };
+        Some(fields.keys().map(ToString::to_string).collect())
+    }
+
+    /// The headline case, stated concretely: a Deployment's containers merge
+    /// on `name`, and `name` is a key this lowering declares on a container.
+    /// Both halves cross the same `allOf`/`$ref` chain — Deployment →
+    /// `DeploymentSpec` → `PodTemplateSpec` → `PodSpec` → `Container`.
+    #[test]
+    fn a_deployment_container_merges_on_a_key_this_lowering_declares() {
+        let path = "spec.template.spec.containers";
+        let strategy = OpenApiPatchEnv::new().merge_strategy(
+            &Gvk::new("apps", "v1", "Deployment"),
+            &JsonPath::from_dotted(path),
+        );
+        assert_eq!(
+            strategy,
+            ListMergeStrategy::MergeByKey(vec!["name".to_owned()]),
+            "the store resolves a Deployment's containers as a merge by name"
+        );
+
+        let row = row("apps", "v1", "Deployment").expect("Deployment is served with a schema");
+        let fields = element_fields(row, path)
+            .unwrap_or_else(|| panic!("this lowering reaches a list of structs at {path}"));
+        assert!(
+            fields.iter().any(|f| f == "name"),
+            "a container declares the name the store merges on; it declares {fields:?}"
+        );
+        assert!(
+            fields.iter().any(|f| f == "image"),
+            "the element reached is a container, not some other struct"
+        );
+    }
+
+    /// Every list the store merges by key resolves, on this side, to a list
+    /// whose element declares every one of those keys.
+    #[test]
+    fn every_merge_key_the_store_names_is_a_field_this_lowering_declares() {
+        let env = OpenApiPatchEnv::new();
+        for (group, version, kind, path) in [
+            ("apps", "v1", "Deployment", "spec.template.spec.containers"),
+            ("apps", "v1", "Deployment", "spec.template.spec.volumes"),
+            (
+                "apps",
+                "v1",
+                "Deployment",
+                "spec.template.spec.imagePullSecrets",
+            ),
+            ("", "v1", "Pod", "spec.containers"),
+            ("", "v1", "Service", "spec.ports"),
+        ] {
+            let gvk = Gvk::new(group, version, kind);
+            let keys = match env.merge_strategy(&gvk, &JsonPath::from_dotted(path)) {
+                ListMergeStrategy::MergeByKey(keys)
+                | ListMergeStrategy::MergeByKeyRetainKeys(keys) => keys,
+                other => panic!("{kind}.{path}: the store resolves {other:?}, not a merge by key"),
+            };
+            assert!(!keys.is_empty(), "{kind}.{path}: a merge names its keys");
+
+            let row = row(group, version, kind)
+                .unwrap_or_else(|| panic!("{kind} is served with a schema"));
+            let fields = element_fields(row, path).unwrap_or_else(|| {
+                panic!("{kind}.{path}: this lowering reaches a list of structs")
+            });
+            for key in &keys {
+                assert!(
+                    fields.iter().any(|f| f == key),
+                    "{kind}.{path}: the store merges on {key:?}, which this lowering does not \
+                     declare on the element it reached — the two resolutions disagree; the \
+                     element declares {fields:?}"
+                );
+            }
+        }
+    }
+
+    /// The walk reports a path it cannot follow rather than answering for
+    /// some other node, so the agreement above is not vacuously green.
+    #[test]
+    fn a_path_this_lowering_cannot_follow_is_reported_missing() {
+        let row = row("apps", "v1", "Deployment").expect("Deployment is served with a schema");
+        assert!(
+            walk(row, "spec.template.spec.noSuchField").is_none(),
+            "an absent field ends the walk"
+        );
+        assert!(
+            element_fields(row, "spec.template.spec.tolerations.name").is_none(),
+            "a path that descends past a list is not followed as a struct"
+        );
+    }
+}
