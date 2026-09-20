@@ -13,7 +13,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use engenho_scheduler::{RoundRobinStrategy, Scheduler};
+use engenho_scheduler::{NamespaceScope, RoundRobinStrategy, Scheduler};
 use engenho_store::{
     InProcessRouter, ResourceKey, StoreMesh,
     command::{Reason, ResourceCommand},
@@ -152,7 +152,11 @@ async fn over_request_pod_stays_pending_with_unschedulable_status() {
     // Pod requests 4 cores — cannot fit.
     put_requesting_pod(&store, "greedy", "4", "256Mi").await;
 
-    let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+    let sched = Scheduler::new(
+        store.clone(),
+        RoundRobinStrategy::new(),
+        NamespaceScope::All,
+    );
     let report = sched.tick().await.unwrap();
 
     assert_eq!(report.pending_pods, 1);
@@ -199,7 +203,11 @@ async fn pod_binds_only_to_a_fitting_node() {
         put_sized_node(&store, b, cb, mb).await;
         put_requesting_pod(&store, "needs-two-cores", "2", "256Mi").await;
 
-        let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+        let sched = Scheduler::new(
+            store.clone(),
+            RoundRobinStrategy::new(),
+            NamespaceScope::All,
+        );
         let report = sched.tick().await.unwrap();
         assert_eq!(report.bound.len(), 1, "exactly one bind");
         assert_eq!(
@@ -225,7 +233,11 @@ async fn full_node_is_skipped_pod_goes_elsewhere() {
     // New pending pod needs a full core.
     put_requesting_pod(&store, "newcomer", "1", "256Mi").await;
 
-    let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+    let sched = Scheduler::new(
+        store.clone(),
+        RoundRobinStrategy::new(),
+        NamespaceScope::All,
+    );
     let report = sched.tick().await.unwrap();
 
     assert_eq!(report.bound.len(), 1);
@@ -252,7 +264,11 @@ async fn no_within_tick_overcommit_of_a_single_node() {
     put_requesting_pod(&store, "pod-a", "1", "256Mi").await;
     put_requesting_pod(&store, "pod-b", "1", "256Mi").await;
 
-    let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+    let sched = Scheduler::new(
+        store.clone(),
+        RoundRobinStrategy::new(),
+        NamespaceScope::All,
+    );
     let report = sched.tick().await.unwrap();
 
     assert_eq!(report.pending_pods, 2);
@@ -330,7 +346,11 @@ async fn terminal_bound_pods_release_their_node_capacity() {
     put_bound_pod_in_phase(&store, "crashed", "node-1", "1", "512Mi", "Failed").await;
     put_requesting_pod(&store, "newcomer", "1", "256Mi").await;
 
-    let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+    let sched = Scheduler::new(
+        store.clone(),
+        RoundRobinStrategy::new(),
+        NamespaceScope::All,
+    );
     let report = sched.tick().await.unwrap();
 
     assert_eq!(report.unschedulable, 0, "terminal pods hold nothing");
@@ -350,7 +370,11 @@ async fn a_bound_pod_whose_phase_is_not_terminal_keeps_its_capacity() {
         put_bound_pod_in_phase(&store, "occupant", "node-1", "1", "512Mi", phase).await;
         put_requesting_pod(&store, "newcomer", "1", "256Mi").await;
 
-        let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+        let sched = Scheduler::new(
+            store.clone(),
+            RoundRobinStrategy::new(),
+            NamespaceScope::All,
+        );
         let report = sched.tick().await.unwrap();
 
         assert_eq!(report.bound.len(), 0, "phase {phase} must hold the core");
@@ -394,7 +418,11 @@ async fn a_pending_pods_init_container_peak_must_fit_the_node() {
             .await
             .unwrap();
 
-        let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+        let sched = Scheduler::new(
+            store.clone(),
+            RoundRobinStrategy::new(),
+            NamespaceScope::All,
+        );
         let report = sched.tick().await.unwrap();
         assert_eq!(
             report.bound.len(),

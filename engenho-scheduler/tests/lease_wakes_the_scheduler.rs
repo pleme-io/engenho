@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use engenho_controllers::{DeclaresReads, TickState, WatchDriver, WatchDriverConfig};
-use engenho_scheduler::{RoundRobinStrategy, Scheduler};
+use engenho_scheduler::{NamespaceScope, RoundRobinStrategy, Scheduler};
 use engenho_store::{
     InProcessRouter, ResourceKey, StoreMesh,
     command::{Reason, ResourceCommand},
@@ -149,7 +149,11 @@ async fn bound_within(store: &StoreMesh, name: &str, deadline: Duration) -> Opti
 async fn a_fresh_lease_wakes_the_scheduler_and_the_pod_is_bound() {
     let store = boot_store().await;
 
-    let scheduler = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+    let scheduler = Scheduler::new(
+        store.clone(),
+        RoundRobinStrategy::new(),
+        NamespaceScope::All,
+    );
     // Exactly what `engenho_runtime::drive` builds a driver's filter from:
     // the controller's own declaration, and nothing else.
     let filter = scheduler.reads().filter();

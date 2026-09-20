@@ -1,11 +1,14 @@
 //! T5.8: every `SchedulerConfig` field reaches the running scheduler.
 //!
 //! Before T5.8, `scheduler.namespace` and `scheduler.tick_interval_seconds`
-//! were validated at boot and read by nothing: the runtime scopes the
-//! scheduler by `controllers.namespace` and drives it on the controllers'
-//! fallback tick, and does so until it builds the scheduler through
-//! `Scheduler::from_config`. These tests build it that way and check each
-//! field's effect against a real `StoreMesh`.
+//! were validated at boot and read by nothing: the runtime scoped the
+//! scheduler by `controllers.namespace` and drove it on the controllers'
+//! fallback tick. It builds the scheduler through `Scheduler::from_config`
+//! now, which is the only reader of the config and the only constructor
+//! that reads every field. These tests build it that way and check each
+//! field's effect against a real `StoreMesh`, including across
+//! `ConfiguredScheduler::into_parts`, the handover a host that owns its own
+//! driver wiring takes.
 
 mod common;
 
@@ -14,7 +17,7 @@ use std::time::Duration;
 
 use engenho_config::{SchedulerConfig, SchedulerStrategyKind};
 use engenho_controllers::{KindFilter, WatchDriverConfig};
-use engenho_scheduler::{RoundRobinStrategy, Scheduler, SchedulerError};
+use engenho_scheduler::{NamespaceScope, RoundRobinStrategy, Scheduler, SchedulerError};
 use engenho_store::{
     InProcessRouter, ResourceKey, StoreMesh,
     command::{Reason, ResourceCommand},
@@ -165,14 +168,18 @@ async fn an_empty_configured_namespace_schedules_every_namespace() {
 
 #[tokio::test]
 async fn a_scheduler_given_an_empty_namespace_is_not_scoped_to_nothing() {
-    // `Some("")` used to reach the store as a filter for the namespace
-    // named "", which holds no pod: every tick succeeded and placed nothing.
+    // `Scheduler::new` used to take `Option<String>` and resolve it
+    // itself, so `Some(String::new())` was writable at any call site: it
+    // reached the store as a filter for the namespace named "", which
+    // holds no pod, and every tick succeeded having placed nothing. The
+    // constructor now takes a `NamespaceScope`, and the empty name is
+    // resolved once on the way in.
     let store = two_namespaces().await;
 
     let sched = Scheduler::new(
         store.clone(),
         RoundRobinStrategy::new(),
-        Some(String::new()),
+        NamespaceScope::from_name(""),
     );
     let report = sched.tick().await.unwrap();
     drop(sched);
@@ -202,23 +209,6 @@ async fn a_zero_tick_interval_is_refused() {
             "a zero tick must be refused, got a fallback of {:?}",
             c.fallback_interval()
         ),
-    }
-    teardown(store).await;
-}
-
-#[tokio::test]
-async fn an_unimplemented_strategy_is_refused() {
-    let store = boot_store().await;
-    let cfg = SchedulerConfig {
-        strategy: SchedulerStrategyKind::BinPack,
-        ..config("", 5)
-    };
-    match Scheduler::from_config(store.clone(), &cfg) {
-        Err(SchedulerError::UnsupportedStrategy { requested }) => {
-            assert_eq!(requested, SchedulerStrategyKind::BinPack);
-        }
-        Err(other) => panic!("expected UnsupportedStrategy, got {other:?}"),
-        Ok(_) => panic!("BinPack must be refused, never run as round-robin"),
     }
     teardown(store).await;
 }
@@ -257,6 +247,84 @@ async fn the_driver_ticks_on_the_configured_interval() {
         landed.as_deref(),
         Some("node-1"),
         "the configured 1s fallback tick never ran the scheduler"
+    );
+
+    teardown(store).await;
+}
+
+/// `Scheduler::from_config` is now the only way to read `strategy`.
+/// `make_scheduling_strategy` used to be a second, public one, and these
+/// two are its unit tests, re-aimed at the surviving reader: the strategy
+/// still reaches the scheduler, and an unimplemented one is still a typed
+/// error rather than a round-robin wearing the requested name.
+#[tokio::test]
+async fn the_configured_strategy_is_the_one_the_scheduler_runs() {
+    let store = boot_store().await;
+    let configured = Scheduler::from_config(store.clone(), &config("", 5)).unwrap();
+    assert_eq!(configured.scheduler().strategy_name(), "round_robin");
+    drop(configured);
+    teardown(store).await;
+}
+
+#[tokio::test]
+async fn every_unimplemented_strategy_is_refused() {
+    let store = boot_store().await;
+    for kind in [
+        SchedulerStrategyKind::BinPack,
+        SchedulerStrategyKind::Affinity,
+    ] {
+        let cfg = SchedulerConfig {
+            strategy: kind,
+            ..config("", 5)
+        };
+        match Scheduler::from_config(store.clone(), &cfg) {
+            Err(SchedulerError::UnsupportedStrategy { requested }) => {
+                assert_eq!(requested, kind);
+            }
+            Err(other) => panic!("expected UnsupportedStrategy for {kind:?}, got {other:?}"),
+            Ok(_) => panic!(
+                "unimplemented strategy {kind:?} must be a typed error, NOT a round-robin fallback"
+            ),
+        }
+    }
+    teardown(store).await;
+}
+
+/// `into_parts` is how a host that owns its own driver wiring gets the
+/// scheduler out. Both configured fields have to survive the handover: the
+/// scheduler it yields must still be scoped by `scheduler.namespace`, and
+/// the cadence it yields must still be `scheduler.tick_interval_seconds`.
+/// A handover that rebuilt the scheduler, or reached past the config for a
+/// default scope, would leave the host driving an unscoped scheduler on
+/// someone else's tick with nothing saying so.
+#[tokio::test]
+async fn into_parts_hands_out_the_configured_scheduler_and_its_cadence() {
+    let store = two_namespaces().await;
+
+    let (scheduler, fallback) = Scheduler::from_config(store.clone(), &config("team-a", 7))
+        .unwrap()
+        .into_parts();
+
+    assert_eq!(
+        fallback,
+        Duration::from_secs(7),
+        "into_parts must yield the configured tick, not a default"
+    );
+
+    // Behaviour, not a field read: drive the scheduler it handed back and
+    // see which pods it places.
+    let report = scheduler.tick().await.unwrap();
+    drop(scheduler);
+
+    assert_eq!(report.pending_pods, 1, "only team-a's pod is in scope");
+    assert_eq!(
+        bound_node(&get_pod(&store, "team-a", "pa").await),
+        Some("node-1")
+    );
+    assert_eq!(
+        bound_node(&get_pod(&store, "team-b", "pb").await),
+        None,
+        "the scheduler into_parts handed back lost its namespace scope"
     );
 
     teardown(store).await;

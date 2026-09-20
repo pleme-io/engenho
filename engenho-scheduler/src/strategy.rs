@@ -31,13 +31,11 @@ pub trait SchedulingStrategy: Send + Sync {
     async fn pick<'a>(&self, pod: &'a Value, feasible: &'a Feasible<'a>) -> String;
 }
 
-/// Blanket impl so the boxed trait object that
-/// [`crate::make_scheduling_strategy`] returns composes directly with
+/// Blanket impl so a boxed strategy composes directly with
 /// [`crate::Scheduler::new`]`<S: SchedulingStrategy + 'static>`. Without
-/// this, the config-driven factory output (`Box<dyn SchedulingStrategy>`)
-/// can't be handed to the scheduler, forcing callers to match on the
-/// strategy kind a second time. Delegates every method to the inner
-/// strategy.
+/// this, a caller holding a `Box<dyn SchedulingStrategy>` can't hand it to
+/// the scheduler, and has to match on the strategy kind a second time to
+/// recover a concrete type. Delegates every method to the inner strategy.
 #[async_trait]
 impl SchedulingStrategy for Box<dyn SchedulingStrategy> {
     fn name(&self) -> &'static str {

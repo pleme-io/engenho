@@ -32,18 +32,29 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    /// A scheduler over `store` placing pods from `namespace`, where `None`
-    /// and `Some("")` both mean every namespace.
+    /// A scheduler over `store` placing the pods `scope` names.
+    ///
+    /// `scope` is a [`NamespaceScope`], not an `Option<String>`: the caller
+    /// resolves what an empty name means ONCE, at
+    /// [`NamespaceScope::from_name`], where it reads as every namespace.
+    /// The old spelling took the option and resolved it here, which left
+    /// `Some(String::new())` writable at every call site — a scheduler
+    /// filtered to the namespace named "", holding no pod, reporting a
+    /// successful tick for placing nothing. There is no longer a way to
+    /// spell it: `NamespaceScope::Only` can only hold a [`ScopedNamespace`],
+    /// which is never empty.
     ///
     /// Operator config goes through [`Scheduler::from_config`] instead, which
     /// reads every field of `SchedulerConfig`.
+    ///
+    /// [`ScopedNamespace`]: crate::ScopedNamespace
     #[must_use]
     pub fn new<S: SchedulingStrategy + 'static>(
         store: Arc<StoreMesh>,
         strategy: S,
-        namespace: Option<String>,
+        scope: NamespaceScope,
     ) -> Self {
-        Self::assemble(store, Box::new(strategy), NamespaceScope::from(namespace))
+        Self::assemble(store, Box::new(strategy), scope)
     }
 
     /// The one place a `Scheduler` is put together.

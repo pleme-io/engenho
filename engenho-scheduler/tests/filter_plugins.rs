@@ -11,7 +11,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use engenho_scheduler::{RoundRobinStrategy, Scheduler, TickReport};
+use engenho_scheduler::{NamespaceScope, RoundRobinStrategy, Scheduler, TickReport};
 use engenho_store::{
     InProcessRouter, ResourceKey, StoreMesh,
     command::{Reason, ResourceCommand},
@@ -113,7 +113,7 @@ fn unschedulable_message(pod: &Value) -> Option<&str> {
 }
 
 async fn tick(store: &Arc<StoreMesh>, strategy: RoundRobinStrategy) -> TickReport {
-    Scheduler::new(store.clone(), strategy, None)
+    Scheduler::new(store.clone(), strategy, NamespaceScope::All)
         .tick()
         .await
         .unwrap()

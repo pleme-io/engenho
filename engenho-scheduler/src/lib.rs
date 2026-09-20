@@ -56,7 +56,7 @@ pub mod scheduler;
 pub mod scope;
 pub mod strategy;
 
-pub use config_bridge::{ConfiguredScheduler, make_scheduling_strategy};
+pub use config_bridge::ConfiguredScheduler;
 pub use error::SchedulerError;
 pub use filter::{
     Candidate, Diagnosis, Feasible, FilterPlugin, Filtered, Rejection, admit, filter,

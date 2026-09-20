@@ -10,7 +10,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use engenho_scheduler::{RoundRobinStrategy, Scheduler};
+use engenho_scheduler::{NamespaceScope, RoundRobinStrategy, Scheduler};
 use engenho_store::{
     InProcessRouter, ResourceKey, StoreMesh,
     command::{Reason, ResourceCommand},
@@ -106,7 +106,11 @@ async fn scheduler_binds_single_pending_pod_to_only_available_node() {
 
     assert!(pod_node_name(&store, "pending-pod").await.is_none());
 
-    let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+    let sched = Scheduler::new(
+        store.clone(),
+        RoundRobinStrategy::new(),
+        NamespaceScope::All,
+    );
     let report = sched.tick().await.unwrap();
     assert_eq!(report.pending_pods, 1);
     assert_eq!(report.bound.len(), 1);
@@ -133,7 +137,11 @@ async fn scheduler_round_robins_across_multiple_pending_pods() {
         put_pending_pod(&store, p).await;
     }
 
-    let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+    let sched = Scheduler::new(
+        store.clone(),
+        RoundRobinStrategy::new(),
+        NamespaceScope::All,
+    );
     let report = sched.tick().await.unwrap();
     assert_eq!(report.pending_pods, 3);
     assert_eq!(report.bound.len(), 3);
@@ -180,7 +188,11 @@ async fn scheduler_skips_already_bound_pods() {
     // Add a pending one too.
     put_pending_pod(&store, "p2").await;
 
-    let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+    let sched = Scheduler::new(
+        store.clone(),
+        RoundRobinStrategy::new(),
+        NamespaceScope::All,
+    );
     let report = sched.tick().await.unwrap();
     // Only p2 is pending; already-bound is skipped.
     assert_eq!(report.pending_pods, 1);
@@ -236,7 +248,11 @@ async fn a_pod_whose_only_node_is_cordoned_is_marked_unschedulable() {
     common::put_fresh_lease(&store, "cordoned").await;
     put_pending_pod(&store, "lonely").await;
 
-    let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+    let sched = Scheduler::new(
+        store.clone(),
+        RoundRobinStrategy::new(),
+        NamespaceScope::All,
+    );
     let report = sched.tick().await.unwrap();
     assert_eq!(report.pending_pods, 1);
     assert_eq!(report.bound.len(), 0);
@@ -275,7 +291,7 @@ async fn scheduler_namespace_filter_works() {
     let sched = Scheduler::new(
         store.clone(),
         RoundRobinStrategy::new(),
-        Some("default".into()),
+        NamespaceScope::from_name("default"),
     );
     let report = sched.tick().await.unwrap();
     assert_eq!(report.pending_pods, 1);
@@ -302,7 +318,11 @@ async fn scheduler_namespace_filter_works() {
 /// Tick once over one pending pod and return (report, where it landed).
 async fn schedule_one(store: &Arc<StoreMesh>) -> (engenho_scheduler::TickReport, Option<String>) {
     put_pending_pod(store, "p").await;
-    let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+    let sched = Scheduler::new(
+        store.clone(),
+        RoundRobinStrategy::new(),
+        NamespaceScope::All,
+    );
     let report = sched.tick().await.unwrap();
     drop(sched);
     (report, pod_node_name(store, "p").await)
@@ -423,7 +443,11 @@ async fn the_runtime_reads_the_same_counts_the_scheduler_kept() {
     let store = boot_store().await;
     put_node(&store, "node-1").await;
     put_pending_pod(&store, "pending-pod").await;
-    let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+    let sched = Scheduler::new(
+        store.clone(),
+        RoundRobinStrategy::new(),
+        NamespaceScope::All,
+    );
 
     let first = Controller::tick(&sched).await.unwrap();
     assert_eq!(first.objects_examined, 1);

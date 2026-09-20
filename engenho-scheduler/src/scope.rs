@@ -7,6 +7,12 @@
 /// under that name, so a scheduler scoped to it would place nothing while
 /// every tick reported success. [`ScopedNamespace`] cannot hold an empty
 /// name, so that scope cannot be built.
+///
+/// This is also the only namespace spelling [`crate::Scheduler::new`] takes.
+/// There is deliberately no `From<Option<String>>`: an optional name is the
+/// shape that let `Some(String::new())` be written at a call site and
+/// resolved somewhere else, and a constructor that accepts it is a
+/// constructor where the empty namespace is still expressible.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NamespaceScope {
     /// Pods in every namespace.
@@ -52,16 +58,6 @@ impl NamespaceScope {
     }
 }
 
-/// The spelling [`crate::Scheduler::new`] takes. `Some("")` reads as
-/// [`NamespaceScope::All`], the same as the config's empty string.
-impl From<Option<String>> for NamespaceScope {
-    fn from(namespace: Option<String>) -> Self {
-        namespace
-            .as_deref()
-            .map_or(Self::All, NamespaceScope::from_name)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,18 +72,5 @@ mod tests {
     fn a_name_is_that_namespace_alone() {
         let scope = NamespaceScope::from_name("team-a");
         assert_eq!(scope.list_filter(), Some("team-a"));
-    }
-
-    #[test]
-    fn an_optional_empty_name_never_scopes_to_the_empty_namespace() {
-        assert_eq!(NamespaceScope::from(None), NamespaceScope::All);
-        assert_eq!(
-            NamespaceScope::from(Some(String::new())),
-            NamespaceScope::All
-        );
-        assert_eq!(
-            NamespaceScope::from(Some("team-a".to_owned())).list_filter(),
-            Some("team-a")
-        );
     }
 }

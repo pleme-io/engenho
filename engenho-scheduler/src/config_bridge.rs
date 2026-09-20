@@ -1,13 +1,19 @@
 //! Bridge from operator-facing [`engenho_config::SchedulerConfig`] to a
 //! running scheduler.
 //!
-//! [`Scheduler::from_config`] is the one reader of `SchedulerConfig`. It
-//! destructures the struct with no `..`, so a field added to the config
-//! does not compile (E0027) until this file says what it means. A field
-//! can still be discarded as `field: _`, and only review catches that.
+//! [`Scheduler::from_config`] is the ONLY reader of `SchedulerConfig`, and
+//! the only way to build a scheduler from one. It destructures the struct
+//! with no `..`, so a field added to the config does not compile (E0027)
+//! until this file says what it means. A field can still be discarded as
+//! `field: _`, and only review catches that.
 //!
-//! [`make_scheduling_strategy`] reads `strategy` alone. It stays for the
-//! caller that has not moved to [`Scheduler::from_config`] yet.
+//! What it returns is a [`ConfiguredScheduler`]: the scheduler and the
+//! fallback cadence config named, carried together. A caller takes them
+//! apart with [`ConfiguredScheduler::into_parts`] and hosts them itself, or
+//! hands both to a [`WatchDriver`] in one step with
+//! [`ConfiguredScheduler::into_watch_driver`]. There is no third path that
+//! reads `strategy` alone and leaves `namespace` and
+//! `tick_interval_seconds` on the floor.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -27,7 +33,10 @@ use crate::strategy::{RoundRobinStrategy, SchedulingStrategy};
 ///
 /// The cadence belongs to the driver that hosts the scheduler, not to the
 /// reconcile itself, so it is carried beside the scheduler rather than in
-/// it. [`Self::into_watch_driver`] is how it reaches the driver.
+/// it. The two travel together so that a host cannot pick up the scheduler
+/// and drive it on some other loop's tick: to get the `Scheduler` out at
+/// all you call [`Self::into_parts`], which hands you the cadence in the
+/// same expression.
 pub struct ConfiguredScheduler {
     scheduler: Scheduler,
     /// Non-zero by construction: built only from a [`NonZeroU32`].
@@ -48,6 +57,24 @@ impl ConfiguredScheduler {
         self.fallback_interval
     }
 
+    /// Take the pair apart: the configured scheduler, and the fallback
+    /// cadence whatever hosts it must run on.
+    ///
+    /// For a host that owns its own driver wiring and so cannot use
+    /// [`Self::into_watch_driver`]. It is one call returning both, rather
+    /// than a getter per field, so a host that reaches for the scheduler
+    /// is handed its cadence whether it asked or not — taking the
+    /// scheduler and driving it on the controllers' tick is not a shape
+    /// this type will spell.
+    #[must_use]
+    pub fn into_parts(self) -> (Scheduler, Duration) {
+        let Self {
+            scheduler,
+            fallback_interval,
+        } = self;
+        (scheduler, fallback_interval)
+    }
+
     /// Host the scheduler in a [`WatchDriver`] over its own store.
     ///
     /// `base` carries the runtime-wide driver policy (wake filter,
@@ -55,10 +82,7 @@ impl ConfiguredScheduler {
     /// the configured one; everything else is kept.
     #[must_use]
     pub fn into_watch_driver(self, base: WatchDriverConfig) -> WatchDriver<Scheduler> {
-        let Self {
-            scheduler,
-            fallback_interval,
-        } = self;
+        let (scheduler, fallback_interval) = self.into_parts();
         let store = Arc::clone(scheduler.store());
         WatchDriver::new(
             scheduler,
@@ -111,10 +135,13 @@ impl Scheduler {
     }
 }
 
-/// Construct the strategy trait object the operator's config asks for.
+/// The strategy trait object the operator's config asks for.
 ///
-/// Reads `cfg.strategy` and nothing else. [`Scheduler::from_config`] reads
-/// the whole config and is the path new callers take.
+/// Private, and the only caller is [`Scheduler::from_config`]. It was
+/// public as `make_scheduling_strategy` while the daemon still built the
+/// scheduler a piece at a time; that caller is gone, and with it the one
+/// way to read `strategy` while leaving `namespace` and
+/// `tick_interval_seconds` unread.
 ///
 /// Future strategies (`BinPack`, `Affinity`) plug in here as new match
 /// arms. Until a strategy is actually implemented, requesting it returns
@@ -122,19 +149,8 @@ impl Scheduler {
 /// downgrade to round-robin. The operator asked for `BinPack`; giving them
 /// round-robin + a warning log is a warn-then-wrong-answer that the
 /// CONTINUOUS-CONVERGENCE + TYPED-SPEC rules forbid. A misconfigured
-/// strategy now fails fast at config-validate / boot time with a named
-/// error instead of running the wrong scheduler.
-///
-/// # Errors
-///
-/// Returns [`SchedulerError::UnsupportedStrategy`] when `cfg.strategy` is
-/// a designed-but-unimplemented strategy (`BinPack`, `Affinity`).
-pub fn make_scheduling_strategy(
-    cfg: &SchedulerConfig,
-) -> Result<Box<dyn SchedulingStrategy>, SchedulerError> {
-    strategy_for(cfg.strategy)
-}
-
+/// strategy fails fast at config-validate / boot time with a named error
+/// instead of running the wrong scheduler.
 fn strategy_for(
     kind: SchedulerStrategyKind,
 ) -> Result<Box<dyn SchedulingStrategy>, SchedulerError> {
@@ -142,46 +158,6 @@ fn strategy_for(
         SchedulerStrategyKind::RoundRobin => Ok(Box::new(RoundRobinStrategy::new())),
         requested @ (SchedulerStrategyKind::BinPack | SchedulerStrategyKind::Affinity) => {
             Err(SchedulerError::UnsupportedStrategy { requested })
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn cfg_with(strategy: SchedulerStrategyKind) -> SchedulerConfig {
-        SchedulerConfig {
-            strategy,
-            namespace: String::new(),
-            tick_interval_seconds: 5,
-        }
-    }
-
-    #[test]
-    fn round_robin_constructs_ok() {
-        let s = make_scheduling_strategy(&cfg_with(SchedulerStrategyKind::RoundRobin))
-            .expect("round_robin always constructs");
-        assert_eq!(s.name(), "round_robin");
-    }
-
-    #[test]
-    fn unsupported_strategy_is_typed_error() {
-        for kind in [
-            SchedulerStrategyKind::BinPack,
-            SchedulerStrategyKind::Affinity,
-        ] {
-            // `Box<dyn SchedulingStrategy>` isn't `Debug`, so match the
-            // Result rather than `expect_err`.
-            match make_scheduling_strategy(&cfg_with(kind)) {
-                Err(SchedulerError::UnsupportedStrategy { requested }) => {
-                    assert_eq!(requested, kind);
-                }
-                Err(other) => panic!("expected UnsupportedStrategy, got {other:?}"),
-                Ok(_) => panic!(
-                    "unimplemented strategy {kind:?} must be a typed error, NOT a round-robin fallback"
-                ),
-            }
         }
     }
 }
