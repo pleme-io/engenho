@@ -1381,6 +1381,10 @@ pub async fn run_watch_loop<S, R>(
         // The acknowledgement is on the wire before the watch's first
         // event can be: the forwarding task starts only now.
         if let Some((watch_id, feed)) = opened {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "request-scoped pump: lives for one watch id; ended by client cancel (abort-then-await above) or hang-up (abort_all below), and its handle is held in `open` for the whole of that life"
+            )]
             open.insert(
                 watch_id,
                 tokio::spawn(forward(identity, watch_id, feed, tx.clone())),
@@ -1446,6 +1450,10 @@ impl<S: EtcdWatchStore> etcdserverpb::watch_server::Watch for WatchSvc<S> {
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<WatchResponse, Status>>(256);
         let store = self.store_handle();
         let identity = self.identity;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "request-scoped pump: lives for one gRPC watch stream; ends when the client hangs up, which closes `tx` and drops the ReceiverStream this returns"
+        )]
         tokio::spawn(async move {
             run_watch_loop(store, identity, request.into_inner(), tx).await;
         });
@@ -1558,6 +1566,10 @@ mod watch_tests {
         }
         drop(req_tx);
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test-scoped pump: stands in for the gRPC stream task so the tests drive the real loop; lives for one `drive_raw` call, ended by the test runtime at the end of the `#[tokio::test]`"
+        )]
         tokio::spawn(run_watch_loop(
             st,
             ID,

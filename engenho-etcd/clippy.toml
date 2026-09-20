@@ -1,0 +1,38 @@
+# engenho-etcd — crate-local clippy config.
+#
+# clippy reads ONE clippy.toml per crate (the first found walking up from the
+# manifest), so this REPLACES the workspace root's rather than extending it.
+# The root carries no settings today (comments only — see ../clippy.toml for
+# why the format!() ban is per-crate opt-in), so nothing is lost here; if it
+# ever gains settings, copy them into this file too.
+#
+# ── Every task this crate starts is named, with its scope (T0.4, T2.7) ────
+#
+# T0.4 bans every way to spawn a task or thread, so that the tasks a process
+# runs are a CATALOG rather than whatever the code happened to call. A
+# supervised child belongs in that catalog; the two tasks below deliberately
+# do not, and the ban is what forces each of them to say so at its call site.
+#
+# The exception is spelled `#[expect(clippy::disallowed_methods, reason = …)]`
+# and never `#[allow]`: `expect` is fulfilled only while the ban is actually
+# in force, so deleting the entries below turns all three sites into
+# `unfulfilled_lint_expectations` instead of quietly un-gating the crate. The
+# pairing is also pinned by `tests/spawns_are_declared.rs`, which fails on a
+# spawn with no stated reason without needing clippy to run at all.
+#
+#   cargo clippy --no-deps -p engenho-etcd --all-targets --all-features \
+#     -- -D clippy::disallowed_methods -D unfulfilled_lint_expectations
+#
+# (`--no-deps` and the two named lints, not `-D warnings`: this crate carries
+# pre-existing pedantic debt — 181 findings on 2026-09-19 — that T0.4's
+# `pending-clippy-debt` tracks separately. Denying only these two lints is a
+# gate that is green today and red on exactly the regression it names.)
+disallowed-methods = [
+  { path = "tokio::spawn", reason = "a task engenho runs belongs in the supervised Child catalog (T0.4); a request-scoped pump states its scope in an #[expect] reason" },
+  { path = "tokio::task::spawn", reason = "a task engenho runs belongs in the supervised Child catalog (T0.4); a request-scoped pump states its scope in an #[expect] reason" },
+  { path = "tokio::task::spawn_blocking", reason = "a blocking task engenho runs belongs in the supervised Child catalog (T0.4)" },
+  { path = "tokio::task::spawn_local", reason = "a task engenho runs belongs in the supervised Child catalog (T0.4)" },
+  { path = "tokio::task::JoinSet::spawn", reason = "a task engenho runs belongs in the supervised Child catalog (T0.4)" },
+  { path = "tokio::runtime::Handle::spawn", reason = "a task engenho runs belongs in the supervised Child catalog (T0.4)" },
+  { path = "std::thread::spawn", reason = "a thread engenho runs belongs in the supervised Child catalog (T0.4)" },
+]
