@@ -129,11 +129,44 @@ pub struct ManagedFieldsEntry {
 
 /// `meta/v1.ManagedFieldsOperationType` — the operation an entry records.
 ///
-/// The wire values are `PascalCase` literals (`"Apply"` / `"Update"`);
-/// serde `rename` pins them so the round-trip is byte-exact against
-/// upstream.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Upstream types this as a Go `string`, not a closed set: the apiserver
+/// writes `"Apply"` / `"Update"` but DECODES any value, so a closed Rust
+/// enum refuses bodies the cluster it mirrors accepts — the whole object,
+/// not just the field. Open, following `curated_enums::SecretType`: the two
+/// operations upstream documents are [`KnownManagedFieldsOperation`], and
+/// any other string rides through as
+/// [`Other`](ManagedFieldsOperation::Other) verbatim so the round-trip
+/// stays byte-exact instead of failing.
+///
+/// The wire values of the known pair are `PascalCase` literals; serde
+/// `rename` pins them so they are byte-exact against upstream.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
 pub enum ManagedFieldsOperation {
+    /// One of the operations upstream documents.
+    Known(KnownManagedFieldsOperation),
+    /// Any other operation string, preserved verbatim. An unrecognized
+    /// operation is NOT an apply: a consumer that treats it as one is
+    /// concluding what it did not observe.
+    Other(String),
+}
+
+impl Default for ManagedFieldsOperation {
+    fn default() -> Self {
+        Self::Known(KnownManagedFieldsOperation::Apply)
+    }
+}
+
+impl ManagedFieldsOperation {
+    /// `Apply` — the server-side-apply operation.
+    pub const APPLY: Self = Self::Known(KnownManagedFieldsOperation::Apply);
+    /// `Update` — every non-apply write.
+    pub const UPDATE: Self = Self::Known(KnownManagedFieldsOperation::Update);
+}
+
+/// The closed pair of operations upstream's SSA machinery writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum KnownManagedFieldsOperation {
     /// A server-side apply (`application/apply-patch+yaml`).
     #[default]
     #[serde(rename = "Apply")]
@@ -254,7 +287,7 @@ mod tests {
     fn managed_fields_entry_round_trips_camel_case() {
         let entry = ManagedFieldsEntry {
             manager: "kubectl".into(),
-            operation: ManagedFieldsOperation::Apply,
+            operation: ManagedFieldsOperation::APPLY,
             api_version: "v1".into(),
             time: None,
             fields_type: "FieldsV1".into(),
@@ -273,12 +306,87 @@ mod tests {
     #[test]
     fn managed_fields_operation_wire_values_are_pascal_case() {
         assert_eq!(
-            serde_json::to_string(&ManagedFieldsOperation::Apply).unwrap(),
+            serde_json::to_string(&ManagedFieldsOperation::APPLY).unwrap(),
             "\"Apply\""
         );
         assert_eq!(
-            serde_json::to_string(&ManagedFieldsOperation::Update).unwrap(),
+            serde_json::to_string(&ManagedFieldsOperation::UPDATE).unwrap(),
             "\"Update\""
+        );
+        assert_eq!(
+            serde_json::from_str::<ManagedFieldsOperation>("\"Apply\"").unwrap(),
+            ManagedFieldsOperation::APPLY
+        );
+        assert_eq!(
+            serde_json::from_str::<ManagedFieldsOperation>("\"Update\"").unwrap(),
+            ManagedFieldsOperation::UPDATE
+        );
+    }
+
+    #[test]
+    fn an_unknown_managed_fields_operation_is_carried_not_refused() {
+        // Upstream's ManagedFieldsOperationType is a Go string: the
+        // apiserver DECODES any value there. An entry carrying one must
+        // decode — refusing it refuses the WHOLE object, not the one
+        // field — and must re-serialize to the bytes it arrived as.
+        // Asserted as behaviour, so it holds whatever shape the typed
+        // surface takes.
+        let entry: ManagedFieldsEntry = serde_json::from_value(serde_json::json!({
+            "manager": "kubectl",
+            "operation": "operationValue",
+            "apiVersion": "v1",
+            "fieldsType": "FieldsV1",
+        }))
+        .expect("an unknown operation string decodes");
+        let j = serde_json::to_string(&entry).unwrap();
+        assert!(
+            j.contains("\"operation\":\"operationValue\""),
+            "the unknown operation is re-serialized verbatim: {j}"
+        );
+        // STATE RESOLUTION: an operation nobody recognized is its own
+        // state. It must not read as Apply, or a conflict detector keyed
+        // on `== Apply` silently grants it apply-ownership.
+        assert_ne!(entry.operation, ManagedFieldsOperation::APPLY);
+        assert_ne!(entry.operation, ManagedFieldsOperation::UPDATE);
+    }
+
+    #[test]
+    fn an_object_with_an_unknown_operation_round_trips_through_object_meta() {
+        // The field sits inside ObjectMeta, which every generated v1.34
+        // struct embeds — so a refusal here refuses whole upstream bodies.
+        let raw = serde_json::json!({
+            "name": "foo",
+            "managedFields": [
+                {"manager": "m", "operation": "operationValue", "apiVersion": "v1"},
+                {"manager": "n", "operation": "Apply", "apiVersion": "v1"},
+            ]
+        });
+        let meta: ObjectMeta =
+            serde_json::from_value(raw.clone()).expect("an unknown operation decodes in-place");
+        assert_ne!(
+            meta.managed_fields[0].operation,
+            ManagedFieldsOperation::APPLY
+        );
+        assert_eq!(
+            meta.managed_fields[1].operation,
+            ManagedFieldsOperation::APPLY
+        );
+        assert_eq!(serde_json::to_value(&meta).unwrap(), raw);
+    }
+
+    #[test]
+    fn an_unknown_managed_fields_operation_is_its_own_typed_state() {
+        // The typed surface NAMES the third state rather than folding it
+        // into one of the two known ones; the default stays Apply.
+        let unknown: ManagedFieldsOperation =
+            serde_json::from_str("\"operationValue\"").expect("decodes");
+        assert_eq!(
+            unknown,
+            ManagedFieldsOperation::Other("operationValue".into())
+        );
+        assert_eq!(
+            ManagedFieldsOperation::default(),
+            ManagedFieldsOperation::APPLY
         );
     }
 
