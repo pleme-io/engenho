@@ -5,8 +5,6 @@ metadata:
   namespace: engenho
 spec:
   interval: 5m
-  dependsOn:
-    - name: nats
   chart:
     spec:
       chart: vector
@@ -22,26 +20,18 @@ spec:
       api:
         enabled: true
         address: 0.0.0.0:8686
+      # The engenho_health and engenho_attestation sources were `type: nats`,
+      # reading subjects off a broker no engenho build publishes to: the
+      # fabric is in-binary and engenho-teia's NATS client is behind the
+      # `teia-nats` feature. They are retired with the broker
+      # (flux/retired/engenho-stack-nats/), and the console sink that took
+      # them as its only inputs goes with them — a sink whose inputs name
+      # nothing is refused by vector at startup.
       sources:
         kubernetes_logs:
           type: kubernetes_logs
-        engenho_health:
-          type: nats
-          url: "nats://nats:4222"
-          subject: "engenho.>.health.>"
-          queue: "vector-health"
-        engenho_attestation:
-          type: nats
-          url: "nats://nats:4222"
-          subject: "engenho.>.attestation.>"
-          queue: "vector-attestation"
       sinks:
         prometheus_exporter:
           type: prometheus_exporter
           inputs: ["kubernetes_logs"]
           address: 0.0.0.0:9090
-        console:
-          type: console
-          inputs: ["engenho_health", "engenho_attestation"]
-          encoding:
-            codec: json

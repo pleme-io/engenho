@@ -1,0 +1,311 @@
+;; flux-fabric.test.tlisp — (deftest …) suite for ci/flux-fabric.tlisp.
+;; Run by pleme-io/actions/tlisp-test (test.yml, job ci-contract-tests) as
+;; stdlib + unit + this file with TLISP_TEST=1, from the repository root.
+;;
+;; The first tests read the real flux/engenho-stack and the real retired
+;; directory, so they fail when the repository breaks a rule or when the
+;; retirement stops being a move. One of them measures what the rules had to
+;; chew on, because all four would pass over a set with no dependsOn edge, no
+;; sink and no local chart — a green that proved nothing.
+;;
+;; The rest run the check over a small fixture stack that keeps every rule,
+;; then over one mutation per rule. The last test is the shape this item
+;; retired, in its dangerous half-done form: the NATS manifests moved out
+;; while the three references to them stay behind. On that input the fabric
+;; rule goes quiet — the broker really is gone — and the other three fire.
+
+(define (t:has? found needle) (any? (fn (f) (string-contains? f needle)) found))
+
+;; A fixture with one substring replaced; the replacement must happen, or the
+;; mutation test would silently check the unmutated fixture.
+(define (t:swap text from to)
+  (assert (string-contains? text from) (string-append "fixture no longer contains: " from))
+  (string-replace text from to))
+
+;; ── the real tree ────────────────────────────────────────────────────────
+
+(define (t:real-objects)
+  (ff:objects (ff:stack-path (yaml-parse (read-file ff:KUSTOMIZATION)))))
+
+(deftest "every manifest the engenho-stack Kustomization reconciles keeps every rule"
+  (let ((r (ff:check-all (t:real-objects) ff:chart-keys-on-disk)))
+    (for-each (fn (f) (print-line (string-append "  " f))) (car r))
+    (assert (= (length (car r)) 0) "no findings under the reconciled path")
+    (assert (> (car (cdr r)) 0) "and the scan read at least one manifest")
+    (assert (> (car (cdr (cdr r))) 0) "at least one of which is a HelmRelease")))
+
+;; Without this the four rules could all be green over a set that has no
+;; dependsOn edge, no vector sink and no local chart to check them against.
+(deftest "the real set gives each rule something to check, so a green is not vacuous"
+  (let* ((objects (t:real-objects))
+         (releases (filter ff:helm-release? objects))
+         (edges (reduce (fn (n o) (+ n (length (alist-get (ff:spec o) "dependsOn" (list)))))
+                  0 releases))
+         (sinks (reduce
+                  (fn (n o)
+                    (+ n (length (alist-get
+                                   (alist-get (alist-get (alist-get (ff:spec o) "values" (list))
+                                                "customConfig" (list)) "sinks" (list))
+                                   "prometheus_exporter" (list)))))
+                  0 releases))
+         (local (filter (fn (o) (string-starts-with? (ff:chart o) ff:LOCAL-CHART-PREFIX)) releases)))
+    (assert (>= (length releases) 2) "at least two HelmReleases")
+    (assert (>= edges 1) "at least one dependsOn edge for the depends rule")
+    (assert (> sinks 0) "a vector sink with inputs for the inputs rule")
+    (assert (>= (length local) 1) "at least one HelmRelease on a chart in this repository")
+    (assert (> (length (alist-get (ff:spec (car local)) "values" (list))) 0)
+      "which passes values for the values rule")))
+
+;; The retirement, as behaviour: the broker is out of the reconciled set AND
+;; still on disk, parseable, beside a README. A deletion would pass the first
+;; assertion alone, which is why the rest are here.
+(deftest "the NATS layer is retired, not deleted: out of the reconciled set, kept on disk"
+  (let ((objects (t:real-objects)))
+    (assert (= (length (filter (fn (o) (equal? (ff:name o) "nats")) objects)) 0)
+      "no reconciled object is named nats")
+    (assert (= (length (ff:fabric-findings-over objects)) 0)
+      "and none declares a broker by chart, repository or URL"))
+  (let ((hr (string-append ff:RETIRED "/nats-helmrelease.yaml"))
+        (repo (string-append ff:RETIRED "/helmrepository-nats.yaml")))
+    (assert (path-exists? hr) "the NATS HelmRelease is kept")
+    (assert (path-exists? repo) "so is its HelmRepository")
+    (assert (path-exists? (string-append ff:RETIRED "/README.md"))
+      "beside a README that says what reviving them takes")
+    (assert (equal? (ff:chart (ff:load hr)) ff:NATS-CHART)
+      "and the kept HelmRelease still declares the nats chart, so it is a move and not a stub")
+    (assert (string-contains? (read-file repo) ff:NATS-REPO-HOST)
+      "and the kept HelmRepository still serves the NATS chart repo")))
+
+(deftest "the retired manifests sit outside the path the Kustomization applies"
+  (let ((dir (ff:stack-path (yaml-parse (read-file ff:KUSTOMIZATION)))))
+    (assert (not (string-starts-with? ff:RETIRED (string-append dir "/")))
+      "flux/retired is not under the reconciled path")
+    (assert (= (length (filter (fn (p) (string-contains? p "retired")) (ff:manifest-paths dir))) 0)
+      "and no retired manifest is picked up by the reconciled glob")))
+
+;; ── a fixture stack that keeps every rule ────────────────────────────────
+
+(define t:CHART-KEYS
+  (fn (chart) (list "global" "config" "vector" "store" "revoada" "apiserver" "mcp" "pleme-lib")))
+
+(define (t:obj name text) (list (string-append "fixture/" name ".yaml") text (yaml-parse text)))
+(define (t:found objects) (car (ff:check-all objects t:CHART-KEYS)))
+
+(define t:VECTOR-REPO "
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: vector
+spec:
+  url: https://helm.vector.dev
+")
+
+(define t:VECTOR-HR "
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: vector
+spec:
+  chart:
+    spec:
+      chart: vector
+      sourceRef:
+        kind: HelmRepository
+        name: vector
+  values:
+    customConfig:
+      sources:
+        kubernetes_logs:
+          type: kubernetes_logs
+      sinks:
+        prometheus_exporter:
+          type: prometheus_exporter
+          inputs: [\"kubernetes_logs\"]
+          address: 0.0.0.0:9090
+")
+
+(define t:ENGENHO-HR "
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: engenho
+spec:
+  dependsOn:
+    - name: vector
+  chart:
+    spec:
+      chart: ./charts/engenho
+  values:
+    vector:
+      enabled: false
+    store:
+      enabled: true
+")
+
+(define t:NATS-HR "
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: nats
+spec:
+  chart:
+    spec:
+      chart: nats
+      sourceRef:
+        kind: HelmRepository
+        name: nats
+")
+
+(define t:NATS-REPO "
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: nats
+spec:
+  url: https://nats-io.github.io/k8s/helm/charts/
+")
+
+;; The stack as it stands after the retirement, with each manifest's text
+;; optionally mutated by the caller.
+(define (t:stack vector-hr engenho-hr)
+  (list (t:obj "helmrepository-vector" t:VECTOR-REPO)
+        (t:obj "vector-helmrelease" vector-hr)
+        (t:obj "engenho-helmrelease" engenho-hr)))
+
+(define (t:fixture) (t:stack t:VECTOR-HR t:ENGENHO-HR))
+
+(deftest "the fixture keeps every rule"
+  (let ((r (ff:check-all (t:fixture) t:CHART-KEYS)))
+    (assert (= (length (car r)) 0) "no findings")
+    (assert (= (car (cdr r)) 3) "three manifests")
+    (assert (= (car (cdr (cdr r))) 2) "two of them HelmReleases")))
+
+;; ── fabric ───────────────────────────────────────────────────────────────
+
+(deftest "a NATS HelmRelease back under the reconciled path is refused"
+  (let ((found (t:found (append (t:fixture) (list (t:obj "nats-helmrelease" t:NATS-HR))))))
+    (assert (= (length found) 1) "one finding")
+    (assert (t:has? found "HelmRelease `nats` deploys a NATS broker") "names the object")
+    (assert (t:has? found "teia-nats") "and the feature the decision belongs to")))
+
+(deftest "the NATS HelmRepository back under the reconciled path is refused"
+  (let ((found (t:found (append (t:fixture) (list (t:obj "helmrepository-nats" t:NATS-REPO))))))
+    (assert (= (length found) 1) "one finding")
+    (assert (t:has? found "serves the NATS chart repository") "names what it serves")))
+
+(deftest "a nats:// URL is refused even with no NATS object in the set"
+  (let ((found (t:found (t:stack
+                          (t:swap t:VECTOR-HR
+                            "        kubernetes_logs:\n          type: kubernetes_logs\n"
+                            "        kubernetes_logs:\n          type: kubernetes_logs\n        engenho_health:\n          type: nats\n          url: \"nats://nats:4222\"\n")
+                          t:ENGENHO-HR))))
+    (assert (= (length found) 1) "one finding")
+    (assert (t:has? found "holds a `nats://` URL") "reads the URL scheme, not the object list")))
+
+(deftest "a vector HelmRepository is not mistaken for the NATS one"
+  (assert (= (length (t:found (list (t:obj "helmrepository-vector" t:VECTOR-REPO)
+                                    (t:obj "vector-helmrelease" t:VECTOR-HR)))) 0)
+    "helm.vector.dev is not nats-io.github.io"))
+
+;; ── depends: the half-move this item had to avoid ────────────────────────
+
+(deftest "a dependsOn naming a release the set does not declare is refused"
+  (let ((found (t:found (t:stack t:VECTOR-HR
+                          (t:swap t:ENGENHO-HR "  dependsOn:\n    - name: vector\n"
+                            "  dependsOn:\n    - name: nats\n    - name: vector\n")))))
+    (assert (= (length found) 1) "one finding")
+    (assert (t:has? found "dependsOn `nats`, which no HelmRelease in this Kustomization declares")
+      "names the unresolved dependency")
+    (assert (t:has? found "dependency not ready")
+      "and what Flux does with it: holds the release there forever")))
+
+(deftest "a dependsOn naming a declared release stays quiet: the rule resolves, it does not ban"
+  (assert (= (length (t:found (t:stack t:VECTOR-HR t:ENGENHO-HR))) 0)
+    "dependsOn vector resolves, because the set declares the vector HelmRelease")
+  (assert (= (length (t:found (list (t:obj "engenho-helmrelease" t:ENGENHO-HR)))) 1)
+    "and the same edge is refused once the vector HelmRelease is not in the set"))
+
+;; ── inputs ───────────────────────────────────────────────────────────────
+
+(deftest "a sink whose input names a removed source is refused"
+  (let ((found (t:found (t:stack
+                          (t:swap t:VECTOR-HR "[\"kubernetes_logs\"]" "[\"engenho_health\"]")
+                          t:ENGENHO-HR))))
+    (assert (= (length found) 1) "one finding")
+    (assert (t:has? found "sink `prometheus_exporter` takes input `engenho_health`") "names both ends")
+    (assert (t:has? found "Vector refuses to start on an unknown input")
+      "and when the cost lands: at startup, after the rollout")))
+
+(deftest "a transform closes the graph for the sink that reads it, and is itself checked"
+  (let ((with-transform
+          (t:swap t:VECTOR-HR
+            "      sinks:\n"
+            "      transforms:\n        remap_health:\n          type: remap\n          inputs: [\"kubernetes_logs\"]\n      sinks:\n")))
+    (assert (= (length (t:found (t:stack
+                                  (t:swap with-transform "[\"kubernetes_logs\"]\n          address"
+                                    "[\"remap_health\"]\n          address")
+                                  t:ENGENHO-HR))) 0)
+      "a sink reading a declared transform resolves")
+    (assert (t:has? (t:found (t:stack
+                               (t:swap with-transform "inputs: [\"kubernetes_logs\"]\n      sinks"
+                                 "inputs: [\"engenho_attestation\"]\n      sinks")
+                               t:ENGENHO-HR))
+              "transform `remap_health` takes input `engenho_attestation`")
+      "and a transform's own input is checked the same way")))
+
+(deftest "a trailing * is vector's prefix glob, not an unknown component"
+  (assert (ff:input-resolves? (list "kubernetes_logs") "kubernetes_*") "matches by prefix")
+  (assert (not (ff:input-resolves? (list "kubernetes_logs") "engenho_*")) "and only by prefix")
+  (assert (not (ff:input-resolves? (list "kubernetes_logs") "kubernetes")) "an exact name is exact"))
+
+;; ── values ───────────────────────────────────────────────────────────────
+
+(deftest "a values key the chart neither declares nor depends on is refused"
+  (let ((found (t:found (t:stack t:VECTOR-HR
+                          (t:swap t:ENGENHO-HR "    vector:\n      enabled: false\n"
+                            "    nats:\n      enabled: false\n    vector:\n      enabled: false\n")))))
+    (assert (= (length found) 1) "one finding")
+    (assert (t:has? found "passes values key `nats`, which ./charts/engenho neither declares")
+      "names the key and the chart")
+    (assert (t:has? found "Helm accepts an unknown key in silence, so this configures nothing")
+      "and why it was never caught: Helm does not complain")))
+
+(deftest "the chart's own keys and its dependency names are both accepted"
+  (assert (= (length (t:found (t:stack t:VECTOR-HR
+                                (t:swap t:ENGENHO-HR "    store:\n      enabled: true\n"
+                                  "    store:\n      enabled: true\n    pleme-lib:\n      tieredConfig: {}\n")))) 0)
+    "pleme-lib is a dependency name, so it configures the subchart"))
+
+(deftest "the rule only reads charts this repository holds"
+  (assert (= (length (t:found (list (t:obj "vector-helmrelease" t:VECTOR-HR)))) 0)
+    "the vector HelmRelease's chart comes from a HelmRepository, and its values are the chart's business"))
+
+(deftest "the real charts/engenho answers every key the real HelmRelease passes"
+  (let* ((objects (t:real-objects))
+         (local (filter (fn (o) (string-starts-with? (ff:chart o) ff:LOCAL-CHART-PREFIX))
+                  (filter ff:helm-release? objects)))
+         (keys (ff:chart-keys-on-disk "./charts/engenho")))
+    (assert (>= (length local) 1) "a HelmRelease on charts/engenho exists")
+    (assert (ff:includes? keys "vector") "the chart declares vector, its one enabled subchart")
+    (assert (not (ff:includes? keys "nats"))
+      "and declares no nats key, which is what made the retired toggle a no-op")))
+
+;; ── the half-move, end to end ────────────────────────────────────────────
+
+;; Moving the two manifests out is the easy half. This is what the other half
+;; costs: with the broker gone, each surviving reference is a separate
+;; failure, and only one of the three would have shown up in the cluster.
+(deftest "the manifests moved out while the three references stay is refused three times"
+  (let ((found (t:found (t:stack
+                          (t:swap t:VECTOR-HR "[\"kubernetes_logs\"]" "[\"engenho_health\"]")
+                          (t:swap
+                            (t:swap t:ENGENHO-HR "  dependsOn:\n    - name: vector\n"
+                              "  dependsOn:\n    - name: nats\n    - name: vector\n")
+                            "    vector:\n      enabled: false\n"
+                            "    nats:\n      enabled: false\n    vector:\n      enabled: false\n")))))
+    (assert (= (length found) 3) "three findings, one per surviving reference")
+    (assert (t:has? found "dependsOn `nats`") "the wedge: engenho never installs")
+    (assert (t:has? found "passes values key `nats`") "the silent no-op: Helm says nothing")
+    (assert (t:has? found "takes input `engenho_health`") "the late failure: vector refuses to start")
+    (assert (not (t:has? found "deploys a NATS broker"))
+      "and the fabric rule is quiet, because the broker really is gone: removing it is not the hard part")))

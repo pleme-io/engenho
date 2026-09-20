@@ -1,32 +1,38 @@
 # engenho-stack — FluxCD orchestrated bring-up
 
 This directory ships a complete FluxCD-driven deployment of the
-engenho stack. The HelmRelease + Kustomization manifests enforce
-the dependency order documented in `docs/FABRIC.md`:
+engenho stack. The HelmRelease + Kustomization manifests enforce the
+bring-up order `charts/engenho/Chart.yaml` describes:
 
 ```
-        HelmRepository (engenho)          HelmRepository (nats)
-              │                                  │
-              └──────────────┬───────────────────┘
-                             ↓
+    HelmRepository (vector)          GitRepository (engenho)
+              │                                │
+              ↓                                │
+    ┌──────────────────┐                       │
+    │  HelmRelease     │                       │
+    │   vector         │  ← Layer 1 (observability)
+    └──────────────────┘                       │
+              │  dependsOn                     │
+              └───────────────┬────────────────┘
+                              ↓
                     ┌──────────────────┐
                     │  HelmRelease     │
-                    │   nats           │  ← Layer 1 (fabric carrier)
-                    └──────────────────┘
-                             │  dependsOn
-                             ↓
-                    ┌──────────────────┐
-                    │  HelmRelease     │
-                    │   vector         │  ← Layer 2 (observability)
-                    └──────────────────┘
-                             │  dependsOn
-                             ↓
-                    ┌──────────────────┐
-                    │  HelmRelease     │
-                    │   engenho        │  ← Layer 3-5 (store + revoada + apiserver)
+                    │   engenho        │  ← Layer 2-4 (store + revoada + apiserver)
                     │   (umbrella)     │
                     └──────────────────┘
 ```
+
+There is no broker layer. engenho's fabric is in-binary
+(`fabric: in_binary` in `EngenhoConfig`), and the NATS client in
+`engenho-teia` is behind the `teia-nats` cargo feature, off by default
+(`docs/IMPROVEMENT-PLAN.md` §5.1). The NATS HelmRelease and
+HelmRepository this stack used to carry are retired, not deleted:
+`flux/retired/engenho-stack-nats/` holds them and says what reviving
+them takes.
+
+`docs/FABRIC.md` still describes the NATS-and-Vector fabric this stack
+used to deploy, and is stale on that point as of 2026-09. What is
+deployed is what is in this directory.
 
 ## Quickstart
 
@@ -43,34 +49,24 @@ flux get kustomizations
 kubectl -n engenho get all
 ```
 
-## Federating with a global mesh
+## What is reconciled
 
-To join the global engenho web (per FABRIC.md), edit
-`engenho-helmrelease.yaml` to enable leaf-node connections:
+The `engenho-stack` Kustomization carries no kustomize
+`kustomization.yaml`, so Flux applies **every** manifest under its
+`spec.path` — this directory — and only those. Adding a file here adds an
+object; moving one out (as the NATS pair was moved) removes it, and every
+reference to it has to go in the same change.
 
-```yaml
-spec:
-  values:
-    nats:
-      config:
-        leafnodes:
-          enabled: true
-          remotes:
-            - url: nats://hub.engenho.global:7422
-              credentials: /etc/nats/leaf.creds
-```
-
-The cluster joins the global NATS supercluster. Cross-region
-observability + watch fan-out + content sync ride the leaf-node
-connection automatically.
+`ci/flux-fabric.tlisp` reads that same set on every push and fails a
+`dependsOn` that names no declared release, a vector `inputs` that names no
+declared source or transform, a values key `charts/engenho` does not answer
+to, and any NATS object or `nats://` URL that reappears here.
 
 ## Files
 
 - `gitrepository.yaml` — FluxCD GitRepository pointing at engenho main
 - `kustomization.yaml` — Kustomization for this stack
-- `helmrepository-nats.yaml` — NATS official chart repo
 - `helmrepository-vector.yaml` — Vector official chart repo
-- `nats-helmrelease.yaml` — Layer 1
-- `vector-helmrelease.yaml` — Layer 2
-- `engenho-helmrelease.yaml` — Layers 3-5 (umbrella chart)
+- `vector-helmrelease.yaml` — Layer 1
+- `engenho-helmrelease.yaml` — Layers 2-4 (umbrella chart)
 - `namespace.yaml` — engenho namespace

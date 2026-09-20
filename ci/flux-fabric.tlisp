@@ -1,0 +1,252 @@
+;; flux-fabric — the FluxCD stack deploys no broker engenho does not speak
+;; to, and every name inside the stack resolves to something the stack
+;; declares.
+;;
+;; WHY (improvement plan §5.1, integration item I11). engenho's fabric is
+;; in-binary: `fabric: in_binary` in EngenhoConfig, and the NATS client in
+;; engenho-teia is fenced behind the `teia-nats` cargo feature, off by
+;; default and not built by charts/engenho. The chart says so in its own
+;; description. flux/engenho-stack nevertheless shipped a NATS HelmRelease
+;; and its HelmRepository, engenho's HelmRelease dependsOn'd that release and
+;; passed `nats: enabled: false` to a subchart charts/engenho does not
+;; declare, and vector read two `type: nats` sources off a broker nothing
+;; published to. Retired 2026-09 to flux/retired/engenho-stack-nats/.
+;;
+;; The retirement is the dangerous part, which is what this file guards. A
+;; Flux Kustomization with no kustomize kustomization.yaml under its
+;; `spec.path` reconciles EVERY manifest in that directory, so deleting a
+;; file removes an object — and each of the three references left behind
+;; fails quietly rather than loudly:
+;;   * a HelmRelease whose `dependsOn` names a release that no longer exists
+;;     is not an error. Flux holds it at `dependency not ready` and retries
+;;     forever, so engenho and vector would both simply never install.
+;;   * `nats: enabled: false` in `values` for a subchart the chart does not
+;;     declare is accepted by Helm in silence. It toggles nothing, and the
+;;     belief that it disabled something is never tested.
+;;   * a vector sink whose `inputs` name a source that was removed is
+;;     refused by vector at startup, after the release has been rolled out.
+;;
+;; RULES, over every manifest under the engenho-stack Kustomization's
+;; `spec.path` — which is the set the reconciler applies:
+;;   fabric   no object declares a NATS broker: no HelmRelease whose chart is
+;;            `nats`, no HelmRepository serving the NATS chart repo, and no
+;;            `nats://` URL. The rule has no opt-out, which is deliberate:
+;;            reviving the broker means amending this file in the same
+;;            change, so a `teia-nats` rollout is decided rather than
+;;            reintroduced by a file drop.
+;;   depends  every `dependsOn` name of a reconciled HelmRelease is the name
+;;            of a HelmRelease the same set declares.
+;;   inputs   in a HelmRelease's vector `customConfig`, every `inputs` entry
+;;            of every transform and sink names a declared source or
+;;            transform, so the pipeline graph closes.
+;;   values   a HelmRelease whose chart is a path into this repository's
+;;            charts/ passes no top-level values key that the chart neither
+;;            declares in its own values.yaml nor names as a dependency.
+;;
+;; TIER: a CI gate, not a type. It reads the YAML the reconciler reads, so a
+;; reference that does not resolve is caught before the cluster holds it. It
+;; cannot see a reference built by a Helm template, a postBuild substitution
+;; or a chart the repository does not hold, and `fabric` matches NATS by
+;; chart name, repository host and URL scheme, so a broker reached some other
+;; way is invisible to it.
+;;
+;; Exit codes: 0 clean · 1 a rule is broken · 3 the scan examined nothing
+;; (no Kustomization, no manifest under its path, or no HelmRelease among
+;; them): the gate proved nothing, which is not the same as finding nothing.
+;;
+;; Tests: ci/flux-fabric.test.tlisp (tlisp-test sets TLISP_TEST=1, which
+;; loads these definitions and skips the main at the bottom). Its first tests
+;; run every rule against the real flux/engenho-stack and against the retired
+;; manifests.
+
+(define ff:KUSTOMIZATION "flux/engenho-stack/kustomization.yaml")
+(define ff:RETIRED "flux/retired/engenho-stack-nats")
+(define ff:NATS-CHART "nats")
+(define ff:NATS-REPO-HOST "nats-io.github.io")
+(define ff:NATS-SCHEME "nats://")
+(define ff:LOCAL-CHART-PREFIX "./charts/")
+(define ff:WHY
+  "NATS is not engenho's fabric (docs/IMPROVEMENT-PLAN.md 5.1): the fabric is in-binary and engenho-teia's NATS client is behind the `teia-nats` feature, off by default. The retired manifests are kept at flux/retired/engenho-stack-nats/; reviving the broker means amending this rule in the same change, so that the `teia-nats` decision is taken explicitly and not by restoring a file")
+
+;; ── the reconciled set ───────────────────────────────────────────────────
+
+;; A Flux Kustomization's `spec.path`, as a repository-relative directory.
+(define (ff:stack-path doc)
+  (let ((p (alist-get (alist-get doc "spec" (list)) "path" "")))
+    (if (string-starts-with? p "./") (string-replace p "./" "") p)))
+
+;; Every manifest a Kustomization at `dir` applies: with no kustomize
+;; kustomization.yaml there, Flux reconciles each YAML file in the directory.
+(define (ff:manifest-paths dir)
+  (append (glob (string-append dir "/*.yaml")) (glob (string-append dir "/*.yml"))))
+
+;; (path text doc) for one manifest: the rules read the parse, `fabric` also
+;; reads the text, and findings name the path.
+(define (ff:load path)
+  (let ((text (read-file path)))
+    (list path text (yaml-parse text))))
+
+(define (ff:objects dir) (map ff:load (ff:manifest-paths dir)))
+
+(define (ff:path o) (car o))
+(define (ff:text o) (car (cdr o)))
+(define (ff:doc o) (car (cdr (cdr o))))
+(define (ff:kind o) (alist-get (ff:doc o) "kind" ""))
+(define (ff:name o) (alist-get (alist-get (ff:doc o) "metadata" (list)) "name" ""))
+(define (ff:spec o) (alist-get (ff:doc o) "spec" (list)))
+(define (ff:helm-release? o) (equal? (ff:kind o) "HelmRelease"))
+(define (ff:chart o)
+  (alist-get (alist-get (alist-get (ff:spec o) "chart" (list)) "spec" (list)) "chart" ""))
+
+(define (ff:finding o msg)
+  (string-append (ff:path o) ": " (ff:kind o) " `" (ff:name o) "` " msg))
+
+(define (ff:includes? names n) (any? (fn (x) (equal? x n)) names))
+
+;; ── fabric ───────────────────────────────────────────────────────────────
+
+(define (ff:fabric-findings o)
+  (append
+    (append
+      (if (and (ff:helm-release? o) (equal? (ff:chart o) ff:NATS-CHART))
+        (list (ff:finding o (string-append "deploys a NATS broker. " ff:WHY)))
+        (list))
+      (if (and (equal? (ff:kind o) "HelmRepository")
+               (string-contains? (alist-get (ff:spec o) "url" "") ff:NATS-REPO-HOST))
+        (list (ff:finding o (string-append "serves the NATS chart repository. " ff:WHY)))
+        (list)))
+    (if (string-contains? (ff:text o) ff:NATS-SCHEME)
+      (list (ff:finding o (string-append "holds a `" ff:NATS-SCHEME
+              "` URL, so it reads from or writes to a broker the stack does not run. " ff:WHY)))
+      (list))))
+
+(define (ff:fabric-findings-over objects)
+  (reduce (fn (found o) (append found (ff:fabric-findings o))) (list) objects))
+
+;; ── depends ──────────────────────────────────────────────────────────────
+
+(define (ff:depends-findings o release-names)
+  (reduce
+    (fn (found d)
+      (let ((n (alist-get d "name" "")))
+        (if (ff:includes? release-names n)
+          found
+          (append found
+            (list (ff:finding o
+              (string-append "dependsOn `" n "`, which no HelmRelease in this Kustomization declares. Flux holds a release whose dependency is absent at `dependency not ready` and retries forever, so this release never installs")))))))
+    (list)
+    (alist-get (ff:spec o) "dependsOn" (list))))
+
+;; ── inputs ───────────────────────────────────────────────────────────────
+
+;; Vector accepts a trailing `*` as a prefix glob over component ids.
+(define (ff:input-resolves? declared input)
+  (if (string-ends-with? input "*")
+    (let ((prefix (string-replace input "*" "")))
+      (any? (fn (d) (string-starts-with? d prefix)) declared))
+    (ff:includes? declared input)))
+
+(define (ff:consumer-findings o declared what id component)
+  (reduce
+    (fn (found input)
+      (if (ff:input-resolves? declared input)
+        found
+        (append found
+          (list (ff:finding o
+            (string-append "vector " what " `" id "` takes input `" input
+              "`, which no source or transform in the same customConfig declares. Vector refuses to start on an unknown input, after the release is rolled out"))))))
+    (list)
+    (alist-get component "inputs" (list))))
+
+(define (ff:inputs-findings o)
+  (let* ((cc (alist-get (alist-get (ff:spec o) "values" (list)) "customConfig" (list)))
+         (sources (alist-get cc "sources" (list)))
+         (transforms (alist-get cc "transforms" (list)))
+         (sinks (alist-get cc "sinks" (list)))
+         (declared (append (map car sources) (map car transforms))))
+    (append
+      (reduce (fn (found e) (append found (ff:consumer-findings o declared "transform" (car e) (car (cdr e)))))
+        (list) transforms)
+      (reduce (fn (found e) (append found (ff:consumer-findings o declared "sink" (car e) (car (cdr e)))))
+        (list) sinks))))
+
+;; ── values ───────────────────────────────────────────────────────────────
+
+;; The keys a chart in this repository answers to: its own values.yaml
+;; top-level keys, plus every dependency name (a subchart is configured under
+;; its name, and its `condition` is read from there).
+(define (ff:chart-keys-on-disk chart)
+  (let* ((dir (if (string-starts-with? chart "./") (string-replace chart "./" "") chart))
+         (values-file (string-append dir "/values.yaml"))
+         (chart-file (string-append dir "/Chart.yaml"))
+         (own (if (path-exists? values-file) (map car (yaml-parse (read-file values-file))) (list)))
+         (deps (if (path-exists? chart-file)
+                 (map (fn (d) (alist-get d "name" ""))
+                   (alist-get (yaml-parse (read-file chart-file)) "dependencies" (list)))
+                 (list))))
+    (append own deps)))
+
+(define (ff:values-findings o chart-keys)
+  (let ((chart (ff:chart o)))
+    (if (not (string-starts-with? chart ff:LOCAL-CHART-PREFIX))
+      (list)
+      (let ((known (chart-keys chart)))
+        (reduce
+          (fn (found e)
+            (let ((k (car e)))
+              (if (ff:includes? known k)
+                found
+                (append found
+                  (list (ff:finding o
+                    (string-append "passes values key `" k "`, which " chart
+                      " neither declares in its values.yaml nor names as a dependency. Helm accepts an unknown key in silence, so this configures nothing")))))))
+          (list)
+          (alist-get (ff:spec o) "values" (list)))))))
+
+;; ── the scan ─────────────────────────────────────────────────────────────
+
+;; (findings objects-examined helm-releases) over a loaded set.
+(define (ff:check-all objects chart-keys)
+  (let ((release-names (map ff:name (filter ff:helm-release? objects))))
+    (list
+      (reduce
+        (fn (found o)
+          (append found
+            (append (ff:fabric-findings o)
+              (if (ff:helm-release? o)
+                (append (ff:depends-findings o release-names)
+                  (append (ff:inputs-findings o) (ff:values-findings o chart-keys)))
+                (list)))))
+        (list)
+        objects)
+      (length objects)
+      (length release-names))))
+
+(define (ff:main)
+  (when (not (path-exists? ff:KUSTOMIZATION))
+    (print-line (string-append "FATAL: no " ff:KUSTOMIZATION "; there is no reconciled set to read"))
+    (exit 3))
+  (let* ((dir (ff:stack-path (yaml-parse (read-file ff:KUSTOMIZATION))))
+         (objects (ff:objects dir))
+         (r (ff:check-all objects ff:chart-keys-on-disk))
+         (found (car r))
+         (examined (car (cdr r)))
+         (releases (car (cdr (cdr r)))))
+    (for-each (fn (f) (print-line (string-append "FAIL " f))) found)
+    (print-line
+      (string-append
+        "reconciled path: " dir
+        " · manifests examined: " (string-format "{}" examined)
+        " · HelmReleases: " (string-format "{}" releases)
+        " · retired NATS manifests kept at " ff:RETIRED ": "
+        (if (path-exists? ff:RETIRED) "yes" "no")
+        " · failures: " (string-format "{}" (length found))))
+    (when (or (= examined 0) (= releases 0))
+      (print-line
+        "FATAL: nothing to check -- no manifest under the Kustomization's path, or no HelmRelease among them; the scan proved nothing")
+      (exit 3))
+    (exit (if (> (length found) 0) 1 0))))
+
+(cond
+  ((equal? (env-get "TLISP_TEST" "") "1") (print-line "TLISP_TEST=1: flux-fabric loaded; main skipped"))
+  (else (ff:main)))

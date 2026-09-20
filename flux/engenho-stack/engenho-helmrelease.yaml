@@ -6,7 +6,6 @@ metadata:
 spec:
   interval: 5m
   dependsOn:
-    - name: nats
     - name: vector
   chart:
     spec:
@@ -17,10 +16,10 @@ spec:
         namespace: flux-system
       reconcileStrategy: ChartVersion
   values:
-    # Disable subchart NATS/Vector — managed by the
-    # separate HelmReleases above.
-    nats:
-      enabled: false
+    # Disable the subchart Vector — managed by the separate HelmRelease
+    # above. There is no `nats:` key here: charts/engenho declares no NATS
+    # subchart, so the toggle this used to carry configured nothing. The
+    # broker itself is retired to flux/retired/engenho-stack-nats/.
     vector:
       enabled: false
     global:

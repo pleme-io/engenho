@@ -275,6 +275,33 @@ jobs:
           version: v0.3.58
 
   # ───────────────────────────────────────────────────────────────────────────
+  # The FluxCD stack's references resolve, as a checked contract (improvement
+  # plan §5.1, integration item I11). The engenho-stack Kustomization carries
+  # no kustomize kustomization.yaml, so Flux applies every manifest under its
+  # spec.path and only those — which makes adding or removing a file an
+  # object-level change whose references nothing else checks.
+  # ci/flux-fabric.tlisp reads that set and fails on a dependsOn naming no
+  # declared HelmRelease (Flux holds such a release at `dependency not ready`
+  # forever), on a vector sink or transform whose inputs name no declared
+  # component (vector refuses to start, after the rollout), on a values key
+  # the local chart neither declares nor depends on (Helm accepts it in
+  # silence), and on any NATS object or nats:// URL reappearing there — the
+  # broker retired to flux/retired/engenho-stack-nats/, because engenho's
+  # fabric is in-binary and engenho-teia's NATS client is behind `teia-nats`.
+  # A separate job so a red here names the contract, not a test. Its suite,
+  # ci/flux-fabric.test.tlisp, runs in ci-contract-tests below.
+  # ───────────────────────────────────────────────────────────────────────────
+  flux-fabric:
+    name: the flux stack's references resolve (manifest contract)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pleme-io/actions/tatara-script@main
+        with:
+          script-file: ci/flux-fabric.tlisp
+          version: v0.3.58
+
+  # ───────────────────────────────────────────────────────────────────────────
   # The mutation gate's lists, and every ci/*.test.tlisp (improvement plan
   # T0.6). The release-contract suite used to run in the job above; it runs
   # here now, beside mutation-gate's.
@@ -287,8 +314,8 @@ jobs:
   # Second step: pleme-io/actions/tlisp-test runs each ci/<name>.test.tlisp
   # against ci/<name>.tlisp. min-files is the number of suites that exist
   # (release-contract, mutation-gate, cargo-profiles, doc-sources, no-c-tls,
-  # nix-on-runner, replay-backward), so losing one is red, not a smaller
-  # green; mutation-gate's
+  # nix-on-runner, replay-backward, flux-fabric), so losing one is red, not a
+  # smaller green; mutation-gate's
   # suite fails if the floor and the count disagree. The first step pins the
   # tatara-script tlisp-test reuses from PATH.
   # cargo-profiles has no job of its own: its suite's first test runs the
@@ -340,7 +367,7 @@ jobs:
           MUTATION_GATE_MODE: lint
       - uses: pleme-io/actions/tlisp-test@main
         with:
-          min-files: 7
+          min-files: 8
 
   # ───────────────────────────────────────────────────────────────────────────
   # Backward replay (improvement plan T3.1 case 5, integration item I28). A
