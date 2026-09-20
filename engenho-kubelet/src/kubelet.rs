@@ -62,8 +62,9 @@ use crate::lifecycle::{
 };
 use crate::lifecycle::{DownAction, DownOutcome, RunningAction};
 use crate::pod_volume::{
-    MountSource, PodVolumeSource, PodmanVolumeMaterializer, VolumeMaterializer, VolumeResolveError,
-    VolumeTeardown, container_mounts, pod_volumes, teardown_obligation, teardowns_of,
+    ClaimUse, MountSource, PodVolumeSource, PodmanVolumeMaterializer, VolumeMaterializer,
+    VolumeResolveError, VolumeTeardown, container_mounts, pod_volumes, teardown_obligation,
+    teardowns_of,
 };
 use crate::probe::{
     BlindCause, BlindNotice, ContainerProbes, PodLifecycle, ProbeHandler, ProbeKind, ProbeRuntime,
@@ -566,6 +567,31 @@ struct LocalPod {
 }
 
 impl LocalPod {
+    /// Whether resolving this pod's volumes is a pod's FIRST use of its
+    /// claims, or a re-resolve for one already running on them — the input
+    /// [`crate::pod_volume::resolve_pod_volumes_with_policy`] needs to decide
+    /// whether a terminating `persistentVolumeClaim` refuses or keeps serving.
+    ///
+    /// ONE definition for both callers on purpose. The app-start path and the
+    /// init path each hold a different slice of this record (`containers` /
+    /// `init_containers`), and two hand-written readings of "has this pod
+    /// started" would drift: a pod that had run its init containers would look
+    /// un-started to the app path and get its volumes refused halfway through
+    /// its own startup. Either map being non-empty means the kubelet started
+    /// something, so the claim is already in use.
+    ///
+    /// The honest limit: this record is in-memory, so a kubelet that restarted
+    /// reads its own running pods as [`ClaimUse::FirstStart`] and will hold one
+    /// whose claim went terminating in the meantime. Upstream's
+    /// `processedPods` set is in-memory too and behaves the same way.
+    fn claim_use(&self) -> ClaimUse {
+        if self.containers.is_empty() && self.init_containers.is_empty() {
+            ClaimUse::FirstStart
+        } else {
+            ClaimUse::Remount
+        }
+    }
+
     /// The app-container records.
     fn apps(&mut self) -> &mut BTreeMap<String, ContainerRecord> {
         &mut self.containers
@@ -3036,6 +3062,7 @@ impl Kubelet {
         namespace: &str,
         pod_name: &str,
         pod: &Value,
+        claim_use: ClaimUse,
     ) -> Result<BTreeMap<String, MountSource>, VolumeResolveError> {
         // No-volume fast path: skip ALL store reads + materialization.
         let volumes = pod_volumes(pod)?;
@@ -3125,6 +3152,7 @@ impl Kubelet {
             fetch,
             self.volume_materializer.as_ref(),
             &self.host_path_policy,
+            claim_use,
         )
         .await
     }
@@ -3180,17 +3208,24 @@ impl Kubelet {
     /// cleared the moment the volumes resolve. Resolution itself is never
     /// held back: a write to a `ConfigMap`, `Secret` or claim wakes the kubelet
     /// and the pod re-resolves at once.
+    ///
+    /// `claim_use` comes from [`LocalPod::claim_use`] and is the ONLY thing
+    /// that decides whether a terminating `persistentVolumeClaim` holds the
+    /// pod (`PvcBeingDeleted`) or keeps serving it. Both callers read it off
+    /// the record rather than deciding for themselves.
+    #[allow(clippy::too_many_arguments)]
     async fn resolve_or_pending(
         &self,
         key: &ResourceKey,
         value: &Value,
         namespace: &str,
         container_names: &[String],
+        claim_use: ClaimUse,
         report: &mut ReconcileReport,
         soonest_requeue: &mut Option<Duration>,
     ) -> Result<Option<BTreeMap<String, MountSource>>, ControllerError> {
         match self
-            .resolve_pod_volume_mounts(namespace, &key.name, value)
+            .resolve_pod_volume_mounts(namespace, &key.name, value, claim_use)
             .await
         {
             Ok(map) => {
@@ -3421,13 +3456,19 @@ impl Kubelet {
         // on time. When nothing may start, the aliases, the volumes and the
         // ServiceAccount projection below are not rebuilt just to be thrown
         // away: the pod is observed and that is the tick.
-        let recorded: BTreeSet<String> = self
-            .local
-            .lock()
-            .await
-            .get(key)
-            .map(|lp| lp.containers.keys().cloned().collect())
-            .unwrap_or_default();
+        // One read of the record answers two questions: which app containers
+        // already exist (nothing recorded starts again), and whether ANY
+        // container of this pod has ever started — which is what decides
+        // whether a terminating claim refuses below.
+        let (recorded, claim_use): (BTreeSet<String>, ClaimUse) = {
+            let local = self.local.lock().await;
+            let lp = local.get(key);
+            (
+                lp.map(|lp| lp.containers.keys().cloned().collect())
+                    .unwrap_or_default(),
+                lp.map_or(ClaimUse::FirstStart, LocalPod::claim_use),
+            )
+        };
         let mut permits: BTreeMap<String, crate::backoff::StartPermit> = BTreeMap::new();
         for (cname, _) in &specs {
             if recorded.contains(cname) {
@@ -3612,7 +3653,15 @@ impl Kubelet {
         };
 
         let Some(resolved) = self
-            .resolve_or_pending(key, value, namespace, &cnames, report, soonest_requeue)
+            .resolve_or_pending(
+                key,
+                value,
+                namespace,
+                &cnames,
+                claim_use,
+                report,
+                soonest_requeue,
+            )
             .await?
         else {
             // A resolution error already wrote the pod Pending + armed a
@@ -4899,8 +4948,26 @@ impl Kubelet {
         // app-start path.
         let (aliases, cluster_ip_hosts) = self.service_name_resolution(value, namespace).await;
         let cnames: Vec<String> = init_specs.iter().map(|(c, _)| c.clone()).collect();
+        // Once ANY init container has started, this pod's claims are already
+        // in use: a claim that goes terminating mid-init keeps serving rather
+        // than stranding a pod halfway through its own startup. Before that,
+        // the pod is a new user of the claim and a terminating one refuses.
+        let claim_use = self
+            .local
+            .lock()
+            .await
+            .get(key)
+            .map_or(ClaimUse::FirstStart, LocalPod::claim_use);
         let Some(resolved) = self
-            .resolve_or_pending(key, value, namespace, &cnames, report, soonest_requeue)
+            .resolve_or_pending(
+                key,
+                value,
+                namespace,
+                &cnames,
+                claim_use,
+                report,
+                soonest_requeue,
+            )
             .await?
         else {
             return Ok(());

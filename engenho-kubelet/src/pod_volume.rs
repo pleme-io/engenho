@@ -258,9 +258,10 @@ pub struct ResolvedMount {
 /// (via the `fetch` seam) to the PV's node-local `hostPath`/`local` source
 /// path and produces a [`MountSource::PvcHostDir`]. An unbound PVC keeps the
 /// pod Pending (`"PvcNotBound"`); a PVC bound to a PV with an unsupported
-/// source class (CSI/nfs/…) keeps it Pending (`"PvcSourceUnsupported"`) —
-/// never a fake mount. See [`crate::volume`] for the CSI-style storage trait
-/// (independent lifecycle).
+/// source class (CSI/nfs/…) keeps it Pending (`"PvcSourceUnsupported"`); and
+/// a PVC carrying a `deletionTimestamp` keeps a not-yet-started pod Pending
+/// (`"PvcBeingDeleted"`, see [`ClaimUse`]) — never a fake mount. See
+/// [`crate::volume`] for the CSI-style storage trait (independent lifecycle).
 ///
 /// `PartialEq` only (not `Eq`): the `items: Vec<KeyToPath>` payload mirrors
 /// the upstream `KeyToPath` struct, which derives `PartialEq` but not `Eq`.
@@ -470,6 +471,22 @@ pub enum VolumeResolveError {
         /// The referenced claim name (in the pod's namespace).
         claim: String,
     },
+    /// A `persistentVolumeClaim` carries a `metadata.deletionTimestamp` and
+    /// this pod has not started yet. Raised ONLY under
+    /// [`ClaimUse::FirstStart`] — a pod already running keeps its mounts.
+    /// Pending reason `"PvcBeingDeleted"`.
+    ///
+    /// This is not tidiness: `pvc-protection` removes its finalizer once no
+    /// SCHEDULED pod uses the claim, so a kubelet that started a fresh pod
+    /// against a terminating claim would be mounting a volume whose PV is
+    /// already being reclaimed.
+    #[error("can't start pod because PVC {claim} is being deleted")]
+    PvcBeingDeleted {
+        /// The offending volume's name.
+        vol: String,
+        /// The terminating claim's name.
+        claim: String,
+    },
     /// A `persistentVolumeClaim` is bound to a CSI PV, but this kubelet has
     /// no CSI plane wired (or the named driver never registered). Pending
     /// reason `"CsiUnavailable"` — distinct from `PvcSourceUnsupported`,
@@ -528,6 +545,7 @@ impl VolumeResolveError {
             }
             VolumeResolveError::Unsupported { reason, .. } => reason,
             VolumeResolveError::PvcNotBound { .. } => "PvcNotBound",
+            VolumeResolveError::PvcBeingDeleted { .. } => "PvcBeingDeleted",
             VolumeResolveError::PvcSourceUnsupported { .. } => "PvcSourceUnsupported",
             VolumeResolveError::CsiUnavailable { .. } => "CsiUnavailable",
             VolumeResolveError::Materialize(_) => "VolumeMaterializeError",
@@ -545,6 +563,7 @@ engenho_substrate::impl_error_kind! {
         { NoSource { .. } } => "no_source",
         { Unsupported { .. } } => "unsupported",
         { PvcNotBound { .. } } => "pvc_not_bound",
+        { PvcBeingDeleted { .. } } => "pvc_being_deleted",
         { PvcSourceUnsupported { .. } } => "pvc_source_unsupported",
         { CsiUnavailable { .. } } => "csi_unavailable",
         (Materialize(_)) => "materialize",
@@ -1030,6 +1049,10 @@ where
     // Deny-all, so every existing caller keeps exactly today's behaviour. A
     // node that wants hostPath calls the `_with_policy` form and says which
     // prefixes — opting IN, never inheriting.
+    //
+    // `FirstStart` is the STRICT default for the same reason: a caller that
+    // has not said the pod is already running must not be the one to get a
+    // terminating claim served.
     resolve_pod_volumes_with_policy(
         pod,
         namespace,
@@ -1037,16 +1060,20 @@ where
         fetch,
         materializer,
         &HostPathPolicy::deny_all(),
+        ClaimUse::FirstStart,
     )
     .await
 }
 
 /// As [`resolve_pod_volumes`], plus the [`HostPathPolicy`] that decides
-/// whether a `hostPath` volume resolves or keeps the pod Pending.
+/// whether a `hostPath` volume resolves or keeps the pod Pending, and the
+/// [`ClaimUse`] that decides whether a terminating `persistentVolumeClaim`
+/// refuses ([`ClaimUse::FirstStart`]) or keeps serving a pod already running
+/// on it ([`ClaimUse::Remount`]).
 ///
 /// A separate constructor rather than a changed signature: the ~28 existing
-/// call sites keep working and keep denying, which is the behaviour they were
-/// written against.
+/// call sites keep working, keep denying, and keep the strict `FirstStart`
+/// reading, which is the behaviour they were written against.
 ///
 /// # Errors
 /// As [`resolve_pod_volumes`].
@@ -1057,6 +1084,7 @@ pub async fn resolve_pod_volumes_with_policy<F>(
     fetch: F,
     materializer: &dyn VolumeMaterializer,
     host_path_policy: &HostPathPolicy,
+    claim_use: ClaimUse,
 ) -> Result<BTreeMap<String, MountSource>, VolumeResolveError>
 where
     F: Fn(&str, &str) -> Option<Value>,
@@ -1161,7 +1189,7 @@ where
             PodVolumeSource::Pvc {
                 claim_name,
                 read_only,
-            } => match resolve_pvc_volume(&vol.name, &claim_name, read_only, &fetch)? {
+            } => match resolve_pvc_volume(&vol.name, &claim_name, read_only, claim_use, &fetch)? {
                 PvcBacking::HostDir(source) => source,
                 // The side effect lives HERE, alongside the other
                 // materializations, not inside the pure resolver.
@@ -1318,6 +1346,32 @@ pub struct CsiPublishRequest {
     pub read_only: bool,
 }
 
+/// WHY this resolve is happening — the one thing that decides whether a
+/// `persistentVolumeClaim` carrying a `deletionTimestamp` refuses or is
+/// served.
+///
+/// Upstream's kubelet refuses to START a pod whose PVC is terminating, and
+/// its `pvc-protection` controller LEANS ON that refusal: the finalizer is
+/// removed once no *scheduled* pod uses the claim, so a kubelet that happily
+/// started a new pod against a deleting claim would race the PV's reclaim.
+/// But a pod already running with that volume mounted must NOT be torn down
+/// mid-flight — upstream's desired-state populator only raises the refusal
+/// for a pod it has not processed before.
+///
+/// Two arms, and no third: there is no "don't know", because the caller
+/// always holds the record that answers it. A `bool` here read the same at
+/// both call sites and said nothing about which way was strict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimUse {
+    /// Nothing of this pod has been started yet: mounting the claim now would
+    /// be a NEW use of it, so a terminating claim refuses.
+    FirstStart,
+    /// The pod already has containers the kubelet started, so its volumes are
+    /// already in use: a terminating claim keeps serving them rather than
+    /// yanking a running pod's disk out from under it.
+    Remount,
+}
+
 /// How a bound PV is backed on this node.
 ///
 /// Introduced so `resolve_pvc_volume` stays PURE: deciding that a PV is CSI
@@ -1362,6 +1416,11 @@ pub enum PvcBacking {
 ///     or has no `spec.volumeName` (the pod waits, like ConfigMapNotFound).
 ///   * [`VolumeResolveError::PvcNotBound`] — the bound PV named by the PVC is
 ///     itself absent from the store (binder hasn't created/written it yet).
+///   * [`VolumeResolveError::PvcBeingDeleted`] — the PVC carries a
+///     `metadata.deletionTimestamp` AND `claim_use` is
+///     [`ClaimUse::FirstStart`]. Under [`ClaimUse::Remount`] a terminating
+///     claim resolves exactly as before, because the pod is already running
+///     on it.
 ///   * [`VolumeResolveError::PvcSourceUnsupported`] — the bound PV carries a
 ///     source class engenho serves through no plane at all (NFS, a cloud
 ///     disk), or a `csi` source missing its driver/handle. Never a fake
@@ -1371,6 +1430,7 @@ fn resolve_pvc_volume<F>(
     vol_name: &str,
     claim_name: &str,
     pvc_read_only: bool,
+    claim_use: ClaimUse,
     fetch: &F,
 ) -> Result<PvcBacking, VolumeResolveError>
 where
@@ -1383,6 +1443,23 @@ where
 
     // 1. GET the PVC (in the pod's namespace) — absent ⇒ Pending (waits).
     let pvc = fetch("PersistentVolumeClaim", claim_name).ok_or_else(not_bound)?;
+
+    // 1b. A TERMINATING claim never takes a new user. `pvc-protection` drops
+    //     its finalizer once no scheduled pod uses the claim, so starting a
+    //     fresh pod against one whose deletion has begun mounts a volume the
+    //     reclaim is already coming for. A pod that is ALREADY running on it
+    //     keeps running: upstream refuses the start, not the steady state.
+    if claim_use == ClaimUse::FirstStart
+        && pvc
+            .get("metadata")
+            .and_then(|m| m.get("deletionTimestamp"))
+            .is_some_and(|t| !t.is_null())
+    {
+        return Err(VolumeResolveError::PvcBeingDeleted {
+            vol: vol_name.to_string(),
+            claim: claim_name.to_string(),
+        });
+    }
 
     // 2. PVC must be Bound with a spec.volumeName naming its PV.
     let phase = pvc
@@ -2653,6 +2730,124 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.pending_reason(), "PvcNotBound");
+    }
+
+    // ── A terminating claim takes no NEW user, and strands no old one ──
+
+    /// The pod + a `Bound` PVC carrying a `deletionTimestamp`, plus its PV.
+    /// Everything about this claim is servable EXCEPT that its deletion has
+    /// begun — so a resolve that ignores the timestamp returns a perfectly
+    /// good `PvcHostDir`, which is exactly the wrong answer the check exists
+    /// to prevent.
+    fn terminating_claim() -> (Value, impl Fn(&str, &str) -> Option<Value>) {
+        let pod = json!({
+            "spec": { "volumes": [
+                { "name": "data", "persistentVolumeClaim": { "claimName": "going" } }
+            ] }
+        });
+        let pvc = json!({
+            "kind": "PersistentVolumeClaim",
+            "metadata": {
+                "name": "going",
+                "namespace": "default",
+                "deletionTimestamp": "2026-01-01T00:00:00Z"
+            },
+            "spec": { "volumeName": "pv-going" },
+            "status": { "phase": "Bound" }
+        });
+        let pv = json!({
+            "kind": "PersistentVolume",
+            "metadata": { "name": "pv-going" },
+            "spec": { "hostPath": { "path": "/data/local-path/going" } }
+        });
+        let fetch = pvc_fetch(vec![
+            ("PersistentVolumeClaim", "going", pvc),
+            ("PersistentVolume", "pv-going", pv),
+        ]);
+        (pod, fetch)
+    }
+
+    #[tokio::test]
+    async fn terminating_pvc_refuses_a_first_start() {
+        let (pod, fetch) = terminating_claim();
+        let mat = FakeVolumeMaterializer::new();
+        // `resolve_pod_volumes` IS the FirstStart reading — the strict
+        // default every caller that has not said otherwise gets.
+        let err = resolve_pod_volumes(&pod, "default", "p1", fetch, &mat)
+            .await
+            .unwrap_err();
+        assert_eq!(err.pending_reason(), "PvcBeingDeleted");
+        assert!(matches!(
+            err,
+            VolumeResolveError::PvcBeingDeleted { ref claim, .. } if claim == "going"
+        ));
+        // The wording is upstream's, because an operator reading
+        // `kubectl describe` should not have to learn a second phrasing.
+        assert_eq!(
+            err.to_string(),
+            "can't start pod because PVC going is being deleted"
+        );
+    }
+
+    #[tokio::test]
+    async fn terminating_pvc_still_serves_a_running_pod() {
+        let (pod, fetch) = terminating_claim();
+        let mat = FakeVolumeMaterializer::new();
+        // Same claim, same timestamp — only the USE differs. A pod already
+        // running on this volume keeps it: refusing here would tear down a
+        // healthy pod because someone typed `kubectl delete pvc`.
+        let map = resolve_pod_volumes_with_policy(
+            &pod,
+            "default",
+            "p1",
+            fetch,
+            &mat,
+            &HostPathPolicy::deny_all(),
+            ClaimUse::Remount,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            map.get("data"),
+            Some(&MountSource::PvcHostDir {
+                path: PathBuf::from("/data/local-path/going"),
+                read_only: false,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_null_deletion_timestamp_is_not_a_deletion() {
+        // An explicit `null` is what a serializer writes for "no deletion",
+        // and `.get()` alone answers Some(Null) for it. Reading that as a
+        // deletion would hold every pod whose PVC round-tripped through a
+        // client that emits the field.
+        let pod = json!({
+            "spec": { "volumes": [
+                { "name": "data", "persistentVolumeClaim": { "claimName": "fine" } }
+            ] }
+        });
+        let pvc = json!({
+            "metadata": { "name": "fine", "deletionTimestamp": null },
+            "spec": { "volumeName": "pv-fine" },
+            "status": { "phase": "Bound" }
+        });
+        let pv = json!({ "spec": { "hostPath": { "path": "/data/fine" } } });
+        let mat = FakeVolumeMaterializer::new();
+        let fetch = pvc_fetch(vec![
+            ("PersistentVolumeClaim", "fine", pvc),
+            ("PersistentVolume", "pv-fine", pv),
+        ]);
+        let map = resolve_pod_volumes(&pod, "default", "p1", fetch, &mat)
+            .await
+            .unwrap();
+        assert_eq!(
+            map.get("data"),
+            Some(&MountSource::PvcHostDir {
+                path: PathBuf::from("/data/fine"),
+                read_only: false,
+            })
+        );
     }
 
     #[tokio::test]
