@@ -75,14 +75,16 @@
 //!   [`server::DbSize`], which cannot hold 0 or a negative, so there is no
 //!   such value to send; a store that measured nothing says so, and that
 //!   is `Unavailable` ([`server::DbSizeUnmeasured`]).
-//! * **A node's etcd identity is derived from its names**: `cluster_id`
-//!   from the cluster name, `member_id` from the cluster and node names
-//!   ([`server::ServerIdentity::of`]). So a client that records them
-//!   notices being repointed at a DIFFERENT cluster — the thing etcd
-//!   carries these fields for — and `Status` names this member the leader
-//!   only when it IS the Raft leader, instead of every member of a
-//!   cluster answering `etcdctl endpoint status --cluster` with
-//!   `IS LEADER: true`.
+//! * **`Status` names this member the leader only when it IS the Raft
+//!   leader.** The store is asked ([`server::EtcdStatusStore::is_leader`])
+//!   and `leader` carries this member's `member_id` only on a yes; on a no
+//!   it carries etcd's `0`. `etcdctl endpoint status --cluster` prints its
+//!   IS LEADER column by comparing that field with the header's
+//!   `member_id`, so sending our own id unconditionally — which is what
+//!   this did — showed every member of a cluster leading at once, on the
+//!   one column an operator reads to find out who to talk to. This rule
+//!   holds for every served node; the identity the ids come from does not
+//!   yet (see "What is NOT here").
 //!
 //! ## What is NOT here
 //!
@@ -91,11 +93,23 @@
 //! `MoveLeader` and `Downgrade` are refused with `Unimplemented` too. No
 //! `Lease`, `Cluster` or `Auth` service is implemented here or mounted by
 //! the runtime, so a call to one gets the transport's bare
-//! `Unimplemented`. A follower's `Status` sends `leader: 0` — etcd's "no
-//! leader" — rather than the LEADER's `member_id`, which this façade
-//! cannot compute: the store names its leader by Raft node id, and
-//! nothing here maps that back to the node NAME a member id is derived
-//! from (see [`server::ServerIdentity`]).
+//! `Unimplemented`.
+//!
+//! **Every node of every engenho cluster still reports the same
+//! `cluster_id` and `member_id`**, so a client cannot tell it has been
+//! repointed at a DIFFERENT engenho cluster — the thing etcd carries these
+//! fields for. The DERIVATION exists and is tested
+//! ([`server::ServerIdentity::of`], ids from the cluster and node names),
+//! but nothing in production calls it: the runtime's `serve_etcd_facade`
+//! still builds a [`server::ServerIdentity::default`], which is one
+//! constant shared by every node. Pending: that call site passing the two
+//! names it already holds. Until it does, this paragraph is the true one.
+//!
+//! A follower's `Status` sends `leader: 0` — etcd's "no leader" — rather
+//! than the LEADER's `member_id`, which this façade cannot compute: the
+//! store names its leader by Raft node id, and nothing here maps that back
+//! to the node NAME a member id would be derived from (see
+//! [`server::ServerIdentity`]).
 
 pub mod keyspace;
 pub mod kv;

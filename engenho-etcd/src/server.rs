@@ -41,7 +41,7 @@ use crate::pb::etcdserverpb::{
 /// never regenerated per response: a caller that records them would
 /// otherwise see a different cluster on every call.
 ///
-/// ★ AN IDENTITY IS DERIVED FROM NAMES, NOT A CONSTANT.
+/// ★ AN IDENTITY CAN BE DERIVED FROM NAMES — AND IN PRODUCTION IS NOT YET.
 /// [`ServerIdentity::of`] hashes the cluster name and the node name, so two
 /// engenho clusters report different `cluster_id`s and two members of one
 /// report different `member_id`s. That is the whole reason etcd carries
@@ -50,11 +50,16 @@ use crate::pb::etcdserverpb::{
 /// names — nothing to persist, and the same node answers with the same ids
 /// across restarts.
 ///
-/// ★ WHAT `Default` IS AND IS NOT FOR. [`ServerIdentity::default`] is ONE
-/// constant, identical on every node of every cluster, so a server serving
-/// it tells no cluster from another and every member shares one id. It is
-/// a test fixture. Production knows both names and builds its identity
-/// with [`ServerIdentity::of`].
+/// ★ WHAT `Default` IS, AND WHO IS MEANT TO STOP BUILDING IT.
+/// [`ServerIdentity::default`] is ONE constant, identical on every node of
+/// every cluster, so a server serving it tells no cluster from another and
+/// every member shares one id. Today it is the ONLY identity production
+/// builds: the runtime's `serve_etcd_facade` constructs it, and `of` has
+/// no caller outside tests. The intended caller is that runtime call site,
+/// which holds the cluster name and the node name already; once it passes
+/// them to [`ServerIdentity::of`], `Default` becomes what it is written to
+/// be — a test fixture. It is not one while it is what every served node
+/// reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ServerIdentity {
     pub cluster_id: u64,
@@ -113,8 +118,8 @@ fn derived_id(parts: &[&[u8]]) -> u64 {
     // the first 8 has no length to get wrong and so no panicking path,
     // where a `copy_from_slice` or a `try_into` would have one that only
     // the digest's width keeps unreachable.
-    let [a, b, c, d, e, f, g, h, ..] = *hasher.finalize().as_bytes();
-    match u64::from_le_bytes([a, b, c, d, e, f, g, h]) {
+    let [b0, b1, b2, b3, b4, b5, b6, b7, ..] = *hasher.finalize().as_bytes();
+    match u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]) {
         0 => 1,
         id => id,
     }
@@ -124,8 +129,10 @@ impl Default for ServerIdentity {
     fn default() -> Self {
         // Fixed, non-zero, and deliberately not random, so a client that
         // reconnects sees the same identity. Also the same for every
-        // engenho cluster and member: see the type's docs. Tests only —
-        // production uses `ServerIdentity::of`.
+        // engenho cluster and member: see the type's docs. This is still
+        // what the runtime's `serve_etcd_facade` builds, so it is the
+        // identity production serves — not yet the test-only fixture it is
+        // meant to become once that call site passes the two names.
         Self {
             cluster_id: 0xE0_6E_74_68_6F_00_00_01,
             member_id: 0xE0_6E_74_68_6F_00_00_02,
@@ -203,8 +210,8 @@ mod identity_tests {
         );
     }
 
-    /// `Default` is the fixture the derivation replaces: it must not be
-    /// what any pair of real names derives to.
+    /// `Default` is the fixture the derivation is meant to replace: it
+    /// must not be what any pair of real names derives to.
     #[test]
     fn the_default_fixture_is_not_a_derived_identity() {
         assert_ne!(
@@ -855,8 +862,8 @@ impl<S: EtcdStatusStore> etcdserverpb::maintenance_server::Maintenance for Maint
         // A follower sends etcd's `leader: 0` — "no leader known here" —
         // rather than the leader's `member_id`, which this façade cannot
         // compute: the store names the leader by Raft node id and nothing
-        // here maps that back to a node NAME, which is what an etcd member
-        // id is derived from (`ServerIdentity::of`). So this is honest
+        // here maps that back to a node NAME, which is what
+        // `ServerIdentity::of` derives a member id from. So this is honest
         // about who we are and silent about who they are, which is the
         // narrower claim; naming the leader needs that mapping first.
         let leader = if self.store.is_leader().await? {
