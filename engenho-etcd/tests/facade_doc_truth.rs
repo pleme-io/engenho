@@ -116,6 +116,10 @@ impl EtcdStatusStore for LiveEnoughStore {
     async fn db_size(&self) -> Result<Option<DbSize>, StoreGone> {
         Ok(DbSize::measured(4096))
     }
+
+    async fn is_leader(&self) -> Result<bool, StoreGone> {
+        Ok(true)
+    }
 }
 
 /// The code fact the rows above were retracted for.

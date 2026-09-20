@@ -27,6 +27,10 @@ bytes         = "1"
 engenho-types = { path = "../engenho-types" }
 engenho-store = { path = "../engenho-store" }
 thiserror     = { workspace = true }
+# A node's etcd `cluster_id`/`member_id` are derived from the cluster and
+# node names (see `server::ServerIdentity::of`). blake3 is the fleet's
+# standard content hash, already in this workspace's closure.
+blake3        = { workspace = true }
 
 [build-dependencies]
 protox       = "0.9"

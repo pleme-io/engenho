@@ -41,29 +41,176 @@ use crate::pb::etcdserverpb::{
 /// never regenerated per response: a caller that records them would
 /// otherwise see a different cluster on every call.
 ///
-/// ★ WHAT THE DEFAULT DOES NOT GIVE. [`ServerIdentity::default`] is one
-/// constant, and the runtime serves it on every node of every cluster. So
-/// two engenho clusters report the same `cluster_id`, and every member of
-/// one reports the same `member_id` — and, in `Status`, names itself the
-/// leader. A caller that uses these ids to tell clusters or members apart,
-/// for instance to notice it has been repointed at a DIFFERENT cluster,
-/// cannot. Ids derived from the cluster and node names fix it; they belong
-/// where those names are known, which is the runtime.
-#[derive(Debug, Clone, Copy)]
+/// ★ AN IDENTITY IS DERIVED FROM NAMES, NOT A CONSTANT.
+/// [`ServerIdentity::of`] hashes the cluster name and the node name, so two
+/// engenho clusters report different `cluster_id`s and two members of one
+/// report different `member_id`s. That is the whole reason etcd carries
+/// these fields: a caller records them and notices when it has been
+/// repointed at a DIFFERENT cluster. It is a pure function of the two
+/// names — nothing to persist, and the same node answers with the same ids
+/// across restarts.
+///
+/// ★ WHAT `Default` IS AND IS NOT FOR. [`ServerIdentity::default`] is ONE
+/// constant, identical on every node of every cluster, so a server serving
+/// it tells no cluster from another and every member shares one id. It is
+/// a test fixture. Production knows both names and builds its identity
+/// with [`ServerIdentity::of`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ServerIdentity {
     pub cluster_id: u64,
     pub member_id: u64,
+}
+
+impl ServerIdentity {
+    /// The identity `node_name` serves while it is a member of
+    /// `cluster_name`.
+    ///
+    /// Each id is the first 8 bytes of a BLAKE3 digest, read
+    /// little-endian, over a domain-separated, length-prefixed input. The
+    /// two domains differ, so a cluster's `cluster_id` is never also some
+    /// node's `member_id`; `member_id` takes the cluster name too, so the
+    /// same node name in two clusters is two members. Length prefixes mean
+    /// `("ab", "c")` and `("a", "bc")` are different inputs — a separator
+    /// byte would only be as good as a name's inability to contain it.
+    ///
+    /// This is an identity, not a secret: BLAKE3 is here for a uniform
+    /// 64-bit spread over arbitrary names, and nothing about these ids is
+    /// authenticated.
+    #[must_use]
+    pub fn of(cluster_name: &str, node_name: &str) -> Self {
+        Self {
+            cluster_id: derived_id(&[CLUSTER_DOMAIN, cluster_name.as_bytes()]),
+            member_id: derived_id(&[MEMBER_DOMAIN, cluster_name.as_bytes(), node_name.as_bytes()]),
+        }
+    }
+}
+
+/// Domain tag separating a cluster id from a member id derived over the
+/// same name. Versioned: changing the derivation means changing this, so
+/// that a client holding old ids sees a different cluster rather than a
+/// silently re-shuffled one.
+const CLUSTER_DOMAIN: &[u8] = b"engenho.etcd.cluster.v1";
+/// Domain tag for a member id. See [`CLUSTER_DOMAIN`].
+const MEMBER_DOMAIN: &[u8] = b"engenho.etcd.member.v1";
+
+/// A stable, NON-ZERO `u64` over `parts`.
+///
+/// ★ WHY NEVER 0. etcd spends 0 on "no member" — `Status.leader` is 0 when
+/// there is no leader. A member whose id hashed to 0 would report itself
+/// leaderless while leading, so the one value that already means something
+/// else is mapped to 1. It costs one collision in 2^64 and removes a state
+/// that reads as a different fact.
+fn derived_id(parts: &[&[u8]]) -> u64 {
+    let mut hasher = blake3::Hasher::new();
+    for part in parts {
+        // Length-prefixed: a name may contain any byte, so a separator
+        // byte is only as unambiguous as the names happen to allow.
+        let len = u64::try_from(part.len()).unwrap_or(u64::MAX);
+        hasher.update(&len.to_le_bytes());
+        hasher.update(part);
+    }
+    // An irrefutable array pattern over BLAKE3's fixed 32 bytes: taking
+    // the first 8 has no length to get wrong and so no panicking path,
+    // where a `copy_from_slice` or a `try_into` would have one that only
+    // the digest's width keeps unreachable.
+    let [a, b, c, d, e, f, g, h, ..] = *hasher.finalize().as_bytes();
+    match u64::from_le_bytes([a, b, c, d, e, f, g, h]) {
+        0 => 1,
+        id => id,
+    }
 }
 
 impl Default for ServerIdentity {
     fn default() -> Self {
         // Fixed, non-zero, and deliberately not random, so a client that
         // reconnects sees the same identity. Also the same for every
-        // engenho cluster and member: see the type's docs.
+        // engenho cluster and member: see the type's docs. Tests only —
+        // production uses `ServerIdentity::of`.
         Self {
             cluster_id: 0xE0_6E_74_68_6F_00_00_01,
             member_id: 0xE0_6E_74_68_6F_00_00_02,
         }
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::ServerIdentity;
+
+    /// The reason etcd carries a `cluster_id` at all: a client records it
+    /// and notices when it has been repointed somewhere else. One constant
+    /// for every engenho made that impossible to notice.
+    #[test]
+    fn two_clusters_are_two_cluster_ids() {
+        let a = ServerIdentity::of("camelot", "node-1");
+        let b = ServerIdentity::of("rio", "node-1");
+        assert_ne!(
+            a.cluster_id, b.cluster_id,
+            "a client cannot tell it was repointed at another cluster"
+        );
+    }
+
+    /// Two members of ONE cluster are two members.
+    #[test]
+    fn two_nodes_are_two_member_ids() {
+        let a = ServerIdentity::of("camelot", "node-1");
+        let b = ServerIdentity::of("camelot", "node-2");
+        assert_eq!(a.cluster_id, b.cluster_id, "same cluster, same cluster id");
+        assert_ne!(a.member_id, b.member_id, "two members, two ids");
+    }
+
+    /// The same node name in two clusters is not the same member: the
+    /// member derivation takes the cluster name too.
+    #[test]
+    fn one_node_name_in_two_clusters_is_two_members() {
+        assert_ne!(
+            ServerIdentity::of("camelot", "node-1").member_id,
+            ServerIdentity::of("rio", "node-1").member_id,
+        );
+    }
+
+    /// Stable across restarts: it is a function of the names, with nothing
+    /// persisted and nothing random. A client that reconnects must not see
+    /// a new cluster.
+    #[test]
+    fn the_same_names_always_give_the_same_ids() {
+        assert_eq!(
+            ServerIdentity::of("camelot", "node-1"),
+            ServerIdentity::of("camelot", "node-1"),
+        );
+    }
+
+    /// etcd spends 0 on "no member" — `Status.leader` is 0 for "no
+    /// leader". An id of 0 would report a leading member as leaderless.
+    #[test]
+    fn no_id_is_ever_zero_because_zero_already_means_no_member() {
+        // Includes the empty name, the input most likely to hash to
+        // something a caller did not expect.
+        for (cluster, node) in [("camelot", "node-1"), ("", ""), ("a", "b"), ("ab", "")] {
+            let id = ServerIdentity::of(cluster, node);
+            assert_ne!(id.cluster_id, 0, "cluster {cluster:?}");
+            assert_ne!(id.member_id, 0, "cluster {cluster:?} node {node:?}");
+        }
+    }
+
+    /// The parts are length-prefixed, so a name's own bytes cannot make
+    /// one pair of names hash as another.
+    #[test]
+    fn a_split_between_the_names_cannot_be_forged() {
+        assert_ne!(
+            ServerIdentity::of("ab", "c").member_id,
+            ServerIdentity::of("a", "bc").member_id,
+        );
+    }
+
+    /// `Default` is the fixture the derivation replaces: it must not be
+    /// what any pair of real names derives to.
+    #[test]
+    fn the_default_fixture_is_not_a_derived_identity() {
+        assert_ne!(
+            ServerIdentity::of("camelot", "node-1"),
+            ServerIdentity::default()
+        );
     }
 }
 
@@ -606,6 +753,20 @@ pub trait EtcdStatusStore: EtcdRevision {
     ///
     /// [`StoreGone`] once the store has been dropped.
     async fn db_size(&self) -> Result<Option<DbSize>, StoreGone>;
+
+    /// Whether THIS member is the Raft leader right now.
+    ///
+    /// ★ ASKED, NOT ASSUMED. `Status.leader` used to be this member's own
+    /// id unconditionally, so every node of a cluster answered
+    /// `etcdctl endpoint status --cluster` with `IS LEADER: true` — a
+    /// split brain that was never happening, on the one column an operator
+    /// reads to find out who to talk to. The answer now comes from the
+    /// store's own Raft metrics.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreGone`] once the store has been dropped.
+    async fn is_leader(&self) -> Result<bool, StoreGone>;
 }
 
 /// A database size that was MEASURED: a count of bytes, never zero.
@@ -686,6 +847,23 @@ impl<S: EtcdStatusStore> etcdserverpb::maintenance_server::Maintenance for Maint
         // No `> 0` filter: a `DbSize` cannot be 0 or negative, so the only
         // thing a store can still withhold is a measurement at all.
         let db_size = self.store.db_size().await?.ok_or(DbSizeUnmeasured)?.get();
+        // ★ ONLY THE LEADER NAMES ITSELF LEADER, AND A FOLLOWER NAMES
+        // NOBODY. `etcdctl endpoint status --cluster` prints IS LEADER by
+        // comparing this field with the header's `member_id`, so sending
+        // our own id unconditionally showed every member leading at once.
+        //
+        // A follower sends etcd's `leader: 0` — "no leader known here" —
+        // rather than the leader's `member_id`, which this façade cannot
+        // compute: the store names the leader by Raft node id and nothing
+        // here maps that back to a node NAME, which is what an etcd member
+        // id is derived from (`ServerIdentity::of`). So this is honest
+        // about who we are and silent about who they are, which is the
+        // narrower claim; naming the leader needs that mapping first.
+        let leader = if self.store.is_leader().await? {
+            self.identity.member_id
+        } else {
+            0
+        };
         Ok(Response::new(StatusResponse {
             header: Some(header(self.identity, rev)),
             // The etcd API version engenho's wire types were generated
@@ -693,7 +871,7 @@ impl<S: EtcdStatusStore> etcdserverpb::maintenance_server::Maintenance for Maint
             // protocol actually served, not engenho's own version.
             version: "3.5.0".to_string(),
             db_size,
-            leader: self.identity.member_id,
+            leader,
             raft_index: applied,
             raft_term: 1,
             raft_applied_index: applied,
@@ -787,10 +965,12 @@ mod maintenance_tests {
     use crate::pb::etcdserverpb::maintenance_server::Maintenance as _;
 
     /// `gone` answers as a store that has been dropped; `size` is the
-    /// database size it reports.
+    /// database size it reports; `leader` is whether it is the Raft
+    /// leader.
     struct FakeStatus {
         gone: bool,
         size: Option<DbSize>,
+        leader: bool,
     }
 
     impl FakeStatus {
@@ -814,6 +994,9 @@ mod maintenance_tests {
         async fn db_size(&self) -> Result<Option<DbSize>, StoreGone> {
             self.live().map(|()| self.size)
         }
+        async fn is_leader(&self) -> Result<bool, StoreGone> {
+            self.live().map(|()| self.leader)
+        }
     }
 
     fn svc() -> MaintenanceSvc<FakeStatus> {
@@ -822,8 +1005,24 @@ mod maintenance_tests {
 
     fn sized(size: Option<DbSize>) -> MaintenanceSvc<FakeStatus> {
         MaintenanceSvc {
-            store: FakeStatus { gone: false, size },
+            store: FakeStatus {
+                gone: false,
+                size,
+                leader: true,
+            },
             identity: ServerIdentity::default(),
+        }
+    }
+
+    /// A live, measured member that is or is not the Raft leader.
+    fn leading(leader: bool) -> MaintenanceSvc<FakeStatus> {
+        MaintenanceSvc {
+            store: FakeStatus {
+                gone: false,
+                size: DbSize::measured(4096),
+                leader,
+            },
+            identity: ServerIdentity::of("cluster-a", "node-a"),
         }
     }
 
@@ -835,6 +1034,7 @@ mod maintenance_tests {
             store: FakeStatus {
                 gone: true,
                 size: DbSize::measured(4096),
+                leader: true,
             },
             identity: ServerIdentity::default(),
         };
@@ -923,6 +1123,43 @@ mod maintenance_tests {
             .into_inner();
         assert_eq!(r.db_size, i64::MAX);
         assert_eq!(r.db_size_in_use, i64::MAX);
+    }
+
+    /// Only the leader is reported leading, and a follower names nobody.
+    ///
+    /// This pins the behaviour `etcdctl endpoint status --cluster` reads:
+    /// it prints the IS LEADER column by comparing `leader` with the
+    /// header's `member_id`. `leader` used to be this member's own id
+    /// unconditionally, so every node of a cluster printed `true` — an
+    /// operator looking for who to talk to was shown a split brain that
+    /// was not happening.
+    #[tokio::test]
+    async fn only_the_raft_leader_reports_itself_leading() {
+        let led = leading(true)
+            .status(Request::new(StatusRequest::default()))
+            .await
+            .expect("status")
+            .into_inner();
+        let member = led.header.expect("header").member_id;
+        assert_eq!(
+            led.leader, member,
+            "the leader names itself, which is how IS LEADER prints true"
+        );
+
+        let follows = leading(false)
+            .status(Request::new(StatusRequest::default()))
+            .await
+            .expect("status")
+            .into_inner();
+        let follower_member = follows.header.expect("header").member_id;
+        assert_eq!(
+            follows.leader, 0,
+            "a follower sends etcd's `no leader`, never its own id"
+        );
+        assert_ne!(
+            follows.leader, follower_member,
+            "IS LEADER must print false for a member that is not leading"
+        );
     }
 
     #[tokio::test]

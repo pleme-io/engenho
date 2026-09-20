@@ -291,6 +291,17 @@ impl EtcdStatusStore for MeshEtcdStore {
         // write — every live cluster holds at least a `kubernetes` Service.
         Ok(DbSize::measured(u64::try_from(bytes).unwrap_or(u64::MAX)))
     }
+
+    /// ★ THE STORE'S OWN RAFT ANSWERS THIS (etcd-05). `Status.leader` used
+    /// to be this member's `member_id` unconditionally, so every node of a
+    /// cluster told `etcdctl endpoint status --cluster` it was the leader.
+    /// `StoreMesh::is_leader` compares the Raft metrics' `current_leader`
+    /// with this node's own id, which is the same fact every other
+    /// leader-gated path in the runtime reads — not a second opinion about
+    /// leadership kept beside it.
+    async fn is_leader(&self) -> Result<bool, StoreGone> {
+        Ok(self.live()?.is_leader().await)
+    }
 }
 
 /// How many signals one façade watch may buffer: the whole replay ring,
@@ -1038,6 +1049,9 @@ mod tests {
             Err(StoreGone)
         );
         assert_eq!(EtcdStatusStore::db_size(&facade).await, Err(StoreGone));
+        // Leadership of a store that is gone is not `false`: `false` is a
+        // live follower, and Status turns it into a valid `leader: 0`.
+        assert_eq!(EtcdStatusStore::is_leader(&facade).await, Err(StoreGone));
         assert_eq!(
             EtcdWatchStore::watch_from(&facade, "/registry/", WatchStart::Now)
                 .await

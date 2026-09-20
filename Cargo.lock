@@ -1549,6 +1549,7 @@ name = "engenho-etcd"
 version = "0.53.118"
 dependencies = [
  "async-stream",
+ "blake3",
  "bytes",
  "engenho-store",
  "engenho-types",
