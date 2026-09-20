@@ -2846,9 +2846,63 @@ pub struct MetricValueStatus {
     pub value: Option<Quantity>,
 }
 /// `MicroTime` — RFC3339 with microseconds, on the wire as a string.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+///
+/// JSON `null` decodes to the EMPTY value, and the empty value serializes
+/// back as `null` — that is how Go marshals a zero `time.Time`. A
+/// non-empty value is kept verbatim, so a GET echoes the stored bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MicroTime(pub String);
+impl Serialize for MicroTime {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        if self.0.is_empty() {
+            serializer.serialize_none()
+        } else {
+            serializer.serialize_str(&self.0)
+        }
+    }
+}
+impl<'de> Deserialize<'de> for MicroTime {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct TimestampVisitor;
+        impl serde::de::Visitor<'_> for TimestampVisitor {
+            type Value = MicroTime;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an RFC3339 timestamp string, or null for the zero time")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(MicroTime(v.to_owned()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(MicroTime(v))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(MicroTime(String::new()))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(MicroTime(String::new()))
+            }
+        }
+        deserializer.deserialize_any(TimestampVisitor)
+    }
+}
 /// ModifyVolumeStatus represents the status object of ControllerModifyVolume operation
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModifyVolumeStatus {
@@ -5994,9 +6048,63 @@ pub struct Taint {
     pub value: Option<String>,
 }
 /// `Time` — RFC3339 on the wire, as a string.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+///
+/// JSON `null` decodes to the EMPTY value, and the empty value serializes
+/// back as `null` — that is how Go marshals a zero `time.Time`. A
+/// non-empty value is kept verbatim, so a GET echoes the stored bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Time(pub String);
+impl Serialize for Time {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        if self.0.is_empty() {
+            serializer.serialize_none()
+        } else {
+            serializer.serialize_str(&self.0)
+        }
+    }
+}
+impl<'de> Deserialize<'de> for Time {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct TimestampVisitor;
+        impl serde::de::Visitor<'_> for TimestampVisitor {
+            type Value = Time;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an RFC3339 timestamp string, or null for the zero time")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(Time(v.to_owned()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(Time(v))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(Time(String::new()))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(Time(String::new()))
+            }
+        }
+        deserializer.deserialize_any(TimestampVisitor)
+    }
+}
 /// TokenRequest contains parameters of a service account token.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TokenRequest {

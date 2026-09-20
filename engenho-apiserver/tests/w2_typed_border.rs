@@ -31,6 +31,13 @@
 //! generated structs refuse today. They are why the typed decode runs in
 //! Shadow; each entry names the struct defect. A fix in engenho-types turns
 //! its entry red here, and the entry is deleted — the ratchet only tightens.
+//!
+//! The table is now EMPTY. That is the fixture-and-accept-set half of the
+//! case for enforcing [`engenho_apiserver::typed_decode::TYPED_DECODE`]; the
+//! other half is the live census, `engenho_would_reject_total{gate=
+//! "typed_decode"}` reading zero on the running clusters. The gate stays
+//! Shadow until an operator has read it — an empty table here is evidence
+//! about the bodies TESTED, not about the bodies SENT.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -268,12 +275,11 @@ fn an_unknown_key_planted_in_every_struct_is_dropped_and_nowhere_else() {
 
 /// Bodies upstream accepts that a generated struct refuses today, as
 /// `(kind, case, why)`. See the module docs.
-const TYPED_DECODE_DEVIATIONS: &[(&str, &str, &str)] = &[(
-    "PodDisruptionBudget",
-    "fixture",
-    "engenho-types decodes a `metav1.Time` map value as a non-null string; \
-     upstream's zero Time is JSON null (`status.disruptedPods.<pod>: null`)",
-)];
+///
+/// EMPTY: every body upstream's own fixtures and the accept-set below
+/// carry now decodes. The ratchet only tightens, so a row is added here
+/// only with a live body that is refused — never to quiet this file.
+const TYPED_DECODE_DEVIATIONS: &[(&str, &str, &str)] = &[];
 
 /// The accept-set: bodies upstream decodes, beyond the fixtures.
 fn accept_set() -> Vec<(&'static str, &'static str, Value)> {
@@ -310,6 +316,22 @@ fn accept_set() -> Vec<(&'static str, &'static str, Value)> {
                 "metadata": {"name": "p", "managedFields": [
                     {"manager": "m", "operation": "operationValue"}]},
                 "spec": {"containers": [{"name": "c", "image": "i"}]}
+            }),
+        ),
+        // A zero `metav1.Time` is JSON `null`, not a string, and
+        // `status.disruptedPods` is a `map[string]metav1.Time` — no
+        // `Option` sits between the null and the newtype. A string-only
+        // decode refused the whole PodDisruptionBudget, which is what the
+        // deleted ("PodDisruptionBudget", "fixture") deviation recorded.
+        (
+            "PodDisruptionBudget",
+            "null disruptedPods timestamp",
+            json!({
+                "apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
+                "metadata": {"name": "pdb"},
+                "status": {"currentHealthy": 1, "desiredHealthy": 1,
+                    "disruptionsAllowed": 0, "expectedPods": 1,
+                    "disruptedPods": {"p": null}}
             }),
         ),
     ]

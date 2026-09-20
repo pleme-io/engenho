@@ -539,3 +539,100 @@ fn a_pod_with_a_numeric_cpu_limit_decodes_whole() {
     assert_eq!(limits.get("cpu"), Some(&Quantity("1".into())));
     assert_eq!(limits.get("memory"), Some(&Quantity("1Gi".into())));
 }
+
+// ── Time / MicroTime: the zero timestamp is null on the wire ──────────────
+//
+// Go's `metav1.Time` marshals a ZERO time as JSON `null` and unmarshals
+// `null` back to it — `MarshalJSON` writes `null` when `t.IsZero()`. Most
+// timestamp fields are `Option<...>`, where serde absorbs the null before
+// the newtype sees it; `PodDisruptionBudget.status.disruptedPods` is a
+// `map[string]metav1.Time`, where nothing does. A string-only decode there
+// refused the WHOLE object, which is what the deleted
+// ("PodDisruptionBudget", "fixture") typed-decode deviation recorded.
+
+#[test]
+fn a_null_timestamp_is_the_zero_time_not_a_type_error() {
+    let zero: Time =
+        serde_json::from_value(serde_json::json!(null)).expect("null is the zero time");
+    assert_eq!(zero, Time(String::new()));
+    let zero: MicroTime =
+        serde_json::from_value(serde_json::json!(null)).expect("null is the zero time");
+    assert_eq!(zero, MicroTime(String::new()));
+}
+
+#[test]
+fn the_zero_time_goes_back_out_as_null() {
+    assert_eq!(
+        serde_json::to_value(Time(String::new())).expect("serializes"),
+        serde_json::json!(null),
+        "Go writes null for a zero time; a bare empty string is not a timestamp"
+    );
+    assert_eq!(
+        serde_json::to_value(MicroTime(String::new())).expect("serializes"),
+        serde_json::json!(null)
+    );
+}
+
+#[test]
+fn a_real_timestamp_round_trips_verbatim() {
+    for wire in ["2026-09-19T00:00:00Z", "0001-01-01T00:00:00Z"] {
+        let t: Time = serde_json::from_value(serde_json::json!(wire)).expect("a string decodes");
+        assert_eq!(t, Time(wire.into()));
+        assert_eq!(
+            serde_json::to_value(&t).expect("serializes"),
+            serde_json::json!(wire),
+            "a GET echoes the stored bytes"
+        );
+    }
+    let micros = "2026-09-19T00:00:00.123456Z";
+    let t: MicroTime = serde_json::from_value(serde_json::json!(micros)).expect("decodes");
+    assert_eq!(t, MicroTime(micros.into()));
+    assert_eq!(
+        serde_json::to_value(&t).expect("serializes"),
+        serde_json::json!(micros)
+    );
+}
+
+#[test]
+fn a_timestamp_map_round_trips_through_null() {
+    let wire = serde_json::json!({"gone": null, "here": "2026-09-19T00:00:00Z"});
+    let map: std::collections::BTreeMap<String, Time> =
+        serde_json::from_value(wire.clone()).expect("a map of timestamps decodes");
+    assert_eq!(map["gone"], Time(String::new()));
+    assert_eq!(map["here"], Time("2026-09-19T00:00:00Z".into()));
+    assert_eq!(
+        serde_json::to_value(&map).expect("serializes"),
+        wire,
+        "the map goes back out byte-for-byte"
+    );
+}
+
+#[test]
+fn a_timestamp_still_refuses_a_body_that_is_no_timestamp_at_all() {
+    for body in [
+        serde_json::json!(5),
+        serde_json::json!(true),
+        serde_json::json!(["2026-09-19T00:00:00Z"]),
+        serde_json::json!({"time": "2026-09-19T00:00:00Z"}),
+    ] {
+        assert!(
+            serde_json::from_value::<Time>(body.clone()).is_err(),
+            "{body} is not a timestamp"
+        );
+    }
+}
+
+#[test]
+fn a_pod_disruption_budget_with_a_null_disrupted_pod_decodes_whole() {
+    let body = serde_json::json!({
+        "apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
+        "metadata": {"name": "pdb"},
+        "status": {"currentHealthy": 1, "desiredHealthy": 1,
+            "disruptionsAllowed": 0, "expectedPods": 1,
+            "disruptedPods": {"p": null}}
+    });
+    let pdb: PodDisruptionBudget =
+        serde_json::from_value(body).expect("upstream writes null for a zero disruption time");
+    let status = pdb.status.expect("the budget carries a status");
+    assert_eq!(status.disrupted_pods["p"], Time(String::new()));
+}

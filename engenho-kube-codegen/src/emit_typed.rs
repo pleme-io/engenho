@@ -119,6 +119,115 @@ impl<'de> Deserialize<'de> for Quantity {
 }
 "#;
 
+/// The emitted body for a `metav1` timestamp newtype.
+///
+/// `Time` and `MicroTime` are the same shape and the same wire contract, so
+/// the body is written ONCE and instantiated twice rather than copied — the
+/// second copy is where the two would drift.
+///
+/// Both replace the derived `#[serde(transparent)]` pair with hand-written
+/// (de)serialization, because Go's ZERO `time.Time` is JSON `null`, not a
+/// string: `metav1.Time.MarshalJSON` writes `null` when `t.IsZero()`, and
+/// `UnmarshalJSON` leaves the zero value on `null`. A transparent `String`
+/// newtype refuses that body, and a timestamp in a MAP VALUE has no
+/// `Option` to absorb it — `PodDisruptionBudget.status.disruptedPods` is a
+/// `map[string]metav1.Time`, upstream's own roundtrip fixture writes
+/// `"disruptedPodsKey": null` there, and the WHOLE object was refused.
+///
+/// `concat!` takes literals only, so each piece is spelled inline here.
+macro_rules! timestamp_scalar {
+    ($name:literal, $doc:literal) => {
+        concat!(
+            $doc,
+            r#"///
+/// JSON `null` decodes to the EMPTY value, and the empty value serializes
+/// back as `null` — that is how Go marshals a zero `time.Time`. A
+/// non-empty value is kept verbatim, so a GET echoes the stored bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct "#,
+            $name,
+            r#"(pub String);
+
+impl Serialize for "#,
+            $name,
+            r#" {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        if self.0.is_empty() {
+            serializer.serialize_none()
+        } else {
+            serializer.serialize_str(&self.0)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for "#,
+            $name,
+            r#" {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct TimestampVisitor;
+        impl serde::de::Visitor<'_> for TimestampVisitor {
+            type Value = "#,
+            $name,
+            r#";
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an RFC3339 timestamp string, or null for the zero time")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok("#,
+            $name,
+            r#"(v.to_owned()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok("#,
+            $name,
+            r#"(v))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok("#,
+            $name,
+            r#"(String::new()))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok("#,
+            $name,
+            r#"(String::new()))
+            }
+        }
+        deserializer.deserialize_any(TimestampVisitor)
+    }
+}
+"#,
+        )
+    };
+}
+
+/// The emitted body for `Time` — see [`timestamp_scalar`].
+const TIME: &str = timestamp_scalar!("Time", "/// `Time` — RFC3339 on the wire, as a string.\n");
+
+/// The emitted body for `MicroTime` — see [`timestamp_scalar`].
+const MICRO_TIME: &str = timestamp_scalar!(
+    "MicroTime",
+    "/// `MicroTime` — RFC3339 with microseconds, on the wire as a string.\n"
+);
+
 /// Kubernetes types that marshal as a SCALAR, not as an object.
 ///
 /// Their OpenAPI schemas carry no `properties` — the wire form is defined by
@@ -160,20 +269,8 @@ const SCALAR_TYPE_OVERRIDES: &[(&str, &str)] = &[
          \x20   }\n\
          }\n",
     ),
-    (
-        "io.k8s.apimachinery.pkg.apis.meta.v1.Time",
-        "/// `Time` — RFC3339 on the wire, as a string.\n\
-         #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]\n\
-         #[serde(transparent)]\n\
-         pub struct Time(pub String);\n",
-    ),
-    (
-        "io.k8s.apimachinery.pkg.apis.meta.v1.MicroTime",
-        "/// `MicroTime` — RFC3339 with microseconds, on the wire as a string.\n\
-         #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]\n\
-         #[serde(transparent)]\n\
-         pub struct MicroTime(pub String);\n",
-    ),
+    ("io.k8s.apimachinery.pkg.apis.meta.v1.Time", TIME),
+    ("io.k8s.apimachinery.pkg.apis.meta.v1.MicroTime", MICRO_TIME),
     (
         "io.k8s.apimachinery.pkg.runtime.RawExtension",
         "/// `RawExtension` — arbitrary JSON held verbatim. Used for webhook\n\
