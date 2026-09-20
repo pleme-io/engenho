@@ -76,6 +76,13 @@ impl ApiServer {
     /// otherwise serve plaintext. Returns after the listener is bound;
     /// the server runs in a background tokio task.
     ///
+    /// This is the STANDALONE path — a server that is the only gate owner in
+    /// its process — so the ledger it records into is a fresh one, named
+    /// HERE rather than defaulted inside [`RouterState`]. A caller that has
+    /// a daemon-wide ledger (the runtime does) shares it by building its own
+    /// `RouterState` around that ledger and calling [`Self::start_with_state`];
+    /// this entry point never shares, and says so instead of appearing to.
+    ///
     /// # Errors
     ///
     /// [`ServerError::Bind`] if the listener can't bind; [`ServerError::Tls`]
@@ -85,7 +92,12 @@ impl ApiServer {
         handlers: Vec<Arc<dyn ResourceHandler>>,
         tls: Option<TlsMaterial>,
     ) -> Result<Self, ServerError> {
-        let state = RouterState::new(handlers);
+        let state = RouterState::new(
+            handlers,
+            Arc::new(engenho_substrate::WouldRejectLedger::new(
+                crate::metrics::log_would_reject,
+            )),
+        );
         Self::start_with_state(addr, state, tls).await
     }
 

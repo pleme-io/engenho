@@ -615,7 +615,7 @@ mod tests {
     /// these go through the same path a probe does.
     fn app(source: FixedLiveness) -> axum::Router {
         crate::router::build(
-            RouterState::new(vec![])
+            RouterState::new(vec![], crate::router::test_ledger())
                 .with_liveness_source(Arc::new(source))
                 .with_readyz_store_read_timeout(Duration::from_millis(50)),
         )
@@ -711,7 +711,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unwired_router_is_red_on_every_endpoint() {
-        let app = crate::router::build(RouterState::new(vec![]));
+        let app = crate::router::build(RouterState::new(vec![], crate::router::test_ledger()));
         for endpoint in ["livez", "healthz", "readyz"] {
             let (status, body) = get(&app, &["/", endpoint].concat()).await;
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{endpoint}");

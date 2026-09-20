@@ -561,7 +561,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_shadow_gate_refusal_reaches_the_scrape_and_an_enforced_one_does_not() {
-        let state = crate::router::RouterState::new(vec![]);
+        let state = crate::router::RouterState::new(vec![], crate::router::test_ledger());
         let shadow = Gate::new("shadow_gate", Rollout::Shadow);
         let enforce = Gate::new("enforce_gate", Rollout::Enforce);
         let _ = shadow.judge(Err(Stale), &state.would_reject, &"ns/a");
@@ -580,8 +580,7 @@ mod tests {
         // Gates outside the apiserver (store, scheduler) count into the
         // runtime's ledger; the scrape must read THAT one, not a private one.
         let shared = Arc::new(WouldRejectLedger::new(log_would_reject));
-        let state =
-            crate::router::RouterState::new(vec![]).with_would_reject_ledger(shared.clone());
+        let state = crate::router::RouterState::new(vec![], shared.clone());
         let elsewhere = Gate::new("scheduler_filter", Rollout::Shadow);
         let _ = elsewhere.judge(Err(Stale), &shared, &"ns/pod");
         assert!(render_state(&state).await.contains(
@@ -634,7 +633,7 @@ mod tests {
     }
 
     fn sourced(snapshot: MetricsSnapshot) -> crate::router::RouterState {
-        crate::router::RouterState::new(vec![])
+        crate::router::RouterState::new(vec![], crate::router::test_ledger())
             .with_metrics_source(Arc::new(FixedMetrics(snapshot)))
     }
 
@@ -709,7 +708,11 @@ mod tests {
 
     #[tokio::test]
     async fn an_unwired_router_publishes_no_runtime_families_rather_than_zeros() {
-        let out = render_state(&crate::router::RouterState::new(vec![])).await;
+        let out = render_state(&crate::router::RouterState::new(
+            vec![],
+            crate::router::test_ledger(),
+        ))
+        .await;
         for absent in [
             "etcd_object_counts",
             "engenho_store_revision",

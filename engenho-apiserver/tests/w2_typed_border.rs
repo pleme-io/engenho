@@ -422,7 +422,7 @@ impl Cluster {
                 })
                 .collect();
         let ledger = Arc::new(WouldRejectLedger::new(|_| {}));
-        let state = RouterState::new(handlers).with_would_reject_ledger(ledger.clone());
+        let state = RouterState::new(handlers, ledger.clone());
         let server = ApiServer::start_with_state("127.0.0.1:0".parse().expect("addr"), state, None)
             .await
             .expect("server starts");

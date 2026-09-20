@@ -233,7 +233,13 @@ async fn full_scrape() -> String {
             at: engenho_substrate::Instant::from_ms(1_758_000_000_000),
         }],
     };
-    let state = RouterState::new(vec![]).with_metrics_source(Arc::new(FixedMetrics(snapshot)));
+    let state = RouterState::new(
+        vec![],
+        Arc::new(engenho_substrate::WouldRejectLedger::new(
+            engenho_apiserver::metrics::log_would_reject,
+        )),
+    )
+    .with_metrics_source(Arc::new(FixedMetrics(snapshot)));
     let shadow = Gate::new("doc_truth", Rollout::Shadow);
     assert!(
         shadow

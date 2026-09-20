@@ -65,8 +65,13 @@ async fn boot_tls_server() -> (String, String, ApiServer, tempfile::TempDir) {
 
     // Health is derived from a liveness source; a green double stands in
     // for the runtime's so the health probes below measure the TLS path.
-    let state = RouterState::new(vec![pod, ns])
-        .with_liveness_source(Arc::new(FixedLiveness::all_alive(&["apiserver"])));
+    let state = RouterState::new(
+        vec![pod, ns],
+        Arc::new(engenho_substrate::WouldRejectLedger::new(
+            engenho_apiserver::metrics::log_would_reject,
+        )),
+    )
+    .with_liveness_source(Arc::new(FixedLiveness::all_alive(&["apiserver"])));
     let server = ApiServer::start_with_state("127.0.0.1:0".parse().unwrap(), state, Some(material))
         .await
         .unwrap();

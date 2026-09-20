@@ -22,6 +22,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use engenho_apiserver::metrics::log_would_reject;
+use engenho_substrate::WouldRejectLedger;
+
 use engenho_apiserver::{
     ApiServer, Authorizer, ChainAuthenticator, RbacAuthorizer, ResourceHandler, RouterState,
     StoreRbacEnv, handlers_from_catalog,
@@ -59,7 +62,7 @@ async fn boot_rbac_server() -> (String, ApiServer) {
     let handlers: Vec<Arc<dyn ResourceHandler>> = handlers_from_catalog(store.clone());
     let authorizer: Arc<dyn Authorizer> =
         Arc::new(RbacAuthorizer::new(StoreRbacEnv::new(store.clone())));
-    let state = RouterState::new(handlers)
+    let state = RouterState::new(handlers, Arc::new(WouldRejectLedger::new(log_would_reject)))
         .with_authenticator(Arc::new(ChainAuthenticator::bootstrap(Some(
             ADMIN_TOKEN.to_string(),
         ))))

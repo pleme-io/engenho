@@ -123,10 +123,12 @@ pub struct RouterState {
     /// allowed that `Enforce` would have refused. `/metrics` renders it as
     /// `engenho_would_reject_total{gate,reason}`.
     ///
-    /// Defaults to a ledger private to this router that logs through
-    /// [`crate::metrics::log_would_reject`]. The runtime installs the ONE
-    /// ledger it shares with every other gate-owning component via
-    /// [`Self::with_would_reject_ledger`], so one scrape shows every gate.
+    /// There is no default: [`Self::new`] takes the ledger, so a router
+    /// whose gates record somewhere the daemon's `/metrics` never reads
+    /// cannot be built by forgetting a builder call. The runtime passes the
+    /// ONE ledger it shares with every other gate-owning component, so one
+    /// scrape shows every gate; a standalone server (no other gate owner in
+    /// the process) names a fresh one at its own call site.
     pub would_reject: Arc<engenho_substrate::WouldRejectLedger>,
     /// What `/livez`, `/healthz` and `/readyz` are derived from: the
     /// runtime's supervised children, drain state and store.
@@ -149,8 +151,46 @@ pub struct RouterState {
 }
 
 impl RouterState {
+    /// Build the router's state over `handlers`, recording every Shadow-gate
+    /// refusal into `would_reject`.
+    ///
+    /// The ledger is an ARGUMENT, not a default. Every caller has to say
+    /// which ledger its gates report into, so "this component quietly kept
+    /// its own ledger and its gates never reached `/metrics`" is a state
+    /// nobody can reach by forgetting a builder call.
+    ///
+    /// # Examples
+    ///
+    /// The state records into exactly the ledger it was handed:
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use engenho_apiserver::{ResourceHandler, RouterState};
+    /// use engenho_substrate::WouldRejectLedger;
+    ///
+    /// let daemon_ledger = Arc::new(WouldRejectLedger::new(
+    ///     engenho_apiserver::metrics::log_would_reject,
+    /// ));
+    /// let handlers: Vec<Arc<dyn ResourceHandler>> = Vec::new();
+    /// let state = RouterState::new(handlers, Arc::clone(&daemon_ledger));
+    /// assert!(Arc::ptr_eq(&state.would_reject, &daemon_ledger));
+    /// ```
+    ///
+    /// Leaving the ledger out is not a router with a private one — it is a
+    /// compile error:
+    ///
+    /// ```compile_fail,E0061
+    /// use std::sync::Arc;
+    /// use engenho_apiserver::{ResourceHandler, RouterState};
+    ///
+    /// let handlers: Vec<Arc<dyn ResourceHandler>> = Vec::new();
+    /// let _state = RouterState::new(handlers);
+    /// ```
     #[must_use]
-    pub fn new(handlers: Vec<Arc<dyn ResourceHandler>>) -> Self {
+    pub fn new(
+        handlers: Vec<Arc<dyn ResourceHandler>>,
+        would_reject: Arc<engenho_substrate::WouldRejectLedger>,
+    ) -> Self {
         let map: HashMap<HandlerKey, Arc<dyn ResourceHandler>> = handlers
             .into_iter()
             .map(|h| (Self::key_of(&h), h))
@@ -168,9 +208,7 @@ impl RouterState {
             // No signing key by default: `/token` answers a typed error until
             // the runtime installs the cluster's keypair. NEVER a stub token.
             token_issuer: None,
-            would_reject: Arc::new(engenho_substrate::WouldRejectLedger::new(
-                crate::metrics::log_would_reject,
-            )),
+            would_reject,
             // Unwired: health is red and the source-derived metric families
             // are absent until the runtime installs its sources.
             liveness: None,
@@ -199,18 +237,6 @@ impl RouterState {
     #[must_use]
     pub fn with_metrics_source(mut self, source: Arc<dyn crate::metrics::MetricsSource>) -> Self {
         self.metrics_source = Some(source);
-        self
-    }
-
-    /// Install the process-wide rollout-gate ledger. Builder style mirroring
-    /// [`Self::with_authorizer`]; the runtime passes the same `Arc` to every
-    /// component that owns a gate, so `/metrics` counts all of them.
-    #[must_use]
-    pub fn with_would_reject_ledger(
-        mut self,
-        ledger: Arc<engenho_substrate::WouldRejectLedger>,
-    ) -> Self {
-        self.would_reject = ledger;
         self
     }
 
@@ -2537,6 +2563,16 @@ async fn resource_delete(
     .await
 }
 
+/// A ledger for unit tests that assert something other than gate accounting.
+/// `#[cfg(test)]` on purpose: nothing outside the crate's own test build can
+/// reach it, so it is not a back door around [`RouterState::new`]'s argument.
+#[cfg(test)]
+pub(crate) fn test_ledger() -> Arc<engenho_substrate::WouldRejectLedger> {
+    Arc::new(engenho_substrate::WouldRejectLedger::new(
+        crate::metrics::log_would_reject,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -2608,7 +2644,7 @@ mod tests {
     /// message.
     #[test]
     fn lookup_core_folds_into_lookup() {
-        let state = RouterState::new(Vec::new());
+        let state = RouterState::new(Vec::new(), crate::router::test_ledger());
 
         // The Ok type (`Arc<dyn ResourceHandler>`) is not `Debug`, so
         // extract the miss error by match rather than `unwrap_err()`.
@@ -3246,7 +3282,7 @@ mod tests {
 
     #[test]
     fn register_then_lookup_resolves_the_handler() {
-        let state = RouterState::new(Vec::new());
+        let state = RouterState::new(Vec::new(), crate::router::test_ledger());
         // Empty table → a NotFound miss.
         assert!(state.lookup("example.com", "v1", "widgets").is_err());
 
@@ -3268,7 +3304,7 @@ mod tests {
 
     #[test]
     fn unregister_then_lookup_is_notfound() {
-        let state = RouterState::new(Vec::new());
+        let state = RouterState::new(Vec::new(), crate::router::test_ledger());
         state.register(FakeHandler::arc(
             "example.com",
             "v1",
@@ -3298,7 +3334,7 @@ mod tests {
 
     #[test]
     fn handler_set_reflects_post_register_snapshot() {
-        let state = RouterState::new(Vec::new());
+        let state = RouterState::new(Vec::new(), crate::router::test_ledger());
         assert!(state.handler_set().is_empty());
         state.register(FakeHandler::arc(
             "example.com",
@@ -3320,7 +3356,7 @@ mod tests {
         // even if their clone-insert-swaps race (the loser of a swap retries
         // against the winner's map). A naive `load → clone → store` would
         // drop one.
-        let state = RouterState::new(Vec::new());
+        let state = RouterState::new(Vec::new(), crate::router::test_ledger());
         let s1 = state.clone();
         let s2 = state.clone();
         #[expect(
@@ -3373,7 +3409,7 @@ mod tests {
         // The metadata (shortNames / singular) a registered handler carries
         // flows through `handler_set()` for discovery to fold — this is the
         // load-bearing wiring for `kubectl get wd` short-name resolution.
-        let state = RouterState::new(Vec::new());
+        let state = RouterState::new(Vec::new(), crate::router::test_ledger());
         state.register(FakeHandler::arc_with_meta(
             "example.com",
             "v1",
@@ -3395,7 +3431,7 @@ mod tests {
         // dynamically-registered Widget handler appears as a `widgets` row
         // with its shortNames + singular. This is exactly what drives
         // `kubectl api-resources --api-group=example.com`.
-        let state = RouterState::new(Vec::new());
+        let state = RouterState::new(Vec::new(), crate::router::test_ledger());
         state.register(FakeHandler::arc_with_meta(
             "example.com",
             "v1",
@@ -3557,7 +3593,7 @@ mod request_info_coverage {
     /// 200 on them comes from the layer under test, not from the health
     /// check itself (an unwired router is red on every health endpoint).
     fn green_state() -> RouterState {
-        RouterState::new(Vec::new()).with_liveness_source(Arc::new(
+        RouterState::new(Vec::new(), crate::router::test_ledger()).with_liveness_source(Arc::new(
             crate::health::FixedLiveness::all_alive(&["test-child"]),
         ))
     }
@@ -3781,7 +3817,7 @@ mod request_info_coverage {
 
         // Dispatch alone: the ResourceCoords / RequestInfo extractors refuse
         // with the same typed 500 rather than reading the route params.
-        let bare = build_routes(RouterState::new(Vec::new()));
+        let bare = build_routes(RouterState::new(Vec::new(), crate::router::test_ledger()));
         for (method, uri) in [
             ("GET", "/api/v1/namespaces/default/pods"),
             (

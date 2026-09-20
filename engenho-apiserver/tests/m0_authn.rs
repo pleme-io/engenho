@@ -62,9 +62,15 @@ async fn boot_authn_server(
     .unwrap()
     .with_client_verifier(verifier);
 
-    let state = RouterState::new(handlers).with_authenticator(Arc::new(
-        ChainAuthenticator::bootstrap(Some(ADMIN_TOKEN.to_string())),
-    ));
+    let state = RouterState::new(
+        handlers,
+        Arc::new(engenho_substrate::WouldRejectLedger::new(
+            engenho_apiserver::metrics::log_would_reject,
+        )),
+    )
+    .with_authenticator(Arc::new(ChainAuthenticator::bootstrap(Some(
+        ADMIN_TOKEN.to_string(),
+    ))));
     let server = ApiServer::start_with_state("127.0.0.1:0".parse().unwrap(), state, Some(material))
         .await
         .unwrap();

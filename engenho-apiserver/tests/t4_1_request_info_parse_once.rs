@@ -149,9 +149,14 @@ async fn boot(
         issuer: "https://kubernetes.default.svc".into(),
         default_audience: "https://kubernetes.default.svc".into(),
     });
-    let state = RouterState::new(handlers)
-        .with_authorizer(recorder.clone())
-        .with_token_issuer(issuer);
+    let state = RouterState::new(
+        handlers,
+        Arc::new(engenho_substrate::WouldRejectLedger::new(
+            engenho_apiserver::metrics::log_would_reject,
+        )),
+    )
+    .with_authorizer(recorder.clone())
+    .with_token_issuer(issuer);
     let server = ApiServer::start_with_state("127.0.0.1:0".parse().unwrap(), state, None)
         .await
         .unwrap();

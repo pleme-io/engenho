@@ -736,7 +736,10 @@ mod aggregated_tests {
     fn the_aggregated_response_carries_upstreams_content_type() {
         use axum::http::header::CONTENT_TYPE;
 
-        let resp = aggregated_response(build_aggregated(&RouterState::new(Vec::new()), false));
+        let resp = aggregated_response(build_aggregated(
+            &RouterState::new(Vec::new(), crate::router::test_ledger()),
+            false,
+        ));
         let ct = resp
             .headers()
             .get(CONTENT_TYPE)
@@ -813,7 +816,7 @@ mod aggregated_tests {
     /// discovery at all. Upstream serves it on both paths.
     #[test]
     fn the_core_arm_is_reachable_and_distinct() {
-        let state = RouterState::new(Vec::new());
+        let state = RouterState::new(Vec::new(), crate::router::test_ledger());
         let core = aggregated_response(build_aggregated(&state, true));
         assert_eq!(
             core.headers()
@@ -828,7 +831,10 @@ mod aggregated_tests {
     fn the_document_envelope_is_the_one_clients_parse() {
         // A client matches on kind + apiVersion before reading items; the
         // wrong envelope makes a correct body unreadable.
-        let doc = build_aggregated(&RouterState::new(Vec::new()), false);
+        let doc = build_aggregated(
+            &RouterState::new(Vec::new(), crate::router::test_ledger()),
+            false,
+        );
         assert_eq!(doc.kind, "APIGroupDiscoveryList");
         assert_eq!(doc.api_version, "apidiscovery.k8s.io/v2");
         assert!(doc.items.is_empty(), "no handlers ⇒ no groups");
@@ -838,7 +844,7 @@ mod aggregated_tests {
     fn core_and_named_groups_are_served_separately() {
         // Mixing them would put core v1 under an empty group name in the
         // /apis listing, where no client expects it.
-        let state = RouterState::new(Vec::new());
+        let state = RouterState::new(Vec::new(), crate::router::test_ledger());
         let core = build_aggregated(&state, true);
         let named = build_aggregated(&state, false);
         // Both are well-formed even when empty; the selector is what
