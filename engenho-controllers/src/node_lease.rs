@@ -486,3 +486,221 @@ pub fn project_ready_condition(node: &mut ResourceValue, lease: Option<&Resource
         }
     }
 }
+
+/// Read `name`'s Lease out of `store`, then project the `Ready` condition it
+/// implies onto `node`.
+///
+/// ── ★ WHY THE LOOKUP AND THE PROJECTION ARE ONE CALL ──────────────────────
+/// [`project_ready_condition`] takes the Lease as a parameter, so it is
+/// correct for whatever Lease it is handed — *including the wrong one*. The
+/// read that decides WHICH Lease was written out by hand at each caller: the
+/// apiserver's Node read path and the scheduler's per-tick observation each
+/// spelled `store.get(&lease_key(name))` for themselves. Two hand-written
+/// lookups are two chances to key one by the wrong name, and a Lease read for
+/// node B projected onto node A is the most convincing possible lie — node A
+/// reads `Ready` because node B is alive. Neither half can catch it: the
+/// lookup succeeded and the projection is a faithful function of what it was
+/// given. [`crate::node_lease`] is where the two meet, once.
+///
+/// `name` is `None` — and the store is **not read at all** — for a Node with
+/// no readable name. An empty name is the same case: there is no Lease to
+/// fetch, and a fetch by `""` would be a lookup of a key nothing writes. Both
+/// read `Unknown` / `NodeStatusNeverUpdated`, which is the honest answer:
+/// there is no heartbeat to judge, as opposed to a fresh one.
+///
+/// ── ★ WHAT THIS DOES AND DOES NOT MAKE IMPOSSIBLE ─────────────────────────
+/// A gate, not a type. What is gone is the second *copy* of the pairing — a
+/// site that resolves a node Lease key and feeds it to the projection by hand
+/// fails `tests/node_lease_reads.rs`. A caller that hands `observe` some other
+/// node's name still gets that node's Lease; that stays a reviewable argument
+/// at one call site rather than an unrepresentable state.
+pub async fn observe(
+    store: &engenho_store::StoreMesh,
+    name: Option<&str>,
+    node: &mut ResourceValue,
+    now: &str,
+) {
+    let lease = match name.filter(|n| !n.is_empty()) {
+        Some(name) => store.get(&lease_key(name)).await,
+        None => None,
+    };
+    project_ready_condition(node, lease.as_ref(), now);
+}
+
+#[cfg(test)]
+mod observe_tests {
+    use super::*;
+    use engenho_store::{
+        InProcessRouter, StoreMesh,
+        command::{Reason, ResourceCommand},
+        default_config,
+    };
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    const NOW: &str = "2026-09-19T12:00:00Z";
+
+    async fn live_store() -> Arc<StoreMesh> {
+        let router = InProcessRouter::new();
+        let cfg = default_config("controllers-node-lease").unwrap();
+        let store = Arc::new(
+            StoreMesh::start(1, "in-process://1".into(), router, cfg)
+                .await
+                .unwrap(),
+        );
+        store.initialize_singleton().await.unwrap();
+        assert!(store.wait_for_leadership(Duration::from_secs(3)).await);
+        store
+    }
+
+    /// Seed `node`'s Lease, renewed at this instant.
+    async fn renew(store: &StoreMesh, node: &str) {
+        store
+            .propose(ResourceCommand::put(
+                lease_key(node),
+                lease_value(node, &engenho_types::time::now_rfc3339_utc(), 0),
+                Reason::Controller,
+            ))
+            .await
+            .unwrap();
+    }
+
+    /// A Node object carrying the stored `Ready=True` that is the whole
+    /// problem: published once, never corrected.
+    fn node_claiming_ready(name: &str) -> ResourceValue {
+        json!({
+            "apiVersion": "v1", "kind": "Node",
+            "metadata": {"name": name},
+            "status": {"conditions": [
+                {"type": "Ready", "status": "True", "reason": "KubeletReady",
+                 "lastTransitionTime": "2026-01-01T00:00:00Z"}
+            ]}
+        })
+    }
+
+    fn ready(node: &ResourceValue) -> (&str, &str) {
+        let c = find_ready_condition(node).expect("the projection leaves a Ready condition");
+        (
+            c["status"].as_str().expect("status is a string"),
+            c["reason"].as_str().expect("reason is a string"),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_node_whose_own_lease_is_fresh_reads_ready() {
+        let store = live_store().await;
+        renew(&store, "node-a").await;
+
+        let mut node = node_claiming_ready("node-a");
+        observe(&store, Some("node-a"), &mut node, NOW).await;
+
+        assert_eq!(ready(&node), ("True", "KubeletReady"), "{node}");
+    }
+
+    #[tokio::test]
+    async fn another_nodes_fresh_lease_does_not_make_this_node_ready() {
+        // ★ THE DEFECT THIS FUNCTION EXISTS TO SINGLE-SITE. `project_ready_condition`
+        // is a faithful function of the Lease it is handed, so a lookup keyed by
+        // the wrong name produces a node that reads `Ready` because a DIFFERENT
+        // node is alive — and nothing downstream can tell. The pairing lives in
+        // one place so the key is written once; this pins that the key is the
+        // node being projected, not "whatever Lease the store happens to hold".
+        let store = live_store().await;
+        renew(&store, "node-b").await;
+
+        let mut node = node_claiming_ready("node-a");
+        observe(&store, Some("node-a"), &mut node, NOW).await;
+
+        assert_eq!(
+            ready(&node),
+            ("Unknown", "NodeStatusNeverUpdated"),
+            "node-a has no Lease of its own; node-b's heartbeat is not its own: {node}"
+        );
+        // NEGATIVE CONTROL: the store really does hold that fresh Lease, so the
+        // Unknown above is the lookup being keyed correctly, not an empty store.
+        assert!(
+            store.get(&lease_key("node-b")).await.is_some(),
+            "the seeded Lease must be readable, or this test proves nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_node_with_no_name_reads_unknown_and_never_touches_the_store() {
+        // A Node whose name cannot be read has no Lease to look up. The answer
+        // is `Unknown`, never the stored `Ready=True` left standing.
+        let store = live_store().await;
+        renew(&store, "node-a").await;
+
+        let mut node = node_claiming_ready("node-a");
+        observe(&store, None, &mut node, NOW).await;
+        assert_eq!(
+            ready(&node),
+            ("Unknown", "NodeStatusNeverUpdated"),
+            "{node}"
+        );
+
+        // An empty name is the same case, not a lookup of the key `""`.
+        let mut empty = node_claiming_ready("node-a");
+        observe(&store, Some(""), &mut empty, NOW).await;
+        assert_eq!(
+            ready(&empty),
+            ("Unknown", "NodeStatusNeverUpdated"),
+            "{empty}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lease_that_stopped_renewing_reads_stale_not_never_seen() {
+        // Stale and never-seen both render `Unknown` on the wire and stay
+        // distinct in the reason — the field an autoscaler acts on. Reading one
+        // for the other through `observe` would make a dying node look like a
+        // booting one.
+        let store = live_store().await;
+        store
+            .propose(ResourceCommand::put(
+                lease_key("node-a"),
+                lease_value("node-a", "2020-01-01T00:00:00Z", 0),
+                Reason::Controller,
+            ))
+            .await
+            .unwrap();
+
+        let mut node = node_claiming_ready("node-a");
+        observe(&store, Some("node-a"), &mut node, NOW).await;
+
+        assert_eq!(ready(&node), ("Unknown", "NodeStatusUnknown"), "{node}");
+        // The status changed away from the stored True, so the transition moves.
+        assert_eq!(
+            find_ready_condition(&node).unwrap()["lastTransitionTime"],
+            NOW
+        );
+    }
+
+    #[tokio::test]
+    async fn conditions_the_projection_does_not_own_survive_the_read() {
+        let store = live_store().await;
+        renew(&store, "node-a").await;
+
+        let mut node = json!({
+            "metadata": {"name": "node-a"},
+            "status": {"conditions": [
+                {"type": "MemoryPressure", "status": "False"},
+                {"type": "Ready", "status": "Unknown"}
+            ]}
+        });
+        observe(&store, Some("node-a"), &mut node, NOW).await;
+
+        assert_eq!(ready(&node).0, "True");
+        let conditions = node["status"]["conditions"].as_array().unwrap();
+        assert!(
+            conditions.iter().any(|c| c["type"] == "MemoryPressure"),
+            "{node}"
+        );
+        assert_eq!(
+            conditions.iter().filter(|c| c["type"] == "Ready").count(),
+            1,
+            "{node}"
+        );
+    }
+}
