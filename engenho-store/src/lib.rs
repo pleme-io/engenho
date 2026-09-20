@@ -137,7 +137,9 @@ pub use drv_committal::{
 /// every other crate that owns a task, so a stop crosses a crate boundary
 /// with no conversion and no second look-alike enum to keep in step.
 pub use engenho_substrate::{OwnedTask, TaskStop};
-pub use fjall_store::{FjallStore, Flushed, IMAGE_GATE, ImageInconsistency, ImageTripwire};
+pub use fjall_store::{
+    DurableImage, FjallStore, Flushed, IMAGE_GATE, ImageInconsistency, ImageTripwire,
+};
 pub use mesh::{MeshFlushed, Quiesced, StoreError, StoreMesh, default_config};
 #[cfg(feature = "teia-nats")]
 pub use nats_listener::NatsListener;

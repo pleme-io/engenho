@@ -69,7 +69,7 @@
 use std::fmt::Debug;
 use std::io::Cursor;
 use std::ops::RangeBounds;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use engenho_substrate::TaskStop;
@@ -642,6 +642,75 @@ fn read_snapshot_err(
     }
 }
 
+/// What the next boot would start from, read off a data directory between
+/// process lifetimes: the persisted image alone, before any raft replay runs
+/// over it. Produced by [`FjallStore::inspect`].
+///
+/// The two log ids are the ends of the replay `Raft::new` would run:
+/// `last_applied` is where it starts, `last_log` is where it stops. A clean
+/// stop closes that gap — see [`Self::nothing_to_replay`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DurableImage {
+    /// The revision the persisted catalog blob hydrates to.
+    pub revision: crate::revision::Revision,
+    /// The persisted `last_applied` — the position a boot replays FROM.
+    pub last_applied: Option<LogId<RaftNodeId>>,
+    /// The last entry in the durable log — the position a boot replays TO,
+    /// or the purge point when the log is empty.
+    pub last_log: Option<LogId<RaftNodeId>>,
+}
+
+impl DurableImage {
+    /// The image already holds every entry the log does, so the next boot
+    /// has nothing to replay.
+    ///
+    /// This is what a clean stop must leave behind: `StoreMesh::terminate`
+    /// (and `StoreMesh::flush` on its own) write the applied image LAST, so
+    /// the persisted position ends at the head of the log. A kill inside the
+    /// persist window (see `CATALOG_PERSIST_EVERY`) leaves `last_applied`
+    /// behind `last_log`, and the entries between them are exactly what the
+    /// next boot replays.
+    ///
+    /// Answered from the two positions, never from [`Self::revision`]: the
+    /// catalog blob's revision counts COMMANDS, while a log also carries
+    /// membership and blank entries that consume no revision. Two images
+    /// standing at the same revision can still differ by a replay.
+    #[must_use]
+    pub fn nothing_to_replay(&self) -> bool {
+        self.last_applied == self.last_log
+    }
+}
+
+/// Everything reading a data directory yields before any live handle exists:
+/// the exclusive claim on it, its partitions, and the image hydrated from
+/// them. Held together so [`FjallStore::open`] and [`FjallStore::inspect`]
+/// read a directory in exactly one way — including taking the lock first.
+struct Hydrated {
+    dir_lock: crate::data_dir_lock::DataDirLock,
+    keyspace: fjall::Keyspace,
+    log: fjall::PartitionHandle,
+    meta: fjall::PartitionHandle,
+    catalog: fjall::PartitionHandle,
+    state: MaterializedState,
+}
+
+/// The last entry in the durable log, or `last_purged` when the log is empty
+/// — everything up to a purge point is gone, but accounted for.
+///
+/// One read, shared by `get_log_state` (what a boot asks) and
+/// [`FjallStore::inspect`] (what a test asks), so the two can never disagree
+/// about where the log ends.
+fn last_log_id(
+    log: &fjall::PartitionHandle,
+    last_purged: Option<LogId<RNodeId>>,
+) -> Result<Option<LogId<RNodeId>>, StorageError<RNodeId>> {
+    let Some((_, bytes)) = log.last_key_value().map_err(|e| read_logs_err(&e))? else {
+        return Ok(last_purged);
+    };
+    let entry: Entry<TypeConfig> = serde_json::from_slice(&bytes).map_err(|e| read_logs_err(&e))?;
+    Ok(Some(entry.log_id))
+}
+
 impl FjallStore {
     /// Open or create the keyspace at `path`, open all partitions,
     /// then hydrate the in-RAM [`MaterializedState`] from the
@@ -658,7 +727,66 @@ impl FjallStore {
     /// Returns [`StoreError::Fatal`] if the keyspace / partitions
     /// can't be opened or a persisted value can't be deserialized.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, StoreError> {
-        let path = path.into();
+        let Hydrated {
+            dir_lock,
+            keyspace,
+            log,
+            meta,
+            catalog,
+            state,
+        } = Self::hydrate(&path.into())?;
+        let inner = Arc::new(FjallInner {
+            _dir_lock: dir_lock,
+            keyspace,
+            log,
+            meta,
+            catalog,
+            state: Mutex::new(state),
+        });
+        // The ticker holds a Weak<FjallInner> so it never keeps the
+        // store alive; it exits when the last store clone drops.
+        let ticker = BookmarkTicker::spawn(Arc::downgrade(&inner));
+        Ok(Self {
+            inner,
+            bookmark_ticker: Arc::new(ticker),
+        })
+    }
+
+    /// Read the durable image at `dir` WITHOUT starting a store: the position
+    /// a boot would replay from, the position it would replay to, and the
+    /// revision the catalog blob hydrates to.
+    ///
+    /// Takes the data-directory lock the way [`Self::open`] does, and
+    /// releases it on return — so this refuses a directory a live process is
+    /// serving from instead of reading a torn image out from under it. It
+    /// spawns no ticker and keeps no handle: the answer is a value, and the
+    /// directory is free again the moment it comes back.
+    ///
+    /// For the oracles that ask what a stop left behind (a clean stop leaves
+    /// [`DurableImage::nothing_to_replay`]); NOT a read path for a running
+    /// node, which holds the lock itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Fatal`] if the directory is already claimed, if
+    /// the keyspace / partitions can't be opened, or if a persisted value —
+    /// the catalog blob, a meta key, the log's last entry — can't be
+    /// deserialized.
+    pub fn inspect(dir: &Path) -> Result<DurableImage, StoreError> {
+        let hydrated = Self::hydrate(dir)?;
+        let last_log = last_log_id(&hydrated.log, hydrated.state.last_purged)
+            .map_err(|e| StoreError::Fatal(e.to_string()))?;
+        Ok(DurableImage {
+            revision: hydrated.state.catalog.revision(),
+            last_applied: hydrated.state.last_applied,
+            last_log,
+        })
+        // `hydrated` drops here, and the claim on the directory with it.
+    }
+
+    /// Claim `path`, open its partitions, and hydrate the image they hold.
+    /// The one way a data directory is read — see [`Hydrated`].
+    fn hydrate(path: &Path) -> Result<Hydrated, StoreError> {
         // ── ★ TAKE THE DIRECTORY BEFORE READING A BYTE OF IT ──────────────
         // fjall will happily open a directory a live process is already
         // writing, and the result is an unrecoverable store rather than an
@@ -709,21 +837,13 @@ impl FjallStore {
         // way for `open` to fail.
         state.adopt_newer_snapshot(&meta);
         state.check_replay();
-
-        let inner = Arc::new(FjallInner {
-            _dir_lock: dir_lock,
+        Ok(Hydrated {
+            dir_lock,
             keyspace,
             log,
             meta,
             catalog,
-            state: Mutex::new(state),
-        });
-        // The ticker holds a Weak<FjallInner> so it never keeps the
-        // store alive; it exits when the last store clone drops.
-        let ticker = BookmarkTicker::spawn(Arc::downgrade(&inner));
-        Ok(Self {
-            inner,
-            bookmark_ticker: Arc::new(ticker),
+            state,
         })
     }
 
@@ -1108,24 +1228,9 @@ impl RaftLogStorage<TypeConfig> for FjallStore {
 
     async fn get_log_state(&mut self) -> Result<LogState<TypeConfig>, StorageError<RNodeId>> {
         let last_purged_log_id = { self.inner.state.lock().await.last_purged };
-        // Last log id = the entry under the highest key in the log
-        // partition, or last_purged if the log is empty.
-        let last_in_log = self
-            .inner
-            .log
-            .last_key_value()
-            .map_err(|e| read_logs_err(&e))?;
-        let last_log_id = match last_in_log {
-            Some((_, v)) => {
-                let entry: Entry<TypeConfig> =
-                    serde_json::from_slice(&v).map_err(|e| read_logs_err(&e))?;
-                Some(entry.log_id)
-            }
-            None => last_purged_log_id,
-        };
         Ok(LogState {
             last_purged_log_id,
-            last_log_id,
+            last_log_id: last_log_id(&self.inner.log, last_purged_log_id)?,
         })
     }
 
@@ -2425,6 +2530,74 @@ mod tests {
 
     fn pod_names(prefix: &str, n: usize) -> Vec<String> {
         (0..n).map(|i| format!("{prefix}-{i}")).collect()
+    }
+
+    /// The question every stop is judged by — does the next boot have
+    /// anything to replay? — answered off the directory alone, through
+    /// [`FjallStore::inspect`].
+    ///
+    /// Both directions in ONE test, because either alone is satisfied by a
+    /// predicate that is constant: `nothing_to_replay` returning `true` for
+    /// everything reads as a clean stop everywhere, and `false` for
+    /// everything reads as a kill everywhere. The dangerous direction is the
+    /// kill: an image wrongly reported as complete is one a boot would skip
+    /// the replay for, losing every acknowledged write the persist cadence
+    /// had not landed yet.
+    #[test]
+    fn nothing_to_replay_tells_a_clean_stop_from_a_kill() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // `terminate` writes the applied image last, so it ends at the head.
+        let clean = tmp.path().join("clean");
+        let clean_acks = commit_writes(&clean, &pod_names("clean", 3), Stop::Clean);
+        let clean_head = clean_acks.last().unwrap().1;
+        let clean_image = FjallStore::inspect(&clean).expect("inspect after the clean stop");
+        assert!(
+            clean_image.nothing_to_replay(),
+            "a clean stop left entries for the next boot to replay: {clean_image:?}"
+        );
+        assert_eq!(
+            clean_image.revision.get(),
+            clean_head,
+            "a clean stop left the catalog behind the last acknowledged write"
+        );
+
+        // The runtime is dropped mid persist-window: the image stands where
+        // the cadence last left it, behind the log.
+        let killed = tmp.path().join("killed");
+        let killed_acks = commit_writes(&killed, &pod_names("killed", 3), Stop::Kill);
+        let killed_head = killed_acks.last().unwrap().1;
+        let killed_image = FjallStore::inspect(&killed).expect("inspect after the kill");
+        assert!(
+            killed_image.revision.get() < killed_head,
+            "HARNESS PRECONDITION: the persist cadence must leave the catalog behind the \
+             last acknowledged write ({killed_head}), or this kill is a clean stop and the \
+             case proves nothing: {killed_image:?}"
+        );
+        assert!(
+            !killed_image.nothing_to_replay(),
+            "a kill inside the persist window was read as leaving nothing to replay, so a \
+             boot would skip the replay that recovers what is still only in the log: \
+             {killed_image:?}"
+        );
+    }
+
+    /// `inspect` claims the directory the way `open` does, so it can never
+    /// read a half-written image out from under a live store — it refuses,
+    /// and the directory is readable again once that store is closed.
+    #[tokio::test]
+    async fn inspect_refuses_a_directory_a_live_store_holds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        let mut s = FjallStore::open(&dir).unwrap();
+        log_and_apply(&mut s, 3).await;
+        assert!(
+            FjallStore::inspect(&dir).is_err(),
+            "inspect read a directory a live store is holding"
+        );
+        close(s).await;
+        let image = FjallStore::inspect(&dir).expect("the directory is free once it is closed");
+        assert_eq!(image.last_log, Some(log_id(3)));
     }
 
     /// (d), through the real boot: a node whose pre-T3.4 snapshot outran its

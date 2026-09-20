@@ -14,6 +14,12 @@
 //! | 4b | killed right after `StoreMesh::flush`, with no terminate | the same as case 4: the flush alone is the clean stop's durability |
 //! | 5 | — (replay compatibility) | a log recorded by a released binary replays through this tree to the same revisions and catalog bytes |
 //!
+//! Cases 4 and 4b stop a bare `StoreMesh`. The same oracle at the level the
+//! daemon actually stops at — children awaited, apiserver stopped, store
+//! quiesced, store FLUSHED, then `terminate` — is
+//! `engenho-runtime/tests/clean_stop_restart.rs`, which also pins the stop
+//! whose `terminate` never runs because a store clone outlived it.
+//!
 //! ## How a "kill" is produced in-process
 //!
 //! Each store lifetime runs on its own tokio runtime ([`lifetime`]). Dropping
@@ -53,8 +59,8 @@ use std::time::{Duration, Instant};
 
 use engenho_store::command::{ApplyMeta, LoggedCommand, PatchType, TxnCompare, TxnOp};
 use engenho_store::{
-    ApplyResult, FjallStore, Flushed, InMemoryStore, InProcessRouter, MeshFlushed, Reason,
-    ResourceCommand, ResourceKey, Revision, StoreError, StoreMesh, TypeConfig, WatchGone,
+    ApplyResult, DurableImage, FjallStore, Flushed, InMemoryStore, InProcessRouter, MeshFlushed,
+    Reason, ResourceCommand, ResourceKey, Revision, StoreError, StoreMesh, TypeConfig, WatchGone,
     WatchOpts, WatchSignal, default_config,
 };
 use openraft::storage::{RaftLogStorage as _, RaftStateMachine as _};
@@ -175,30 +181,12 @@ async fn read_log(store: &FjallStore) -> (Vec<Entry<TypeConfig>>, Vec<Entry<Type
     (entries, writes)
 }
 
-/// What the next boot starts from, observed by opening the directory raw —
-/// before any raft replay runs over it.
-#[derive(Debug)]
-struct DurableImage {
-    /// The revision the persisted catalog blob hydrates to.
-    revision: u64,
-    /// The persisted `last_applied` the next boot replays from.
-    last_applied: Option<LogId<u64>>,
-    /// The last entry in the durable log.
-    last_log: Option<LogId<u64>>,
-}
-
+/// What the next boot starts from, read between lifetimes through the store's
+/// own inspection API ([`FjallStore::inspect`]): the persisted image alone,
+/// before any raft replay runs over it. It takes the data-directory lock the
+/// way a boot does, so it answers only where no process is serving.
 fn durable_image(dir: &Path) -> DurableImage {
-    lifetime(async {
-        let mut store = FjallStore::open(dir).expect("reopen the directory raw");
-        let revision = store.current_revision().await.get();
-        let (last_applied, _) = store.applied_state().await.expect("applied state");
-        let last_log = store.get_log_state().await.expect("log state").last_log_id;
-        DurableImage {
-            revision,
-            last_applied,
-            last_log,
-        }
-    })
+    FjallStore::inspect(dir).expect("read the durable image at a dead directory")
 }
 
 /// The real boot path: `StoreMesh::start_durable` runs `Raft::new`, which
@@ -320,11 +308,11 @@ fn case1_drop_mid_persist_window_keeps_every_ack_and_never_replays_a_subset() {
 
     let image = durable_image(&dir);
     assert!(
-        image.revision < applied_head,
+        image.revision.get() < applied_head,
         "HARNESS PRECONDITION: the scenario must leave the catalog blob behind the applied \
          state (blob at {}, applied {applied_head}), or the reopen replays nothing and this \
          case proves nothing",
-        image.revision
+        image.revision.get()
     );
 
     lifetime(async {
@@ -642,12 +630,13 @@ fn clean_stop_leaves_nothing_to_replay(stop: CleanStop, cluster: &str) {
     let head = acks.last().expect("acks").revision;
 
     let image = durable_image(&dir);
-    assert_eq!(
-        image.last_applied, image.last_log,
+    assert!(
+        image.nothing_to_replay(),
         "a clean stop left log entries for the next boot to replay: {image:?}"
     );
     assert_eq!(
-        image.revision, head,
+        image.revision.get(),
+        head,
         "after a clean stop the durable catalog is behind the last acknowledged write"
     );
 
@@ -704,11 +693,18 @@ fn flush_of_an_in_memory_mesh_is_ephemeral() {
 //     cargo test -p engenho-store --test restart_is_a_kill -- --ignored record_replay_fixture
 //
 // Backward (a log written by the working tree replayed by the previous
-// release) needs the previous release's binary, so it runs outside this
-// file: record from the working tree with `ENGENHO_REPLAY_FIXTURE_DIR`
-// pointing at a scratch directory, then run the PREVIOUS tag's case 5 with
-// the same `ENGENHO_REPLAY_FIXTURE_DIR`. Possible from the first release that
-// contains this file; v0.53.118 predates it.
+// release) needs the previous release's binary, so it runs outside this file:
+// `ci/replay-backward.tlisp` drives it, and test.yml's `replay-backward` job
+// runs that script on push to `main` and on pull requests against it. The
+// script records from this tree
+// (`ENGENHO_RECORD_REPLAY_FIXTURE=working-tree` with
+// `ENGENHO_REPLAY_FIXTURE_DIR=<scratch>`), checks the previous release out
+// into a git worktree, and runs THAT release's case 5 against the same
+// directory. It answers with one of five verdicts — replayed ·
+// predates-harness · diverged · harness-missing · blind — so a release too old
+// to carry this file (v0.53.118 and older) is told apart from one that cannot
+// replay what this tree writes. By hand, from the repository root:
+// `tatara-script ci/replay-backward.tlisp`.
 
 const FIXTURE_LOG: &str = "log.jsonl";
 const FIXTURE_RESULTS: &str = "results.json";
