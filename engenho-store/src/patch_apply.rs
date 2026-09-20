@@ -56,7 +56,14 @@ use engenho_types::patch::{JsonPatchOp, PatchType};
 /// store crate keeps a clean dependency graph — the interpreter only needs
 /// the three identity strings, which are already present on
 /// [`crate::resource::ResourceKey`].
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+///
+/// It is also the crate's OWNED group/version/kind triple wherever one is
+/// needed at run time — `engenho_types::kind::GroupVersionKind` holds
+/// `&'static str`, so it cannot name a kind read from a CR. `Ord` is derived
+/// over the same `(group, version, kind)` field order as
+/// [`crate::resource::ResourceKey`], so a set of these sorts the way the
+/// catalog does; see [`crate::read_tap`].
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Gvk {
     /// API group; empty string for core/v1.
     pub group: String,

@@ -1,5 +1,12 @@
 //! `StoreMesh` — public wrapper for engenho-store's Raft group.
 //!
+//! ★ Every read on this handle is TAPPABLE: inside
+//! [`crate::recording_reads`] it records the kind it asked for, and a read
+//! that names no kind — a watch, a visit over the whole catalog — records
+//! that it is unbounded rather than recording nothing. See
+//! [`crate::read_tap`]. A read made outside a recording pays one failed
+//! task-local lookup and allocates nothing.
+//!
 //! Mirrors `engenho-revoada::consensus::RaftMesh` but for the
 //! resource catalog. K8s API operations (apiserver) decompose into
 //! `propose` of typed [`crate::ResourceCommand`]s through this
@@ -22,6 +29,7 @@ use crate::network::{InProcessRouter, RpcRequest};
 use crate::object_churn::{ObjectChurnDetector, ObjectChurnReport};
 use crate::pagination::PageAtRevision;
 use crate::read::{ReadConsistency, ReadRefused};
+use crate::read_tap::{record_every, record_kind};
 use crate::resource::{ListScope, ResourceKey, ResourceValue};
 use crate::state::ResourceCatalog;
 use crate::store::InMemoryStore;
@@ -622,6 +630,7 @@ impl StoreMesh {
     /// read (no Raft round-trip needed; the local replica has the
     /// data once apply has caught up).
     pub async fn get(&self, key: &ResourceKey) -> Option<ResourceValue> {
+        record_kind(&key.group, &key.version, &key.kind);
         self.store.get_resource(key).await
     }
 
@@ -639,6 +648,8 @@ impl StoreMesh {
         kind: &str,
         namespace: Option<&str>,
     ) -> Vec<(ResourceKey, ResourceValue)> {
+        // The read is recorded by `list_at_revision`, which is where it
+        // happens; recording here too would only insert the same kind twice.
         self.list_at_revision(group, version, kind, namespace)
             .await
             .0
@@ -675,6 +686,7 @@ impl StoreMesh {
         // pushed a single write to 12s fresh and 60s+ after hours and wedged
         // Flux for five days. Atomicity is unchanged and in fact tightened:
         // items and revision now come from one guard, not from a clone.
+        record_kind(group, version, kind);
         self.store
             .list_at_revision(group, version, kind, namespace)
             .await
@@ -732,6 +744,7 @@ impl StoreMesh {
         Option<ResourceKey>,
         u64,
     ) {
+        record_kind(group, version, kind);
         let PageAtRevision {
             items,
             revision,
@@ -782,6 +795,7 @@ impl StoreMesh {
         consistency: ReadConsistency,
         wait: Duration,
     ) -> Result<PageAtRevision, ReadRefused> {
+        record_kind(scope.group, scope.version, scope.kind);
         self.catch_up(consistency, wait).await;
         self.store
             .read(|c| c.read_page(scope, after, limit, consistency))
@@ -801,6 +815,7 @@ impl StoreMesh {
         consistency: ReadConsistency,
         wait: Duration,
     ) -> Result<Option<ResourceValue>, ReadRefused> {
+        record_kind(&key.group, &key.version, &key.kind);
         self.catch_up(consistency, wait).await;
         self.store.read(|c| c.read_one(key, consistency)).await
     }
@@ -894,6 +909,7 @@ impl StoreMesh {
         &self,
         key: &ResourceKey,
     ) -> Option<(ResourceValue, crate::revision::VersionMeta)> {
+        record_kind(&key.group, &key.version, &key.kind);
         self.store
             .read(|c| c.get_with_meta(key).map(|(v, m)| (v.clone(), m)))
             .await
@@ -919,6 +935,9 @@ impl StoreMesh {
         &self,
         mut visit: impl FnMut(&ResourceKey, &ResourceValue, crate::revision::VersionMeta),
     ) -> crate::revision::Revision {
+        // Every kind the store holds is handed to `visit`, so what this read
+        // could return is not a set of kinds anyone can name ahead of it.
+        record_every();
         self.store
             .read(|c| {
                 for (key, (value, meta)) in &c.resources {
@@ -946,6 +965,9 @@ impl StoreMesh {
         from: crate::revision::Revision,
         mut visit: impl FnMut(&crate::revision::Change),
     ) -> Result<(), crate::revision::CompactedTooOld> {
+        // The retained window holds changes of every kind; see
+        // [`Self::for_each_resource`].
+        record_every();
         self.store
             .read(|c| {
                 for change in c.changes_after(from)? {
@@ -980,6 +1002,10 @@ impl StoreMesh {
         &self,
         opts: crate::watch_backend::WatchOpts,
     ) -> Result<crate::watch_backend::WatchStream, crate::watch_backend::WatchGone> {
+        // [`crate::watch_backend::WatchOpts`] carries no kind: the stream
+        // carries whatever is written. A watch that recorded nothing would
+        // let a watch-driven unit of work be observed as reading nothing.
+        record_every();
         self.store.watch_from(opts).await
     }
 
@@ -997,6 +1023,8 @@ impl StoreMesh {
     pub async fn watch(
         &self,
     ) -> Result<crate::watch_backend::WatchStream, crate::watch_backend::WatchGone> {
+        // Unfiltered, like [`Self::watch_from`] it shims.
+        record_every();
         self.store.watch_subscribe().await
     }
 

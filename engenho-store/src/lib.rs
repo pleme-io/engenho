@@ -109,6 +109,7 @@ pub mod object_churn;
 pub mod pagination;
 pub mod patch_apply;
 pub mod read;
+pub mod read_tap;
 pub mod resource;
 pub mod revision;
 pub mod scope;
@@ -160,6 +161,7 @@ pub use patch_apply::{
     PatchError, PatchSchemaEnv, apply as apply_patch_algorithm,
 };
 pub use read::{ReadConsistency, ReadRefused};
+pub use read_tap::{ObservedReads, recording_reads};
 pub use resource::{ListScope, ResourceKey, ResourceValue};
 pub use revision::{Change, ChangeKind, CompactedTooOld, Revision, VersionMeta};
 pub use scope::{StoreScope, UNSCOPED, current_controller, scoped};
