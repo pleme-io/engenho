@@ -190,6 +190,45 @@ async fn an_overcommitted_node_matches_with_its_signed_headroom() {
     );
 }
 
+/// Only an OBSERVED finish releases a pod's charge, and the census reports
+/// the difference. A `Succeeded` or `Failed` pod has returned its requests,
+/// so the node it sat on is within its allocatable; a pod whose phase was
+/// never observed — `Unknown`, or absent entirely — still holds them, so its
+/// node is reported overcommitted. Releasing an unobserved pod would report a
+/// full node as having room; charging a finished one would report a node with
+/// room as full.
+#[tokio::test]
+async fn only_an_observed_finish_releases_a_pods_charge() {
+    // One node with room for half the single pod bound to it, whose
+    // `status.phase` is `phase` — or absent, when `phase` is `None`.
+    async fn overcommitted_nodes(phase: Option<&str>) -> Vec<String> {
+        let mut lone = pod("lone", "n", "2", "2Gi");
+        if let Some(phase) = phase {
+            lone["status"]["phase"] = json!(phase);
+        } else {
+            lone["status"] = json!({});
+        }
+        let source = Fixture::default()
+            .with(Builtin::Node.gvk(), vec![node("n", "1", "1Gi")])
+            .with(Builtin::Pod.gvk(), vec![lone]);
+        names(&census(Predicate::NodeOvercommitted, &source).await)
+    }
+
+    for released in ["Succeeded", "Failed"] {
+        assert!(
+            overcommitted_nodes(Some(released)).await.is_empty(),
+            "a {released} pod is still charged to the node it finished on"
+        );
+    }
+    for held in [Some("Running"), Some("Pending"), Some("Unknown"), None] {
+        assert_eq!(
+            overcommitted_nodes(held).await,
+            ["v1/Node n"],
+            "a pod whose phase is {held:?} did not hold its node's capacity"
+        );
+    }
+}
+
 // ── bound-pod-rejected (T5.7) ────────────────────────────────────────────
 
 /// Every plugin judges the pod, not only the first to refuse it: a pod that
