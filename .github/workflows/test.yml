@@ -348,9 +348,12 @@ jobs:
   # neither enforced nor true — a ratchet with no consumer, which is quieter
   # than a green step that does nothing and fails the same way.
   # `fail-on-budget` defaults to true, so a push that ADDS shell is red.
-  # `fail-on-violation` stays at its default false: engenho's three
-  # hand-authored workflows (ci.yml, test.yml, deep-test.yml) are the fleet's
-  # shim backlog, reported here and gated elsewhere. No `shell-budget:` input
+  # `fail-on-violation` stays at its default false: engenho's four
+  # hand-authored workflows (ci.yml, test.yml, deep-test.yml, mutation.yml)
+  # are the fleet's shim backlog, reported here and gated elsewhere. Only
+  # mutation.yml carries a typed `skip-workflow-shim:` waiver; that split is
+  # a row per file in docs/CI-PIPELINE.md, kept honest by
+  # ci/pipeline-doc.tlisp. No `shell-budget:` input
   # is passed — the value belongs in the committed file, where lowering it is
   # an edit inside the repository it constrains rather than someone else's.
   # ci/shell-budget.tlisp keeps this step here and able to fail; its suite,
@@ -404,7 +407,7 @@ jobs:
   # against ci/<name>.tlisp. min-files is the number of suites that exist
   # (release-contract, mutation-gate, cargo-profiles, doc-sources, no-c-tls,
   # nix-on-runner, replay-backward, flux-fabric, rustdoc-gate, shell-budget,
-  # clippy-gate),
+  # clippy-gate, pipeline-doc),
   # so losing one is red, not a smaller green; mutation-gate's suite fails if
   # the floor and the count disagree. The first step pins the tatara-script tlisp-test
   # reuses from PATH.
@@ -470,6 +473,17 @@ jobs:
   # stops at the first crate that fails. The `clippy` job above is what
   # satisfies it, and the rule that needs --keep-going stops applying on the
   # day T0.4 deletes the flag.
+  # pipeline-doc has no job of its own either: its suite's first tests run the
+  # check against the real docs/CI-PIPELINE.md and the real .github/workflows.
+  # They fail if a workflow file has no row in that document's `Every workflow
+  # file` table, if a row names a workflow that is gone, if the document's
+  # `<n> workflow files` or `<n> hand-authored` count is not the measured one,
+  # if its substrate-primitives table lists a reusable no job calls or omits
+  # one some job does, or if a `skip-workflow-shim:` waiver is carried in a
+  # file and not shown in the document, or shown and not carried. The document
+  # opened by calling every workflow here a thin substrate shim and then
+  # describing "Engenho's two workflows"; there are seven files, four of them
+  # hand-authored, and nothing compared the two claims.
   # ───────────────────────────────────────────────────────────────────────────
   ci-contract-tests:
     name: ci/*.test.tlisp + mutation-gate lists
@@ -484,7 +498,7 @@ jobs:
           MUTATION_GATE_MODE: lint
       - uses: pleme-io/actions/tlisp-test@main
         with:
-          min-files: 11
+          min-files: 12
 
   # ───────────────────────────────────────────────────────────────────────────
   # Backward replay (improvement plan T3.1 case 5, integration item I28). A

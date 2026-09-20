@@ -1,17 +1,19 @@
 # engenho — CI/release pipeline architecture
 
-> **Prime directive applied:** every workflow file in `.github/workflows/`
-> is a **thin shim** delegating to a substrate reusable workflow at
-> `pleme-io/substrate/.github/workflows/`. Hand-authored composite
-> steps inside `engenho/.github/workflows/` are drift and get
-> refactored into substrate primitives on sight.
+> **The rule, and this repository measured against it.** Per the org's
+> CLAUDE.md (Pillar 9 + ★ pleme-actions) a workflow file is a thin shim
+> delegating to a substrate reusable workflow at
+> `pleme-io/substrate/.github/workflows/`, and hand-authored composite steps
+> inside a repository's own workflows are drift. `.github/workflows/` holds
+> 7 workflow files: two are that shim, one is mixed, and 4 hand-authored
+> ones call no reusable at all — each for a reason its own file states, and
+> only one of them carries a typed waiver.
 >
-> **Measured 2026-09-20, and not yet true:** three of the seven
-> workflows here are hand-authored — `ci.yml`, `test.yml` and
-> `deep-test.yml`, each for a reason the file states. The `shell-budget`
-> job reports that verdict on every push and does not gate it; what it
-> does gate is the shell those files carry, against
-> `.github/shell-budget`.
+> This document opened by asserting the rule as a fact ABOUT ENGENHO and
+> then describing "Engenho's two workflows". Both claims were prose beside a
+> directory nothing compared them to. The table below is one row per file,
+> and `ci/pipeline-doc.tlisp` is red when a workflow, a reusable or a waiver
+> lands without one.
 
 ## Why
 
@@ -24,9 +26,42 @@ Per the org's CLAUDE.md (Pillar 9 + ★ pleme-actions):
 
 Every other pleme-io repo follows the same pattern. Pangea-operator
 ships 3 jobs (binary / image / chart) that are all 5-line shims;
-tatara similarly. Engenho follows the same shape.
+tatara similarly. Engenho follows the same shape where it can, and
+says where it does not.
 
-## Engenho's two workflows
+## Every workflow file
+
+Triggers and shape only. **What each workflow GATES is one table, in
+[`CLAUDE.md`](../CLAUDE.md) § "CI + gating"**, and is not restated here: a
+gating claim written in two documents is a claim whose copies drift, and
+`ci-08` is the receipt — a suite was added, the workflow that enforces the
+count was updated, and the other document kept the old number with nothing
+red.
+
+| Workflow | Trigger | Shape | Waiver |
+|---|---|---|---|
+| `auto-release.yml` | push to `main` · dispatch | shim — one job calling substrate's `rust-auto-release.yml` | n/a, it is a shim |
+| `ci.yml` | push + PR on `main` · dispatch | hand-authored — one job, `pleme-io/actions/nix-setup` then two fatal `run:` steps | none |
+| `deep-test.yml` | schedule 07:00 UTC · dispatch | hand-authored — 4 breadth jobs: `cross-os`, `property-stress`, `coverage`, `audit` | none |
+| `gen-spec.yml` | push + PR touching `**/Cargo.toml` or `**/Cargo.lock` | shim — one job calling substrate's `reusable-gen-spec.yml` | n/a, it is a shim |
+| `mutation.yml` | push + PR on `main` · schedule 05:00 UTC · dispatch | hand-authored — `plan` + `mutants` over `ci/seam-files.txt`, judged by `ci/mutation-gate.tlisp` | `skip-workflow-shim:` at line 3 |
+| `release.yml` | `v*` tag · dispatch | mixed — 11 jobs: 7 call a substrate reusable, 4 are hand-authored over `pleme-io/actions/*` | none |
+| `test.yml` | push + PR on `main` · dispatch | hand-authored — the merge gate, 10 jobs | none |
+
+The waiver grammar is the org's: `skip-workflow-shim: <typed-reason>` at the
+top of the deviating file. `.github/workflows/mutation.yml` line 3 carries
+the only one here, and its reason is measured rather than temporal —
+substrate catalogues no mutation-testing reusable, and
+`pleme-io/actions/mutation-test` cannot gate, because it ignores
+cargo-mutants' exit status and parses survivors out of summary text.
+
+The other three hand-authored files carry no waiver. That is the honest
+state, not an oversight this document hides: `pleme-io/actions/workflow-shim-lint`
+reports the shim verdict on every push and does not gate it
+(`fail-on-violation` stays at its default `false`, in test.yml's
+`shell-budget` job), so the three are a fleet-wide backlog rather than a
+merge blocker. What that job DOES gate is the shell those files carry,
+against `.github/shell-budget`.
 
 ### `.github/workflows/ci.yml` — every commit
 
@@ -138,14 +173,34 @@ tatara similarly. Engenho follows the same shape.
   clear candidate for extraction to a future substrate
   `image-manifest.yml` reusable workflow (see "Gaps" below).
 
+  **No live tag run has exercised this shape yet.** The last recorded one
+  is 35396851404 (v0.53.117), which predates every change above. The run ID
+  of the first release published through `release-assets` →
+  `publish-release` → `promote-latest` belongs in this paragraph the day it
+  happens; until then the ordering is a contract two checks read
+  (`ci/release-contract.tlisp` in verify and check mode) and not an
+  observation.
+
 ## Substrate primitives in use
 
-| Workflow | Source |
+Every row is a reusable some job here calls, pinned `@main`, under
+`pleme-io/substrate/.github/workflows/`. `ci/pipeline-doc.tlisp` reads the
+`uses:` of every parsed job and fails on a row nothing calls, or a call with
+no row.
+
+| Reusable | Called by |
 |---|---|
-| `cargo-ci.yml` | pleme-io/substrate/.github/workflows/cargo-ci.yml |
-| `rust-binary-release.yml` | pleme-io/substrate/.github/workflows/rust-binary-release.yml |
-| `image-push.yml` | pleme-io/substrate/.github/workflows/image-push.yml |
-| `helm-chart-release.yml` | pleme-io/substrate/.github/workflows/helm-chart-release.yml |
+| `rust-auto-release.yml` | `auto-release.yml`, job `release` |
+| `reusable-gen-spec.yml` | `gen-spec.yml`, job `gen-spec` |
+| `rust-binary-release.yml` | `release.yml`, 2 binary jobs |
+| `image-push.yml` | `release.yml`, 4 arch jobs |
+| `helm-chart-release.yml` | `release.yml`, job `chart` |
+
+`cargo-ci.yml` was listed here until this row set was checked: ci.yml stopped
+calling it in 4757f50 and the table kept the row, while the two reusables
+engenho had gained since, `rust-auto-release.yml` and `reusable-gen-spec.yml`,
+were in no row at all. A named-but-uncalled primitive is the expensive half —
+it reads as adoption.
 
 These workflows are themselves built on substrate's `rust-tool-image-flake.nix`
 + `forge` for image builds, and `pleme-io/actions/nix-flake-check@v1` for CI.
@@ -155,14 +210,24 @@ These workflows are themselves built on substrate's `rust-tool-image-flake.nix`
 If the same pattern shows up in engenho + 1 other repo, it becomes a
 substrate candidate per the third-site rule.
 
-| Gap | Currently inline in engenho | Substrate proposal |
-|---|---|---|
-| Multi-arch manifest creation from per-arch tags | `image-manifest` job | `pleme-io/substrate/.github/workflows/image-manifest.yml@main` taking `imageName` + `tag` + `archs` list |
-| Multi-binary workspace release | 2× `rust-binary-release.yml` calls | `pleme-io/substrate/.github/workflows/rust-workspace-binary-release.yml@main` taking `binaries: [name1, name2, ...]` list (eliminates per-binary job duplication in workspaces like engenho + nexus + tatara) |
+| Gap | Where it bites here | What closes it | Item |
+|---|---|---|---|
+| No multi-arch manifest reusable | the inline `image-manifest` job, the last `docker buildx` shell in any workflow here | `pleme-io/substrate/.github/workflows/image-manifest.yml@main` taking `imageName` + `tag` + `archs` | `sub-09` |
+| `image-push.yml` defaults `tag` AND `additionalTags` to `latest` | every arch job must override both, and a caller that forgets pushes a moving tag from four legs at once | make `tag` required with no default and `additionalTags` default `''` upstream, then drop the overrides | `sub-08` |
+| `pleme-io/actions/mutation-test` cannot gate | mutation.yml is hand-authored and carries the repository's only `skip-workflow-shim:` waiver | lift `ci/mutation-gate.tlisp` into that action, then delete the waiver | `act-01` |
+| No multi-binary workspace release | 2 near-identical `rust-binary-release.yml` calls | a `rust-workspace-binary-release.yml` taking `binaries: […]` (the same duplication sits in nexus and tatara) | unclaimed |
 
-These gaps are tracked here for future substrate PRs. They aren't
-blockers — the current 8-job shim works end to end. The proposals
-above just reduce engenho's release.yml from 146 lines to ~40.
+Closed since this table was last written, and the reason release.yml can
+publish after a gate at all: substrate's `rust-binary-release.yml` now
+forwards a `package:` and honours `artifact-only: true` (`rel-01`). Both are
+in use above, and `ci/release-contract.tlisp` refuses a binary job that drops
+either.
+
+These gaps are tracked here for future substrate PRs. They are not blockers:
+the release path works end to end as written. `sub-09` is ordered — substrate
+must ship `image-manifest.yml` BEFORE release.yml points at it, because a
+`uses:` naming a workflow that does not exist fails at run time while the
+contract check, which reads YAML, stays green over it.
 
 ## Reusable actions vs reusable workflows
 
@@ -214,6 +279,20 @@ push + helm chart push would fail with `unauthorized`.
     of its four sites in a form the path rules above cannot see — an
     absolute `https://` link, and table cells in `CLAUDE.md` and
     `README.md`, neither document in `src:DOCS` (T5.10).
+  * `ci/pipeline-doc.test.tlisp` (test.yml, job `ci-contract-tests`) runs
+    `ci/pipeline-doc.tlisp` against THIS document and every workflow file.
+    Two of the tables above are sets, and it checks both directions of each:
+    every `.github/workflows/*.yml` has exactly one row in "Every workflow
+    file" and every row there names a file that exists; the substrate
+    primitives table lists exactly the reusables some job calls, so a row
+    nothing calls and a call with no row are each red. It also re-derives the
+    two counts this document states about itself — `<n> workflow files` and
+    `<n> hand-authored` — and refuses a `skip-workflow-shim:` waiver carried
+    in a file and not shown here, or shown here and not carried. A `uses:` is
+    read from the parsed workflow, never its text, because several of these
+    files discuss reusables they deliberately do not call. It does not check
+    that the prose is true, only that the sets and the counts match the tree;
+    path existence is `ci/doc-sources.tlisp`'s rule, not a second copy here.
   * `ci/no-c-tls.test.tlisp` (test.yml, job `ci-contract-tests`) runs
     `ci/no-c-tls.tlisp` against the real `Cargo.toml`, every member
     manifest and `Cargo.lock` (improvement plan T0.8). The workspace
@@ -263,9 +342,9 @@ push + helm chart push would fail with `unauthorized`.
     can only fail a push that ADDS shell, and it is lowered as shell
     moves into actions, never raised to admit more. The action's other
     verdict, whether each workflow is a shim over a catalogued
-    reusable, is reported and not gated — three of engenho's seven are
-    hand-authored (ci.yml, test.yml, deep-test.yml), a fleet-wide
-    backlog rather than this job's subject.
+    reusable, is reported and not gated: the split is a row per file in
+    "Every workflow file" above, and a fleet-wide backlog rather than
+    this job's subject.
     `ci/shell-budget.test.tlisp` (test.yml, job `ci-contract-tests`)
     runs `ci/shell-budget.tlisp`, which keeps that step wired and able
     to fail: it refuses a committed budget no step reads, a step with
@@ -320,11 +399,12 @@ push + helm chart push would fail with `unauthorized`.
     lines on a push or PR that touches a seam. A surviving mutant fails
     the leg unless `ci/mutants-allowlist.txt` has a row saying why; the
     judge is `ci/mutation-gate.tlisp`. It is hand-authored, like
-    test.yml: substrate has no reusable for it, and
+    test.yml, and the one file here carrying a `skip-workflow-shim:`
+    waiver (line 3): substrate has no reusable for it, and
     `pleme-io/actions/mutation-test` cannot gate (it ignores
     cargo-mutants' exit status and reads survivors from the summary
-    text). test.yml's `ci-contract-tests` job lints the two lists on
-    every push.
+    text) — item `act-01` in the gaps table above. test.yml's
+    `ci-contract-tests` job lints the two lists on every push.
   * `nix build .#default` validates the workspace builds.
 
 ## What release produces

@@ -1,0 +1,288 @@
+;; pipeline-doc — docs/CI-PIPELINE.md describes the workflows this repository
+;; actually has, or CI is red.
+;;
+;; WHY. The document opened by stating the fleet rule — every workflow file is
+;; a thin shim onto a substrate reusable — as a fact ABOUT THIS REPOSITORY,
+;; and then described "Engenho's two workflows". There are seven files, four
+;; of them hand-authored, and the only reason anyone noticed is that a person
+;; read the two claims next to `ls .github/workflows`. Nothing compared them.
+;; The document also listed `cargo-ci.yml` under "Substrate primitives in use"
+;; long after ci.yml stopped calling it (4757f50), and listed neither of the
+;; two reusables engenho does call, rust-auto-release.yml and
+;; reusable-gen-spec.yml. A description of a pipeline drifts in exactly one
+;; direction: the pipeline grows a workflow, a job or a reusable, and the
+;; prose keeps the smaller number, which reads as modest rather than wrong.
+;;
+;; RULES. The document holds two tables that are SETS, and a set claim is
+;; checkable in both directions. Neither direction alone is the property:
+;;   enumerated   every `.github/workflows/*.yml` has exactly one row in the
+;;                `## Every workflow file` table, keyed by its first cell.
+;;   no-ghost     every row of that table names a workflow file that exists.
+;;                A row for a deleted workflow is a claim about the pipeline's
+;;                shape, not merely a dead path.
+;;   counted      the document states the file count as `<n> workflow files`,
+;;                at least once, and every such claim is the measured count.
+;;                This is the sentence the old opening got wrong.
+;;   hand-counted the document states `<n> hand-authored`, at least once, and
+;;                every such claim equals the number of workflow files that
+;;                call no substrate reusable at all. That number was three for
+;;                as long as the sentence existed and is four: mutation.yml
+;;                joined ci.yml, test.yml and deep-test.yml and the sentence
+;;                did not move.
+;;   primitives   the `## Substrate primitives in use` table lists exactly the
+;;                reusables the workflows call — a row nothing calls, and a
+;;                call with no row, are each a finding.
+;;   waived       a workflow whose file DECLARES a `skip-workflow-shim:`
+;;                waiver — a comment line whose first word is the key, the
+;;                org's grammar — is shown as waived in its row, and a row
+;;                claiming a waiver for a file that declares none is refused.
+;;                A waiver MENTIONED in prose is not a waiver: while this
+;;                check was being written, a sentence in a test.yml comment
+;;                saying that only mutation.yml carries one made test.yml
+;;                itself read as waived. One carried in a file and absent
+;;                from the document reads as an undeclared deviation.
+;;
+;; A `uses:` is read from the PARSED workflow, never from its text: every one
+;; of these files carries a long header comment, and three of them discuss
+;; reusables they deliberately do not call.
+;;
+;; WHAT THIS DOES NOT PROVE. That the prose is TRUE — only that the two sets
+;; and the two counts match the tree. A row may describe its workflow's
+;; trigger wrongly and pass. It does not check that a path the document names
+;; exists either: that rule is ci/doc-sources.tlisp's, over every document in
+;; its src:DOCS, and duplicating it here would be a second implementation of
+;; one rule drifting from the one that gates. What is here is what that check
+;; structurally cannot see: a workflow file that exists and is named NOWHERE.
+;;
+;; TIER: a CI gate, not a type. The bad state stays representable — the table
+;; is prose, the weakest rung on the shatei ladder — and this makes it red on
+;; the next push rather than impossible.
+;;
+;; Exit codes: 0 clean · 1 a rule is broken · 3 nothing was examined (no
+;; document, or no workflow): the check proved nothing, which is not the same
+;; as finding nothing wrong.
+;;
+;; Tests: ci/pipeline-doc.test.tlisp (tlisp-test sets TLISP_TEST=1, which
+;; loads these definitions and skips the main at the bottom). It has no job of
+;; its own: its suite's first tests run the whole check against the real
+;; docs/CI-PIPELINE.md and the real workflows, in ci-contract-tests. Run the
+;; main locally:
+;;   tatara-script ci/pipeline-doc.tlisp
+
+(define pd:DOC "docs/CI-PIPELINE.md")
+(define pd:WORKFLOW-SECTION "Every workflow file")
+(define pd:PRIMITIVE-SECTION "Substrate primitives in use")
+(define pd:REUSABLE "^pleme-io/substrate/\\.github/workflows/([^@]+\\.ya?ml)@")
+(define pd:WAIVER "skip-workflow-shim")
+(define pd:WAIVER-DECL "skip-workflow-shim:")
+;; A waiver is DECLARED, not mentioned: a comment whose first word is the
+;; key. Measured while this check was being written — the sentence
+;; "only mutation.yml carries a typed `skip-workflow-shim:` waiver", in a
+;; comment in test.yml, made test.yml read as waived.
+(define pd:WAIVER-LINE "^\\s*#\\s*skip-workflow-shim:")
+(define pd:COUNT-CLAIM "([0-9]+) workflow files")
+(define pd:HAND-CLAIM "([0-9]+) hand-authored")
+
+(define (pd:n x) (string-format "{}" x))
+(define (pd:as-list v) (if (list? v) v (list)))
+
+(define (pd:unique xs)
+  (reduce (fn (acc x) (if (any? (fn (y) (equal? y x)) acc) acc (append acc (list x)))) (list) xs))
+
+(define (pd:member? xs x) (any? (fn (y) (equal? y x)) xs))
+
+;; ── Reading the document ─────────────────────────────────────────────────
+
+;; The lines under `## <heading>`, up to the NEXT HEADING OF ANY LEVEL. A
+;; `###` subsection ends the section too, so a table inside one is that
+;; subsection's, not this one's: without that, the release job table below
+;; `### .github/workflows/release.yml` reads as eleven more workflow rows.
+;; An absent heading yields no lines, which every rule reports rather than
+;; passes over.
+(define pd:HEADING "^#{1,6} ")
+
+(define (pd:section text heading)
+  (car (cdr
+    (reduce
+      (fn (acc line)
+        (let ((inside (car acc)) (out (car (cdr acc))) (trimmed (string-trim line)))
+          (cond
+            ((equal? trimmed (string-append "## " heading)) (list true out))
+            ((and inside (re-match? pd:HEADING trimmed)) (list false out))
+            (inside (list inside (append out (list line))))
+            (else acc))))
+      (list false (list))
+      (string-split text "\n")))))
+
+(define (pd:separator? line) (re-match? "^\\s*\\|\\s*:?-{3,}" line))
+(define (pd:table-line? line)
+  (and (string-starts-with? (string-trim line) "|") (not (pd:separator? line))))
+
+(define (pd:cells line)
+  (let ((parts (string-split (string-trim line) "|")))
+    (map (fn (c) (string-trim c)) (reverse (cdr (reverse (cdr parts)))))))
+
+;; Every table row of a section but its header, which is the first one.
+(define (pd:data-rows lines)
+  (let ((rows (filter pd:table-line? lines)))
+    (if (= (length rows) 0) (list) (cdr rows))))
+
+(define (pd:first-cell row)
+  (let ((cs (pd:cells row))) (if (= (length cs) 0) "" (string-replace (car cs) "`" ""))))
+
+(define (pd:row-text row) (string-trim row))
+
+;; ── Reading the workflows ────────────────────────────────────────────────
+;; A workflow is (name text): the basename, and the file as read.
+
+(define (pd:wf-name wf) (car wf))
+(define (pd:wf-text wf) (car (cdr wf)))
+
+;; Every `uses:` a job of this workflow declares, from the PARSED file.
+(define (pd:job-uses wf)
+  (map (fn (entry) (pd:n (alist-get (car (cdr entry)) "uses" "")))
+    (pd:as-list (alist-get (yaml-parse (pd:wf-text wf)) "jobs" ""))))
+
+;; The substrate reusables this workflow calls, by file name.
+(define (pd:reusables wf)
+  (pd:unique
+    (filter (fn (r) (not (equal? r "")))
+      (map (fn (u) (let ((m (re-captures pd:REUSABLE u))) (if (nil? m) "" (nth 1 m))))
+        (pd:job-uses wf)))))
+
+(define (pd:waived? wf)
+  (any? (fn (line) (re-match? pd:WAIVER-LINE line)) (string-split (pd:wf-text wf) "\n")))
+(define (pd:hand-authored? wf) (= (length (pd:reusables wf)) 0))
+
+;; ── The rules ────────────────────────────────────────────────────────────
+
+(define (pd:workflow-table-violations text workflows)
+  (let* ((lines (pd:section text pd:WORKFLOW-SECTION))
+         (rows (pd:data-rows lines))
+         (named (map pd:first-cell rows)))
+    (if (= (length rows) 0)
+      (list (string-append pd:DOC " has no table row under `## " pd:WORKFLOW-SECTION
+              "`, so no workflow is described by name"))
+      (append
+        (reduce
+          (fn (acc wf)
+            (let ((hits (length (filter (fn (n) (equal? n (pd:wf-name wf))) named))))
+              (cond
+                ((= hits 0)
+                  (append acc (list (string-append ".github/workflows/" (pd:wf-name wf)
+                    " exists and has no row in `## " pd:WORKFLOW-SECTION "` of " pd:DOC))))
+                ((> hits 1)
+                  (append acc (list (string-append ".github/workflows/" (pd:wf-name wf)
+                    " has " (pd:n hits) " rows in `## " pd:WORKFLOW-SECTION "` of " pd:DOC
+                    "; one file is one row"))))
+                (else acc))))
+          (list) workflows)
+        (reduce
+          (fn (acc n)
+            (if (pd:member? (map pd:wf-name workflows) n)
+              acc
+              (append acc (list (string-append pd:DOC " keeps a row for `" n
+                "`, which is not a file in .github/workflows/")))))
+          (list) named)))))
+
+(define (pd:primitive-table-violations text workflows)
+  (let* ((lines (pd:section text pd:PRIMITIVE-SECTION))
+         (rows (pd:data-rows lines))
+         (named (pd:unique (map pd:first-cell rows)))
+         (called (pd:unique (reduce (fn (acc wf) (append acc (pd:reusables wf))) (list) workflows))))
+    (if (= (length rows) 0)
+      (list (string-append pd:DOC " has no table row under `## " pd:PRIMITIVE-SECTION
+              "`, so the reusables it calls are named nowhere"))
+      (append
+        (reduce
+          (fn (acc r)
+            (if (pd:member? named r)
+              acc
+              (append acc (list (string-append "a workflow calls substrate's `" r
+                "` and `## " pd:PRIMITIVE-SECTION "` of " pd:DOC " has no row for it")))))
+          (list) called)
+        (reduce
+          (fn (acc n)
+            (if (pd:member? called n)
+              acc
+              (append acc (list (string-append pd:DOC " lists substrate's `" n
+                "` as in use and no workflow calls it")))))
+          (list) named)))))
+
+(define (pd:waiver-violations text workflows)
+  (let ((rows (pd:data-rows (pd:section text pd:WORKFLOW-SECTION))))
+    (reduce
+      (fn (acc wf)
+        (let* ((mine (filter (fn (r) (equal? (pd:first-cell r) (pd:wf-name wf))) rows))
+               (claimed (any? (fn (r) (string-contains? (pd:row-text r) pd:WAIVER)) mine)))
+          (cond
+            ((= (length mine) 0) acc)
+            ((and (pd:waived? wf) (not claimed))
+              (append acc (list (string-append ".github/workflows/" (pd:wf-name wf)
+                " carries a `" pd:WAIVER-DECL "` waiver and its row in " pd:DOC
+                " does not say so"))))
+            ((and claimed (not (pd:waived? wf)))
+              (append acc (list (string-append pd:DOC " shows `" (pd:wf-name wf)
+                "` as waived and the file carries no `" pd:WAIVER-DECL "` line"))))
+            (else acc))))
+      (list) workflows)))
+
+;; A count the document states about itself, checked against the measurement.
+;; Absent is a finding of its own: the claim is what the old opening got
+;; wrong, so a document that stops making it stops being checked.
+(define (pd:count-violations text pattern what expected)
+  (let ((claims
+          (reduce
+            (fn (acc line)
+              (append acc (map (fn (m) (nth 1 (re-captures pattern m))) (re-find-all pattern line))))
+            (list) (string-split text "\n"))))
+    (append
+      (if (= (length claims) 0)
+        (list (string-append pd:DOC " states no `<n> " what "` count, so the number nothing else checks is unstated"))
+        (list))
+      (reduce
+        (fn (acc c)
+          (if (equal? c (pd:n expected))
+            acc
+            (append acc (list (string-append pd:DOC " says `" c " " what "` and there are "
+              (pd:n expected))))))
+        (list) claims))))
+
+(define (pd:check-all text workflows)
+  (append
+    (pd:workflow-table-violations text workflows)
+    (pd:primitive-table-violations text workflows)
+    (pd:waiver-violations text workflows)
+    (pd:count-violations text pd:COUNT-CLAIM "workflow files" (length workflows))
+    (pd:count-violations text pd:HAND-CLAIM "hand-authored"
+      (length (filter pd:hand-authored? workflows)))))
+
+;; ── Loading the real repository ──────────────────────────────────────────
+
+(define (pd:basename p) (car (reverse (string-split p "/"))))
+
+(define (pd:workflows)
+  (map (fn (p) (list (pd:basename p) (read-file p)))
+    (append (glob ".github/workflows/*.yml") (glob ".github/workflows/*.yaml"))))
+
+(define (pd:doc-text) (if (path-exists? pd:DOC) (read-file pd:DOC) ""))
+
+(define (pd:main)
+  (let* ((workflows (pd:workflows))
+         (text (pd:doc-text))
+         (found (pd:check-all text workflows)))
+    (when (or (= (length workflows) 0) (equal? text ""))
+      (print-line (string-append "FATAL: " pd:DOC
+        " or .github/workflows/ could not be read; the check proved nothing"))
+      (exit 3))
+    (for-each (fn (f) (print-line (string-append "FAIL " f))) found)
+    (print-line
+      (string-append "pipeline doc: " (pd:n (length workflows)) " workflows · "
+        (pd:n (length (filter pd:hand-authored? workflows))) " hand-authored · "
+        (pd:n (length (filter pd:waived? workflows))) " waived · violations: "
+        (pd:n (length found))))
+    (exit (if (> (length found) 0) 1 0))))
+
+(cond
+  ((equal? (env-get "TLISP_TEST" "") "1") (print-line "TLISP_TEST=1: pipeline-doc loaded; main skipped"))
+  (else (pd:main)))
