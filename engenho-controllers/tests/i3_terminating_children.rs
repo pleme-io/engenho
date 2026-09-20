@@ -20,6 +20,10 @@
 //! "Left alone" is measured where it happens: the Terminating object's
 //! bytes, and the Raft log. A re-delete leaves the catalog byte-identical,
 //! so only `last_applied_index` sees it.
+//!
+//! The last section reverses the relation: the PARENT is the Terminating
+//! one. A parent deleted in the foreground manages no children at all —
+//! they are gc's to remove — so it writes only its status.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,6 +41,9 @@ use engenho_store::command::{Reason, ResourceCommand, ResourceOp};
 use engenho_store::{InProcessRouter, ResourceKey, StoreMesh, default_config};
 
 const HOLD: &str = "example.com/hold";
+/// The finalizer a foreground delete leaves on the parent while its
+/// dependents are collected (`gc::FOREGROUND_DELETION`).
+const FOREGROUND: &str = "foregroundDeletion";
 
 async fn boot(tag: &str) -> Arc<StoreMesh> {
     let router = InProcessRouter::new();
@@ -608,4 +615,180 @@ async fn gc_does_not_delete_a_terminating_orphan_again() {
 
     proposes_nothing(&store, &gc, "gc over a Terminating orphan").await;
     assert_eq!(store.get(&orphan).await.unwrap(), terminating);
+}
+
+// ── a Terminating PARENT manages no children ─────────────────────────────
+
+/// Put `key` under a `foregroundDeletion` finalizer and delete it: it goes
+/// Terminating and stays, which is what a parent looks like for the whole
+/// window gc spends collecting its children.
+async fn foreground_delete(store: &StoreMesh, key: &ResourceKey) -> Value {
+    patch(
+        store,
+        key,
+        json!({"metadata": {"finalizers": [FOREGROUND]}}),
+    )
+    .await;
+    let applied = store
+        .propose(ResourceCommand::delete(key.clone(), Reason::Operator))
+        .await
+        .unwrap();
+    assert_eq!(applied.op, ResourceOp::DeletionPending, "{}", key.label());
+    let terminating = store.get(key).await.expect("held by foregroundDeletion");
+    assert!(terminating.is_terminating(), "{terminating}");
+    terminating
+}
+
+async fn pods_in_default(store: &StoreMesh) -> Vec<ResourceKey> {
+    store
+        .list("", "v1", "Pod", Some("default"))
+        .await
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// A ReplicaSet that wants two pods, deleted in the foreground before any
+/// were made: it makes none. The desired set of a parent on its way out is
+/// empty whatever `spec.replicas` still says.
+#[tokio::test]
+async fn a_terminating_replicaset_creates_no_pods() {
+    let store = boot("i3-parent-rs").await;
+    put(&store, &rs_key("web"), replicaset("web", 2)).await;
+    foreground_delete(&store, &rs_key("web")).await;
+
+    let c = ReplicaSetController::new(store.clone(), None);
+    c.tick().await.unwrap();
+
+    let pods = pods_in_default(&store).await;
+    assert!(
+        pods.is_empty(),
+        "a Terminating ReplicaSet created pods: {pods:?}"
+    );
+}
+
+/// The control for the test above: the SAME fixture, only not deleted,
+/// does create its two pods — so the empty store there is the
+/// deletionTimestamp talking, not a ReplicaSet that never worked.
+#[tokio::test]
+async fn a_live_replicaset_on_the_same_fixture_creates_its_pods() {
+    let store = boot("i3-parent-rs-control").await;
+    put(&store, &rs_key("web"), replicaset("web", 2)).await;
+
+    let c = ReplicaSetController::new(store.clone(), None);
+    c.tick().await.unwrap();
+
+    let pods = pods_in_default(&store).await;
+    assert_eq!(pods.len(), 2, "{pods:?}");
+}
+
+/// The fight itself, both loops running. gc collects the children of a
+/// parent waiting on `foregroundDeletion`; the owning controller ticks
+/// next, as it does in the real runtime, and must not put them back.
+///
+/// A parent whose children keep reappearing never reaches an empty
+/// dependent set, so the foreground delete it is waiting on never finishes.
+#[tokio::test]
+async fn a_foreground_deleted_replicaset_does_not_undo_gcs_work() {
+    let store = boot("i3-parent-vs-gc").await;
+    put(&store, &rs_key("web"), replicaset("web", 2)).await;
+    let rs = ReplicaSetController::new(store.clone(), None);
+    rs.tick().await.unwrap();
+    assert_eq!(pods_in_default(&store).await.len(), 2, "the live set ran");
+
+    foreground_delete(&store, &rs_key("web")).await;
+
+    let gc = GcController::new(store.clone(), None);
+    gc.tick().await.unwrap();
+    assert!(
+        pods_in_default(&store).await.is_empty(),
+        "gc collects the dependents of an owner waiting on foregroundDeletion"
+    );
+
+    // The owning controller runs next, as it does in the real runtime. It
+    // is the one that must not put them back, so the assertion is made
+    // here, before anything else gets a chance to clean up after it.
+    rs.tick().await.unwrap();
+    let pods = pods_in_default(&store).await;
+    assert!(
+        pods.is_empty(),
+        "the Terminating ReplicaSet recreated the children gc removed: {pods:?}"
+    );
+
+    // And the pair is quiet from here. A fight is visible in the Raft log
+    // even when a snapshot of the store happens to catch it mid-round.
+    rs.tick().await.unwrap(); // the status settles
+    let before = store.last_applied_index().await;
+    for _ in 0..3 {
+        rs.tick().await.unwrap();
+        gc.tick().await.unwrap();
+    }
+    assert!(
+        pods_in_default(&store).await.is_empty(),
+        "children came back"
+    );
+    assert_eq!(
+        store.last_applied_index().await,
+        before,
+        "the ReplicaSet and gc are writing over each other"
+    );
+    assert!(
+        store
+            .get(&rs_key("web"))
+            .await
+            .expect("still held by its finalizer")
+            .is_terminating(),
+        "the parent is still on its way out"
+    );
+}
+
+/// Every parent in the family, not just the ReplicaSet: the guard sits in
+/// the shared skeleton, so a Deployment, StatefulSet, DaemonSet and Job
+/// each manage nothing while Terminating.
+#[tokio::test]
+async fn no_parent_in_the_family_manages_children_while_terminating() {
+    let store = boot("i3-parent-family").await;
+    node(&store, "node-a").await;
+
+    let deploy = ResourceKey::namespaced("apps", "v1", "Deployment", "default", "api");
+    let sts = ResourceKey::namespaced("apps", "v1", "StatefulSet", "default", "db");
+    let ds = ResourceKey::namespaced("apps", "v1", "DaemonSet", "default", "agent");
+    let jb = ResourceKey::namespaced("batch", "v1", "Job", "default", "pi");
+    put(&store, &deploy, deployment("api")).await;
+    put(&store, &sts, statefulset("db", 2)).await;
+    put(&store, &ds, daemonset("agent")).await;
+    put(&store, &jb, job("pi")).await;
+    for key in [&deploy, &sts, &ds, &jb] {
+        foreground_delete(&store, key).await;
+    }
+
+    DeploymentController::new(store.clone(), None)
+        .tick()
+        .await
+        .unwrap();
+    StatefulSetController::new(store.clone(), None)
+        .tick()
+        .await
+        .unwrap();
+    DaemonSetController::new(store.clone(), None)
+        .tick()
+        .await
+        .unwrap();
+    JobController::new(store.clone(), None)
+        .tick()
+        .await
+        .unwrap();
+
+    let pods = pods_in_default(&store).await;
+    assert!(
+        pods.is_empty(),
+        "a Terminating parent created pods: {pods:?}"
+    );
+    let sets = store
+        .list("apps", "v1", "ReplicaSet", Some("default"))
+        .await;
+    assert!(
+        sets.is_empty(),
+        "the Terminating Deployment created a ReplicaSet: {sets:?}"
+    );
 }

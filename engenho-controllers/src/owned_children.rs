@@ -98,6 +98,38 @@
 //! cronjob) applies [`ObjectMeta::is_terminating`] itself. Which children a
 //! writer COUNTS is still its own decision: a `ReplicaSet` counts only its
 //! live pods (see [`live_children`]).
+//!
+//! ## A Terminating parent writes status only
+//!
+//! The section above is about a Terminating CHILD. The PARENT has the same
+//! state, and it reverses the skeleton: a parent carrying a
+//! `deletionTimestamp` manages no children at all. S5 is skipped whole and
+//! the tick goes straight to the S6 status write.
+//!
+//! Without that, a foreground delete never finishes. A parent deleted in
+//! the foreground is held in the store by its `foregroundDeletion`
+//! finalizer, and the garbage collector reads exactly that as an owner
+//! WAITING on its dependents: no reference to it is solid, so it deletes
+//! the children first (see [`crate::gc`]). Meanwhile the owning controller
+//! — still able to list the parent, because it is Terminating, not gone —
+//! computes the same desired set it always did and recreates every child
+//! gc just removed. The two loops fight and the parent never clears.
+//!
+//! Upstream reaches the same answer once per controller: a Deployment with
+//! a `DeletionTimestamp` runs `syncStatusOnly`, a ReplicaSet skips
+//! `manageReplicas`, a DaemonSet returns early. Here it is ONE guard in the
+//! shared skeleton, so all five parents (ReplicaSet, Deployment,
+//! StatefulSet, DaemonSet, Job) have it and a sixth cannot be written
+//! without it.
+//!
+//! The status write stays: a dying parent's `.status` stays honest about
+//! the children it still has while gc works through them, which is what an
+//! operator watching the delete is reading.
+//!
+//! Tier: a guard at one call site, not a type. `reconcile_one` is still a
+//! callable method on every implementer, and a raw [`Controller`] outside
+//! this family (gc, namespace, cronjob) reads
+//! [`ObjectMeta::is_terminating`] itself.
 
 use async_trait::async_trait;
 use engenho_store::{StoreMesh, command::ResourceCommand, resource::ResourceKey};
@@ -497,24 +529,60 @@ async fn reconcile_parent<T: OwnedChildrenReconciler + ?Sized>(
     // Declarative Shape error — an Event on it) with nothing written.
     let generation = generation_of(parent_value)?;
 
-    // S3/S4 — gather the owned children (pre-delta) the per-parent logic
-    // reconciles against. Owner-ref construction itself is the
-    // per-controller logic's concern (it calls owner::owner_ref_for with
-    // its own apiVersion literal); the blanket only orchestrates the
-    // gather/propose/status order.
-    let owned = gather_owned(store, child_kinds, uid, ns).await;
+    // S3/S4/S5 — the per-parent child delta, skipped WHOLE while the
+    // parent itself is Terminating (see the module docs): its children are
+    // gc's to remove now, and a delta computed here would put back what gc
+    // had already taken, so the foreground delete would never finish.
+    let mut effect = if parent_value.is_terminating() {
+        tracing::debug!(
+            parent = %parent_key.label(),
+            "parent is Terminating; writing status only"
+        );
+        Effect::Unchanged
+    } else {
+        // S3/S4 — gather the owned children (pre-delta) the per-parent
+        // logic reconciles against. Owner-ref construction itself is the
+        // per-controller logic's concern (it calls owner::owner_ref_for
+        // with its own apiVersion literal); the blanket only orchestrates
+        // the gather/propose/status order.
+        let owned = gather_owned(store, child_kinds, uid, ns).await;
+        apply_child_delta(this, parent_key, parent_value, &owned).await?
+    };
 
-    // S5 — the ONLY per-controller child reconcile. The whole delta is
-    // computed before anything is proposed, so a parent that fails here
-    // has had nothing written for it.
-    //
-    // creationTimestamp boundary stamp (★★ determinism): a `Put` of a key
-    // NOT yet in the store is a CREATE — freeze
-    // `metadata.creationTimestamp` from ONE clock read HERE (the leader
-    // boundary, before propose) so every Raft replica replays identical
-    // bytes. An update-shaped `Put` (key exists) is left untouched: the
-    // field is create-time, never bumped.
-    let delta = this.reconcile_one(parent_value, &owned).await?;
+    // S6 — re-list owned children AFTER the delta committed (the store
+    // applies proposals synchronously) so the status math reflects this
+    // tick's own creates/deletes. Then write the CAS status (the same
+    // `write_status_cas` primitive the hand-written ticks used).
+    let owned_after = gather_owned(store, child_kinds, uid, ns).await;
+    if let Some(desired_status) = this.compute_status(parent_value, &owned_after, generation) {
+        let status = write_status_cas(store, parent_key, parent_value, &desired_status).await?;
+        effect = effect.and(status.effect());
+    }
+
+    Ok(ObjectOutcome::from(effect))
+}
+
+/// S5 — the ONLY per-controller child reconcile, plus the proposal of the
+/// delta it returns. It is its own function so that the one place that
+/// skips it, a Terminating parent, reads as a straight line in
+/// [`reconcile_parent`] rather than as an indent around forty lines.
+///
+/// The whole delta is computed before anything is proposed, so a parent
+/// that fails here has had nothing written for it.
+///
+/// creationTimestamp boundary stamp (★★ determinism): a `Put` of a key NOT
+/// yet in the store is a CREATE — freeze `metadata.creationTimestamp` from
+/// ONE clock read HERE (the leader boundary, before propose) so every Raft
+/// replica replays identical bytes. An update-shaped `Put` (key exists) is
+/// left untouched: the field is create-time, never bumped.
+async fn apply_child_delta<T: OwnedChildrenReconciler + ?Sized>(
+    this: &T,
+    parent_key: &ResourceKey,
+    parent_value: &Value,
+    owned: &[(ResourceKey, Value)],
+) -> Result<Effect, ControllerError> {
+    let store = this.store();
+    let delta = this.reconcile_one(parent_value, owned).await?;
     // What this parent's writes did, read off each op the store returned:
     // a child delete the store answered NoOp (already gone) is no change.
     let mut effect = Effect::Unchanged;
@@ -541,18 +609,7 @@ async fn reconcile_parent<T: OwnedChildrenReconciler + ?Sized>(
         }
         effect = effect.and(Effect::of(store.propose(command).await?.op));
     }
-
-    // S6 — re-list owned children AFTER the delta committed (the store
-    // applies proposals synchronously) so the status math reflects this
-    // tick's own creates/deletes. Then write the CAS status (the same
-    // `write_status_cas` primitive the hand-written ticks used).
-    let owned_after = gather_owned(store, child_kinds, uid, ns).await;
-    if let Some(desired_status) = this.compute_status(parent_value, &owned_after, generation) {
-        let status = write_status_cas(store, parent_key, parent_value, &desired_status).await?;
-        effect = effect.and(status.effect());
-    }
-
-    Ok(ObjectOutcome::from(effect))
+    Ok(effect)
 }
 
 #[cfg(test)]
