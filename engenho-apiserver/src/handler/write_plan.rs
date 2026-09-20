@@ -668,8 +668,20 @@ impl StoreBackedHandler {
     /// duration on every reconcile.
     fn default_and_validate(&self, candidate: &mut Value, name: &str) -> Result<(), ApiError> {
         crate::defaulting::apply(&self.group, &self.version, &self.kind, candidate);
-        let violations =
-            crate::validation::validate(&self.group, &self.version, &self.kind, candidate);
+        // ── metadata first, and for EVERY kind. ───────────────────────────
+        // `metadata.ownerReferences` is the same four fields on a Pod, a
+        // CRD and a CR, so it is validated ahead of the kind-specific pass
+        // and for all of them — a per-kind table here would be a list of
+        // the kinds somebody remembered. Both passes feed ONE 422: a client
+        // that fixes a metadata error only to meet a spec error next spends
+        // a round trip it did not have to.
+        let mut violations = crate::validation::validate_object_meta(candidate);
+        violations.extend(crate::validation::validate(
+            &self.group,
+            &self.version,
+            &self.kind,
+            candidate,
+        ));
         if !violations.is_empty() {
             return Err(self
                 .invalid(name, violations.into_iter().map(InvalidCause::Field))

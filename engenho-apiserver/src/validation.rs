@@ -126,6 +126,24 @@ enum Fault<'a> {
     TerminationGraceNotOnReadiness,
     /// `terminationGracePeriodSeconds` of zero or less.
     TerminationGraceMustBePositive(i64),
+    /// An `ownerReferences[i].apiVersion` whose VERSION half is empty —
+    /// `""`, `"apps/"`, or a string with two `/` that does not parse at all.
+    OwnerVersionRequired,
+    /// An `ownerReferences[i].kind` that is empty.
+    OwnerKindRequired,
+    /// An `ownerReferences[i].name` that is empty.
+    OwnerNameRequired,
+    /// An `ownerReferences[i].uid` that is empty.
+    OwnerUidRequired,
+    /// A reference to a GVK upstream bans from ever being an owner.
+    BannedOwner(OwnerGvk<'a>),
+    /// A second `controller: true` in one `ownerReferences` list.
+    OnlyOneController {
+        /// The first reference claiming to control.
+        first: OwnerName<'a>,
+        /// The one that claims it again.
+        second: OwnerName<'a>,
+    },
 }
 
 impl fmt::Display for Fault<'_> {
@@ -171,6 +189,16 @@ impl fmt::Display for Fault<'_> {
             Self::TerminationGraceMustBePositive(n) => {
                 write!(f, "must be greater than 0 (got {n})")
             }
+            Self::OwnerVersionRequired => f.write_str("version must not be empty"),
+            Self::OwnerKindRequired => f.write_str("kind must not be empty"),
+            Self::OwnerNameRequired => f.write_str("name must not be empty"),
+            Self::OwnerUidRequired => f.write_str("uid must not be empty"),
+            Self::BannedOwner(gvk) => write!(f, "{gvk} is disallowed from being an owner"),
+            Self::OnlyOneController { first, second } => write!(
+                f,
+                "Only one reference can have Controller set to true. \
+                 Found \"true\" in references for {first} and {second}"
+            ),
         }
     }
 }
@@ -192,6 +220,208 @@ pub fn validate(group: &str, version: &str, kind: &str, body: &Value) -> Vec<Vio
         "Pod" => validate_pod(body),
         "Service" => validate_service(body),
         _ => Vec::new(),
+    }
+}
+
+// ── metadata, for EVERY kind ─────────────────────────────────────────────
+
+/// Upstream's `BannedOwners` (`objectmeta.go:39-41`): exactly one GVK, the
+/// **core** `v1` `Event`.
+///
+/// ★ KEYED BY THE WHOLE GVK, which is the trap. `events.k8s.io/v1` `Event`
+/// shares the kind name and is a perfectly legal owner; a ban written
+/// against the kind alone would refuse it, and refusing a legal object is
+/// the same defect as accepting an illegal one, pointed the other way.
+const BANNED_OWNERS: &[OwnerGvk<'static>] = &[OwnerGvk {
+    group: "",
+    version: "v1",
+    kind: "Event",
+}];
+
+/// A parsed `apiVersion` + `kind` pair, in Go's `GroupVersionKind` shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OwnerGvk<'a> {
+    group: &'a str,
+    version: &'a str,
+    kind: &'a str,
+}
+
+/// Go's `GroupVersionKind.String()` — `<group>/<version>, Kind=<kind>`, so
+/// the core `v1` Event renders as `/v1, Kind=Event`, leading slash and all.
+/// That exact text is what upstream puts in the message, and a client that
+/// greps for it must find the same bytes here.
+impl fmt::Display for OwnerGvk<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}, Kind={}", self.group, self.version, self.kind)
+    }
+}
+
+impl<'a> OwnerGvk<'a> {
+    /// `schema.FromAPIVersionAndKind` over `ParseGroupVersion`
+    /// (`group_version.go:203-226`, `:300-305`).
+    ///
+    /// ★ THE PARSE IS THE RULE, not a non-empty check. Three shapes decide
+    /// it, and two of them look fine to the eye:
+    ///
+    /// * no `/` — the whole string is a version in the legacy group, so
+    ///   `v1` is `("", "v1")`;
+    /// * one `/` — split there, which means **`apps/` parses to an empty
+    ///   VERSION** rather than failing. A guard that only asked whether
+    ///   `apiVersion` was non-empty would admit it;
+    /// * two or more — a parse error, and upstream then throws away BOTH
+    ///   halves and keeps only the kind, so `a/b/c` reduces to an empty
+    ///   group AND an empty version.
+    ///
+    /// Every rejected shape therefore arrives at the same place: an empty
+    /// version. One check covers all three because the parse already did
+    /// the work.
+    fn parse(api_version: &'a str, kind: &'a str) -> Self {
+        match api_version.split_once('/') {
+            None => Self {
+                group: "",
+                version: api_version,
+                kind,
+            },
+            Some((group, version)) if !version.contains('/') => Self {
+                group,
+                version,
+                kind,
+            },
+            Some(_) => Self {
+                group: "",
+                version: "",
+                kind,
+            },
+        }
+    }
+
+    fn is_banned(self) -> bool {
+        BANNED_OWNERS.contains(&self)
+    }
+}
+
+/// One owner named the way upstream's duplicate-controller message names it,
+/// `<kind>/<name>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OwnerName<'a> {
+    kind: &'a str,
+    name: &'a str,
+}
+
+impl fmt::Display for OwnerName<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.kind, self.name)
+    }
+}
+
+/// A string field of an owner reference, absent and non-string alike read as
+/// empty — which is exactly the case every rule below already refuses.
+fn text<'a>(reference: &'a Value, key: &str) -> &'a str {
+    reference
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+/// Upstream's `ValidateObjectMeta` → `ValidateOwnerReferences`
+/// (`apimachinery/pkg/api/validation/objectmeta.go:69-108`): the part of
+/// validation that belongs to `metadata` and therefore to **every kind**.
+///
+/// ★ WHY THIS IS NOT PER-KIND. [`validate`] dispatches on `kind` because a
+/// `Pod`'s spec rules are a Pod's alone. `metadata.ownerReferences` is the
+/// opposite: it is the same four fields on a Pod, a CRD, a CR and a kind
+/// engenho has not met yet, so a per-kind table would be a list of the kinds
+/// somebody remembered — and the one left off it is the one that stores a
+/// broken reference. This runs before the kind-specific pass, for all of
+/// them, so there is no such list to forget a row from.
+///
+/// ★ WHAT A BAD REFERENCE COSTS DOWNSTREAM. The garbage collector resolves
+/// an owner per reference: an entry it cannot parse is `Unresolvable` and
+/// the dependent is KEPT — forever, silently, because the gc is right to
+/// refuse to delete on a reference it does not understand. The object is
+/// never collected and nothing ever says why. Refusing the write is the only
+/// place the author is still holding the thing that is wrong.
+///
+/// ★ STORED OBJECTS ARE NOT REACHED. This is a write-time gate; an object
+/// already holding a bad reference keeps it until its next write. That is
+/// upstream's behaviour too, and the honest limit of the rule.
+#[must_use]
+pub fn validate_object_meta(body: &Value) -> Vec<Violation> {
+    let mut out = Vec::new();
+    // Absent is legal, and a mis-shaped `ownerReferences` was already
+    // refused at the border (`ObjectBody::normalize`), so anything that is
+    // not an array of objects here is nothing to say more about.
+    let Some(references) = body
+        .get("metadata")
+        .and_then(|m| m.get("ownerReferences"))
+        .and_then(Value::as_array)
+    else {
+        return out;
+    };
+    let list_path = root("metadata").field("ownerReferences");
+    let mut controller: Option<OwnerName<'_>> = None;
+    for (i, reference) in references.iter().enumerate() {
+        let at = list_path.clone().index(i);
+        validate_owner_reference(&mut out, reference, &at);
+        // Upstream reports the SECOND and each later claim, naming both the
+        // first claimant and this one — so an author with three sees which
+        // pairs collide rather than one anonymous "too many".
+        if reference.get("controller").and_then(Value::as_bool) == Some(true) {
+            let current = OwnerName {
+                kind: text(reference, "kind"),
+                name: text(reference, "name"),
+            };
+            match controller {
+                Some(first) => out.push(Violation::at(
+                    &list_path,
+                    Fault::OnlyOneController {
+                        first,
+                        second: current,
+                    },
+                )),
+                None => controller = Some(current),
+            }
+        }
+    }
+    out
+}
+
+/// One reference: the four fields that must be there, then the ban.
+fn validate_owner_reference(out: &mut Vec<Violation>, reference: &Value, at: &FieldPath) {
+    let gvk = OwnerGvk::parse(text(reference, "apiVersion"), text(reference, "kind"));
+    if gvk.version.is_empty() {
+        out.push(Violation::at(
+            &at.clone().field("apiVersion"),
+            Fault::OwnerVersionRequired,
+        ));
+    }
+    if gvk.kind.is_empty() {
+        out.push(Violation::at(
+            &at.clone().field("kind"),
+            Fault::OwnerKindRequired,
+        ));
+    }
+    if text(reference, "name").is_empty() {
+        out.push(Violation::at(
+            &at.clone().field("name"),
+            Fault::OwnerNameRequired,
+        ));
+    }
+    // ★ THE UID IS THE ONE THAT MATTERS TO THE GC. Name and kind identify a
+    // SLOT; the uid identifies the object that filled it. Without it a
+    // reference survives its owner's deletion and re-creation and points at
+    // a stranger, which is how a dependent gets collected by an owner it
+    // never had.
+    if text(reference, "uid").is_empty() {
+        out.push(Violation::at(
+            &at.clone().field("uid"),
+            Fault::OwnerUidRequired,
+        ));
+    }
+    // Reported against the reference itself, not one of its fields: no
+    // single field is wrong — the combination is.
+    if gvk.is_banned() {
+        out.push(Violation::at(at, Fault::BannedOwner(gvk)));
     }
 }
 
@@ -984,5 +1214,133 @@ mod tests {
         let vs = v(&probed("livenessProbe", &json!("httpGet")));
         assert_eq!(fields(&vs), vec!["spec.containers[0].livenessProbe"]);
         assert_eq!(vs[0].message, "must be an object");
+    }
+
+    // ── metadata.ownerReferences ─────────────────────────────────────────
+    //
+    // The six rows upstream's own table covers are pinned end-to-end, over
+    // real HTTP, by `tests/oracle_owner_references.rs`. What is here is the
+    // rest of the surface: the three required fields that table never
+    // varies, and the positive controls.
+
+    /// An object carrying `refs` and nothing else worth judging.
+    fn owned(refs: &Value) -> Value {
+        json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"name": "c", "ownerReferences": refs}
+        })
+    }
+
+    fn good_ref() -> Value {
+        json!({"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "rs", "uid": "u1"})
+    }
+
+    #[test]
+    fn a_well_formed_owner_reference_has_no_violations() {
+        // The anti-vacuity half: a rule that refused every reference would
+        // pass every negative below.
+        let vs = validate_object_meta(&owned(&json!([good_ref()])));
+        assert!(vs.is_empty(), "{vs:?}");
+    }
+
+    #[test]
+    fn an_object_with_no_owner_references_is_left_alone() {
+        // Absent and empty are both legal — most objects own nothing.
+        assert!(validate_object_meta(&json!({"metadata": {"name": "c"}})).is_empty());
+        assert!(validate_object_meta(&owned(&json!([]))).is_empty());
+    }
+
+    #[test]
+    fn each_missing_owner_field_is_named_separately() {
+        // Every violation, not the first: an author fixing one field at a
+        // time spends a round trip per field.
+        let vs = validate_object_meta(&owned(&json!([{}])));
+        assert_eq!(
+            fields(&vs),
+            vec![
+                "metadata.ownerReferences[0].apiVersion",
+                "metadata.ownerReferences[0].kind",
+                "metadata.ownerReferences[0].name",
+                "metadata.ownerReferences[0].uid",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reference_without_a_uid_is_refused() {
+        // Name and kind identify a SLOT; the uid identifies the object that
+        // filled it. Without it the reference outlives its owner's deletion
+        // and re-creation and points at a stranger.
+        let mut r = good_ref();
+        r["uid"] = json!("");
+        let vs = validate_object_meta(&owned(&json!([r])));
+        assert_eq!(fields(&vs), vec!["metadata.ownerReferences[0].uid"]);
+        assert_eq!(vs[0].message, "uid must not be empty");
+    }
+
+    #[test]
+    fn the_index_in_the_path_is_the_offending_reference() {
+        // A path that always said `[0]` would send the author to the wrong
+        // entry of a list they wrote by hand.
+        let mut second = good_ref();
+        second["name"] = json!("");
+        let vs = validate_object_meta(&owned(&json!([good_ref(), second])));
+        assert_eq!(fields(&vs), vec!["metadata.ownerReferences[1].name"]);
+    }
+
+    #[test]
+    fn one_controller_is_fine_and_two_are_not() {
+        let one = json!([{
+            "apiVersion": "v1", "kind": "ReplicationController",
+            "name": "a", "uid": "ua", "controller": true
+        }]);
+        assert!(validate_object_meta(&owned(&one)).is_empty());
+
+        let two = json!([
+            {"apiVersion": "v1", "kind": "ReplicationController",
+             "name": "a", "uid": "ua", "controller": true},
+            {"apiVersion": "v1", "kind": "ReplicationController",
+             "name": "b", "uid": "ub", "controller": true},
+        ]);
+        let vs = validate_object_meta(&owned(&two));
+        assert_eq!(fields(&vs), vec!["metadata.ownerReferences"]);
+        // Both claimants are named, so an author with three references sees
+        // which pair collides rather than one anonymous "too many".
+        assert!(vs[0].message.contains("ReplicationController/a"), "{vs:?}");
+        assert!(vs[0].message.contains("ReplicationController/b"), "{vs:?}");
+    }
+
+    #[test]
+    fn a_version_only_apiversion_parses_before_it_is_judged() {
+        // `apps/` is non-empty and still has no version; so does `a/b/c`,
+        // by a different road. A non-empty check admits both.
+        for bad in ["", "apps/", "a/b/c", "/"] {
+            let mut r = good_ref();
+            r["apiVersion"] = json!(bad);
+            let vs = validate_object_meta(&owned(&json!([r])));
+            assert_eq!(
+                fields(&vs),
+                vec!["metadata.ownerReferences[0].apiVersion"],
+                "apiVersion {bad:?}"
+            );
+            assert_eq!(vs[0].message, "version must not be empty");
+        }
+    }
+
+    #[test]
+    fn the_event_ban_is_keyed_by_the_whole_gvk() {
+        // Core v1 Event is banned; `events.k8s.io/v1` Event shares only the
+        // kind name and is a legal owner. Banning by kind alone refuses it.
+        let core = json!([{"apiVersion": "v1", "kind": "Event", "name": "e", "uid": "u1"}]);
+        let vs = validate_object_meta(&owned(&core));
+        assert_eq!(fields(&vs), vec!["metadata.ownerReferences[0]"]);
+        assert_eq!(
+            vs[0].message,
+            "/v1, Kind=Event is disallowed from being an owner"
+        );
+
+        let grouped =
+            json!([{"apiVersion": "events.k8s.io/v1", "kind": "Event", "name": "e", "uid": "u1"}]);
+        assert!(validate_object_meta(&owned(&grouped)).is_empty());
     }
 }
