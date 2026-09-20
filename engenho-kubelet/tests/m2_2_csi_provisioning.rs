@@ -103,7 +103,7 @@ async fn provisioner_for(d: &TestDriver) -> DriverCsiProvisioner {
         .unwrap();
     let info = client.info().await.unwrap();
     let table = DriverTable::new();
-    table
+    let displaced = table
         .insert(
             info.name.clone(),
             RegisteredDriver {
@@ -113,6 +113,7 @@ async fn provisioner_for(d: &TestDriver) -> DriverCsiProvisioner {
             },
         )
         .await;
+    assert!(displaced.is_none(), "a fresh table displaced nothing");
     DriverCsiProvisioner::new(table)
 }
 

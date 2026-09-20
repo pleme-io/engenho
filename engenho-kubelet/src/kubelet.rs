@@ -2712,11 +2712,12 @@ struct TickTally {
 /// something back (a start on its curve, a volume not resolved, an invalid
 /// manifest) is `Skipped`; one that did neither is `Unchanged`.
 ///
-/// Tier-honest: `landed` is derived from the legacy `objects_changed`
-/// counter, whose every kubelet increment follows a store answer
-/// (`write_status_cas(..).changed()`) or a runtime `Ok`. That the counter
-/// is bumped ONLY there is CI-caught (T1.8's `NOT_YET_MIGRATED` ceiling),
-/// not a type; when those sites move to `Effect`, this reads the `Effect`.
+/// `landed` and `held` are read off the report's counters, and every
+/// kubelet write of those counters now goes through
+/// [`ReconcileReport::record`], which only a constructed [`Effect`] can
+/// reach. So the answer behind a `Changed` is a store op
+/// (`write_status_cas(..).effect()`), a runtime `Ok`, or a table's reply —
+/// never a caller's expectation.
 fn pod_outcome(landed: bool, held: bool) -> ObjectOutcome {
     if landed {
         ObjectOutcome::from(Effect::answered(true))
@@ -2835,7 +2836,9 @@ impl Kubelet {
             match self.cleanup_pod_containers(&key, &lp).await {
                 Ok(()) => {
                     self.local.lock().await.remove(&key);
-                    report.objects_changed += 1;
+                    // The runtime's own answer: every container of the pod
+                    // stopped and was removed, so the host teardown landed.
+                    report.record(Effect::answered(true));
                     debug!(
                         pod = %key.label(),
                         containers = lp.containers.len(),
@@ -4372,7 +4375,9 @@ impl Kubelet {
                                         kind: crate::lifecycle::InitKind::Regular,
                                         ever_started: true,
                                     });
-                                    report.objects_changed += 1;
+                                    // The relaunch answered Started: a
+                                    // replacement container is up.
+                                    report.record(Effect::answered(true));
                                     self.emit(
                                     key,
                                     engenho_controllers::event_recorder::Reason::Unhealthy,
@@ -4459,14 +4464,14 @@ impl Kubelet {
                             }
                         }
                         RunningAction::Kill(trip) => {
-                            if self
-                                .stop_for_probe(key, cname, &record.container_id, trip)
-                                .await
-                            {
-                                report.objects_changed += 1;
-                            } else {
-                                report.objects_skipped += 1;
-                            }
+                            // The runtime's own answer. A stop it refused
+                            // changed nothing, and is not a skip: nothing was
+                            // held back for a later tick, the next probe
+                            // verdict asks again.
+                            report.record(Effect::answered(
+                                self.stop_for_probe(key, cname, &record.container_id, trip)
+                                    .await,
+                            ));
                             // Up this instant and being stopped: not ready.
                             observations.push(ContainerObservation {
                                 name: cname.clone(),
@@ -4605,7 +4610,9 @@ impl Kubelet {
                                     observations.push(after(DownOutcome::Replaced {
                                         container_id: &new_status.container_id,
                                     }));
-                                    report.objects_changed += 1;
+                                    // The relaunch answered Started: a
+                                    // replacement container is up.
+                                    report.record(Effect::answered(true));
                                     self.emit(
                                     key,
                                     engenho_controllers::event_recorder::Reason::Started,
@@ -5139,13 +5146,16 @@ impl Kubelet {
         report: &mut ReconcileReport,
         soonest_requeue: &mut Option<Duration>,
     ) -> Result<(), ControllerError> {
-        self.local
-            .lock()
-            .await
-            .entry(key.clone())
-            .or_default()
-            .init_complete = true;
-        report.objects_changed += 1;
+        let was_complete = {
+            let mut local = self.local.lock().await;
+            std::mem::replace(
+                &mut local.entry(key.clone()).or_default().init_complete,
+                true,
+            )
+        };
+        // The latch's own answer: only the tick that flips it counts. A
+        // second call over an already-initialized pod changed nothing.
+        report.record(Effect::answered(!was_complete));
         debug!(
             pod = %key.label(),
             init_containers,
@@ -5265,7 +5275,8 @@ impl Kubelet {
                     .await
                 {
                     Ok(status) => {
-                        report.objects_changed += 1;
+                        // The runtime answered Ok: the init container is up.
+                        report.record(Effect::answered(true));
                         Ok(status.pod_ip)
                     }
                     Err(e) => {
@@ -5305,7 +5316,9 @@ impl Kubelet {
                             .await
                         {
                             Ok(status) => {
-                                report.objects_changed += 1;
+                                // The runtime answered Ok: the replacement
+                                // init container is up.
+                                report.record(Effect::answered(true));
                                 debug!(
                                     pod = %key.label(),
                                     container = %cname,
@@ -5465,14 +5478,17 @@ impl Kubelet {
     }
 
     /// Write a computed Pod `status` via the shared item-5 CAS primitive.
-    /// A `Conflict` is benign (the operator raced a spec change) — dropped;
-    /// the next wake recomputes. Only a committed write bumps
-    /// `objects_changed`.
+    /// The store's answer is recorded as it came back: a committed write
+    /// counts as changed, and a `Conflict` — benign, the operator raced a
+    /// spec change — counts as a SKIP rather than disappearing from the
+    /// tick's counts. It is a write this tick held back, and the next wake
+    /// recomputes it.
     ///
     /// When the parent has no parseable `resourceVersion` yet (freshly
     /// minted, not re-listed), `write_status_cas` skips the CAS write
-    /// rather than issuing an unconditional one — that NoChange is a
-    /// genuine no-op here too (the next watch-wake re-reads fresh state).
+    /// rather than issuing an unconditional one — that `NoChange` is a
+    /// genuine no-op here too (the next watch-wake re-reads fresh state),
+    /// and counts as neither.
     ///
     /// ★ THE ONE PLACE A POD'S STATUS-POLL STREAK IS CLEARED. Reaching here
     /// IS the successful full poll: [`Unseen`] withholds the write, so every
@@ -5496,12 +5512,11 @@ impl Kubelet {
                 "pod has no resourceVersion this tick; status write deferred"
             );
         }
-        if write_status_cas(&self.store, key, parent, desired)
-            .await?
-            .changed()
-        {
-            report.objects_changed += 1;
-        }
+        report.record(
+            write_status_cas(&self.store, key, parent, desired)
+                .await?
+                .effect(),
+        );
         Ok(())
     }
 }
@@ -6994,5 +7009,133 @@ impl Kubelet {
             }
         }
         json!({ "kind": "PodList", "apiVersion": "v1", "items": items })
+    }
+}
+
+/// node-03 — A STATUS WRITE THE STORE REFUSES IS A SKIP, NOT A SILENCE.
+///
+/// ★ WHY THIS MODULE EXISTS. [`Kubelet::write_pod_status`] used to count
+/// only a committed write — `if write_status_cas(..).changed() { changed +=
+/// 1 }`. A `Conflict` (the pod moved between the tick's list and this
+/// write) then left NO trace in the tick's counts at all, so the pod's
+/// sweep outcome came out `Unchanged`: byte-identical to a tick that had
+/// nothing to write. A write the store refused is a write this tick held
+/// back, and the sweep has to be able to say so. Recording the store's own
+/// [`Effect`] says it: `Rejected` counts as a skip.
+///
+/// The store here is real and so is the refusal — only the caller is
+/// direct, because `write_pod_status` is private to the kubelet.
+#[cfg(test)]
+mod status_write_counts {
+    use super::*;
+    use engenho_store::{InProcessRouter, command::Reason, default_config};
+
+    async fn boot(name: &str) -> Arc<StoreMesh> {
+        let cfg = default_config(name).expect("a default store config");
+        let store = Arc::new(
+            StoreMesh::start(1, "in-process://1".into(), InProcessRouter::new(), cfg)
+                .await
+                .expect("the in-process store starts"),
+        );
+        store
+            .initialize_singleton()
+            .await
+            .expect("the single member initializes");
+        assert!(
+            store.wait_for_leadership(Duration::from_secs(3)).await,
+            "the store takes leadership before any write"
+        );
+        store
+    }
+
+    fn pod_key() -> ResourceKey {
+        ResourceKey::namespaced("", "v1", "Pod", "default", "p1")
+    }
+
+    /// Put the pod, advancing the store's revision.
+    async fn put(store: &StoreMesh, image: &str) {
+        store
+            .propose(engenho_store::command::ResourceCommand::Put {
+                key: pod_key(),
+                value: json!({
+                    "kind": "Pod",
+                    "apiVersion": "v1",
+                    "metadata": { "name": "p1", "namespace": "default" },
+                    "spec": {
+                        "nodeName": "node-A",
+                        "containers": [{ "name": "main", "image": image }],
+                    },
+                }),
+                expected: None,
+                reason: Reason::Operator,
+            })
+            .await
+            .expect("the put lands");
+    }
+
+    /// What one status write against `parent` counted: (changed, skipped).
+    async fn counts(kubelet: &Kubelet, parent: &Value) -> (usize, usize) {
+        let mut report = ReconcileReport::default();
+        kubelet
+            .write_pod_status(
+                &pod_key(),
+                parent,
+                &json!({ "phase": "Running" }),
+                &mut report,
+            )
+            .await
+            .expect("a write the store refused is not an error");
+        (report.objects_changed, report.objects_skipped)
+    }
+
+    #[tokio::test]
+    async fn a_status_write_the_store_refuses_counts_as_a_skip() {
+        let store = boot("kubelet-status-cas").await;
+        put(&store, "busybox").await;
+
+        // The pod as this tick listed it — the CAS precondition the write
+        // carries. A parent without one would take the NoChange path
+        // instead, and this test would be asking a different question.
+        let listed = store
+            .get(&pod_key())
+            .await
+            .expect("the pod is in the store");
+        assert!(
+            resource_version_of(&listed).is_some(),
+            "precondition: the listed pod carries a resourceVersion to CAS against"
+        );
+
+        // Someone else moved the pod after the list: the precondition the
+        // parent carries is stale and the store refuses the patch.
+        put(&store, "busybox:1.36").await;
+
+        let kubelet = Kubelet::new(
+            store.clone(),
+            Arc::new(crate::backend::FakeBackend::new()),
+            "node-A",
+        );
+        assert_eq!(
+            counts(&kubelet, &listed).await,
+            (0, 1),
+            "a refused status patch is counted as a skip, not dropped"
+        );
+
+        // Positive control: the same write against a freshly-read parent
+        // lands, so the pair above is the refusal and not some other
+        // reason nothing was written.
+        let fresh = store.get(&pod_key()).await.expect("the pod is still there");
+        assert_eq!(
+            counts(&kubelet, &fresh).await,
+            (1, 0),
+            "a write the store accepted is counted as a change"
+        );
+
+        drop(kubelet);
+        Arc::try_unwrap(store)
+            .ok()
+            .expect("the only handle")
+            .terminate()
+            .await
+            .expect("the store terminates");
     }
 }

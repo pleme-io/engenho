@@ -214,11 +214,7 @@ const ALLOWED: [(&str, &str); 3] = [
 /// ceiling when a site moves to `record(Effect)`. At zero everywhere the
 /// field goes private, which makes this whole gate a compile error, and
 /// this test is deleted.
-const NOT_YET_MIGRATED: [(&str, usize); 3] = [
-    ("engenho-kubelet/src/kubelet.rs", 8),
-    ("engenho-kubelet/src/csi_materializer.rs", 2),
-    ("engenho-scheduler/src/scheduler.rs", 1),
-];
+const NOT_YET_MIGRATED: [(&str, usize); 1] = [("engenho-scheduler/src/scheduler.rs", 1)];
 
 const FIELD: &str = "objects_changed";
 
@@ -325,12 +321,24 @@ fn no_count_in_the_workspace_bypasses_effect() {
         .expect("the crate sits in the workspace root");
     let found = bare_writes(root);
 
-    // Positive control: the gate sees the ceilinged sites, so an empty
-    // result means "no bypass", not "read nothing".
+    // Positive control: the gate sees every file that still holds a
+    // ceilinged site, so an empty result means "no bypass", not "read
+    // nothing". Read off NOT_YET_MIGRATED rather than naming one file, so
+    // retiring a row moves the control with it instead of leaving it
+    // pointing at a file that no longer bypasses anything.
     assert!(
-        found.contains_key("engenho-kubelet/src/kubelet.rs"),
-        "the gate must see the kubelet's known writes; found {found:#?}"
+        !NOT_YET_MIGRATED.is_empty(),
+        "with no rows left there is nothing to positively control this gate \
+         with: make the field private (which turns every bypass into a \
+         compile error) and delete this test, rather than leave it running \
+         green over an unread corpus"
     );
+    for (file, _) in NOT_YET_MIGRATED {
+        assert!(
+            found.contains_key(file),
+            "the gate must see {file}'s known writes; found {found:#?}"
+        );
+    }
 
     let ceilings: BTreeMap<&str, usize> = NOT_YET_MIGRATED.into_iter().collect();
     for (file, sites) in &found {

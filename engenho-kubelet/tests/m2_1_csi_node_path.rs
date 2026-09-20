@@ -62,7 +62,7 @@ async fn materializer_for(d: &TestDriver, root: &std::path::Path) -> CsiVolumeMa
         .unwrap();
     let info = client.info().await.unwrap();
     let table = DriverTable::new();
-    table
+    let displaced = table
         .insert(
             info.name.clone(),
             RegisteredDriver {
@@ -72,6 +72,7 @@ async fn materializer_for(d: &TestDriver, root: &std::path::Path) -> CsiVolumeMa
             },
         )
         .await;
+    assert!(displaced.is_none(), "a fresh table displaced nothing");
     CsiVolumeMaterializer::new(Arc::new(FakeVolumeMaterializer::new()), table, root)
 }
 

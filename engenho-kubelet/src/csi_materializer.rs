@@ -56,6 +56,16 @@ pub struct RegisteredDriver {
     pub node_id: String,
 }
 
+impl RegisteredDriver {
+    /// What makes two registrations of one driver the same: where it is
+    /// reached and what it said about itself. The dialled client handle is
+    /// deliberately not part of it — two dials of one endpoint are the same
+    /// registration, and a fresh handle is not a change to the table.
+    fn identity(&self) -> (&str, bool, &str) {
+        (self.client.endpoint(), self.stage_unstage, &self.node_id)
+    }
+}
+
 impl std::fmt::Debug for RegisteredDriver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RegisteredDriver")
@@ -88,14 +98,23 @@ impl DriverTable {
         Self::default()
     }
 
-    /// Add or replace a driver.
-    pub async fn insert(&self, name: impl Into<String>, driver: RegisteredDriver) {
-        self.inner.lock().await.insert(name.into(), driver);
+    /// Add or replace a driver, returning the entry it displaced.
+    ///
+    /// The caller counts the table's own answer, not its expectation of
+    /// one: a re-registration that displaced an identical entry changed
+    /// nothing.
+    pub async fn insert(
+        &self,
+        name: impl Into<String>,
+        driver: RegisteredDriver,
+    ) -> Option<RegisteredDriver> {
+        self.inner.lock().await.insert(name.into(), driver)
     }
 
-    /// Remove a driver (its registrar vanished).
-    pub async fn remove(&self, name: &str) {
-        self.inner.lock().await.remove(name);
+    /// Remove a driver (its registrar vanished), returning whether one was
+    /// there to remove.
+    pub async fn remove(&self, name: &str) -> bool {
+        self.inner.lock().await.remove(name).is_some()
     }
 
     /// Look one up.
@@ -444,6 +463,48 @@ mod path_tests {
         assert!(!a.display().to_string().contains("pods"), "{}", a.display());
     }
 
+    /// node-03 — THE TABLE ANSWERS WHETHER IT CHANGED.
+    ///
+    /// The registrar used to assert the answer (`objects_changed += 1`
+    /// beside every insert and remove), so deregistering a driver that was
+    /// not there still counted as a change. It now counts what the table
+    /// says, which is only meaningful if the table says it — that is what
+    /// this pins.
+    #[tokio::test]
+    async fn the_driver_table_says_what_it_displaced_and_what_it_removed() {
+        let driver = engenho_csi::testdriver::TestDriver::start_default().await;
+        let socket = driver.driver_socket().display().to_string();
+        let registered = async || {
+            let client = CsiClient::dial(&socket)
+                .await
+                .expect("the test driver is dialable");
+            let info = client.info().await.expect("the driver reports itself");
+            RegisteredDriver {
+                client,
+                stage_unstage: info.stage_unstage,
+                node_id: info.node_id,
+            }
+        };
+        let table = DriverTable::new();
+
+        assert!(
+            table.insert("a.csi", registered().await).await.is_none(),
+            "a first registration displaces nothing"
+        );
+        assert!(
+            table.insert("a.csi", registered().await).await.is_some(),
+            "re-registering hands back the entry it displaced"
+        );
+        assert!(
+            table.remove("a.csi").await,
+            "a driver that was there is removed"
+        );
+        assert!(
+            !table.remove("a.csi").await,
+            "removing an absent driver removed nothing, so nothing changed"
+        );
+    }
+
     #[tokio::test]
     async fn an_unregistered_driver_is_a_typed_pending_not_a_wrong_mount() {
         let m = CsiVolumeMaterializer::new(
@@ -690,25 +751,28 @@ impl engenho_controllers::Controller for CsiRegistrarController {
                 stage_unstage = plugin.info.stage_unstage,
                 "CSI driver registered"
             );
-            self.drivers
-                .insert(
-                    name.clone(),
-                    RegisteredDriver {
-                        client,
-                        stage_unstage: plugin.info.stage_unstage,
-                        node_id: plugin.info.node_id.clone(),
-                    },
-                )
-                .await;
-            report.objects_changed += 1;
+            let driver = RegisteredDriver {
+                client,
+                stage_unstage: plugin.info.stage_unstage,
+                node_id: plugin.info.node_id.clone(),
+            };
+            // The table's own answer, the way an in-process handler table
+            // is counted everywhere else (crd.rs): displacing an identical
+            // registration is not a change.
+            let previous = self.drivers.insert(name.clone(), driver.clone()).await;
+            report.record(engenho_controllers::Effect::answered(
+                previous.as_ref().map(RegisteredDriver::identity) != Some(driver.identity()),
+            ));
         }
 
         // Deregister what is gone, or a PV naming it hangs on a dead socket.
         for name in known {
             if !found.contains_key(&name) {
                 tracing::info!(driver = %name, "CSI driver deregistered: its socket is gone");
-                self.drivers.remove(&name).await;
-                report.objects_changed += 1;
+                // The table says whether a driver was there to remove; that
+                // answer is the change, not the attempt.
+                let removed = self.drivers.remove(&name).await;
+                report.record(engenho_controllers::Effect::answered(removed));
             }
         }
 
