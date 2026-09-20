@@ -57,9 +57,9 @@
 (define (t:judge mode expected outcomes-text missed-text rows)
   (mg:judge t:FILE mode expected (json-parse outcomes-text) missed-text rows))
 
-(define (t:verdict r) (mg:get r "verdict"))
-(define (t:exit r) (mg:get r "exit"))
-(define (t:lines r) (mg:get r "lines"))
+(define (t:verdict r) (alist-get r "verdict" ""))
+(define (t:exit r) (alist-get r "exit" ""))
+(define (t:lines r) (alist-get r "lines" ""))
 
 ;; ── The real lists and workflow ──────────────────────────────────────────
 
@@ -78,20 +78,20 @@
 
 (deftest "mutation.yml plans from the seam list and gates each leg after nix-setup"
   (let* ((wf (yaml-parse (read-file ".github/workflows/mutation.yml")))
-         (on (mg:get wf "on"))
-         (jobs (mg:get wf "jobs"))
-         (plan (mg:get jobs "plan"))
-         (mutants (mg:get jobs "mutants"))
-         (plan-step (car (filter (fn (s) (equal? (mg:get s "id") "plan")) (mg:get plan "steps"))))
-         (steps (mg:get mutants "steps"))
-         (nix-at (t:index-of (fn (s) (string-starts-with? (mg:get s "uses") "pleme-io/actions/nix-setup@")) steps))
-         (gate-at (t:index-of (fn (s) (equal? (mg:get (mg:get s "env") "MUTATION_GATE_MODE") "run")) steps)))
+         (on (alist-get wf "on" ""))
+         (jobs (alist-get wf "jobs" ""))
+         (plan (alist-get jobs "plan" ""))
+         (mutants (alist-get jobs "mutants" ""))
+         (plan-step (car (filter (fn (s) (equal? (alist-get s "id" "") "plan")) (alist-get plan "steps" ""))))
+         (steps (alist-get mutants "steps" ""))
+         (nix-at (t:index-of (fn (s) (string-starts-with? (alist-get s "uses" "") "pleme-io/actions/nix-setup@")) steps))
+         (gate-at (t:index-of (fn (s) (equal? (alist-get (alist-get s "env" "") "MUTATION_GATE_MODE" "") "run")) steps)))
     (for-each (fn (t) (assert (t:has-key? on t) (string-append "triggered on " t)))
       (list "schedule" "push" "pull_request" "workflow_dispatch"))
-    (assert (equal? (mg:get (mg:get plan-step "with") "script-file") "ci/mutation-gate.tlisp") "plan runs the gate script")
-    (assert (equal? (mg:get (mg:get plan-step "env") "MUTATION_GATE_MODE") "plan") "in plan mode")
-    (assert (equal? (mg:get mutants "needs") "plan") "each leg waits for the plan and nothing else")
-    (assert (string-contains? (mg:n (mg:get (mg:get mutants "strategy") "matrix")) "needs.plan.outputs.matrix")
+    (assert (equal? (alist-get (alist-get plan-step "with" "") "script-file" "") "ci/mutation-gate.tlisp") "plan runs the gate script")
+    (assert (equal? (alist-get (alist-get plan-step "env" "") "MUTATION_GATE_MODE" "") "plan") "in plan mode")
+    (assert (equal? (alist-get mutants "needs" "") "plan") "each leg waits for the plan and nothing else")
+    (assert (string-contains? (mg:n (alist-get (alist-get mutants "strategy" "") "matrix" "")) "needs.plan.outputs.matrix")
       "legs come from the plan, not a hand list")
     (assert (>= nix-at 0) "a leg installs Nix through nix-setup")
     (assert (> gate-at nix-at) "and only then runs the gate")))
@@ -103,14 +103,72 @@
 
 (deftest "test.yml lints the lists and runs every *.test.tlisp, with a floor equal to their count"
   (let* ((wf (yaml-parse (read-file ".github/workflows/test.yml")))
-         (steps (mg:get (mg:get (mg:get wf "jobs") "ci-contract-tests") "steps"))
+         (steps (alist-get (alist-get (alist-get wf "jobs" "") "ci-contract-tests" "") "steps" ""))
          (floor (mg:n (length (t:suites)))))
     (assert (>= (length (t:suites)) 3) "the suites were found: mutation-gate, release-contract, cargo-profiles")
-    (assert (any? (fn (s) (equal? (mg:get (mg:get s "env") "MUTATION_GATE_MODE") "lint")) steps) "lint on every push")
-    (assert (any? (fn (s) (and (string-starts-with? (mg:get s "uses") "pleme-io/actions/tlisp-test@")
-                               (equal? (mg:n (mg:get (mg:get s "with") "min-files")) floor)))
+    (assert (any? (fn (s) (equal? (alist-get (alist-get s "env" "") "MUTATION_GATE_MODE" "") "lint")) steps) "lint on every push")
+    (assert (any? (fn (s) (and (string-starts-with? (alist-get s "uses" "") "pleme-io/actions/tlisp-test@")
+                               (equal? (mg:n (alist-get (alist-get s "with" "") "min-files" "")) floor)))
                   steps)
       (string-append "tlisp-test with min-files equal to the " floor " suites that exist, so losing one is red"))))
+
+;; ── How every ci script reads a parsed mapping ───────────────────────────
+;; yaml-parse and toml-parse yield a mapping as a list of (key value) lists,
+;; and all ten ci/*.tlisp read one with the stdlib's `alist-get`. Six of them
+;; used to reach it through a private wrapper instead — the identical line
+;; `(define (X:get al key) (if (list? al) (alist-get al key "") ""))` under
+;; six different prefixes, and doc-sources wrote that guard inline for a
+;; seventh — on the belief that alist-get raises when what it is handed is
+;; not a mapping at all. It does not: it answers with the default it was
+;; given. The wrappers are gone and the call sites pass that default
+;; themselves.
+;;
+;; The first test is the premise the deletion rests on, so it is measured
+;; rather than assumed. A tatara-script whose alist-get raised instead would
+;; break all ten scripts at once, and mg:listed-count above reads the
+;; property by name; this makes that one red test with a sentence on it,
+;; rather than ten gates failing far from the cause.
+;;
+;; The second keeps the duplication from growing back. It is a text rule over
+;; the scripts, so it is a gate and not a type: a wrapper spelled some third
+;; way would pass it. The suites are excluded from what it reads, because
+;; this file has to be able to hold the deleted line as the fixture the rule
+;; is checked against.
+
+(define (t:wrapper-shapes text)
+  (append
+    (if (re-match? "\\(define \\([a-z]+:get " text) (list "a private `:get` accessor") (list))
+    (if (re-match? "\\(if \\(list\\? [a-z]+\\) \\(alist-get " text) (list "a `list?` guard around alist-get") (list))))
+
+(define (t:ci-scripts)
+  (filter (fn (p) (not (string-contains? p ".test."))) (glob "ci/*.tlisp")))
+
+(deftest "alist-get answers with its default rather than raising, whatever it is handed"
+  (assert (equal? (alist-get (list (list "k" "v")) "k" "") "v") "a key the mapping carries")
+  (assert (equal? (alist-get (list (list "a" "v")) "k" "") "") "a key it does not")
+  (assert (equal? (alist-get (list) "k" "") "") "an empty mapping")
+  (assert (equal? (alist-get (yaml-parse "a: 1\n") "k" "") "") "a real parse with the key absent")
+  (assert (equal? (alist-get "not a mapping" "k" "") "") "a string, which is what a scalar node parses to")
+  (assert (equal? (alist-get 7 "k" "") "") "a number")
+  (assert (equal? (alist-get (list "a" "b") "k" "") "") "a sequence rather than a mapping")
+  (assert (equal? (alist-get (list) "k" (list)) (list)) "and the default comes back as given, not coerced"))
+
+(deftest "no ci script wraps alist-get in a guard of its own"
+  ;; The finding names the file and the shape, because the operator reading a
+  ;; red gate needs the offender, not the count.
+  (let ((offenders
+          (map (fn (p) (string-append p " carries " (string-join " and " (t:wrapper-shapes (read-file p)))))
+            (filter (fn (p) (not (null? (t:wrapper-shapes (read-file p))))) (t:ci-scripts)))))
+    (assert (>= (length (t:ci-scripts)) 8) "the scripts were found, so this is not a rule over nothing")
+    (assert (= (length offenders) 0)
+      (string-append "every ci script reads a mapping with alist-get itself; "
+                     (string-join "; " offenders))))
+  ;; Positive controls. Without these the rule above passes whenever the
+  ;; detector recognises nothing, which is the same green as compliance.
+  (assert (= (length (t:wrapper-shapes "(define (rc:get al key) (if (list? al) (alist-get al key \"\") \"\"))")) 2)
+    "the detector names both shapes of the line that was removed")
+  (assert (= (length (t:wrapper-shapes "(alist-get st \"run\" \"\")")) 0)
+    "and stays quiet on a direct call"))
 
 ;; ── The lists' rules ─────────────────────────────────────────────────────
 
@@ -251,28 +309,28 @@
   (for-each
     (fn (ev)
       (let ((s (mg:select t:PLAN-SEAMS ev "abc123" true (list t:FILE))))
-        (assert (equal? (mg:get s "mode") "full") ev)
-        (assert (equal? (mg:get s "files") t:PLAN-SEAMS) (string-append ev ": all five"))
-        (assert (equal? (mg:get s "base") "") (string-append ev ": no diff restriction"))))
+        (assert (equal? (alist-get s "mode" "") "full") ev)
+        (assert (equal? (alist-get s "files" "") t:PLAN-SEAMS) (string-append ev ": all five"))
+        (assert (equal? (alist-get s "base" "") "") (string-append ev ": no diff restriction"))))
     (list "schedule" "workflow_dispatch")))
 
 (deftest "a push mutates only the seams it touched, on the lines it touched"
   (let ((s (mg:select t:PLAN-SEAMS "push" "abc123" true
              (list "README.md" "engenho-kubelet/src/probe.rs" "engenho-controllers/src/gc.rs"))))
-    (assert (equal? (mg:get s "mode") "diff") "diff mode")
-    (assert (equal? (mg:get s "files") (list "engenho-controllers/src/gc.rs" "engenho-kubelet/src/probe.rs"))
+    (assert (equal? (alist-get s "mode" "") "diff") "diff mode")
+    (assert (equal? (alist-get s "files" "") (list "engenho-controllers/src/gc.rs" "engenho-kubelet/src/probe.rs"))
       "the two touched seams, in list order")
-    (assert (equal? (mg:get s "base") "abc123") "restricted to the change"))
+    (assert (equal? (alist-get s "base" "") "abc123") "restricted to the change"))
   (let ((s (mg:select t:PLAN-SEAMS "pull_request" "abc123" true (list "README.md"))))
-    (assert (equal? (mg:get s "mode") "none") "a change touching no seam mutates nothing")
-    (assert (= (length (mg:get s "files")) 0) "no leg")))
+    (assert (equal? (alist-get s "mode" "") "none") "a change touching no seam mutates nothing")
+    (assert (= (length (alist-get s "files" "")) 0) "no leg")))
 
 (deftest "a push whose base is missing, null or unknown mutates every seam"
   (for-each
     (fn (c)
       (let ((s (mg:select t:PLAN-SEAMS "push" (car c) (car (cdr c)) (list))))
-        (assert (equal? (mg:get s "mode") "full") (car (cdr (cdr c))))
-        (assert (= (length (mg:get s "files")) 5) (car (cdr (cdr c))))))
+        (assert (equal? (alist-get s "mode" "") "full") (car (cdr (cdr c))))
+        (assert (= (length (alist-get s "files" "")) 5) (car (cdr (cdr c))))))
     (list (list "" false "no base")
           (list mg:NULL-SHA false "null sha")
           (list "abc123" false "base not fetched"))))
@@ -302,8 +360,8 @@
 ;; `status-of` — an error that observed nothing about `nix` — was reported as
 ;; `nix` missing from PATH, and every leg went blind under a false reason.
 
-(define (t:why p) (mg:get p "why"))
-(define (t:probe-line p) (car (mg:get (mg:blind (t:why p)) "lines")))
+(define (t:why p) (alist-get p "why" ""))
+(define (t:probe-line p) (car (alist-get (mg:blind (t:why p)) "lines" "")))
 
 ;; Neither of these is ever read: `status` is injected, so the capture result
 ;; only has to be passed along.
@@ -314,7 +372,7 @@
     (fn (c)
       (let* ((p (mg:nix-probe (fn () t:CAPTURE) (car c)))
              (line (t:probe-line p)))
-        (assert (equal? (mg:get p "state") "failed")
+        (assert (equal? (alist-get p "state" "") "failed")
           (string-append (car (cdr (cdr c))) ": an error that observed no spawn is `failed`, not `absent`"))
         (assert (string-contains? line (car (cdr c)))
           (string-append (car (cdr (cdr c))) ": the caught error's own message reaches the log"))
@@ -332,26 +390,26 @@
 (deftest "a spawn that fails is the one state that may say `nix` is not on PATH"
   (let* ((p (mg:nix-probe (fn () (exec-capture "engenho-no-such-nix-2c4f" "--version")) status-of))
          (line (t:probe-line p)))
-    (assert (equal? (mg:get p "state") "absent") "a process that cannot be spawned is `absent`")
+    (assert (equal? (alist-get p "state" "") "absent") "a process that cannot be spawned is `absent`")
     (assert (string-contains? line "not on PATH") "and only this state tells the operator to install it")
     (assert (string-contains? line "the spawn failed: ") "with the spawn error that observed it")))
 
 (deftest "a `nix` that ran and answered non-zero is a failure, not an absence"
   (let ((p (mg:nix-probe (fn () t:CAPTURE) (fn (r) 127))))
-    (assert (equal? (mg:get p "state") "failed") "it ran, so it is not absent")
+    (assert (equal? (alist-get p "state" "") "failed") "it ran, so it is not absent")
     (assert (string-contains? (t:why p) "exited 127") "the status is named")
     (assert (not (string-contains? (t:why p) "not on PATH")) "a binary that ran is on PATH")))
 
 (deftest "a probe that ran and exited 0 is present, and says nothing"
   (let ((p (mg:nix-probe (fn () t:CAPTURE) (fn (r) 0))))
-    (assert (equal? (mg:get p "state") "present") "exit 0 is present")
+    (assert (equal? (alist-get p "state" "") "present") "exit 0 is present")
     (assert (equal? (t:why p) "") "a present probe blinds nothing")))
 
 (deftest "the probe the gate actually runs resolves one of the three states, and never blinds without a reason"
   (let ((p (mg:nix-probe-here)))
-    (assert (member? (mg:get p "state") (list "present" "absent" "failed"))
+    (assert (member? (alist-get p "state" "") (list "present" "absent" "failed"))
       "mg:run-main's probe is wired and resolves a state")
-    (assert (or (equal? (mg:get p "state") "present") (not (equal? (t:why p) "")))
+    (assert (or (equal? (alist-get p "state" "") "present") (not (equal? (t:why p) "")))
       "a state that blinds always carries why")))
 
 ;; ── The tool shell ───────────────────────────────────────────────────────

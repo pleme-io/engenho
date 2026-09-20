@@ -81,24 +81,24 @@ jobs:
 
 (deftest "the real release profile builds at the daemon's opt-level"
   (let ((release (prof:table (prof:table (prof:load-manifest) "profile") "release")))
-    (assert (prof:same? (prof:get release "opt-level") 3) "[profile.release] opt-level is 3, as buildRustCrate compiles the daemon")))
+    (assert (prof:same? (alist-get release "opt-level" "") 3) "[profile.release] opt-level is 3, as buildRustCrate compiles the daemon")))
 
 (deftest "the real stress profile is optimised and keeps both checks on"
   (let ((stress (prof:table (prof:table (prof:load-manifest) "profile") "stress")))
-    (assert (prof:same? (prof:get stress "opt-level") 3) "opt-level 3")
-    (assert (equal? (prof:get stress "debug-assertions") true) "debug assertions on")
-    (assert (equal? (prof:get stress "overflow-checks") true) "overflow checks on")
-    (assert (equal? (prof:get stress "strip") false) "not stripped, so a backtrace names functions")))
+    (assert (prof:same? (alist-get stress "opt-level" "") 3) "opt-level 3")
+    (assert (equal? (alist-get stress "debug-assertions" "") true) "debug assertions on")
+    (assert (equal? (alist-get stress "overflow-checks" "") true) "overflow checks on")
+    (assert (equal? (alist-get stress "strip" "") false) "not stripped, so a backtrace names functions")))
 
 (deftest "the real deep-test.yml runs its property-stress job under the stress profile"
   (let* ((wf (yaml-parse (read-file ".github/workflows/deep-test.yml")))
          (report (prof:workflow-report "deep-test.yml" wf))
-         (job (prof:get (prof:get wf "jobs") "property-stress"))
+         (job (alist-get (alist-get wf "jobs" "") "property-stress" ""))
          (runs (filter (fn (r) (and (string? r) (prof:runs-tests? r)))
-                 (map (fn (st) (prof:get st "run")) (prof:as-list (prof:get job "steps"))))))
+                 (map (fn (st) (alist-get st "run" "")) (prof:as-list (alist-get job "steps" ""))))))
     (assert (= (length (car report)) 0) "deep-test.yml keeps the lane rule")
     (assert (>= (car (cdr report)) 1) "and has a stress step")
-    (assert (prof:raises-cases? (prof:get job "env")) "property-stress raises PROPTEST_CASES")
+    (assert (prof:raises-cases? (alist-get job "env" "")) "property-stress raises PROPTEST_CASES")
     (assert (> (length runs) 0) "property-stress runs tests")
     (for-each
       (fn (r)

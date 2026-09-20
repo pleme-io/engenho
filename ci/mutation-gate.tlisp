@@ -123,8 +123,6 @@
 
 (define (mg:n x) (string-format "{}" x))
 
-(define (mg:get al key) (if (list? al) (alist-get al key "") ""))
-
 (define (mg:list-of v) (if (list? v) v (list)))
 
 ;; Non-blank lines, trimmed, `#` comment lines dropped.
@@ -211,20 +209,20 @@
 
 ;; ── Judging one run ──────────────────────────────────────────────────────
 
-(define (mg:mutant o) (mg:get (mg:get o "scenario") "Mutant"))
+(define (mg:mutant o) (alist-get (alist-get o "scenario" "") "Mutant" ""))
 
-(define (mg:baseline? o) (equal? (mg:get o "scenario") "Baseline"))
+(define (mg:baseline? o) (equal? (alist-get o "scenario" "") "Baseline"))
 
-(define (mg:summary o) (mg:get o "summary"))
+(define (mg:summary o) (alist-get o "summary" ""))
 
 ;; `file:line:col: <genre> -> `<replacement>` in <function>`, from
 ;; outcomes.json alone. Used for outcomes that no .txt file names.
 (define (mg:label o)
   (let* ((m (mg:mutant o))
-         (start (mg:get (mg:get m "span") "start"))
-         (fnm (mg:get (mg:get m "function") "function_name")))
-    (string-append (mg:get m "file") ":" (mg:n (mg:get start "line")) ":" (mg:n (mg:get start "column"))
-      ": " (mg:get m "genre") " -> `" (mg:get m "replacement") "`"
+         (start (alist-get (alist-get m "span" "") "start" ""))
+         (fnm (alist-get (alist-get m "function" "") "function_name" "")))
+    (string-append (alist-get m "file" "") ":" (mg:n (alist-get start "line" "")) ":" (mg:n (alist-get start "column" ""))
+      ": " (alist-get m "genre" "") " -> `" (alist-get m "replacement" "") "`"
       (if (equal? fnm "") "" (string-append " in " fnm)))))
 
 ;; process_status is "Success" or a one-entry object such as {"Signalled": 15}.
@@ -234,10 +232,10 @@
     (mg:n st)))
 
 (define (mg:ending o)
-  (let ((tests (filter (fn (p) (equal? (mg:get p "phase") "Test")) (mg:list-of (mg:get o "phase_results")))))
+  (let ((tests (filter (fn (p) (equal? (alist-get p "phase" "") "Test")) (mg:list-of (alist-get o "phase_results" "")))))
     (if (null? tests)
       "no test phase ran"
-      (string-append "its test phase ended " (mg:status-text (mg:get (car tests) "process_status"))))))
+      (string-append "its test phase ended " (mg:status-text (alist-get (car tests) "process_status" ""))))))
 
 ;; missed.txt line -> allowlist key, or "" when the line is not in form.
 (define (mg:missed-key line)
@@ -253,7 +251,7 @@
 ;; The first reason the result files cannot be judged, or "".
 (define (mg:blindness file expected outs muts keys missed-lines)
   (let* ((base (filter mg:baseline? outs))
-         (foreign (filter (fn (o) (not (equal? (mg:get (mg:mutant o) "file") file))) muts))
+         (foreign (filter (fn (o) (not (equal? (alist-get (mg:mutant o) "file" "") file))) muts))
          (unknown (filter (fn (o) (not (member? (mg:summary o) mg:SUMMARIES))) muts))
          (malformed (filter (fn (l) (equal? (mg:missed-key l) "")) missed-lines))
          (missed (filter (fn (o) (equal? (mg:summary o) "MissedMutant")) muts))
@@ -293,7 +291,7 @@
     ((= expected 0)
       (mg:blind (string-append "cargo-mutants lists no mutant in " file "; a full run over it proves nothing")))
     (else
-      (let* ((outs (mg:list-of (mg:get doc "outcomes")))
+      (let* ((outs (mg:list-of (alist-get doc "outcomes" "")))
              (muts (filter (fn (o) (list? (mg:mutant o))) outs))
              (missed-lines (mg:nonblank-lines missed-text))
              (keys (map mg:missed-key missed-lines))
@@ -330,7 +328,7 @@
                  (bad (+ (length survivors) (length stale))))
             (mg:result (if (> bad 0) "survivors" "clean") (if (> bad 0) 1 0) lines counts)))))))
 
-(define (mg:count result key) (mg:get (mg:get result "counts") key))
+(define (mg:count result key) (alist-get (alist-get result "counts" "") key ""))
 
 ;; `cargo mutants --list --json` stdout -> how many mutants, or -1 when it is
 ;; not a JSON array of mutants (each names its `file`; json-parse gives an
@@ -345,8 +343,10 @@
 ;; below: -1 is reported to the operator as "printed something that is not a
 ;; JSON list", and only a parse that actually failed has observed that. The
 ;; shape check that follows cannot raise on any parse output — `and`
-;; short-circuits on `list?`, and mg:get guards its own argument — so this is
-;; the same answer for every reachable input, with a future error inside the
+;; short-circuits on `list?`, and `alist-get` hands back its default for a
+;; member that is not a list instead of raising (ci/mutation-gate.test.tlisp pins
+;; that, because this reading of it is load-bearing here) — so this is the
+;; same answer for every reachable input, with a future error inside the
 ;; check surfacing as itself instead of as a false reason.
 (define (mg:listed-count stdout)
   (let ((text (string-trim stdout)))
@@ -356,7 +356,7 @@
         (if (equal? (car parsed) "unparsable")
           -1
           (let ((v (car (cdr parsed))))
-            (if (and (list? v) (every? (fn (m) (not (equal? (mg:get m "file") ""))) v)) (length v) -1)))))))
+            (if (and (list? v) (every? (fn (m) (not (equal? (alist-get m "file" "") ""))) v)) (length v) -1)))))))
 
 ;; ── Effects ──────────────────────────────────────────────────────────────
 
@@ -401,14 +401,14 @@
          (diff (if known? (mg:git (list "diff" "--name-only" base "HEAD")) (list)))
          (changed (if (and known? (= (status-of diff) 0)) (mg:nonblank-lines (stdout-of diff)) (list)))
          (sel (mg:select seams event base (and known? (= (status-of diff) 0)) changed))
-         (files (mg:get sel "files")))
-    (print-line (string-append "plan: " (mg:get sel "mode") " -- " (mg:get sel "reason")))
+         (files (alist-get sel "files" "")))
+    (print-line (string-append "plan: " (alist-get sel "mode" "") " -- " (alist-get sel "reason" "")))
     (for-each (fn (f) (print-line (string-append "  mutate " f))) files)
     (mg:output! (string-append "matrix=" (json-stringify (mg:legs files))))
     (mg:output! (string-append "count=" (mg:n (length files))))
-    (mg:output! (string-append "base-ref=" (mg:get sel "base")))
-    (mg:output! (string-append "verdict=" (mg:get sel "mode")))
-    (mg:output! (string-append "reason=" (mg:get sel "reason")))
+    (mg:output! (string-append "base-ref=" (alist-get sel "base" "")))
+    (mg:output! (string-append "verdict=" (alist-get sel "mode" "")))
+    (mg:output! (string-append "reason=" (alist-get sel "reason" "")))
     (exit 0)))
 
 ;; ── The `nix` probe ──────────────────────────────────────────────────────
@@ -476,18 +476,18 @@
   (append (list "nix" "shell" mg:MUTANTS-REF mg:NEXTEST-REF "--command" "cargo" "mutants") tail))
 
 (define (mg:report! file result)
-  (for-each print-line (mg:get result "lines"))
+  (for-each print-line (alist-get result "lines" ""))
   (print-line
-    (string-append "mutation gate " file ": " (mg:get result "verdict")
-      (if (null? (mg:get result "counts"))
+    (string-append "mutation gate " file ": " (alist-get result "verdict" "")
+      (if (null? (alist-get result "counts" ""))
         ""
         (string-append " · caught " (mg:n (mg:count result "caught")) " · missed " (mg:n (mg:count result "missed"))
           " (allowed " (mg:n (mg:count result "allowed")) ") · timeout " (mg:n (mg:count result "timeout"))
           " · unclassified " (mg:n (mg:count result "unclassified")) " · unviable " (mg:n (mg:count result "unviable"))))))
-  (mg:output! (string-append "verdict=" (mg:get result "verdict")))
-  (mg:output! (string-append "mutants-killed=" (mg:n (if (null? (mg:get result "counts")) 0 (mg:count result "caught")))))
-  (mg:output! (string-append "mutants-survived=" (mg:n (if (null? (mg:get result "counts")) 0 (mg:count result "missed")))))
-  (exit (mg:get result "exit")))
+  (mg:output! (string-append "verdict=" (alist-get result "verdict" "")))
+  (mg:output! (string-append "mutants-killed=" (mg:n (if (null? (alist-get result "counts" "")) 0 (mg:count result "caught")))))
+  (mg:output! (string-append "mutants-survived=" (mg:n (if (null? (alist-get result "counts" "")) 0 (mg:count result "missed")))))
+  (exit (alist-get result "exit" "")))
 
 (define (mg:blind! file why) (mg:report! file (mg:blind why)))
 
@@ -504,8 +504,8 @@
       (print-line (string-append "FAIL MUTATION_GATE_FILE `" file "` is not listed in " mg:SEAMS))
       (exit 1))
     (let ((probe (mg:nix-probe-here)))
-      (when (not (equal? (mg:get probe "state") "present"))
-        (mg:blind! file (mg:get probe "why"))))
+      (when (not (equal? (alist-get probe "state" "") "present"))
+        (mg:blind! file (alist-get probe "why" ""))))
     (rm-rf out)
     (mkdir-p out)
     (when (equal? mode "diff")

@@ -176,12 +176,10 @@
 ;; ── Reading parsed TOML ──────────────────────────────────────────────────
 ;; toml-parse yields a table as a list of (key value) and an array as a list.
 
-(define (tls:get al key) (if (list? al) (alist-get al key "") ""))
-
 (define (tls:has-key? al key)
   (and (list? al) (any? (fn (e) (and (list? e) (equal? (car e) key))) al)))
 
-(define (tls:table al key) (let ((v (tls:get al key))) (if (list? v) v (list))))
+(define (tls:table al key) (let ((v (alist-get al key ""))) (if (list? v) v (list))))
 
 (define (tls:as-list v) (if (list? v) v (list)))
 
@@ -197,8 +195,8 @@
 ;; "unset" when the key is absent.
 (define (tls:default-features entry)
   (cond
-    ((tls:has-key? entry "default-features") (tls:get entry "default-features"))
-    ((tls:has-key? entry "default_features") (tls:get entry "default_features"))
+    ((tls:has-key? entry "default-features") (alist-get entry "default-features" ""))
+    ((tls:has-key? entry "default_features") (alist-get entry "default_features" ""))
     (else "unset")))
 
 (define (tls:false? v) (and (boolean? v) (equal? v false)))
@@ -207,7 +205,7 @@
 ;; Is the entry `key = value` a reqwest dependency? Either the key is
 ;; `reqwest` and no `package` renames it away, or `package = "reqwest"`.
 (define (tls:reqwest-entry? key value)
-  (let ((pkg (if (and (list? value) (tls:has-key? value "package")) (tls:get value "package") "")))
+  (let ((pkg (if (and (list? value) (tls:has-key? value "package")) (alist-get value "package" "") "")))
     (or (equal? pkg "reqwest") (and (equal? key "reqwest") (equal? pkg "")))))
 
 ;; Violations for one reqwest entry `key = entry`, found at `where`.
@@ -220,10 +218,10 @@
         (list (string-append at "is neither a version nor a table")))
       (else
         (let* ((df (tls:default-features entry))
-               (native (filter (fn (f) (tls:in? f tls:NATIVE-FEATURES)) (tls:strings (tls:get entry "features")))))
+               (native (filter (fn (f) (tls:in? f tls:NATIVE-FEATURES)) (tls:strings (alist-get entry "features" "")))))
           (append
             (cond
-              ((tls:true? (tls:get entry "workspace"))
+              ((tls:true? (alist-get entry "workspace" ""))
                 (if (tls:true? df)
                   (list (string-append at "inherits the workspace line but sets `default-features = true`, which turns reqwest's defaults, default-tls among them, back on"))
                   (list)))
@@ -246,11 +244,11 @@
     (cond
       ((not (tls:has-key? deps "reqwest"))
         (list (string-append at "missing; the members' `workspace = true` entries would have no line to inherit")))
-      ((not (list? (tls:get deps "reqwest")))
+      ((not (list? (alist-get deps "reqwest" "")))
         (list (string-append at "is a bare version, which takes reqwest's default features, default-tls among them")))
       (else
-        (let* ((entry (tls:get deps "reqwest"))
-               (features (tls:strings (tls:get entry "features"))))
+        (let* ((entry (alist-get deps "reqwest" ""))
+               (features (tls:strings (alist-get entry "features" ""))))
           (append
             (if (tls:false? (tls:default-features entry))
               (list)
@@ -322,9 +320,9 @@
 (define (tls:packages lock)
   (map
     (fn (p)
-      (list (tls:get p "name") (tls:get p "version") (not (tls:has-key? p "source"))
-        (map tls:dep-of (tls:strings (tls:get p "dependencies")))))
-    (filter (fn (p) (list? p)) (tls:as-list (tls:get lock "package")))))
+      (list (alist-get p "name" "") (alist-get p "version" "") (not (tls:has-key? p "source"))
+        (map tls:dep-of (tls:strings (alist-get p "dependencies" "")))))
+    (filter (fn (p) (list? p)) (tls:as-list (alist-get lock "package" "")))))
 
 (define (tls:p-name p) (car p))
 (define (tls:p-version p) (car (cdr p)))
@@ -419,7 +417,7 @@
 ;; Each workspace member as (path parsed-manifest). A member whose manifest
 ;; cannot be read is reported by tls:unread-members, never skipped quietly.
 (define (tls:member-paths manifest)
-  (map (fn (m) (string-append m "/Cargo.toml")) (tls:strings (tls:get (tls:table manifest "workspace") "members"))))
+  (map (fn (m) (string-append m "/Cargo.toml")) (tls:strings (alist-get (tls:table manifest "workspace") "members" ""))))
 
 (define (tls:load-members manifest)
   (map (fn (p) (list p (toml-parse (read-file p)))) (filter (fn (p) (path-exists? p)) (tls:member-paths manifest))))

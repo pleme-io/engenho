@@ -108,8 +108,6 @@
 ;; ── Reading the parsed workflow ──────────────────────────────────────────
 ;; yaml-parse yields a mapping as a list of (key value) lists.
 
-(define (rc:get al key) (if (list? al) (alist-get al key "") ""))
-
 (define (rc:has-key? al key)
   (and (list? al) (any? (fn (e) (and (list? e) (equal? (car e) key))) al)))
 
@@ -119,12 +117,12 @@
     ((and (string? v) (not (equal? (string-trim v) ""))) (list v))
     (else (list))))
 
-(define (rc:jobs wf) (rc:as-list (rc:get wf "jobs")))
+(define (rc:jobs wf) (rc:as-list (alist-get wf "jobs" "")))
 (define (rc:job-names wf) (map car (rc:jobs wf)))
-(define (rc:job wf name) (rc:get (rc:get wf "jobs") name))
-(define (rc:with job) (rc:get job "with"))
-(define (rc:steps job) (rc:as-list (rc:get job "steps")))
-(define (rc:needs job) (rc:as-list (rc:get job "needs")))
+(define (rc:job wf name) (alist-get (alist-get wf "jobs" "") name ""))
+(define (rc:with job) (alist-get job "with" ""))
+(define (rc:steps job) (rc:as-list (alist-get job "steps" "")))
+(define (rc:needs job) (rc:as-list (alist-get job "needs" "")))
 
 ;; Index of the first element satisfying pred, or -1.
 (define (rc:index-where pred xs i)
@@ -145,8 +143,8 @@
 (define (rc:writes-release? job)
   (any?
     (fn (st)
-      (or (any? (fn (p) (string-starts-with? (rc:get st "uses") p)) rc:RELEASE-WRITER-USES)
-          (re-match? rc:RELEASE-WRITER-RUN (rc:get st "run"))))
+      (or (any? (fn (p) (string-starts-with? (alist-get st "uses" "") p)) rc:RELEASE-WRITER-USES)
+          (re-match? rc:RELEASE-WRITER-RUN (alist-get st "run" ""))))
     (rc:steps job)))
 
 (define (rc:subst-tag s tag) (re-replace rc:REF-NAME s tag))
@@ -164,8 +162,8 @@
 ;; (package binary) for each binary one member declares.
 (define (rc:member-bins dir)
   (let* ((m (rc:toml (path-join dir "Cargo.toml")))
-         (pkg (rc:get (rc:get m "package") "name"))
-         (bins (filter (fn (b) (not (equal? b ""))) (map (fn (t) (rc:get t "name")) (rc:as-list (rc:get m "bin"))))))
+         (pkg (alist-get (alist-get m "package" "") "name" ""))
+         (bins (filter (fn (b) (not (equal? b ""))) (map (fn (t) (alist-get t "name" "")) (rc:as-list (alist-get m "bin" ""))))))
     (cond
       ((or (not (string? pkg)) (equal? pkg "")) (list))
       ((> (length bins) 0) (map (fn (b) (list pkg b)) bins))
@@ -175,14 +173,14 @@
 (define (rc:workspace-bins)
   (reduce (fn (acc d) (append acc (rc:member-bins d)))
     (list)
-    (rc:as-list (rc:get (rc:get (rc:toml rc:MANIFEST) "workspace") "members"))))
+    (rc:as-list (alist-get (alist-get (rc:toml rc:MANIFEST) "workspace" "") "members" ""))))
 
 ;; ── The catalog: what each job publishes ─────────────────────────────────
 
-(define (rc:uses? job workflow-file) (string-contains? (rc:get job "uses") (string-append "/" workflow-file "@")))
+(define (rc:uses? job workflow-file) (string-contains? (alist-get job "uses" "") (string-append "/" workflow-file "@")))
 
 (define (rc:joins-images? job)
-  (any? (fn (st) (string-contains? (rc:get st "run") "imagetools create")) (rc:steps job)))
+  (any? (fn (st) (string-contains? (alist-get st "run" "") "imagetools create")) (rc:steps job)))
 
 ;; One of: binary image manifest chart assets publish promote unknown.
 (define (rc:job-kind name job)
@@ -204,27 +202,27 @@
   (filter (fn (n) (not (member? (rc:kind-of wf n) (list "assets" "publish" "promote")))) (rc:job-names wf)))
 
 (define (rc:binary-legs job)
-  (let ((inc (rc:get (rc:with job) "matrix-include")))
+  (let ((inc (alist-get (rc:with job) "matrix-include" "")))
     (if (and (string? inc) (not (equal? (string-trim inc) "")))
       (map (fn (o) (alist-get o "suffix" "")) (json-parse inc))
       rc:BINARY-LEGS)))
 
 (define (rc:image-repo job)
-  (let ((reg (rc:get (rc:with job) "registry")))
-    (string-append (if (equal? reg "") "ghcr.io" reg) "/" (rc:get (rc:with job) "imageName"))))
+  (let ((reg (alist-get (rc:with job) "registry" "")))
+    (string-append (if (equal? reg "") "ghcr.io" reg) "/" (alist-get (rc:with job) "imageName" ""))))
 
 (define (rc:image-repos wf) (distinct (map (fn (n) (rc:image-repo (rc:job wf n))) (rc:names-of-kind wf "image"))))
 
 (define (rc:chart-name job)
-  (let ((f (path-join (rc:get (rc:with job) "chart-path") "Chart.yaml")))
-    (if (path-exists? f) (rc:get (yaml-parse (read-file f)) "name") "")))
+  (let ((f (path-join (alist-get (rc:with job) "chart-path" "") "Chart.yaml")))
+    (if (path-exists? f) (alist-get (yaml-parse (read-file f)) "name" "") "")))
 
 ;; An asset is (list "file" <GitHub Release file name>) or (list "oci" <ref>).
 (define (rc:job-assets wf name tag)
   (let* ((job (rc:job wf name)) (w (rc:with job)) (kind (rc:job-kind name job)))
     (cond
       ((equal? kind "binary")
-        (let ((bin (rc:get w "binary-name")))
+        (let ((bin (alist-get w "binary-name" "")))
           (reduce
             (fn (acc leg)
               (append acc
@@ -233,13 +231,13 @@
             (list)
             (rc:binary-legs job))))
       ((equal? kind "image")
-        (list (list "oci" (string-append (rc:image-repo job) ":" (rc:subst-tag (rc:get w "tag") tag)))))
+        (list (list "oci" (string-append (rc:image-repo job) ":" (rc:subst-tag (alist-get w "tag" "") tag)))))
       ((equal? kind "manifest")
         (map (fn (repo) (list "oci" (string-append repo ":" tag))) (rc:image-repos wf)))
       ((equal? kind "chart")
         (list
           (list "oci"
-            (string-append (rc:strip-oci (rc:get w "oci-registry")) "/" (rc:chart-name job) ":" (rc:strip-v tag)))))
+            (string-append (rc:strip-oci (alist-get w "oci-registry" "")) "/" (rc:chart-name job) ":" (rc:strip-v tag)))))
       (else (list)))))
 
 (define (rc:expected-assets wf tag)
@@ -255,12 +253,12 @@
 ;; ── Check mode: the contract, as a list of violation lines ───────────────
 
 (define (rc:binary-violations at w bins)
-  (let ((bin (rc:get w "binary-name")) (pkg (rc:get w "package")))
+  (let ((bin (alist-get w "binary-name" "")) (pkg (alist-get w "package" "")))
     (append
       (if (equal? bin "")
         (list (string-append at "rust-binary-release.yml needs `binary-name`"))
         (list))
-      (if (not (equal? (rc:get w "artifact-only") true))
+      (if (not (equal? (alist-get w "artifact-only" "") true))
         (list (string-append at "rust-binary-release.yml needs `artifact-only: true`; in its default mode each build leg attaches its files to the GitHub Release as soon as it finishes, before any gate. Only " rc:PUBLISH-JOB " may create the release"))
         (list))
       (cond
@@ -284,19 +282,19 @@
         (list))
       (if (equal? kind "image")
         (append
-          (if (not (string-contains? (rc:subst-tag (rc:get w "tag") rc:PROBE-TAG) rc:PROBE-TAG))
+          (if (not (string-contains? (rc:subst-tag (alist-get w "tag" "") rc:PROBE-TAG) rc:PROBE-TAG))
             (list (string-append at "image-push.yml needs `tag:` containing ${{ github.ref_name }}; its default tag is `latest`"))
             (list))
-          (if (or (not (rc:has-key? w "additionalTags")) (not (equal? (string-trim (rc:get w "additionalTags")) "")))
+          (if (or (not (rc:has-key? w "additionalTags")) (not (equal? (string-trim (alist-get w "additionalTags" "")) "")))
             (list (string-append at "image-push.yml needs `additionalTags: ''`; its default pushes `latest` with every arch tag"))
             (list))
-          (if (equal? (rc:get w "imageName") "")
+          (if (equal? (alist-get w "imageName" "") "")
             (list (string-append at "image-push.yml needs an explicit `imageName`, or the asset check cannot name the image"))
             (list)))
         (list))
       (if (equal? kind "binary") (rc:binary-violations at w bins) (list))
       (if (and (equal? kind "chart") (equal? (rc:chart-name job) ""))
-        (list (string-append at "no Chart.yaml with a `name` under chart-path `" (rc:get w "chart-path") "`"))
+        (list (string-append at "no Chart.yaml with a `name` under chart-path `" (alist-get w "chart-path" "") "`"))
         (list))
       ;; Every derived asset name must be fully resolved, and must not be `latest`.
       (filter (fn (s) (not (equal? s "")))
@@ -315,9 +313,9 @@
 (define (rc:artifact-ref bin-job) (string-append "${{ needs." bin-job ".outputs.artifact-name }}"))
 
 (define (rc:downloads? bin-job st)
-  (and (string-starts-with? (rc:get st "uses") "actions/download-artifact@")
-       (equal? (rc:get (rc:get st "with") "name") (rc:artifact-ref bin-job))
-       (equal? (rc:get (rc:get st "with") "path") rc:STAGE)))
+  (and (string-starts-with? (alist-get st "uses" "") "actions/download-artifact@")
+       (equal? (alist-get (alist-get st "with" "") "name" "") (rc:artifact-ref bin-job))
+       (equal? (alist-get (alist-get st "with" "") "path" "") rc:STAGE)))
 
 ;; `job` must download every binary job's artifact into rc:STAGE at a step
 ;; before index `before` (the step that reads the files). A negative `before`
@@ -335,40 +333,40 @@
     (rc:names-of-kind wf "binary")))
 
 (define (rc:verify-step? st)
-  (and (equal? (rc:get st "id") "verify")
-       (string-starts-with? (rc:get st "uses") "pleme-io/actions/tatara-script@")
-       (equal? (rc:get (rc:get st "with") "script-file") rc:SELF)
-       (equal? (rc:get (rc:get st "env") "RELEASE_CONTRACT_MODE") "verify")))
+  (and (equal? (alist-get st "id" "") "verify")
+       (string-starts-with? (alist-get st "uses" "") "pleme-io/actions/tatara-script@")
+       (equal? (alist-get (alist-get st "with" "") "script-file" "") rc:SELF)
+       (equal? (alist-get (alist-get st "env" "") "RELEASE_CONTRACT_MODE" "") "verify")))
 
 (define (rc:assets-job-violations wf)
   (let* ((job (rc:job wf rc:ASSETS-JOB)) (at (string-append "job `" rc:ASSETS-JOB "`: ")) (needs (rc:needs job)))
-    (if (not (rc:has-key? (rc:get wf "jobs") rc:ASSETS-JOB))
+    (if (not (rc:has-key? (alist-get wf "jobs" "") rc:ASSETS-JOB))
       (list (string-append at "missing; nothing checks that every asset exists before anything is published"))
       (append
         (map (fn (n) (string-append at "does not need `" n "`, so the release can be published while that leg is red or still running"))
           (filter (fn (n) (not (member? n needs))) (rc:publishing-jobs wf)))
-        (if (not (string-contains? (rc:get job "if") "refs/tags/v"))
+        (if (not (string-contains? (alist-get job "if" "") "refs/tags/v"))
           (list (string-append at "needs `if: startsWith(github.ref, 'refs/tags/v')`; a branch dispatch must never publish"))
           (list))
         (if (not (any? rc:verify-step? (rc:steps job)))
           (list (string-append at "needs a step `id: verify` running " rc:SELF " through pleme-io/actions/tatara-script with RELEASE_CONTRACT_MODE: verify"))
           (list))
         (rc:download-violations wf at job (rc:index-where rc:verify-step? (rc:steps job) 0) "its verify step, so the binaries are not checked")
-        (if (not (equal? (rc:get (rc:get job "outputs") "images") "${{ steps.verify.outputs.matrix }}"))
+        (if (not (equal? (alist-get (alist-get job "outputs" "") "images" "") "${{ steps.verify.outputs.matrix }}"))
           (list (string-append at "needs `outputs: images: ${{ steps.verify.outputs.matrix }}`, the list of images it checked"))
           (list))
-        (if (not (equal? (rc:get (rc:get job "outputs") "files") rc:FILES-OUTPUT))
+        (if (not (equal? (alist-get (alist-get job "outputs" "") "files" "") rc:FILES-OUTPUT))
           (list (string-append at "needs `outputs: files: " rc:FILES-OUTPUT "`, the list of files it checked"))
           (list))))))
 
-(define (rc:create-step? st) (string-starts-with? (rc:get st "uses") rc:RELEASE-CREATE))
+(define (rc:create-step? st) (string-starts-with? (alist-get st "uses" "") rc:RELEASE-CREATE))
 
 (define (rc:publish-job-violations wf)
   (let* ((job (rc:job wf rc:PUBLISH-JOB))
          (at (string-append "job `" rc:PUBLISH-JOB "`: "))
          (steps (rc:steps job))
          (creates (filter rc:create-step? steps)))
-    (if (not (rc:has-key? (rc:get wf "jobs") rc:PUBLISH-JOB))
+    (if (not (rc:has-key? (alist-get wf "jobs" "") rc:PUBLISH-JOB))
       (list (string-append at "missing; nothing creates the GitHub Release from the checked files"))
       (append
         (if (not (member? rc:ASSETS-JOB (rc:needs job)))
@@ -378,19 +376,19 @@
           (filter (fn (b) (not (member? b (rc:needs job)))) (rc:names-of-kind wf "binary")))
         (if (= (length creates) 0)
           (list (string-append at "needs a step using " rc:RELEASE-CREATE "main"))
-          (let ((cw (rc:get (car creates) "with")))
+          (let ((cw (alist-get (car creates) "with" "")))
             (append
-              (if (not (equal? (rc:get cw "assets") rc:PUBLISH-ASSETS))
+              (if (not (equal? (alist-get cw "assets" "") rc:PUBLISH-ASSETS))
                 (list (string-append at "gh-release-create needs `assets: " rc:PUBLISH-ASSETS "`, so it publishes exactly the files " rc:ASSETS-JOB " checked"))
                 (list))
-              (if (not (equal? (rc:get cw "if-exists") "fail"))
+              (if (not (equal? (alist-get cw "if-exists" "") "fail"))
                 (list (string-append at "gh-release-create needs `if-exists: fail`; its default, skip, reports success on an existing release without uploading a file"))
                 (list)))))
         (rc:download-violations wf at job (rc:index-where rc:create-step? steps 0) "gh-release-create, so the checked files are not there to upload")))))
 
 (define (rc:promote-job-violations wf)
   (let* ((job (rc:job wf rc:PROMOTE-JOB)) (at (string-append "job `" rc:PROMOTE-JOB "`: ")))
-    (if (not (rc:has-key? (rc:get wf "jobs") rc:PROMOTE-JOB))
+    (if (not (rc:has-key? (alist-get wf "jobs" "") rc:PROMOTE-JOB))
       (list (string-append at "missing; nothing moves :latest after the release is checked"))
       (append
         (if (not (member? rc:ASSETS-JOB (rc:needs job)))
@@ -399,7 +397,7 @@
         (if (not (member? rc:PUBLISH-JOB (rc:needs job)))
           (list (string-append at "does not need `" rc:PUBLISH-JOB "`, so an image can become :latest for a release with no GitHub Release"))
           (list))
-        (if (not (equal? (rc:get (rc:get (rc:get job "strategy") "matrix") "image") rc:PROMOTE-MATRIX))
+        (if (not (equal? (alist-get (alist-get (alist-get job "strategy" "") "matrix" "") "image" "") rc:PROMOTE-MATRIX))
           (list (string-append at "needs `strategy.matrix.image: " rc:PROMOTE-MATRIX "`, so it moves exactly the images that were checked"))
           (list))))))
 

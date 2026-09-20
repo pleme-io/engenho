@@ -365,7 +365,7 @@
   (if (path-exists? src:MANIFEST)
     (let* ((manifest (toml-parse (read-file src:MANIFEST)))
            (ws (alist-get manifest "workspace" (list)))
-           (ms (if (list? ws) (alist-get ws "members" (list)) (list))))
+           (ms (alist-get ws "members" (list))))
       (if (list? ms) ms (list)))
     (list)))
 

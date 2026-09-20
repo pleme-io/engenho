@@ -93,12 +93,10 @@
 ;; ── Reading parsed TOML and YAML ─────────────────────────────────────────
 ;; toml-parse and yaml-parse both yield a table as a list of (key value).
 
-(define (prof:get al key) (if (list? al) (alist-get al key "") ""))
-
 (define (prof:has-key? al key)
   (and (list? al) (any? (fn (e) (and (list? e) (equal? (car e) key))) al)))
 
-(define (prof:table al key) (let ((v (prof:get al key))) (if (list? v) v (list))))
+(define (prof:table al key) (let ((v (alist-get al key ""))) (if (list? v) v (list))))
 
 (define (prof:n x) (string-format "{}" x))
 
@@ -164,8 +162,8 @@
         (list (string-append at "missing; cargo's release build would silently change with its defaults")))
       ((not (prof:has-key? release "opt-level"))
         (list (string-append at "declares no opt-level; declare " (prof:n prof:DAEMON-OPT-LEVEL) ", the level the Nix-built daemon is compiled at")))
-      ((not (prof:same? (prof:get release "opt-level") prof:DAEMON-OPT-LEVEL))
-        (let ((got (prof:get release "opt-level")))
+      ((not (prof:same? (alist-get release "opt-level" "") prof:DAEMON-OPT-LEVEL))
+        (let ((got (alist-get release "opt-level" "")))
           (list (string-append at (prof:differs "opt-level" got prof:DAEMON-OPT-LEVEL)
                   (if (prof:cargo-opt-level? got)
                     (string-append "; the Nix-built daemon is compiled at " (prof:n prof:DAEMON-OPT-LEVEL)
@@ -180,7 +178,7 @@
     (if (not (prof:has-key? profiles prof:STRESS))
       (list (string-append at "missing; the property-stress lane has no profile of its own"))
       (append
-        (if (equal? (prof:get stress "inherits") "")
+        (if (equal? (alist-get stress "inherits" "") "")
           (list (string-append at "needs `inherits`; cargo refuses a custom profile without one, but only when a build selects it"))
           (list))
         (filter (fn (s) (not (equal? s "")))
@@ -190,8 +188,8 @@
                 (cond
                   ((not (prof:has-key? stress key))
                     (string-append at "declares no `" key "`; declare `" key " = " (prof:spelled want) "` here rather than inherit it"))
-                  ((not (prof:same? (prof:get stress key) want))
-                    (string-append at (prof:differs key (prof:get stress key) want)))
+                  ((not (prof:same? (alist-get stress key "") want))
+                    (string-append at (prof:differs key (alist-get stress key "") want)))
                   (else ""))))
             prof:STRESS-DECLARES))))))
 
@@ -211,8 +209,8 @@
     (filter (fn (e) (and (list? e) (string? (car e)) (prof:owned-env-key? (car e)))) (prof:as-list env))))
 
 (define (prof:step-label st)
-  (let ((name (prof:get st "name")))
-    (if (equal? name "") (string-append "step `" (prof:get st "run") "`") (string-append "step `" name "`"))))
+  (let ((name (alist-get st "name" "")))
+    (if (equal? name "") (string-append "step `" (alist-get st "run" "") "`") (string-append "step `" name "`"))))
 
 (define (prof:runs-tests? run)
   (let ((text (string-append run " ")))
@@ -232,23 +230,23 @@
         "does not select the stress profile (`--profile stress`)")
       (else ""))))
 
-(define (prof:raises-cases? env) (> (prof:int (prof:get env "PROPTEST_CASES")) prof:PROPTEST-DEFAULT-CASES))
+(define (prof:raises-cases? env) (> (prof:int (alist-get env "PROPTEST_CASES" "")) prof:PROPTEST-DEFAULT-CASES))
 
 ;; (violations stress-steps) for one parsed workflow named `wf-name`.
 (define (prof:workflow-report wf-name wf)
-  (let ((wf-env (prof:get wf "env")))
+  (let ((wf-env (alist-get wf "env" "")))
     (reduce
       (fn (acc entry)
         (let* ((job-name (car entry))
                (job (car (cdr entry)))
-               (job-env (prof:get job "env"))
+               (job-env (alist-get job "env" ""))
                (at (string-append wf-name " job `" job-name "`"))
                (job-acc
                  (list (append (car acc) (prof:env-violations at job-env)) (car (cdr acc)))))
           (reduce
             (fn (acc2 st)
-              (let* ((step-env (prof:get st "env"))
-                     (run (prof:get st "run"))
+              (let* ((step-env (alist-get st "env" ""))
+                     (run (alist-get st "run" ""))
                      (sat (string-append at " " (prof:step-label st)))
                      (env-vs (prof:env-violations sat step-env))
                      (stress? (and (string? run) (prof:runs-tests? run)
@@ -259,9 +257,9 @@
                     (if (equal? problem "") (list) (list (string-append sat " raises PROPTEST_CASES but " problem))))
                   (+ (car (cdr acc2)) (if stress? 1 0)))))
             job-acc
-            (prof:as-list (prof:get job "steps")))))
+            (prof:as-list (alist-get job "steps" "")))))
       (list (prof:env-violations (string-append wf-name " (workflow env)") wf-env) 0)
-      (prof:as-list (prof:get wf "jobs")))))
+      (prof:as-list (alist-get wf "jobs" "")))))
 
 ;; (violations stress-steps) over a list of (name parsed-workflow).
 (define (prof:workflows-report named)

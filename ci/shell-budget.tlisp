@@ -59,7 +59,6 @@
 
 ;; ── Reading parsed YAML ──────────────────────────────────────────────────
 
-(define (sb:get al key) (if (list? al) (alist-get al key "") ""))
 (define (sb:as-list v) (if (list? v) v (list)))
 (define (sb:n x) (string-format "{}" x))
 
@@ -70,9 +69,9 @@
 (define (sb:on? v) (not (or (equal? v "") (sb:off? v))))
 
 (define (sb:step-label st)
-  (let ((name (sb:get st "name")))
+  (let ((name (alist-get st "name" "")))
     (if (equal? name "")
-      (string-append "step `" (sb:get st "uses") "`")
+      (string-append "step `" (alist-get st "uses" "") "`")
       (string-append "step `" name "`"))))
 
 ;; ── The scan ─────────────────────────────────────────────────────────────
@@ -81,13 +80,13 @@
 ;; count is the anti-vacuity denominator, not a verdict.
 
 (define (sb:scan-step at job-off? st)
-  (if (not (string-starts-with? (sb:get st "uses") sb:ACTION-PREFIX))
+  (if (not (string-starts-with? (alist-get st "uses" "") sb:ACTION-PREFIX))
     (list (list) 0)
-    (let* ((with (sb:get st "with"))
-           (given (string-trim (sb:n (sb:get with "shell-budget")))))
+    (let* ((with (alist-get st "with" ""))
+           (given (string-trim (sb:n (alist-get with "shell-budget" "")))))
       (list
         (append
-          (if (sb:off? (sb:get with "fail-on-budget"))
+          (if (sb:off? (alist-get with "fail-on-budget" ""))
             (list (string-append at " sets `fail-on-budget: false`, so the shell count is reported and the budget in "
                     sb:BUDGET-PATH " enforces nothing"))
             (list))
@@ -95,7 +94,7 @@
             (list)
             (list (string-append at " passes `shell-budget: " given "`, which wins over " sb:BUDGET-PATH
                     ": the ratchet's value would live in the caller's YAML, invisible from inside the repository it constrains")))
-          (if (or job-off? (sb:on? (sb:get st "continue-on-error")))
+          (if (or job-off? (sb:on? (alist-get st "continue-on-error" "")))
             (list (string-append at " is continue-on-error, so an exceeded budget leaves the job green"))
             (list)))
         1))))
@@ -103,7 +102,7 @@
 (define (sb:scan-job wf-name entry)
   (let* ((job-name (car entry))
          (job (car (cdr entry)))
-         (job-off? (sb:on? (sb:get job "continue-on-error"))))
+         (job-off? (sb:on? (alist-get job "continue-on-error" ""))))
     (reduce
       (fn (acc st)
         (let ((r (sb:scan-step
@@ -112,7 +111,7 @@
                    st)))
           (list (append (car acc) (car r)) (+ (nth 1 acc) (nth 1 r)))))
       (list (list) 0)
-      (sb:as-list (sb:get job "steps")))))
+      (sb:as-list (alist-get job "steps" "")))))
 
 (define (sb:scan-workflow wf-name wf)
   (reduce
@@ -120,7 +119,7 @@
       (let ((r (sb:scan-job wf-name entry)))
         (list (append (car acc) (car r)) (+ (nth 1 acc) (nth 1 r)))))
     (list (list) 0)
-    (sb:as-list (sb:get wf "jobs"))))
+    (sb:as-list (alist-get wf "jobs" ""))))
 
 (define (sb:scan named-workflows)
   (reduce

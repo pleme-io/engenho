@@ -84,8 +84,7 @@
 
 ;; ── Reading parsed TOML and YAML ─────────────────────────────────────────
 
-(define (rd:get al key) (if (list? al) (alist-get al key "") ""))
-(define (rd:table al key) (let ((v (rd:get al key))) (if (list? v) v (list))))
+(define (rd:table al key) (let ((v (alist-get al key ""))) (if (list? v) v (list))))
 (define (rd:as-list v) (if (list? v) v (list)))
 (define (rd:n x) (string-format "{}" x))
 (define (rd:padded run) (string-append " " run " "))
@@ -99,12 +98,12 @@
 ;; ── The crates that declare the deny ─────────────────────────────────────
 
 (define (rd:members manifest)
-  (filter string? (rd:as-list (rd:get (rd:table manifest "workspace") "members"))))
+  (filter string? (rd:as-list (alist-get (rd:table manifest "workspace") "members" ""))))
 
 (define (rd:crate-name dir)
   (let ((m (string-append dir "/Cargo.toml")))
     (if (path-exists? m)
-      (let ((name (rd:get (rd:table (toml-parse (read-file m)) "package") "name")))
+      (let ((name (alist-get (rd:table (toml-parse (read-file m)) "package") "name" "")))
         (if (equal? name "") dir name))
       dir)))
 
@@ -135,8 +134,8 @@
     (re-find-all rd:PACKAGE-FLAG (rd:padded run))))
 
 (define (rd:step-label st)
-  (let ((name (rd:get st "name")))
-    (if (equal? name "") (string-append "step `" (rd:get st "run") "`") (string-append "step `" name "`"))))
+  (let ((name (alist-get st "name" "")))
+    (if (equal? name "") (string-append "step `" (alist-get st "run" "") "`") (string-append "step `" name "`"))))
 
 ;; ── RUSTDOCFLAGS at any scope ────────────────────────────────────────────
 
@@ -156,16 +155,16 @@
 ;; seen at all — a step with a finding is examined, it just covers nothing.
 
 (define (rd:scan-step wf-name pr? job-name job-off? st)
-  (let* ((run (rd:get st "run"))
+  (let* ((run (alist-get st "run" ""))
          (at (string-append wf-name " job `" job-name "` " (rd:step-label st)))
-         (envs (rd:env-findings at (rd:get st "env"))))
+         (envs (rd:env-findings at (alist-get st "env" ""))))
     (if (not (rd:runs-cargo-doc? run))
       (list envs (list) 0)
       (let ((problem
               (cond
                 ((not pr?)
                   (string-append "runs in a workflow with no `pull_request` trigger, so it gates no merge"))
-                ((or job-off? (rd:flag-on? (rd:get st "continue-on-error")))
+                ((or job-off? (rd:flag-on? (alist-get st "continue-on-error" "")))
                   (string-append "is continue-on-error, so rustdoc's refusal leaves the job green"))
                 ((not (rd:all-features? run))
                   (string-append "does not pass `--all-features`, so rustdoc never compiles the feature-gated modules and cannot resolve the links in them"))
@@ -177,7 +176,7 @@
 (define (rd:scan-job wf-name pr? entry)
   (let* ((job-name (car entry))
          (job (car (cdr entry)))
-         (job-off? (rd:flag-on? (rd:get job "continue-on-error")))
+         (job-off? (rd:flag-on? (alist-get job "continue-on-error" "")))
          (at (string-append wf-name " job `" job-name "`")))
     (reduce
       (fn (acc st)
@@ -185,19 +184,19 @@
           (list (append (car acc) (car r))
                 (append (nth 1 acc) (nth 1 r))
                 (+ (nth 2 acc) (nth 2 r)))))
-      (list (rd:env-findings at (rd:get job "env")) (list) 0)
-      (rd:as-list (rd:get job "steps")))))
+      (list (rd:env-findings at (alist-get job "env" "")) (list) 0)
+      (rd:as-list (alist-get job "steps" "")))))
 
 (define (rd:scan-workflow wf-name wf)
-  (let ((pr? (any? (fn (e) (and (list? e) (equal? (car e) "pull_request"))) (rd:as-list (rd:get wf "on")))))
+  (let ((pr? (any? (fn (e) (and (list? e) (equal? (car e) "pull_request"))) (rd:as-list (alist-get wf "on" "")))))
     (reduce
       (fn (acc entry)
         (let ((r (rd:scan-job wf-name pr? entry)))
           (list (append (car acc) (car r))
                 (append (nth 1 acc) (nth 1 r))
                 (+ (nth 2 acc) (nth 2 r)))))
-      (list (rd:env-findings (string-append wf-name " (workflow env)") (rd:get wf "env")) (list) 0)
-      (rd:as-list (rd:get wf "jobs")))))
+      (list (rd:env-findings (string-append wf-name " (workflow env)") (alist-get wf "env" "")) (list) 0)
+      (rd:as-list (alist-get wf "jobs" "")))))
 
 (define (rd:scan named-workflows)
   (reduce
