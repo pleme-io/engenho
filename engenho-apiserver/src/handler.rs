@@ -643,6 +643,40 @@ impl StoreBackedHandler {
             &engenho_types::time::now_rfc3339_utc(),
         );
     }
+
+    /// Run [`Self::project_node_readiness`] over every item of a LIST page.
+    ///
+    /// ── ★ ONE SPELLING FOR EVERY LIST PATH ────────────────────────────────
+    /// There are THREE Node read paths, not two: `get`, the unpaged
+    /// `list_at`, and the paged `list_page`. `list_page` had no projection at
+    /// all, and it is not the rare path — kubectl chunks every LIST at
+    /// `--chunk-size` (500 by default), so `?limit=500` is what plain
+    /// `kubectl get nodes` sends. The derivation T1.3d exists to make
+    /// unbypassable was therefore bypassed by the COMMON read, and a wedged
+    /// node's stored `Ready=True` was served verbatim.
+    ///
+    /// Each item's name is read from its own `metadata.name`, so a page is
+    /// judged node by node against each node's OWN Lease. A nameless item has
+    /// no Lease to look up and is left alone by
+    /// [`Self::project_node_readiness`]'s guard rather than projected against
+    /// some other node's heartbeat.
+    ///
+    /// Both list paths call this and nothing else, so "a read path that
+    /// forgot to project" is one edit away from being caught rather than
+    /// three independent copies that can drift.
+    async fn project_page_readiness(&self, items: &mut [Value]) {
+        if !self.serves_nodes() {
+            return;
+        }
+        for item in items {
+            let name = item
+                .pointer("/metadata/name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            self.project_node_readiness(item, &name).await;
+        }
+    }
 }
 
 impl StoreBackedHandler {
@@ -1155,16 +1189,7 @@ impl ResourceHandler for StoreBackedHandler {
         // Same derivation on the LIST path. Doing it only on GET would make
         // `kubectl get node` and `kubectl get nodes` disagree about the same
         // field, which is a worse failure than either answer alone.
-        if self.serves_nodes() {
-            for item in &mut items {
-                let name = item
-                    .pointer("/metadata/name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                self.project_node_readiness(item, &name).await;
-            }
-        }
+        self.project_page_readiness(&mut items).await;
         Ok((items, rv))
     }
 
@@ -1199,11 +1224,16 @@ impl ResourceHandler for StoreBackedHandler {
                 )
                 .await;
             let rv = series_snapshot.unwrap_or(snap);
-            let items: Vec<Value> = entries
+            let mut items: Vec<Value> = entries
                 .into_iter()
                 .filter(|(_, v)| sel.matches(v))
                 .map(|(_, v)| strip_type_meta(&v))
                 .collect();
+            // A page is a LIST, so it derives Node readiness exactly as the
+            // unpaged path does. Without this, `?limit=0&continue=…` served
+            // the stored condition while `kubectl get node <name>` served the
+            // derived one.
+            self.project_page_readiness(&mut items).await;
             return Ok((items, rv, None, None));
         }
 
@@ -1294,6 +1324,17 @@ impl ResourceHandler for StoreBackedHandler {
         } else {
             (None, None)
         };
+
+        // Derive Node readiness on the paged LIST too — AFTER the page is
+        // cut, so the projection runs on exactly the items being served and
+        // the continue token still keys off the stored objects.
+        //
+        // This is the read path kubectl actually takes: it chunks every LIST
+        // at `--chunk-size` (500), so `kubectl get nodes` arrives here and
+        // not at `list_at`. Leaving it unprojected made the derivation
+        // T1.3d added bypassable by the default client, which is the same
+        // failure the stored condition had in the first place.
+        self.project_page_readiness(&mut accepted).await;
 
         Ok((accepted, rv, continue_str, remaining_out))
     }
