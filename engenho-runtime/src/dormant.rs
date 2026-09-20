@@ -19,6 +19,13 @@
 //!   `every_controller_type_is_spawned_or_dormant` lexes the workspace's
 //!   shipped sources for them (`impl_census`) and compares that census with
 //!   the types the spawned drivers record in their [`Wiring`](crate::Wiring).
+//! * A row named in PROSE is a third case, and the weakest: a controller's
+//!   module doc in engenho-controllers says the daemon does not run it and
+//!   points here for why. Nothing resolves that name, so renaming a row —
+//!   or deleting one to wire its controller in — leaves the file reading as
+//!   if it were still explained. `every_row_named_in_prose_is_a_row_that_exists`
+//!   reads the workspace's sources and fails on a name no row carries. Also
+//!   a TEST, and a weaker one: it is the pointer it holds, never the claim.
 //!
 //! ## Waking one
 //!
@@ -197,8 +204,11 @@ fn of<C: Controller>() -> ControllerType {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::path::Path;
 
     use super::*;
+    use crate::impl_census::{Source, workspace_sources};
+    use crate::read_census::{Tok, lex};
 
     /// Each row declares a different type: two rows for one type would let
     /// deleting one (to wire the controller in) leave it still declared.
@@ -235,5 +245,129 @@ mod tests {
             (t.krate(), t.ident()),
             ("engenho_controllers", "EventDrivenController")
         );
+    }
+
+    // ── The rows named in prose ─────────────────────────────────────────
+    //
+    // A controller's module doc points at the row that says why nothing
+    // runs it. That pointer is text: the compiler never resolves it, and
+    // the tests above never read it. These three read it.
+
+    /// How a prose pointer starts. Written once, as data, so this file
+    /// carries no literal pointer of its own — the gate below reads every
+    /// source, including this one.
+    const POINTER: &str = "Dormant::";
+
+    /// Every row name the text names after [`POINTER`], wherever it sits:
+    /// a doc comment, a block comment, a string literal, or code.
+    fn pointers_in_text(text: &str) -> BTreeSet<String> {
+        let bytes = text.as_bytes();
+        let mut found = BTreeSet::new();
+        let mut from = 0;
+        while let Some(hit) = text[from..].find(POINTER) {
+            let at = from + hit;
+            from = at + POINTER.len();
+            // A longer identifier ending in our name is another type.
+            let joined = at > 0 && {
+                let prev = bytes[at - 1];
+                prev.is_ascii_alphanumeric() || prev == b'_'
+            };
+            let rest = &text[from..];
+            let end = rest
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(rest.len());
+            if !joined && end > 0 {
+                found.insert(rest[..end].to_owned());
+            }
+        }
+        found
+    }
+
+    /// The names the compiler resolves. A path in code is `E0599` the
+    /// moment its row goes, so it is held already and is not prose. The
+    /// lexer drops comments and reads a string literal whole, so only real
+    /// paths reach here.
+    fn pointers_in_code(text: &str) -> BTreeSet<String> {
+        let tokens = lex(text);
+        let mut found = BTreeSet::new();
+        for window in tokens.windows(4) {
+            // The type's own name is `POINTER` without its `::`, taken from
+            // it rather than written again, so the two cannot drift.
+            if let [
+                Tok::Ident(head),
+                Tok::Punct(':'),
+                Tok::Punct(':'),
+                Tok::Ident(name),
+            ] = window
+                && head.as_str() == POINTER.trim_end_matches(':')
+            {
+                found.insert(name.clone());
+            }
+        }
+        found
+    }
+
+    /// The rows a source names where nothing resolves the name.
+    fn prose_pointers(source: &Source) -> BTreeSet<String> {
+        let code = pointers_in_code(&source.text);
+        pointers_in_text(&source.text)
+            .into_iter()
+            .filter(|name| !code.contains(name))
+            .collect()
+    }
+
+    /// The gate: every row named in prose is a row that exists. dns.rs,
+    /// hpa.rs and ingress.rs each say in their module doc that the daemon
+    /// does not run that controller and point here for why, and that
+    /// sentence is the only record a reader of those files gets.
+    #[test]
+    fn every_row_named_in_prose_is_a_row_that_exists() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the runtime crate sits inside the workspace");
+        let sources = workspace_sources(root);
+        // A positive control: a scan that read no file passes vacuously.
+        assert!(
+            sources.iter().any(|s| s.path.ends_with("dormant.rs")),
+            "the scan read no source of the crate that declares the rows"
+        );
+        let rows: BTreeSet<String> = Dormant::ALL.iter().map(|d| format!("{d:?}")).collect();
+        let stale: Vec<(&str, String)> = sources
+            .iter()
+            .flat_map(|s| {
+                prose_pointers(s)
+                    .into_iter()
+                    .map(move |name| (s.path.as_str(), name))
+            })
+            .filter(|(_, name)| !rows.contains(name))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "prose names a dormant row that does not exist: {stale:?}"
+        );
+    }
+
+    /// The other positive control: a reader gone blind passes the gate
+    /// above vacuously. The pointer is read out of a doc comment, a block
+    /// comment and a string, and a resolved path is left to the compiler.
+    ///
+    /// The fixture writes `@@` where the pointer head goes, for the reason
+    /// [`POINTER`] gives.
+    #[test]
+    fn it_reads_a_pointer_out_of_prose_and_leaves_code_alone() {
+        let source = Source {
+            path: "fixture.rs".to_owned(),
+            krate: "fixture".to_owned(),
+            text: r#"
+                //! …recorded once in the catalog (`@@Renamed`).
+                /* @@InABlock */
+                const MSG: &str = "@@InAString";
+                fn f() { let _ = @@ALL; let _ = crate::@@Dns; }
+                // Not@@Other names another type.
+            "#
+            .replace("@@", POINTER),
+        };
+        let found: Vec<String> = prose_pointers(&source).into_iter().collect();
+        assert_eq!(found, ["InABlock", "InAString", "Renamed"]);
     }
 }
