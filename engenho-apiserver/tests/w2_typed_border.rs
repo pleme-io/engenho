@@ -271,12 +271,6 @@ fn an_unknown_key_planted_in_every_struct_is_dropped_and_nowhere_else() {
 const TYPED_DECODE_DEVIATIONS: &[(&str, &str, &str)] = &[
     (
         "Pod",
-        "numeric quantity",
-        "engenho-types `Quantity(pub String)` refuses a JSON number; upstream's \
-         Quantity.UnmarshalJSON takes a number or a string",
-    ),
-    (
-        "Pod",
         "fixture",
         "engenho-types decodes `status.phase` into a closed enum \
          (Pending|Running|Succeeded|Failed|Unknown); upstream's PodPhase is a Go \
@@ -938,14 +932,42 @@ async fn a_subresource_write_parses_the_directive_and_says_it_checked_nothing() 
     );
 }
 
+/// A body the typed struct cannot decode is COUNTED, not refused — the
+/// typed decode runs in Shadow — and what is stored is the submitted bytes,
+/// never the struct's re-render.
+///
+/// The refused body is a plain TYPE error (`nodeName` is a string upstream
+/// too), deliberately NOT one of [`TYPED_DECODE_DEVIATIONS`]: a
+/// deviation is by definition scheduled to be fixed, and when it is, a test
+/// resting on it goes quietly vacuous instead of red. It was resting on the
+/// numeric-quantity deviation until that one was fixed.
 #[tokio::test]
 async fn the_typed_decode_counts_what_its_struct_refuses_and_stores_the_body() {
     let c = Cluster::boot("w2-typed-decode").await;
+
+    // Upstream accepts a numeric quantity and so does engenho now: nothing
+    // is counted, and the store still echoes back the submitted NUMBER.
     let (_, _, body) = accept_set().remove(0);
     let a = c.post(PODS, None, &body.to_string()).await;
     assert_eq!(a.status, StatusCode::CREATED, "{:?}", a.body);
     assert_eq!(
         a.body["spec"]["containers"][0]["resources"]["limits"]["cpu"], 1,
+        "the original value is stored, not the struct's"
+    );
+    assert_eq!(
+        c.ledger.count("typed_decode", "decode_error"),
+        0,
+        "a body upstream accepts is not a decode error"
+    );
+
+    let refused = json!({
+        "apiVersion": "v1", "kind": "Pod", "metadata": {"name": "q"},
+        "spec": {"nodeName": 5, "containers": [{"name": "c", "image": "i"}]}
+    });
+    let b = c.post(PODS, None, &refused.to_string()).await;
+    assert_eq!(b.status, StatusCode::CREATED, "{:?}", b.body);
+    assert_eq!(
+        b.body["spec"]["nodeName"], 5,
         "the original value is stored, not the struct's"
     );
     assert_eq!(c.ledger.count("typed_decode", "decode_error"), 1);

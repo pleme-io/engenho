@@ -4669,9 +4669,63 @@ pub struct ProjectedVolumeSource {
 /// parsed: comparing quantities needs suffix-aware arithmetic, and a
 /// lossy round-trip through f64 would change bytes we must echo back
 /// verbatim in a GET.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// A JSON NUMBER decodes too (`{"cpu": 1}`), rendered to its canonical
+/// text through `serde_json::Number`'s `Display` — upstream's
+/// `Quantity.UnmarshalJSON` takes either form. Serialization is
+/// unchanged: always the string, so a GET echoes back what was stored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct Quantity(pub String);
+impl<'de> Deserialize<'de> for Quantity {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct QuantityVisitor;
+        impl serde::de::Visitor<'_> for QuantityVisitor {
+            type Value = Quantity;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a quantity: a string such as \"1Gi\", or a number")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Quantity, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(Quantity(v.to_owned()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Quantity, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(Quantity(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Quantity, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(Quantity(serde_json::Number::from(v).to_string()))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Quantity, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(Quantity(serde_json::Number::from(v).to_string()))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Quantity, E>
+            where
+                E: serde::de::Error,
+            {
+                serde_json::Number::from_f64(v)
+                    .map(|n| Quantity(n.to_string()))
+                    .ok_or_else(|| {
+                        E::invalid_value(serde::de::Unexpected::Float(v), &"a finite number")
+                    })
+            }
+        }
+        deserializer.deserialize_any(QuantityVisitor)
+    }
+}
 /// Represents a Quobyte mount that lasts the lifetime of a pod. Quobyte volumes do not support ownership management or SELinux relabeling.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct QuobyteVolumeSource {

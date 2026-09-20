@@ -242,12 +242,17 @@ mod tests {
         );
     }
 
+    /// The refused body is a plain TYPE error (`nodeName` is a string
+    /// upstream too), not one of the pinned typed-decode deviations: a
+    /// deviation is scheduled to be fixed, and a test resting on one goes
+    /// quietly vacuous the day it is. This rested on `{"cpu": 1}` until
+    /// `Quantity` learned to take a JSON number.
     #[test]
     fn a_refused_body_is_counted_and_still_allowed() {
         let ledger = WouldRejectLedger::new(|_| {});
         let body = serde_json::json!({
             "metadata": {"name": "p"},
-            "spec": {"containers": [{"name": "c", "resources": {"limits": {"cpu": 1}}}]}
+            "spec": {"nodeName": 5, "containers": [{"name": "c"}]}
         });
         judge("", "v1", "Pod", &body, &ledger).expect("shadow allows");
         let counts = ledger.snapshot();

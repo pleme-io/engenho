@@ -464,3 +464,78 @@ fn namespaced_kinds_have_namespaced_scope() {
     assert_eq!(Role::SCOPE, Scope::Namespaced);
     assert_eq!(RoleBinding::SCOPE, Scope::Namespaced);
 }
+
+// ── Quantity: a number on the wire is a quantity, not a type error ────────
+//
+// Upstream's `Quantity.UnmarshalJSON` takes a JSON number as well as a
+// string, so `resources: {limits: {cpu: 1}}` is a manifest kubectl writes
+// and the apiserver stores. A string-only decode refuses the WHOLE Pod, not
+// just the field, which is why this is pinned at both levels: the newtype's
+// own accept-set, and a real Pod body carrying a numeric limit.
+
+#[test]
+fn a_quantity_keeps_a_wire_string_verbatim() {
+    let q: Quantity = serde_json::from_value(serde_json::json!("1Gi")).expect("a string decodes");
+    assert_eq!(q, Quantity("1Gi".into()));
+    let q: Quantity = serde_json::from_value(serde_json::json!("100m")).expect("a string decodes");
+    assert_eq!(q, Quantity("100m".into()));
+}
+
+#[test]
+fn a_quantity_takes_a_wire_number_as_its_canonical_text() {
+    let one: Quantity = serde_json::from_value(serde_json::json!(1)).expect("an integer decodes");
+    assert_eq!(one, Quantity("1".into()));
+    let half: Quantity = serde_json::from_value(serde_json::json!(0.5)).expect("a float decodes");
+    assert_eq!(half, Quantity("0.5".into()));
+    let negative: Quantity =
+        serde_json::from_value(serde_json::json!(-3)).expect("a negative decodes");
+    assert_eq!(negative, Quantity("-3".into()));
+}
+
+#[test]
+fn a_quantity_refuses_a_body_that_is_neither_string_nor_number() {
+    for body in [
+        serde_json::json!(true),
+        serde_json::json!(null),
+        serde_json::json!({"amount": "1Gi"}),
+        serde_json::json!(["1Gi"]),
+    ] {
+        assert!(
+            serde_json::from_value::<Quantity>(body.clone()).is_err(),
+            "{body} is not a quantity"
+        );
+    }
+}
+
+#[test]
+fn a_quantity_is_always_a_string_on_the_way_out() {
+    // Whatever form it arrived in, a GET echoes a string — so a numeric
+    // limit round-trips to the canonical text, never back to a number.
+    let from_number: Quantity = serde_json::from_value(serde_json::json!(1)).expect("decodes");
+    assert_eq!(
+        serde_json::to_value(&from_number).expect("serializes"),
+        serde_json::json!("1")
+    );
+    assert_eq!(
+        serde_json::to_value(Quantity("1Gi".into())).expect("serializes"),
+        serde_json::json!("1Gi")
+    );
+}
+
+#[test]
+fn a_pod_with_a_numeric_cpu_limit_decodes_whole() {
+    let body = serde_json::json!({
+        "apiVersion": "v1", "kind": "Pod", "metadata": {"name": "p"},
+        "spec": {"containers": [{"name": "c", "image": "i",
+            "resources": {"limits": {"cpu": 1, "memory": "1Gi"}}}]}
+    });
+    let pod: Pod = serde_json::from_value(body).expect("a numeric limit is a legal manifest");
+    let spec = pod.spec.expect("the pod carries a spec");
+    let resources = spec.containers[0]
+        .resources
+        .clone()
+        .expect("the container carries resources");
+    let limits = &resources.limits;
+    assert_eq!(limits.get("cpu"), Some(&Quantity("1".into())));
+    assert_eq!(limits.get("memory"), Some(&Quantity("1Gi".into())));
+}

@@ -40,6 +40,81 @@ const FIELD_OVERRIDES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The emitted body for `Quantity`.
+///
+/// Long enough to want its own binding rather than an inline blob: the
+/// derived `Deserialize` is replaced by a hand-written one, because
+/// upstream's `Quantity.UnmarshalJSON` accepts a JSON NUMBER as well as a
+/// string. `resources: {limits: {cpu: 1}}` is a manifest kubectl writes and
+/// the apiserver stores, and a string-only decode refuses the whole Pod.
+const QUANTITY: &str = r#"/// `Quantity` — a fixed-point number on the wire as a STRING (`"1Gi"`,
+/// `"100m"`, `"1.5"`). Kept as the literal wire text rather than
+/// parsed: comparing quantities needs suffix-aware arithmetic, and a
+/// lossy round-trip through f64 would change bytes we must echo back
+/// verbatim in a GET.
+///
+/// A JSON NUMBER decodes too (`{"cpu": 1}`), rendered to its canonical
+/// text through `serde_json::Number`'s `Display` — upstream's
+/// `Quantity.UnmarshalJSON` takes either form. Serialization is
+/// unchanged: always the string, so a GET echoes back what was stored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Quantity(pub String);
+
+impl<'de> Deserialize<'de> for Quantity {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct QuantityVisitor;
+        impl serde::de::Visitor<'_> for QuantityVisitor {
+            type Value = Quantity;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a quantity: a string such as \"1Gi\", or a number")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Quantity, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(Quantity(v.to_owned()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Quantity, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(Quantity(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Quantity, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(Quantity(serde_json::Number::from(v).to_string()))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Quantity, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(Quantity(serde_json::Number::from(v).to_string()))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Quantity, E>
+            where
+                E: serde::de::Error,
+            {
+                serde_json::Number::from_f64(v)
+                    .map(|n| Quantity(n.to_string()))
+                    .ok_or_else(|| {
+                        E::invalid_value(
+                            serde::de::Unexpected::Float(v),
+                            &"a finite number",
+                        )
+                    })
+            }
+        }
+        deserializer.deserialize_any(QuantityVisitor)
+    }
+}
+"#;
+
 /// Kubernetes types that marshal as a SCALAR, not as an object.
 ///
 /// Their OpenAPI schemas carry no `properties` — the wire form is defined by
@@ -62,17 +137,7 @@ const FIELD_OVERRIDES: &[(&str, &str, &str)] = &[
 /// The override is by SCHEMA KEY, not by bare name, so a same-named type in
 /// another group cannot be caught by accident.
 const SCALAR_TYPE_OVERRIDES: &[(&str, &str)] = &[
-    (
-        "io.k8s.apimachinery.pkg.api.resource.Quantity",
-        "/// `Quantity` — a fixed-point number on the wire as a STRING (`\"1Gi\"`,\n\
-         /// `\"100m\"`, `\"1.5\"`). Kept as the literal wire text rather than\n\
-         /// parsed: comparing quantities needs suffix-aware arithmetic, and a\n\
-         /// lossy round-trip through f64 would change bytes we must echo back\n\
-         /// verbatim in a GET.\n\
-         #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]\n\
-         #[serde(transparent)]\n\
-         pub struct Quantity(pub String);\n",
-    ),
+    ("io.k8s.apimachinery.pkg.api.resource.Quantity", QUANTITY),
     (
         "io.k8s.apimachinery.pkg.util.intstr.IntOrString",
         "/// `IntOrString` — an int OR a string on the wire. `targetPort: 8080`\n\
