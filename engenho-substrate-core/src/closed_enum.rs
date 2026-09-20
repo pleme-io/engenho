@@ -15,13 +15,19 @@
 //!
 //! `ALL` is in declaration order, and a fieldless enum's discriminants are
 //! `0..N` in declaration order, so `ALL[v as usize] == v` for every variant.
-//! [`crate::heartbeat::TickClass`] relies on that to decode a stored code.
+//! A decoder that maps a stored code back to its variant relies on that —
+//! `engenho_controllers::heartbeat::TickClass` is one.
+//!
+//! The macro lives here, in the tokio-free core, because the shape has no
+//! dependencies at all: any crate in the workspace may declare a catalog
+//! enum, and the leaf (`engenho_substrate`) re-exports this crate whole, so
+//! `engenho_substrate::closed_enum!` resolves as well.
 
 /// Declare a fieldless enum together with `pub const ALL: &[Self]`, every
 /// variant in declaration order, generated from the enum's own variant list.
 ///
 /// ```
-/// engenho_controllers::closed_enum! {
+/// engenho_substrate_core::closed_enum! {
 ///     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 ///     pub enum Colour { Red, Green }
 /// }

@@ -40,7 +40,6 @@ pub mod admission;
 pub mod admission_webhook;
 pub mod attestation;
 pub mod build_backend_roceiro;
-mod closed_enum;
 pub mod cluster_ip;
 pub mod cni_status;
 pub mod condition;
@@ -115,6 +114,9 @@ pub use attestation::{
     tameshi_attestation_webhook,
 };
 pub use build_backend_roceiro::BuildBackendRoceiro;
+// `closed_enum!` is owned by the substrate core, not by this crate. Re-exported
+// so `engenho_controllers::closed_enum!` and `crate::closed_enum!` keep naming
+// the one definition.
 pub use contain::{PanicMessage, TickState, contained};
 pub use controller::{
     Controller, ControllerType, ReconcileOutcome, ReconcileReport, ReconcileResult,
@@ -137,6 +139,7 @@ pub use drv::DrvController;
 pub use drv_build::{BuildBackend, BuildError, BuildResult, DrvBuildController, FakeBuildBackend};
 pub use effect::{Effect, Landed, Refusal};
 pub use endpoints::EndpointsController;
+pub use engenho_substrate::closed_enum;
 pub use error::{ControllerError, ErrorScope};
 pub use event_driven::EventDrivenController;
 pub use gc::GcController;

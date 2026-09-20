@@ -9,7 +9,7 @@
 //!
 //! | Crate | Holds | Who may depend on it |
 //! |---|---|---|
-//! | `engenho-substrate-core` (this crate) | the nine modules below | anyone |
+//! | `engenho-substrate-core` (this crate) | the ten modules below | anyone |
 //! | `engenho-substrate` (the leaf) | every module a shipped crate references; re-exports this crate whole | shipped crates |
 //! | `engenho-substrate-incubator` | modules no shipped crate references | tests and drafts only |
 //!
@@ -29,12 +29,15 @@
 //!   * [`magic_blob`] — versioned magic header + BLAKE3-hashed payload
 //!   * [`risca`] — `Risca<T>` redaction + `assert_risca_no_leak!`
 //!   * [`relogio`] — `Clock`, `Instant` and the wall/frozen/HLC clocks
+//!   * [`closed_enum`] — `closed_enum!`, a fieldless enum and the `ALL` list
+//!     of its variants generated from one token list
 
 #![warn(clippy::pedantic)]
 #![warn(missing_docs)]
 #![allow(clippy::module_name_repetitions)]
 
 pub mod atomic_write;
+pub mod closed_enum;
 pub mod error_kind;
 pub mod fingerprint;
 pub mod hash_newtype;
