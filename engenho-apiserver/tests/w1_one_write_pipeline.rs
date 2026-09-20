@@ -1305,3 +1305,167 @@ async fn concurrent_creates_of_one_name_succeed_exactly_once() {
     );
     server.shutdown().await.unwrap();
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  A claim is born held.
+// ═══════════════════════════════════════════════════════════════════════════
+//
+//  Upstream's `StorageObjectInUseProtection` admission plugin appends
+//  `kubernetes.io/pvc-protection` to a PersistentVolumeClaim being CREATED.
+//  engenho's pvc-protection controller adds the same finalizer on its first
+//  pass, but a DELETE that arrives before that pass finds a claim holding
+//  nothing and takes it away — so the finalizer belongs on the create path.
+//  These pin the behaviour a client and the store can both see: the answer
+//  and the stored object carry it exactly once, a claim that already names it
+//  keeps one, and a kind the plugin does not cover is given no finalizer.
+
+const PVC_PROTECTION: &str = "kubernetes.io/pvc-protection";
+
+/// A server serving claims and config maps, in one namespace-lifecycle-free
+/// cluster (the create path is what is under test, not namespace admission).
+async fn boot_claims(cluster: &str) -> (Arc<StoreMesh>, ApiServer) {
+    let store = boot_store(cluster).await;
+    let cataloged = |kind: &str| -> Arc<dyn ResourceHandler> {
+        Arc::new(StoreBackedHandler::for_kind(store.clone(), kind).expect("a cataloged kind"))
+    };
+    let server = ApiServer::start(
+        "127.0.0.1:0".parse().unwrap(),
+        vec![cataloged("PersistentVolumeClaim"), cataloged("ConfigMap")],
+        None,
+    )
+    .await
+    .unwrap();
+    (store, server)
+}
+
+fn claim(name: &str) -> Value {
+    json!({
+        "apiVersion": "v1",
+        "kind": "PersistentVolumeClaim",
+        "metadata": {"name": name, "namespace": "default"},
+        "spec": {
+            "accessModes": ["ReadWriteOnce"],
+            "resources": {"requests": {"storage": "1Gi"}}
+        }
+    })
+}
+
+/// How many times `finalizer` appears in an object's `metadata.finalizers`.
+/// Counting — not `contains` — is what tells a stamp that fires once from a
+/// stamp that fires on every plan attempt.
+fn finalizer_count(object: &Value, finalizer: &str) -> usize {
+    object
+        .pointer("/metadata/finalizers")
+        .and_then(Value::as_array)
+        .map(|all| all.iter().filter(|f| f.as_str() == Some(finalizer)).count())
+        .unwrap_or(0)
+}
+
+/// POST `body` to `collection` and return (status, answer).
+async fn post(client: &reqwest::Client, collection: &str, body: &Value) -> (u16, Value) {
+    let response = client.post(collection).json(body).send().await.unwrap();
+    let status = response.status().as_u16();
+    (status, response.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn a_created_claim_is_born_holding_pvc_protection() {
+    let (store, server) = boot_claims("apiserver-w1-pvc-born-held").await;
+    let addr = server.local_addr();
+    let claims = format!("http://{addr}/api/v1/namespaces/default/persistentvolumeclaims");
+    let client = reqwest::Client::new();
+
+    // 1. A plain claim: the answer AND the stored object hold it, once.
+    let (status, answered) = post(&client, &claims, &claim("data")).await;
+    assert_eq!(status, 201, "the create answered: {answered}");
+    assert_eq!(
+        finalizer_count(&answered, PVC_PROTECTION),
+        1,
+        "the answer carries {PVC_PROTECTION} exactly once: {answered}"
+    );
+    let stored = store
+        .get(&ResourceKey::namespaced(
+            "",
+            "v1",
+            "PersistentVolumeClaim",
+            "default",
+            "data",
+        ))
+        .await
+        .expect("the claim is stored");
+    assert_eq!(
+        finalizer_count(&stored, PVC_PROTECTION),
+        1,
+        "the stored claim carries {PVC_PROTECTION} exactly once: {stored}"
+    );
+
+    // 2. A claim that already names it, beside a finalizer of its own: one
+    //    copy of each, and the client's own hold is kept.
+    let mut declared = claim("declared");
+    declared["metadata"]["finalizers"] = json!([PVC_PROTECTION, "example.com/hold"]);
+    let (status, answered) = post(&client, &claims, &declared).await;
+    assert_eq!(status, 201, "the create answered: {answered}");
+    assert_eq!(
+        finalizer_count(&answered, PVC_PROTECTION),
+        1,
+        "a claim that already names it is not stamped twice: {answered}"
+    );
+    assert_eq!(
+        finalizer_count(&answered, "example.com/hold"),
+        1,
+        "the client's own finalizer survives the stamp: {answered}"
+    );
+
+    // 3. A kind the plugin does not cover is given no finalizer at all.
+    let maps = format!("http://{addr}/api/v1/namespaces/default/configmaps");
+    let (status, answered) = post(
+        &client,
+        &maps,
+        &json!({"apiVersion": "v1", "kind": "ConfigMap",
+                "metadata": {"name": "settings", "namespace": "default"}, "data": {"k": "v"}}),
+    )
+    .await;
+    assert_eq!(status, 201, "the create answered: {answered}");
+    assert_eq!(
+        answered.pointer("/metadata/finalizers"),
+        None,
+        "a ConfigMap is stamped with no finalizer: {answered}"
+    );
+
+    server.shutdown().await.unwrap();
+}
+
+/// The stamp is part of the CANDIDATE, so `dryRun=All` shows the client the
+/// claim it would get — and still stores nothing.
+#[tokio::test]
+async fn a_dry_run_claim_shows_the_finalizer_and_stores_nothing() {
+    let (store, server) = boot_claims("apiserver-w1-pvc-dry-run").await;
+    let addr = server.local_addr();
+    let client = reqwest::Client::new();
+    let (status, answered) = post(
+        &client,
+        &format!("http://{addr}/api/v1/namespaces/default/persistentvolumeclaims?dryRun=All"),
+        &claim("rehearsed"),
+    )
+    .await;
+    assert_eq!(status, 201, "the dry-run create answered: {answered}");
+    assert_eq!(
+        finalizer_count(&answered, PVC_PROTECTION),
+        1,
+        "a dry run shows the finalizer the real create would stamp: {answered}"
+    );
+    assert!(
+        store
+            .get(&ResourceKey::namespaced(
+                "",
+                "v1",
+                "PersistentVolumeClaim",
+                "default",
+                "rehearsed",
+            ))
+            .await
+            .is_none(),
+        "a dry run stores nothing"
+    );
+    server.shutdown().await.unwrap();
+}

@@ -2033,6 +2033,47 @@ fn stamp_namespace_create_defaults(body: &mut Value) {
     }
 }
 
+/// At `PersistentVolumeClaim` create, stamp the `kubernetes.io/pvc-protection`
+/// finalizer — upstream's `StorageObjectInUseProtection` admission plugin,
+/// whose `admitPVC` appends exactly this finalizer to a claim being created
+/// and is on by default.
+///
+/// ★ WHY THE APISERVER AND NOT ONLY THE CONTROLLER.
+/// [`engenho_controllers::PvcProtectionController`] adds the same finalizer
+/// on its first pass over a claim, but "its first pass" is a window: a DELETE
+/// that arrives between the create and that pass finds a claim carrying no
+/// finalizer and takes it away outright, even when a pod is already mounting
+/// it. Stamping at admission closes the window — the claim is born held, and
+/// the controller's pass becomes a no-op rather than a race it has to win.
+///
+/// Idempotent, so the finalizer is never duplicated: a body that already
+/// names it (a client that set it, or a write re-planned after a lost
+/// compare-and-swap) is left untouched. `metadata.finalizers` reached this
+/// point through [`ObjectBody::normalize`], which drops a `null` one and
+/// refuses anything that is not a list of strings, so the slot here is either
+/// absent or that list. Pure JSON mutation.
+fn stamp_pvc_protection_finalizer(body: &mut Value) {
+    use engenho_controllers::PVC_PROTECTION_FINALIZER;
+    use engenho_controllers::meta::ObjectMeta;
+
+    if body.has_finalizer(PVC_PROTECTION_FINALIZER) {
+        return;
+    }
+    if let Some(obj) = body.as_object_mut() {
+        let metadata = obj
+            .entry("metadata".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(meta_obj) = metadata.as_object_mut() {
+            let finalizers = meta_obj
+                .entry("finalizers".to_string())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Some(arr) = finalizers.as_array_mut() {
+                arr.push(Value::String(PVC_PROTECTION_FINALIZER.to_string()));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2182,6 +2223,35 @@ mod tests {
         let before = body.clone();
         stamp_namespace_create_defaults(&mut body);
         assert_eq!(body, before, "defaulting is idempotent");
+    }
+
+    #[test]
+    fn stamp_pvc_protection_appends_once_beside_a_clients_own() {
+        // Absent -> stamped; a client's own finalizer is kept; running the
+        // stamp again (a re-planned write) leaves the list byte-identical.
+        let mut body = serde_json::json!({
+            "metadata": {"name": "data", "finalizers": ["example.com/hold"]}
+        });
+        stamp_pvc_protection_finalizer(&mut body);
+        assert_eq!(
+            body["metadata"]["finalizers"],
+            serde_json::json!(["example.com/hold", "kubernetes.io/pvc-protection"]),
+            "appended beside the client's own"
+        );
+        let once = body.clone();
+        stamp_pvc_protection_finalizer(&mut body);
+        assert_eq!(body, once, "stamping twice never duplicates the finalizer");
+    }
+
+    #[test]
+    fn stamp_pvc_protection_creates_the_list_when_absent() {
+        let mut body = serde_json::json!({"metadata": {"name": "data"}});
+        stamp_pvc_protection_finalizer(&mut body);
+        assert_eq!(
+            body["metadata"]["finalizers"],
+            serde_json::json!(["kubernetes.io/pvc-protection"]),
+            "a claim with no finalizers is born with exactly this one"
+        );
     }
 
     #[test]

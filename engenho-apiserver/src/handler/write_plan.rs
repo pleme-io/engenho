@@ -36,8 +36,9 @@
 //! 7. create-only refusals: the name's format, `NamespaceLifecycle`;
 //! 8. default → validate → CRD-schema default → CRD-schema validate;
 //! 9. admission, as CREATE or UPDATE by lifecycle, over the whole candidate;
-//! 10. server-owned fields: namespace, name; on create the timestamp and the
-//!     Namespace lifecycle stamps; on update `uid`/`creationTimestamp`/
+//! 10. server-owned fields: namespace, name; on create the timestamp, the
+//!     Namespace lifecycle stamps and a claim's pvc-protection finalizer; on
+//!     update `uid`/`creationTimestamp`/
 //!     `deletionTimestamp`, `.status` on a status-bearing kind, and a
 //!     Service's allocated cluster IP;
 //! 11. an update that changes nothing answers without proposing;
@@ -91,7 +92,7 @@ use engenho_types::patch::PatchType;
 use super::{
     ResourceHandler, StoreBackedHandler, admission_request, inject_type_meta,
     preserve_immutable_meta, preserve_status, stamp_creation_timestamp, stamp_namespace,
-    stamp_namespace_create_defaults,
+    stamp_namespace_create_defaults, stamp_pvc_protection_finalizer,
 };
 use crate::error::ApiError;
 use crate::field_validation::{KindRef, PatchFields};
@@ -711,9 +712,10 @@ impl StoreBackedHandler {
     }
 
     /// The fields no client and no webhook writes: the key's name and
-    /// namespace; on create the timestamp and a Namespace's lifecycle stamps;
-    /// on update the live object's identity and termination, its `.status`
-    /// when the kind serves `/status`, and a Service's allocated cluster IP.
+    /// namespace; on create the timestamp, a Namespace's lifecycle stamps and
+    /// a `PersistentVolumeClaim`'s pvc-protection finalizer; on update the
+    /// live object's identity and termination, its `.status` when the kind
+    /// serves `/status`, and a Service's allocated cluster IP.
     fn stamp_server_owned(
         &self,
         candidate: &mut Value,
@@ -734,6 +736,16 @@ impl StoreBackedHandler {
                 // `kubernetes` finalizer its deletion cascade waits on.
                 if self.kind == "Namespace" {
                     stamp_namespace_create_defaults(candidate);
+                }
+                // Upstream's StorageObjectInUseProtection plugin: a claim is
+                // born holding `kubernetes.io/pvc-protection`, so a DELETE
+                // between this create and the pvc-protection controller's
+                // first pass is held rather than winning the race.
+                if self.group.is_empty()
+                    && self.version == "v1"
+                    && self.kind == "PersistentVolumeClaim"
+                {
+                    stamp_pvc_protection_finalizer(candidate);
                 }
             }
             Lifecycle::Update { prior, .. } => {
