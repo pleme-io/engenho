@@ -212,6 +212,28 @@ jobs:
       # No credentials needed: rustfmt parses source, it does not resolve deps.
       - run: cargo fmt --all -- --check
 
+  # ─────────────────────────────────────────────────────────────────────────
+  # clippy. STILL `continue-on-error: true` — deleting that is improvement
+  # plan T0.4 (integration item I16) and needs the gating set clean first.
+  # Until then this job computes a verdict and discards it, and the flag
+  # launders the STEP as well as the job: run 35484650230 (2026-09-20, head
+  # c047bc3) ended `##[error]Process completed with exit code 101` and the
+  # REST API reports that step's conclusion as `success`.
+  #
+  # `--keep-going` is what makes the discarded verdict worth discarding. With
+  # cargo's default, the run above stopped at the first member that failed —
+  # `could not compile engenho-substrate-core (lib) due to 19 previous
+  # errors`, then `build failed, waiting for other jobs to finish` — so 19 is
+  # the debt of ONE crate and the other 26 members were never linted. Nothing
+  # in the log says so; it reads as the workspace's total. T0.4 says to run
+  # this command with --keep-going and save the output before changing the
+  # gate. This makes CI do it on every push, so whoever clears the debt picks
+  # the next crate from the whole list instead of peeling one per red run.
+  # It is not completeness: a member that DEPENDS on a failed member still
+  # cannot be checked (engenho-substrate and engenho-teia, for that crate).
+  # The flag is harmless on the day T0.4 deletes continue-on-error, and
+  # ci/clippy-gate.tlisp stops requiring it then.
+  # ─────────────────────────────────────────────────────────────────────────
   clippy:
     name: clippy (pedantic + format-ban)
     runs-on: ubuntu-latest
@@ -223,7 +245,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: clippy-ubuntu
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features --locked --keep-going -- -D warnings
         continue-on-error: true
 
   # ───────────────────────────────────────────────────────────────────────────
@@ -378,7 +400,8 @@ jobs:
   # Second step: pleme-io/actions/tlisp-test runs each ci/<name>.test.tlisp
   # against ci/<name>.tlisp. min-files is the number of suites that exist
   # (release-contract, mutation-gate, cargo-profiles, doc-sources, no-c-tls,
-  # nix-on-runner, replay-backward, flux-fabric, rustdoc-gate, shell-budget),
+  # nix-on-runner, replay-backward, flux-fabric, rustdoc-gate, shell-budget,
+  # clippy-gate),
   # so losing one is red, not a smaller green; mutation-gate's suite fails if
   # the floor and the count disagree. The first step pins the tatara-script tlisp-test
   # reuses from PATH.
@@ -435,6 +458,15 @@ jobs:
   # value out of the repository it constrains), if the step or its job is
   # continue-on-error, or if the budget is not a whole number. The
   # `shell-budget` job above is what satisfies it.
+  # clippy-gate has no job of its own either: its suite's first tests run the
+  # check against the real workflows (improvement plan T0.4). They fail if no
+  # step lints the whole workspace on `pull_request`; if that step drops
+  # `-D warnings` (clippy then prints and exits 0 — the discarded verdict with
+  # no flag to show for it), `--all-features` or `--all-targets`; or if, WHILE
+  # it is continue-on-error, it drops `--keep-going` and the log it leaves
+  # stops at the first crate that fails. The `clippy` job above is what
+  # satisfies it, and the rule that needs --keep-going stops applying on the
+  # day T0.4 deletes the flag.
   # ───────────────────────────────────────────────────────────────────────────
   ci-contract-tests:
     name: ci/*.test.tlisp + mutation-gate lists
@@ -449,7 +481,7 @@ jobs:
           MUTATION_GATE_MODE: lint
       - uses: pleme-io/actions/tlisp-test@main
         with:
-          min-files: 10
+          min-files: 11
 
   # ───────────────────────────────────────────────────────────────────────────
   # Backward replay (improvement plan T3.1 case 5, integration item I28). A

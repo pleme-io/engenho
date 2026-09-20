@@ -274,6 +274,25 @@ push + helm chart push would fail with `unauthorized`.
     continue-on-error step or job, and a budget that is not a whole
     number. Until it landed the budget file had no consumer at all,
     and said 14 while the workflows carried 20.
+  * `ci/clippy-gate.test.tlisp` (test.yml, job `ci-contract-tests`)
+    runs `ci/clippy-gate.tlisp` against every workflow (improvement
+    plan T0.4). The `clippy` job is `continue-on-error: true` and will
+    stay so until T0.4 clears the gating set, so what this check can
+    hold today is that the discarded verdict is at least a WHOLE one:
+    while a whole-workspace clippy step is continue-on-error it must
+    pass `--keep-going`. Without it cargo stops at the first member
+    that fails, and the log reads as the workspace's debt when it is
+    one crate's — run 35484650230 (2026-09-20) ended `could not
+    compile engenho-substrate-core (lib) due to 19 previous errors`
+    with 26 members never linted, and the job's conclusion, and the
+    step's, were both `success`. The check also refuses a
+    whole-workspace clippy step that drops `-D warnings` (clippy then
+    prints and exits 0: the same discarded verdict with no flag to
+    show for it), `--all-features` or `--all-targets`, and a
+    repository where no such step runs on `pull_request`. It proves
+    none of those steps PASSED; it never runs cargo. The `--keep-going`
+    rule applies only while the verdict is discarded, so deleting
+    `continue-on-error` retires the rule instead of breaking it.
   * `ci/release-contract.tlisp` (test.yml, job `release-contract`)
     checks that release.yml creates the GitHub Release only in
     `publish-release` and moves `:latest` only in `promote-latest`,
