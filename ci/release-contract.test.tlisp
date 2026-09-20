@@ -129,6 +129,49 @@ jobs:
           if-exists: fail
 ")
 
+;; The two forms of the manifest job. t:GOOD ships the inline one engenho
+;; ships today; t:USES-MANIFEST is the substrate reusable that replaces it
+;; (INTEGRATION-PLAN I33). Same job name, so release-assets' `needs` list is
+;; unchanged -- the difference is that the reusable NAMES the image whose
+;; index it promises. Only `imageName` and `tag` are read by the contract;
+;; `archs` is carried here because the reusable will take it, and is inert.
+(define t:INLINE-MANIFEST "  image-manifest:
+    needs: [image-tool-amd64]
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          docker buildx imagetools create \\
+            --tag ghcr.io/pleme-io/tool:${{ github.ref_name }} \\
+            ghcr.io/pleme-io/tool:${{ github.ref_name }}-amd64
+")
+
+(define t:USES-MANIFEST "  image-manifest:
+    needs: [image-tool-amd64]
+    uses: pleme-io/substrate/.github/workflows/image-manifest.yml@main
+    with:
+      imageName: pleme-io/tool
+      tag: ${{ github.ref_name }}
+      archs: amd64
+    secrets: inherit
+")
+
+;; The substitution must actually HAPPEN. A bare string-replace that stopped
+;; matching -- t:GOOD's inline block edited, say -- would leave t:GOOD-USES
+;; equal to t:GOOD, and the three tests below would re-check the inline
+;; fixture and pass while proving nothing about the reusable form.
+(define t:GOOD-USES
+  (let ((text (string-replace t:GOOD t:INLINE-MANIFEST t:USES-MANIFEST)))
+    (assert (string-contains? text "image-manifest.yml@main") "t:GOOD no longer holds the inline manifest job verbatim")
+    (assert (not (string-contains? text "imagetools create")) "the inline manifest job survived the substitution")
+    text))
+
+;; t:mutant, over the reusable-manifest fixture. Same exactly-once guard, so
+;; a mutation that stopped matching cannot quietly check the clean fixture.
+(define (t:uses-mutant from to)
+  (assert (= (length (string-split t:GOOD-USES from)) 2)
+    (string-append "reusable-manifest fixture does not contain exactly once: " from))
+  (t:wf (string-replace t:GOOD-USES from to)))
+
 (deftest "the real release.yml keeps the contract"
   (let ((vs (rc:violations (rc:load))))
     (for-each (fn (v) (print-line v)) vs)
@@ -274,6 +317,50 @@ jobs:
               (t:mutant "--tag ghcr.io/pleme-io/tool:${{ github.ref_name }} \\\n"
                         "--tag ghcr.io/pleme-io/tool:${{ github.ref_name }} \\\n            --tag ghcr.io/pleme-io/tool:latest \\\n"))))
     (assert (t:has? vs "job `image-manifest`: names the `latest` tag") "manifest latest refused")))
+
+(deftest "a substrate image-manifest.yml call is a manifest job, and promises its own index"
+  ;; Without this the reusable call is kind `unknown`: the job would be
+  ;; refused as publishing nothing the contract knows, AND the workflow would
+  ;; be refused for having no job joining the arch tags into the `:<tag>`
+  ;; index promote-latest moves. Both are what the red run prints.
+  (let* ((wf (t:wf t:GOOD-USES))
+         (vs (t:vs wf))
+         (assets (rc:expected-assets wf "v1.2.3")))
+    (for-each (fn (v) (print-line v)) vs)
+    (assert (= (length vs) 0) "the reusable form keeps the contract")
+    (assert (t:asset? assets "oci" "ghcr.io/pleme-io/tool:v1.2.3") "it promises the :<tag> index promote-latest moves")
+    (assert (= (length assets) (length (rc:expected-assets (t:wf t:GOOD) "v1.2.3")))
+      "and promises exactly what the inline job promised for this workflow")))
+
+(deftest "the reusable manifest job's index is read off the job, not assumed for it"
+  ;; What the reusable buys. The inline job is credited with an index for
+  ;; every image repo in the workflow, because a `run:` blob says nothing a
+  ;; check can read; the reusable names its image, so the promise is derived.
+  (let ((assets (rc:expected-assets
+                  (t:uses-mutant "      imageName: pleme-io/tool
+      tag: ${{ github.ref_name }}
+"
+                                 "      imageName: pleme-io/other
+      tag: ${{ github.ref_name }}
+")
+                  "v1.2.3")))
+    (assert (t:asset? assets "oci" "ghcr.io/pleme-io/other:v1.2.3") "the index this job names")
+    (assert (not (t:asset? assets "oci" "ghcr.io/pleme-io/tool:v1.2.3"))
+      "and not one assumed from the workflow's other images")))
+
+(deftest "a reusable manifest job must name its image and pin its tag to the release"
+  (let ((vs (t:vs (t:uses-mutant "      imageName: pleme-io/tool
+      tag: ${{ github.ref_name }}
+"
+                                 "      tag: ${{ github.ref_name }}
+"))))
+    (assert (t:has? vs "job `image-manifest`: image-manifest.yml needs an explicit `imageName`")
+      "an unnamed image leaves the gate a ref with no repository in it"))
+  (let ((vs (t:vs (t:uses-mutant "      tag: ${{ github.ref_name }}
+      archs" "      tag: nightly
+      archs"))))
+    (assert (t:has? vs "job `image-manifest`: image-manifest.yml needs `tag:` containing ${{ github.ref_name }}")
+      "an index at a moving pointer is refused, as it is for an arch leg")))
 
 (deftest "release-assets must wait for every publishing job"
   (let ((vs (t:vs (t:mutant "needs: [binary-tool, image-tool-amd64, image-manifest, chart]"

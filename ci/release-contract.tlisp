@@ -19,6 +19,15 @@
 ;;   * every job is one row of the catalog below (binary, image, manifest,
 ;;     chart, release-assets, publish-release, promote-latest). A job that is
 ;;     none of them fails the check, because its assets would go unverified.
+;;   * the manifest row has two forms, and the catalog knows both: a call to
+;;     substrate image-manifest.yml, which NAMES the image whose index it
+;;     promises in its own `with:`, and the inline `docker buildx imagetools
+;;     create` job engenho ships today, which names none a check can read and
+;;     is therefore credited with an index for every image in the workflow.
+;;     The reusable is the destination (INTEGRATION-PLAN I33); it is not yet
+;;     callable, because substrate has no image-manifest.yml on main (the path
+;;     404s, checked 2026-09-20). Recognising it first makes that re-point a
+;;     `uses:` line here and no change to this file.
 ;;   * every rust-binary-release.yml call sets `artifact-only: true`, so no
 ;;     build leg writes the GitHub Release, and `package:` naming the
 ;;     workspace member that declares its binary. `--bin` alone unifies
@@ -85,6 +94,9 @@
 ;; reusables: if one starts pushing `latest` or writing a release under a new
 ;; input name, this does not notice. It knows the release writers it lists
 ;; (rc:RELEASE-WRITER-USES, rc:RELEASE-WRITER-RUN); a new one is not seen.
+;; It reads only `imageName` and `tag` from a reusable manifest call -- which
+;; arches that reusable joins, and whether they are the arches the image jobs
+;; pushed, is substrate's input surface to settle and is unchecked here.
 ;; A binary is found by its `[[bin]]` table, or by its package name when the
 ;; member has no `[[bin]]` and a src/main.rs; an auto-discovered binary next
 ;; to explicit `[[bin]]` tables is not seen, and the check then refuses. The
@@ -204,6 +216,29 @@
 
 (define (rc:uses? job workflow-file) (string-contains? (alist-get job "uses" "") (string-append "/" workflow-file "@")))
 
+(define rc:MANIFEST-WORKFLOW "image-manifest.yml")
+
+;; A manifest job joins the per-arch tags into the `:<tag>` index that
+;; promote-latest moves, and it takes one of two forms.
+;;
+;; The REUSABLE form calls substrate's image-manifest.yml once per image and
+;; names that image in its own `with:`, so the index it promises is DERIVED
+;; from the job -- the same way an image-push.yml call's arch tag is.
+;;
+;; The INLINE form runs `docker buildx imagetools create` in a `run:` step.
+;; Nothing in a shell blob is machine-readable, so the job is credited with an
+;; index for EVERY image repo the workflow pushes: assumed for it, not read
+;; off it. That asserted credit is why the reusable is the destination
+;; (INTEGRATION-PLAN I33).
+;;
+;; Both are accepted. Substrate has no image-manifest.yml on main -- the path
+;; 404s, checked 2026-09-20 -- so engenho cannot call a reusable that does not
+;; exist yet, and refusing the inline form today would refuse the only form
+;; that runs. When substrate ships it, re-pointing release.yml is a `uses:`
+;; line and no change here; tightening this to the reusable alone is the step
+;; after that, once no caller is left on the inline form.
+(define (rc:manifest-uses? job) (rc:uses? job rc:MANIFEST-WORKFLOW))
+
 (define (rc:joins-images? job)
   (any? (fn (st) (string-contains? (alist-get st "run" "") "imagetools create")) (rc:steps job)))
 
@@ -216,6 +251,7 @@
     ((rc:uses? job "rust-binary-release.yml") "binary")
     ((rc:uses? job "image-push.yml") "image")
     ((rc:uses? job "helm-chart-release.yml") "chart")
+    ((rc:manifest-uses? job) "manifest")
     ((rc:joins-images? job) "manifest")
     (else "unknown")))
 
@@ -258,7 +294,11 @@
       ((equal? kind "image")
         (list (list "oci" (string-append (rc:image-repo job) ":" (rc:subst-tag (alist-get w "tag" "") tag)))))
       ((equal? kind "manifest")
-        (map (fn (repo) (list "oci" (string-append repo ":" tag))) (rc:image-repos wf)))
+        ;; The reusable names its own image; the inline form names none a
+        ;; check can read, so it is credited with every image in the workflow.
+        (if (rc:manifest-uses? job)
+          (list (list "oci" (string-append (rc:image-repo job) ":" (rc:subst-tag (alist-get w "tag" "") tag))))
+          (map (fn (repo) (list "oci" (string-append repo ":" tag))) (rc:image-repos wf))))
       ((equal? kind "chart")
         (list
           (list "oci"
@@ -276,6 +316,22 @@
 (define (rc:staged-files assets) (map (fn (f) (path-join rc:STAGE f)) (rc:file-names assets)))
 
 ;; ── Check mode: the contract, as a list of violation lines ───────────────
+
+;; `tag:` and `imageName:` are what an OCI asset ref is derived from, and both
+;; image-push.yml and image-manifest.yml are called with them, so the two rules
+;; are one shape with two callers rather than two copies. The tag must resolve
+;; to THIS release and the image must be named, or the ref the gate looks up is
+;; a moving pointer, or has no repository in it. `required: true` upstream
+;; refuses an OMITTED input and accepts any non-empty string (see the header),
+;; so a present-but-moving tag is refused here or nowhere.
+(define (rc:ref-input-violations at w what)
+  (append
+    (if (not (string-contains? (rc:subst-tag (alist-get w "tag" "") rc:PROBE-TAG) rc:PROBE-TAG))
+      (list (string-append at what " needs `tag:` containing ${{ github.ref_name }}; a tag that is present but moving is accepted upstream and refused here"))
+      (list))
+    (if (equal? (alist-get w "imageName" "") "")
+      (list (string-append at what " needs an explicit `imageName`, or the asset check cannot name the image"))
+      (list))))
 
 (define (rc:binary-violations at w bins)
   (let ((bin (alist-get w "binary-name" "")) (pkg (alist-get w "package" "")))
@@ -307,15 +363,16 @@
         (list))
       (if (equal? kind "image")
         (append
-          (if (not (string-contains? (rc:subst-tag (alist-get w "tag" "") rc:PROBE-TAG) rc:PROBE-TAG))
-            (list (string-append at "image-push.yml needs `tag:` containing ${{ github.ref_name }}; upstream `required: true` refuses only an omitted tag, not a moving one"))
-            (list))
+          (rc:ref-input-violations at w "image-push.yml")
           (if (or (not (rc:has-key? w "additionalTags")) (not (equal? (string-trim (alist-get w "additionalTags" "")) "")))
             (list (string-append at "image-push.yml needs `additionalTags: ''`; its default pushes `latest` with every arch tag"))
-            (list))
-          (if (equal? (alist-get w "imageName" "") "")
-            (list (string-append at "image-push.yml needs an explicit `imageName`, or the asset check cannot name the image"))
             (list)))
+        (list))
+      ;; The reusable manifest job derives its index from the same two
+      ;; inputs. The inline form has neither, and nothing in its `run:`
+      ;; text for a check to read.
+      (if (and (equal? kind "manifest") (rc:manifest-uses? job))
+        (rc:ref-input-violations at w rc:MANIFEST-WORKFLOW)
         (list))
       (if (equal? kind "binary") (rc:binary-violations at w bins) (list))
       (if (and (equal? kind "chart") (equal? (rc:chart-name job) ""))
