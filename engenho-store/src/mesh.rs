@@ -267,7 +267,52 @@ impl StoreMesh {
         config: Arc<Config>,
         store_path: impl Into<std::path::PathBuf>,
     ) -> Result<Self, StoreError> {
-        let store = FjallStore::open(store_path)?;
+        Self::start_fjall(
+            node_id,
+            listen_addr,
+            router,
+            config,
+            FjallStore::open(store_path)?,
+        )
+        .await
+    }
+
+    /// [`Self::start_durable`], reporting the store's durable-image tripwire
+    /// into `would_reject` — the process's one ledger, so a hit at boot
+    /// reaches `engenho_would_reject_total{gate="store_image",reason=…}`
+    /// rather than a counter only this store can read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start_durable`].
+    pub async fn start_durable_with(
+        node_id: RaftNodeId,
+        listen_addr: String,
+        router: InProcessRouter,
+        config: Arc<Config>,
+        store_path: impl Into<std::path::PathBuf>,
+        would_reject: Arc<engenho_substrate::WouldRejectLedger>,
+    ) -> Result<Self, StoreError> {
+        Self::start_fjall(
+            node_id,
+            listen_addr,
+            router,
+            config,
+            FjallStore::open_with(store_path, would_reject)?,
+        )
+        .await
+    }
+
+    /// The tail both durable starts share: the store is the log store, the
+    /// state machine and the read backend, so how it was opened is settled
+    /// once, by the caller, and never twice here.
+    async fn start_fjall(
+        node_id: RaftNodeId,
+        listen_addr: String,
+        router: InProcessRouter,
+        config: Arc<Config>,
+        store: FjallStore,
+    ) -> Result<Self, StoreError> {
         Self::start_with_backend(
             node_id,
             listen_addr,
@@ -297,6 +342,35 @@ impl StoreMesh {
         store_path: impl Into<std::path::PathBuf>,
     ) -> Result<(Self, bool), StoreError> {
         let mesh = Self::start_durable(node_id, listen_addr, router, config, store_path).await?;
+        let initialized = mesh.initialize_if_fresh().await?;
+        Ok((mesh, initialized))
+    }
+
+    /// [`Self::start_or_resume`], reporting the store's durable-image
+    /// tripwire into the process's one `would_reject` ledger — see
+    /// [`Self::start_durable_with`]. This is the call a daemon that owns a
+    /// ledger boots through.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`Self::start_durable_with`] + initialize failures.
+    pub async fn start_or_resume_with(
+        node_id: RaftNodeId,
+        listen_addr: String,
+        router: InProcessRouter,
+        config: Arc<Config>,
+        store_path: impl Into<std::path::PathBuf>,
+        would_reject: Arc<engenho_substrate::WouldRejectLedger>,
+    ) -> Result<(Self, bool), StoreError> {
+        let mesh = Self::start_durable_with(
+            node_id,
+            listen_addr,
+            router,
+            config,
+            store_path,
+            would_reject,
+        )
+        .await?;
         let initialized = mesh.initialize_if_fresh().await?;
         Ok((mesh, initialized))
     }

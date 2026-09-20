@@ -58,8 +58,10 @@
 //!     that no longer exists.
 //!   * `open` checks the image it reads and loads the snapshot when it is
 //!     newer than the blob, which only an image written before T3.4 can
-//!     be. Every disagreement it finds is logged and counted in the
-//!     store's [`ImageTripwire`] — Shadow: none of them refuses a boot.
+//!     be. Every disagreement it finds is judged by [`IMAGE_GATE`], so it
+//!     is logged once, counted in the store's [`ImageTripwire`] for the
+//!     census AND counted in the process's would-reject ledger for
+//!     `/metrics` — Shadow: none of them refuses a boot.
 //!   * `apply` skips an entry the image already holds, so a replay that
 //!     re-offers one never applies it twice.
 //!   * Every disk failure maps to a typed
@@ -72,7 +74,7 @@ use std::ops::RangeBounds;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use engenho_substrate::TaskStop;
+use engenho_substrate::{Gate, RejectReason, Rollout, TaskStop, WouldReject, WouldRejectLedger};
 use openraft::storage::{LogFlushed, LogState, RaftLogStorage, RaftStateMachine, Snapshot};
 use openraft::{
     Entry, EntryPayload, LogId, OptionalSend, RaftLogReader, RaftSnapshotBuilder, SnapshotMeta,
@@ -165,16 +167,39 @@ type RNodeId = RaftNodeId;
 type RMembership = StoredMembership<RaftNodeId, openraft::BasicNode>;
 type RSnapshotMeta = SnapshotMeta<RaftNodeId, openraft::BasicNode>;
 
-/// The `gate` label the durable-image tripwire reports under: every log line
-/// it writes carries it, and it is the label T0.11's
-/// `engenho_would_reject_total{gate,reason}` will count it under.
-pub const IMAGE_GATE: &str = "store_image";
+/// The durable-image tripwire, as the one shadow gate every hit is judged by.
+///
+/// Its name is the `gate` label the hits are counted under, so a hit reaches
+/// `engenho_would_reject_total{gate="store_image",reason=…}` on the daemon's
+/// `/metrics` — the same series, ledger and Event vocabulary as every other
+/// gate in the process, rather than a second private counter and a
+/// hand-written `rollout` field that can drift from the mode it names.
+///
+/// Hand the process ledger in with [`FjallStore::open_with`]; a store opened
+/// without one still logs each hit, into a ledger no scrape reads.
+pub const IMAGE_GATE: Gate = Gate::new("store_image", Rollout::Shadow);
+
+/// [`IMAGE_GATE`] ships watching, and this is what holds it there.
+///
+/// Every `trip!` site counts its hit and goes on: `adopt_newer_snapshot`,
+/// `check_replay` and `apply`'s skip all return without a refusal path, so
+/// an `Enforce` [`IMAGE_GATE`] would have its [`Refused`](engenho_substrate::Refused)
+/// discarded and the boot would proceed anyway — enforcement in name only.
+/// Flipping the mode therefore has to break this build, so that whoever
+/// flips it gives those three sites a way to refuse first.
+const _: () = assert!(
+    matches!(IMAGE_GATE.rollout(), Rollout::Shadow),
+    "IMAGE_GATE is Enforce, but no trip! site can refuse a boot"
+);
 
 /// One way a durable image was found disagreeing with itself (T3.4).
 ///
-/// ★ SHADOW, NOT FATAL. Each hit is logged at WARN under [`IMAGE_GATE`] and
-/// counted in the store's [`ImageTripwire`]; none refuses a boot. A node that
-/// booted yesterday must still boot, so the check ships watching.
+/// ★ SHADOW, NOT FATAL. Each hit is judged by [`IMAGE_GATE`]: logged once at
+/// WARN, counted in the store's [`ImageTripwire`] (what the census reads) and
+/// counted in the would-reject ledger (what `/metrics` renders as
+/// `engenho_would_reject_total{gate="store_image",reason=…}`). None of them
+/// refuses a boot. A node that booted yesterday must still boot, so the check
+/// ships watching.
 /// [`Self::ReplayGap`] is the only state neither the snapshot nor the log can
 /// rebuild — the one a later release may make fatal, once a release has run
 /// with zero hits on every node.
@@ -284,11 +309,24 @@ impl std::fmt::Display for ImageInconsistency {
     }
 }
 
+/// The kind IS the gate's `reason` label, so the metric label and the log
+/// field can never be two different strings for one hit.
+impl RejectReason for ImageInconsistency {
+    fn label(&self) -> &'static str {
+        self.reason()
+    }
+}
+
 /// How many times each [`ImageInconsistency`] was hit since the store opened.
 ///
 /// A count, not a verdict: in Shadow the store boots and serves whatever it
 /// counts. Read it with [`FjallStore::image_tripwire`], for example against a
 /// copy of a node's data directory (T0.10).
+///
+/// Per KIND, which is what a census wants and a metric label cannot be asked
+/// for directly. The same hits also reach the would-reject ledger, keyed by
+/// `(gate, reason)`; neither is derived from the other, because one `trip!`
+/// feeds both.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImageTripwire {
     hits: std::collections::BTreeMap<ImageInconsistency, u64>,
@@ -313,21 +351,161 @@ impl ImageTripwire {
     }
 }
 
-/// Count `$times` hits of `$kind` on `$tripwire` and log them at WARN under
-/// the gate's labels, with the call site's own fields and message. Shadow:
-/// this counts and logs, and never returns an error.
+/// Where one store's tripwire hits are reported: the ledger they are counted
+/// in, and the data directory they were found on.
+///
+/// The ledger is the process's one [`WouldRejectLedger`] when the daemon
+/// handed it in ([`FjallStore::open_with`]). [`Default`] is the store's own,
+/// which still logs every hit through [`log_image_hit`] but is read by no
+/// `/metrics` scrape — that is what [`FjallStore::open`] and
+/// [`FjallStore::inspect`] get.
+struct ImageGateSink {
+    ledger: Arc<WouldRejectLedger>,
+    dir: PathBuf,
+}
+
+impl Default for ImageGateSink {
+    fn default() -> Self {
+        Self {
+            ledger: Arc::new(WouldRejectLedger::new(log_image_hit)),
+            dir: PathBuf::new(),
+        }
+    }
+}
+
+/// The log hook a store's own ledger records through.
+///
+/// A hit is worth a line whether or not anything scrapes it, so a store
+/// opened without the process ledger logs exactly what one opened with it
+/// does — the difference is which ledger counts it, never whether an
+/// operator hears about it. The mode is read off [`IMAGE_GATE`] rather than
+/// written out, so the field cannot outlive the mode it describes.
+fn log_image_hit(event: &WouldReject<'_>) {
+    tracing::warn!(
+        gate = event.gate,
+        reason = event.reason,
+        rollout = IMAGE_GATE.rollout().as_str(),
+        subject = %event.subject,
+        event_reason = WouldReject::EVENT_REASON,
+        "the durable image disagrees with itself; booting anyway"
+    );
+}
+
+/// What a hit was judged on, as the gate's log-only subject: the store's
+/// data directory, and the positions that disagreed.
+///
+/// Unbounded by design — a path and two log positions must never become
+/// metric labels, and [`engenho_substrate::WouldReject::subject`] is the one
+/// channel that carries them. The bounded pair beside it is the gate's name
+/// and [`ImageInconsistency::reason`].
+struct ImageSubject<'a> {
+    dir: &'a Path,
+    detail: ImageDetail<'a>,
+}
+
+impl std::fmt::Display for ImageSubject<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.dir.display(), self.detail)
+    }
+}
+
+/// The diagnosis behind one hit — one variant per `trip!` site, carrying the
+/// fields that site used to spell into a `warn!` of its own.
+///
+/// A value with one [`Display`](std::fmt::Display), not a format string: the
+/// hit travels to the ledger's hook whole, so it is logged once, by whoever
+/// owns logging, instead of twice by two writers who can disagree.
+enum ImageDetail<'a> {
+    /// [`ImageInconsistency::SnapshotNewerThanBlob`].
+    SnapshotAdopted {
+        image: Option<LogId<RNodeId>>,
+        snapshot: Option<LogId<RNodeId>>,
+    },
+    /// [`ImageInconsistency::SnapshotUnreadable`].
+    SnapshotSkipped {
+        image: Option<LogId<RNodeId>>,
+        error: &'a SnapshotUnreadable,
+    },
+    /// [`ImageInconsistency::BlobAheadOfLastApplied`].
+    BlobAhead {
+        last_applied: Option<u64>,
+        catalog_applied: u64,
+    },
+    /// [`ImageInconsistency::ReplayGap`].
+    ReplayGap {
+        last_applied: Option<u64>,
+        last_purged: u64,
+    },
+    /// [`ImageInconsistency::AlreadyApplied`], once per skipped entry.
+    AlreadyApplied { first: u64, last: u64 },
+}
+
+impl std::fmt::Display for ImageDetail<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SnapshotAdopted { image, snapshot } => write!(
+                f,
+                "the snapshot ({snapshot:?}) is newer than the catalog blob ({image:?}); \
+                 booting from the snapshot"
+            ),
+            Self::SnapshotSkipped { image, error } => write!(
+                f,
+                "the snapshot cannot be used ({error}); booting from the catalog blob ({image:?})"
+            ),
+            Self::BlobAhead {
+                last_applied,
+                catalog_applied,
+            } => write!(
+                f,
+                "the catalog blob holds commands to {catalog_applied}, past the persisted \
+                 last_applied ({last_applied:?}); the replay will skip them"
+            ),
+            Self::ReplayGap {
+                last_applied,
+                last_purged,
+            } => write!(
+                f,
+                "log entries after the image ({last_applied:?}) were purged (to {last_purged}) \
+                 and no snapshot covers them; the replay cannot rebuild this state"
+            ),
+            Self::AlreadyApplied { first, last } => write!(
+                f,
+                "apply was handed entries {first}..={last}, which the image already holds; \
+                 skipped them"
+            ),
+        }
+    }
+}
+
+/// Count `$times` hits of `$kind` on `$state`'s tripwire and judge each one
+/// by [`IMAGE_GATE`], so the same hit lands in the store's own census count
+/// AND in the ledger the process scrapes. `$detail` is the diagnosis handed
+/// to the ledger's log hook.
+///
+/// `$times` is a `usize` — a count of things that exist, so the judging loop
+/// is bounded by a collection's length and not by an arithmetic saturation.
 macro_rules! trip {
-    ($tripwire:expr, $kind:expr, $times:expr, $($fields:tt)+) => {{
+    ($state:expr, $kind:expr, $times:expr, $detail:expr) => {{
+        // Read the call site's own values BEFORE taking the state mutably:
+        // a detail built from `$state`'s fields must not outlive them.
         let kind: ImageInconsistency = $kind;
-        let times: u64 = $times;
-        $tripwire.hit(kind, times);
-        tracing::warn!(
-            gate = IMAGE_GATE,
-            reason = kind.reason(),
-            rollout = "shadow",
-            times,
-            $($fields)+
-        );
+        let times: usize = $times;
+        let detail: ImageDetail<'_> = $detail;
+        let state: &mut MaterializedState = &mut *$state;
+        state
+            .tripwire
+            .hit(kind, u64::try_from(times).unwrap_or(u64::MAX));
+        let subject = ImageSubject {
+            dir: &state.gate.dir,
+            detail,
+        };
+        for _ in 0..times {
+            // Shadow by construction — the `const` assert under IMAGE_GATE
+            // proves the Err arm unreachable. Discarded rather than
+            // unwrapped, so flipping the mode is that compile error and
+            // never a panic on a boot path.
+            let _judged = IMAGE_GATE.judge(Err(kind), &state.gate.ledger, &subject);
+        }
     }};
 }
 
@@ -470,6 +648,11 @@ struct MaterializedState {
     /// Every way the durable image was found disagreeing with itself — at
     /// `open`, and by `apply` skipping entries the image already held.
     tripwire: ImageTripwire,
+    /// Where those same hits are reported: [`IMAGE_GATE`]'s ledger and the
+    /// directory they were found on. One `trip!` feeds both this and
+    /// `tripwire`, so the census count and the scraped series are two
+    /// readings of one event, not two counters kept in step by hand.
+    gate: ImageGateSink,
 }
 
 impl MaterializedState {
@@ -515,12 +698,13 @@ impl MaterializedState {
             Ok(None) => {}
             Ok(Some((snapshot, catalog))) => {
                 trip!(
-                    self.tripwire,
+                    self,
                     ImageInconsistency::SnapshotNewerThanBlob,
                     1,
-                    image = ?self.last_applied,
-                    snapshot = ?snapshot.last_log_id,
-                    "the snapshot is newer than the catalog blob; booting from the snapshot"
+                    ImageDetail::SnapshotAdopted {
+                        image: self.last_applied,
+                        snapshot: snapshot.last_log_id,
+                    }
                 );
                 self.catalog = catalog;
                 self.last_applied = snapshot.last_log_id;
@@ -528,12 +712,13 @@ impl MaterializedState {
                 self.applies_since_catalog_persist = 1;
             }
             Err(error) => trip!(
-                self.tripwire,
+                self,
                 ImageInconsistency::SnapshotUnreadable,
                 1,
-                %error,
-                image = ?self.last_applied,
-                "the snapshot cannot be used; booting from the catalog blob"
+                ImageDetail::SnapshotSkipped {
+                    image: self.last_applied,
+                    error: &error,
+                }
             ),
         }
     }
@@ -545,26 +730,26 @@ impl MaterializedState {
         let in_catalog = self.catalog.last_applied_index;
         if in_catalog > 0 && applied.is_none_or(|a| in_catalog > a) {
             trip!(
-                self.tripwire,
+                self,
                 ImageInconsistency::BlobAheadOfLastApplied,
                 1,
-                last_applied = ?applied,
-                catalog_applied = in_catalog,
-                "the catalog blob holds commands past the persisted last_applied; \
-                 the replay will skip them"
+                ImageDetail::BlobAhead {
+                    last_applied: applied,
+                    catalog_applied: in_catalog,
+                }
             );
         }
         if let Some(purged) = self.last_purged
             && applied.is_none_or(|a| purged.index > a)
         {
             trip!(
-                self.tripwire,
+                self,
                 ImageInconsistency::ReplayGap,
                 1,
-                last_applied = ?applied,
-                last_purged = purged.index,
-                "log entries after the image were purged and no snapshot covers them; \
-                 the replay cannot rebuild this state"
+                ImageDetail::ReplayGap {
+                    last_applied: applied,
+                    last_purged: purged.index,
+                }
             );
         }
     }
@@ -727,6 +912,26 @@ impl FjallStore {
     /// Returns [`StoreError::Fatal`] if the keyspace / partitions
     /// can't be opened or a persisted value can't be deserialized.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, StoreError> {
+        Self::open_with(path, Arc::new(WouldRejectLedger::new(log_image_hit)))
+    }
+
+    /// [`Self::open`], reporting this store's [`IMAGE_GATE`] hits into
+    /// `would_reject` — the daemon's one ledger, the one `GET /metrics`
+    /// renders as `engenho_would_reject_total{gate,reason}`.
+    ///
+    /// This is how a durable-image hit becomes visible outside the process:
+    /// [`Self::open`] counts and logs the very same hits, but into a ledger
+    /// only this store holds, so nothing scrapes them. Prefer this wherever
+    /// a process already owns a ledger.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn open_with(
+        path: impl Into<PathBuf>,
+        would_reject: Arc<WouldRejectLedger>,
+    ) -> Result<Self, StoreError> {
+        let path = path.into();
         let Hydrated {
             dir_lock,
             keyspace,
@@ -734,7 +939,13 @@ impl FjallStore {
             meta,
             catalog,
             state,
-        } = Self::hydrate(&path.into())?;
+        } = Self::hydrate_reporting(
+            &path,
+            ImageGateSink {
+                ledger: would_reject,
+                dir: path.clone(),
+            },
+        )?;
         let inner = Arc::new(FjallInner {
             _dir_lock: dir_lock,
             keyspace,
@@ -784,9 +995,22 @@ impl FjallStore {
         // `hydrated` drops here, and the claim on the directory with it.
     }
 
-    /// Claim `path`, open its partitions, and hydrate the image they hold.
-    /// The one way a data directory is read — see [`Hydrated`].
+    /// [`Self::hydrate_reporting`] with a ledger of this store's own — for
+    /// the readers that take no ledger from anyone ([`Self::inspect`]).
     fn hydrate(path: &Path) -> Result<Hydrated, StoreError> {
+        Self::hydrate_reporting(
+            path,
+            ImageGateSink {
+                ledger: Arc::new(WouldRejectLedger::new(log_image_hit)),
+                dir: path.to_path_buf(),
+            },
+        )
+    }
+
+    /// Claim `path`, open its partitions, and hydrate the image they hold,
+    /// reporting whatever the image disagrees with itself about into `gate`.
+    /// The one way a data directory is read — see [`Hydrated`].
+    fn hydrate_reporting(path: &Path, gate: ImageGateSink) -> Result<Hydrated, StoreError> {
         // ── ★ TAKE THE DIRECTORY BEFORE READING A BYTE OF IT ──────────────
         // fjall will happily open a directory a live process is already
         // writing, and the result is an unrecoverable store rather than an
@@ -815,7 +1039,13 @@ impl FjallStore {
             .map_err(|e| StoreError::Fatal(format!("open partition {CATALOG_PARTITION}: {e}")))?;
 
         // ── hydrate the in-RAM working copy from disk ──────────────
-        let mut state = MaterializedState::default();
+        // The gate goes on FIRST: the two checks at the end of this function
+        // are the first things that can trip, and a hit they report before
+        // the ledger is installed is a hit no scrape ever sees.
+        let mut state = MaterializedState {
+            gate,
+            ..MaterializedState::default()
+        };
         if let Some(bytes) = catalog
             .get(CATALOG_KEY)
             .map_err(|e| StoreError::Fatal(format!("read catalog: {e}")))?
@@ -1502,12 +1732,10 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         }
         if let (Some(&first), Some(&last)) = (skipped.first(), skipped.last()) {
             trip!(
-                state.tripwire,
+                state,
                 ImageInconsistency::AlreadyApplied,
-                u64::try_from(skipped.len()).unwrap_or(u64::MAX),
-                first,
-                last,
-                "apply was handed entries the image already holds; skipped them"
+                skipped.len(),
+                ImageDetail::AlreadyApplied { first, last }
             );
         }
 
@@ -2445,6 +2673,89 @@ mod tests {
             image_as_a_release_before_t3_4_reads_it(&dir),
             (Revision(6), Some(log_id(6)))
         );
+    }
+
+    /// (d′) The same boot, opened with the process's ledger: the hit reaches
+    /// the ledger the CALLER handed in, under the gate and reason an
+    /// operator scrapes as
+    /// `engenho_would_reject_total{gate="store_image",reason=…}`.
+    ///
+    /// The tripwire count alone proved only that the store noticed. Nothing
+    /// outside the process could read it, so a node booting on a disagreeing
+    /// image looked exactly like a node booting clean. This asserts the
+    /// series, by its operator-facing labels, and that the two readings of
+    /// the one event agree.
+    #[tokio::test]
+    async fn a_boot_hit_reaches_the_ledger_the_caller_handed_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        let mut s = FjallStore::open(&dir).unwrap();
+        log_and_apply(&mut s, 6).await;
+        let snap = build_snapshot_as_before_t3_4(&s).await;
+        assert_eq!(snap.last_log_id, Some(log_id(6)));
+        close(s).await;
+
+        let ledger = Arc::new(WouldRejectLedger::new(log_image_hit));
+        assert!(
+            ledger.snapshot().is_empty(),
+            "HARNESS PRECONDITION: the ledger must start empty"
+        );
+        let reopened = FjallStore::open_with(&dir, Arc::clone(&ledger)).unwrap();
+
+        assert_eq!(
+            ledger.snapshot(),
+            vec![engenho_substrate::WouldRejectCount {
+                gate: "store_image",
+                reason: "snapshot_newer_than_blob",
+                count: 1,
+            }],
+            "the boot's tripwire hit must be the one series the ledger holds"
+        );
+        let tripwire = reopened.image_tripwire().await;
+        assert_eq!(
+            ledger.count("store_image", "snapshot_newer_than_blob"),
+            tripwire.count(ImageInconsistency::SnapshotNewerThanBlob),
+            "the census count and the scraped series are one event read twice"
+        );
+        assert_eq!(tripwire.total(), 1);
+        close(reopened).await;
+    }
+
+    /// A batch of skips is counted per ENTRY in the ledger, not once per
+    /// batch — the scraped series says how much of the image was re-offered,
+    /// the same number the census reports, never a count of `apply` calls.
+    #[tokio::test]
+    async fn every_skipped_entry_is_counted_in_the_ledger() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ledger = Arc::new(WouldRejectLedger::new(log_image_hit));
+        let mut s = FjallStore::open_with(tmp.path().join("store"), Arc::clone(&ledger)).unwrap();
+        s.apply(vec![put_entry(1, "a"), put_entry(2, "b")])
+            .await
+            .unwrap();
+        assert!(
+            ledger.snapshot().is_empty(),
+            "HARNESS PRECONDITION: fresh entries are not a tripwire hit"
+        );
+
+        s.apply(vec![
+            put_entry(1, "a"),
+            put_entry(2, "b"),
+            put_entry(3, "c"),
+        ])
+        .await
+        .unwrap();
+
+        let skipped = s
+            .image_tripwire()
+            .await
+            .count(ImageInconsistency::AlreadyApplied);
+        assert_eq!(skipped, 2, "two of the three entries were already held");
+        assert_eq!(
+            ledger.count("store_image", "already_applied"),
+            skipped,
+            "one apply skipping two entries is two hits, not one"
+        );
+        close(s).await;
     }
 
     const MESH_NODE: RNodeId = 1;
