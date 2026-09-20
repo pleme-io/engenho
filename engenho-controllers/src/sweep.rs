@@ -745,8 +745,8 @@ mod tests {
             );
             let legacy = ReconcileReport::from(report);
             assert_eq!(legacy.objects_examined, n);
-            assert_eq!(legacy.objects_changed, report.changed());
-            assert_eq!(legacy.objects_skipped, report.skipped());
+            assert_eq!(legacy.objects_changed(), report.changed());
+            assert_eq!(legacy.objects_skipped(), report.skipped());
         }
     }
 
@@ -785,8 +785,8 @@ mod tests {
         assert_eq!(
             (
                 outcome.report.objects_examined,
-                outcome.report.objects_changed,
-                outcome.report.objects_skipped
+                outcome.report.objects_changed(),
+                outcome.report.objects_skipped()
             ),
             (tally.examined(), tally.changed(), tally.skipped()),
             "report is derived from that tally, field for field"
@@ -801,8 +801,8 @@ mod tests {
         // objects, which survive only on the tally beside it.
         assert_eq!(
             outcome.report.objects_examined
-                - outcome.report.objects_changed
-                - outcome.report.objects_skipped,
+                - outcome.report.objects_changed()
+                - outcome.report.objects_skipped(),
             tally.unchanged() + tally.failed(),
             "unchanged and failed are readable only from the tally"
         );

@@ -232,11 +232,11 @@ impl Controller for DrvBuildController {
                 .and_then(|s| s.get("drvHash"))
                 .and_then(|h| h.as_str());
             let Some(hash_str) = hash_str else {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             };
             let Some(hash) = DrvController::parse_drv_hash(hash_str) else {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             };
 

@@ -179,10 +179,10 @@ impl ReconcileResult {
 
 /// Outcome of one reconcile tick — the report PLUS the requeue decision.
 ///
-/// `Deref`s to [`ReconcileReport`] so existing call sites that read
-/// `outcome.objects_changed` / `outcome.objects_examined` keep
-/// compiling unchanged. `From<ReconcileReport>` (result = `Done`) lets
-/// every legacy `Ok(report)` site become `Ok(report.into())`.
+/// `Deref`s to [`ReconcileReport`] so a call site reads
+/// `outcome.objects_changed()` / `outcome.objects_examined` without
+/// reaching through `.report`. `From<ReconcileReport>` (result = `Done`)
+/// lets every legacy `Ok(report)` site become `Ok(report.into())`.
 #[derive(Debug, Default, Clone)]
 pub struct ReconcileOutcome {
     pub report: ReconcileReport,
@@ -238,6 +238,15 @@ impl Deref for ReconcileOutcome {
 }
 
 /// Outcome of one reconcile tick.
+///
+/// The two tallies a tick earns — `objects_changed` and `objects_skipped` —
+/// are written by [`record`](Self::record) (which reads an [`Effect`]) and
+/// [`skip`](Self::skip) (a deliberate pass over an object), and read back
+/// through [`objects_changed`](Self::objects_changed) and
+/// [`objects_skipped`](Self::objects_skipped). Prefer the accessors: the
+/// fields are public only until the kubelet and the scheduler stop writing
+/// them by hand, after which they go private and a bare `+= 1` becomes a
+/// compile error rather than the text gate it is today.
 #[derive(Debug, Default, Clone)]
 pub struct ReconcileReport {
     pub objects_examined: usize,
@@ -259,6 +268,30 @@ impl ReconcileReport {
             Effect::Unchanged => {}
             Effect::Rejected(_) => self.objects_skipped += 1,
         }
+    }
+
+    /// Count one object this tick reached and deliberately left alone: it
+    /// was read, no write was owed, and the controller moved on.
+    ///
+    /// The same tally as a refused write, and for the same reason — in both
+    /// the object was reached and is as it was. The difference is who
+    /// decided: here the controller, there the store. A skip is never an
+    /// object the tick failed to reach; that is not counted at all.
+    pub fn skip(&mut self) {
+        self.objects_skipped += 1;
+    }
+
+    /// How many writes landed this tick.
+    #[must_use]
+    pub const fn objects_changed(&self) -> usize {
+        self.objects_changed
+    }
+
+    /// How many objects this tick reached and left as they were — skipped
+    /// deliberately, or refused by the store.
+    #[must_use]
+    pub const fn objects_skipped(&self) -> usize {
+        self.objects_skipped
     }
 
     /// Convenience: log this report at info level via the
@@ -357,8 +390,8 @@ mod tests {
     fn report_default_is_empty() {
         let r = ReconcileReport::default();
         assert_eq!(r.objects_examined, 0);
-        assert_eq!(r.objects_changed, 0);
-        assert_eq!(r.objects_skipped, 0);
+        assert_eq!(r.objects_changed(), 0);
+        assert_eq!(r.objects_skipped(), 0);
         assert!(r.note.is_none());
     }
 
@@ -378,8 +411,45 @@ mod tests {
         ] {
             r.record(Effect::of(op));
         }
-        assert_eq!(r.objects_changed, 2, "only the two writes that landed");
-        assert_eq!(r.objects_skipped, 2, "the two refusals");
+        assert_eq!(r.objects_changed(), 2, "only the two writes that landed");
+        assert_eq!(r.objects_skipped(), 2, "the two refusals");
+    }
+
+    /// An object the controller reached and deliberately left alone lands
+    /// in the same tally as one the store refused: both were reached, both
+    /// are as they were. Neither is a change, and neither invents an
+    /// examination the tick did not make.
+    #[test]
+    fn a_deliberate_skip_tallies_with_a_refused_write() {
+        use engenho_store::command::ResourceOp;
+        let mut r = ReconcileReport::default();
+        r.objects_examined = 3;
+        r.skip();
+        r.record(Effect::of(ResourceOp::Conflict));
+        r.record(Effect::of(ResourceOp::Created));
+        assert_eq!(
+            r.objects_skipped(),
+            2,
+            "the deliberate pass and the refusal are one tally"
+        );
+        assert_eq!(r.objects_changed(), 1, "a skip is not a change");
+        assert_eq!(r.objects_examined, 3, "a skip examines nothing new");
+    }
+
+    /// The accessors read the same tallies a tick wrote, through the
+    /// outcome's `Deref` as well as on the report itself — so a call site
+    /// can migrate off the fields before they go private.
+    #[test]
+    fn the_accessors_read_the_tick_through_the_outcome() {
+        use engenho_store::command::ResourceOp;
+        let mut r = ReconcileReport::default();
+        r.record(Effect::of(ResourceOp::Created));
+        r.skip();
+        let outcome = ReconcileOutcome::from(r);
+        assert_eq!(outcome.objects_changed(), 1);
+        assert_eq!(outcome.objects_skipped(), 1);
+        assert_eq!(outcome.report.objects_changed(), 1);
+        assert_eq!(outcome.report.objects_skipped(), 1);
     }
 
     #[test]
@@ -414,6 +484,6 @@ mod tests {
         assert_eq!(outcome.result, ReconcileResult::Done);
         // Deref reaches the report fields directly.
         assert_eq!(outcome.objects_examined, 3);
-        assert_eq!(outcome.objects_changed, 2);
+        assert_eq!(outcome.objects_changed(), 2);
     }
 }

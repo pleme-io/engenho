@@ -469,7 +469,7 @@ async fn an_hpa_whose_bound_cannot_be_read_leaves_its_target_alone() {
         json!(2),
         "the target is not scaled by a clamp nobody declared"
     );
-    assert_eq!((out.objects_changed, out.objects_skipped), (0, 1));
+    assert_eq!((out.objects_changed(), out.objects_skipped()), (0, 1));
 
     drop(hpa);
     shutdown(store).await;

@@ -323,7 +323,7 @@ mod tests {
         // changes; the namespace is NOT yet empty THIS tick (children were
         // listed as present), so the finalizer is not cleared.
         let out = c.tick().await.unwrap();
-        assert!(out.objects_changed >= 2, "both children deleted");
+        assert!(out.objects_changed() >= 2, "both children deleted");
         // Children are gone.
         assert!(
             store
@@ -349,7 +349,7 @@ mod tests {
         // Second tick: namespace now empty → clear the kubernetes
         // finalizer, which removes the namespace itself.
         let out2 = c.tick().await.unwrap();
-        assert!(out2.objects_changed >= 1, "finalizer cleared");
+        assert!(out2.objects_changed() >= 1, "finalizer cleared");
         assert!(
             store.get(&ns_key).await.is_none(),
             "namespace removed once finalizer cleared"
@@ -446,7 +446,7 @@ mod tests {
         )
         .await;
         let out = c.tick().await.unwrap();
-        assert_eq!(out.objects_changed, 0, "active namespace untouched");
+        assert_eq!(out.objects_changed(), 0, "active namespace untouched");
         assert!(store.get(&ns_key).await.is_some(), "still present");
     }
 }

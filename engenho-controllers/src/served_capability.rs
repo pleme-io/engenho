@@ -403,7 +403,7 @@ impl Controller for ServedCapabilityController {
                 // advances the revision forever, which is the hot-loop
                 // class guarded against elsewhere in this crate.
                 if already_stamped(&object, kind) {
-                    report.objects_skipped += 1;
+                    report.skip();
                     continue;
                 }
                 let desired = stamped(&object, kind, &now);
@@ -422,7 +422,7 @@ impl Controller for ServedCapabilityController {
                     // not stop the rest of the control plane. The next tick
                     // retries, and the object is no worse off than the
                     // silence this replaces.
-                    Err(_) => report.objects_skipped += 1,
+                    Err(_) => report.skip(),
                 }
             }
         }

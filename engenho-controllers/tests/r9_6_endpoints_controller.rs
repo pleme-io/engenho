@@ -102,7 +102,7 @@ async fn endpoints_materialize_for_matching_ready_pods() {
     // The one Service changed: its legacy Endpoints AND its modern
     // discovery.k8s.io/v1 EndpointSlice materialized (parallel projections,
     // asserted below). The sweep counts changed Services, not writes.
-    assert_eq!(report.objects_changed, 1);
+    assert_eq!(report.objects_changed(), 1);
 
     let ips = endpoint_ips(&store, "podinfo").await;
     assert_eq!(ips, vec!["10.0.0.1", "10.0.0.2"]);
@@ -170,7 +170,7 @@ async fn endpoints_idempotent_at_steady_state() {
     let ctrl = EndpointsController::new(store.clone(), Some("default".into()));
     ctrl.tick().await.unwrap();
     let report2 = ctrl.tick().await.unwrap();
-    assert_eq!(report2.objects_changed, 0);
+    assert_eq!(report2.objects_changed(), 0);
 
     drop(ctrl);
     let mesh = Arc::try_unwrap(store).ok().unwrap();
@@ -191,7 +191,7 @@ async fn endpoints_update_when_pod_added() {
     put_ready_pod(&store, "p2", json!({"app": "podinfo"}), "10.0.0.2").await;
     let report = ctrl.tick().await.unwrap();
     // The Service re-converged (Endpoints AND EndpointSlice) with the new pod.
-    assert_eq!(report.objects_changed, 1);
+    assert_eq!(report.objects_changed(), 1);
     assert_eq!(
         endpoint_ips(&store, "podinfo").await,
         vec!["10.0.0.1", "10.0.0.2"]

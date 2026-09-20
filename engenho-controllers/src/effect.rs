@@ -38,13 +38,19 @@
 //!     answer (`answered(true)`, `applied(Ok(()))`) compiles and is caught
 //!     only by review.
 //!   * **Legacy counter** (`ReconcileReport` built by hand):
-//!     `objects_changed` is still a public field, because the kubelet and
-//!     the scheduler (outside this crate) still write it directly. A bare
-//!     write anywhere in the workspace's `src/` is CI-caught, not a type:
+//!     `objects_changed` and `objects_skipped` are still public fields,
+//!     because the kubelet and the scheduler (outside this crate) still
+//!     write them directly. A bare write is CI-caught, not a type:
 //!     `tests/t1_8_counts_come_from_effects.rs` allows only
-//!     [`crate::ReconcileReport::record`] and the sweep conversion, and holds
-//!     the not-yet-migrated kubelet and scheduler sites to a ceiling. When
-//!     those reach zero the field goes private and that gate is deleted.
+//!     [`crate::ReconcileReport::record`], [`crate::ReconcileReport::skip`]
+//!     and the sweep conversion — over the whole workspace for
+//!     `objects_changed`, holding the not-yet-migrated kubelet and scheduler
+//!     sites to a ceiling, and over this crate alone for `objects_skipped`,
+//!     whose sites here have all moved to `skip`. Read both tallies through
+//!     [`crate::ReconcileReport::objects_changed`] and
+//!     [`crate::ReconcileReport::objects_skipped`]: when the kubelet and the
+//!     scheduler stop writing them the fields go private, the accessors are
+//!     all that is left, and that gate is deleted for a compile error.
 
 use std::fmt;
 

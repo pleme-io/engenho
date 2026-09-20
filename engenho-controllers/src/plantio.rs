@@ -178,11 +178,11 @@ impl Controller for PlantioController {
 
         for (cr_key, cr_value) in &crs {
             let Some(plantio) = Self::extract_plantio(cr_value) else {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             };
             if plantio.validate().is_err() {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             }
 

@@ -1063,7 +1063,7 @@ mod tests {
         let out = c.tick().await.unwrap();
         // One CronJob changed (its Job created and its status patched): the
         // sweep counts objects, not writes.
-        assert_eq!(out.objects_changed, 1, "the one CronJob fired");
+        assert_eq!(out.objects_changed(), 1, "the one CronJob fired");
 
         let jobs = list_jobs(&store).await;
         assert_eq!(jobs.len(), 1, "exactly one Job created");
@@ -1103,7 +1103,7 @@ mod tests {
         let clock = Arc::new(FrozenClock::at(110_000));
         let c = CronJobController::new(store.clone(), clock, None);
         let out = c.tick().await.unwrap();
-        assert_eq!(out.objects_changed, 0);
+        assert_eq!(out.objects_changed(), 0);
         assert!(list_jobs(&store).await.is_empty());
     }
 
@@ -1121,7 +1121,7 @@ mod tests {
         let clock = Arc::new(FrozenClock::at(600_000)); // way past several slots
         let c = CronJobController::new(store.clone(), clock, None);
         let out = c.tick().await.unwrap();
-        assert_eq!(out.objects_skipped, 1);
+        assert_eq!(out.objects_skipped(), 1);
         assert!(
             list_jobs(&store).await.is_empty(),
             "suspended → no Job ever"
@@ -1154,7 +1154,7 @@ mod tests {
         let clock = Arc::new(FrozenClock::at(120_000));
         let c = CronJobController::new(store.clone(), clock, None);
         let out = c.tick().await.unwrap();
-        assert_eq!(out.objects_skipped, 1);
+        assert_eq!(out.objects_skipped(), 1);
         // No NEW Job — still just the seeded one.
         assert_eq!(list_jobs(&store).await.len(), 1);
     }
@@ -1229,7 +1229,7 @@ mod tests {
         // Second tick with the SAME clock: lastScheduleTime now == 120, so
         // the next-due search finds no NEW slot ≤ now → no second Job.
         let out2 = c.tick().await.unwrap();
-        assert_eq!(out2.objects_changed, 0, "no double-fire within a minute");
+        assert_eq!(out2.objects_changed(), 0, "no double-fire within a minute");
         assert_eq!(list_jobs(&store).await.len(), 1);
     }
 

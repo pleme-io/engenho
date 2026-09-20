@@ -101,7 +101,8 @@ async fn a_pod_owned_by_a_statefulset_is_not_an_orphan() {
     let outcome = gc.tick().await.expect("gc tick");
 
     assert_eq!(
-        outcome.report.objects_changed, 0,
+        outcome.report.objects_changed(),
+        0,
         "gc deleted a StatefulSet's pod as an orphan; that is the ryn busy-loop"
     );
     assert!(
@@ -141,7 +142,8 @@ async fn a_pod_whose_owner_does_not_exist_is_still_collected() {
     let outcome = gc.tick().await.expect("gc tick");
 
     assert_eq!(
-        outcome.report.objects_changed, 1,
+        outcome.report.objects_changed(),
+        1,
         "an absent owner must still orphan its dependent"
     );
 }
@@ -190,7 +192,8 @@ async fn a_uid_mismatch_on_a_live_name_still_orphans() {
     let outcome = gc.tick().await.expect("gc tick");
 
     assert_eq!(
-        outcome.report.objects_changed, 1,
+        outcome.report.objects_changed(),
+        1,
         "a live name under a different uid is a dead generation's dependent"
     );
 }
@@ -286,7 +289,7 @@ async fn tick(store: &Arc<StoreMesh>) -> usize {
         .await
         .expect("gc tick")
         .report
-        .objects_changed
+        .objects_changed()
 }
 
 /// Upstream classifies EVERY ownerReference: a pod whose controller is gone

@@ -1697,7 +1697,8 @@ mod tests {
 
         let outcome = binder(store.clone()).tick().await.unwrap();
         assert_eq!(
-            outcome.objects_changed, 0,
+            outcome.objects_changed(),
+            0,
             "no re-bind on an already-Bound PVC"
         );
         // The PVC's volumeName is unchanged; the free PV is untouched.
@@ -1908,8 +1909,8 @@ mod tests {
         );
         assert_eq!(sweep.examined(), 5, "every listed claim was examined");
         assert_eq!(outcome.objects_examined, 5);
-        assert_eq!(outcome.objects_changed, 1);
-        assert_eq!(outcome.objects_skipped, 1);
+        assert_eq!(outcome.objects_changed(), 1);
+        assert_eq!(outcome.objects_skipped(), 1);
     }
 
     /// A claim with no usable size is a broken declaration: it stays

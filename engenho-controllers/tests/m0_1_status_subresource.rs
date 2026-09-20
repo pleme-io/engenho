@@ -189,7 +189,11 @@ async fn replicaset_status_write_is_idempotent_at_fixpoint() {
     let rev_before = store.current_revision().await;
     let report = rc.tick().await.unwrap();
     let rev_after = store.current_revision().await;
-    assert_eq!(report.objects_changed, 0, "fixpoint tick proposes nothing");
+    assert_eq!(
+        report.objects_changed(),
+        0,
+        "fixpoint tick proposes nothing"
+    );
     assert_eq!(
         rev_before, rev_after,
         "no revision advance on a no-op status tick (the hot-loop defense)"

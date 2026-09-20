@@ -214,7 +214,7 @@ impl Controller for PodDisruptionBudgetController {
             // `selector_match_labels` returns None for an absent selector,
             // which we treat as "nothing to budget" and skip.
             let Some(selector) = selector_match_labels(pdb_value) else {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             };
             // A generation that is not an integer leaves this PDB's status
@@ -223,7 +223,7 @@ impl Controller for PodDisruptionBudgetController {
                 Ok(generation) => generation,
                 Err(e) => {
                     warn_unreadable("pdb", &pdb_key.label(), &e);
-                    report.objects_skipped += 1;
+                    report.skip();
                     continue;
                 }
             };
@@ -536,7 +536,7 @@ mod tests {
 
         let c = PodDisruptionBudgetController::new(store.clone(), None);
         let out = c.tick().await.unwrap();
-        assert_eq!(out.objects_changed, 1);
+        assert_eq!(out.objects_changed(), 1);
 
         let pdb = store.get(&key).await.unwrap();
         // currentHealthy=3, desiredHealthy=2, expectedPods=3, disruptionsAllowed=1.
@@ -691,13 +691,14 @@ mod tests {
 
         let c = PodDisruptionBudgetController::new(store.clone(), None);
         let first = c.tick().await.unwrap();
-        assert_eq!(first.objects_changed, 1);
+        assert_eq!(first.objects_changed(), 1);
         let rv_after_first = store.get(&key).await.unwrap()["metadata"]["resourceVersion"].clone();
 
         // Re-tick with no pod change: status already matches → NoChange.
         let second = c.tick().await.unwrap();
         assert_eq!(
-            second.objects_changed, 0,
+            second.objects_changed(),
+            0,
             "idempotent re-tick writes nothing"
         );
         let rv_after_second = store.get(&key).await.unwrap()["metadata"]["resourceVersion"].clone();

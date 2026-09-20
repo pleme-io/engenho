@@ -247,8 +247,8 @@ async fn a_snapshot_whose_uid_is_not_a_path_component_is_not_copied() {
     let outcome = controller.tick().await.unwrap();
 
     assert!(env.copies().is_empty(), "{:?}", env.copies());
-    assert_eq!(outcome.report.objects_skipped, 1);
-    assert_eq!(outcome.report.objects_changed, 0);
+    assert_eq!(outcome.report.objects_skipped(), 1);
+    assert_eq!(outcome.report.objects_changed(), 0);
     assert!(
         store
             .get(&snapshot_key("app", "nightly"))

@@ -739,7 +739,7 @@ mod tests {
 
         let c = WidgetReconciler::new(store.clone());
         let out = c.tick().await.unwrap();
-        assert!(out.objects_changed >= 1, "the child was created");
+        assert!(out.objects_changed() >= 1, "the child was created");
 
         // The created child carries the FROZEN creationTimestamp.
         let child = store

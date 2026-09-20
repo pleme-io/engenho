@@ -80,7 +80,7 @@ async fn rs_controller_creates_missing_pods_to_meet_replicas() {
     assert_eq!(report.objects_examined, 1);
     // The one ReplicaSet changed (3 Pods created + its .status written,
     // item-8); the sweep counts changed objects, not writes.
-    assert_eq!(report.objects_changed, 1);
+    assert_eq!(report.objects_changed(), 1);
     assert_eq!(owned_pod_count(&store, &uid).await, 3);
 
     drop(ctrl);
@@ -100,7 +100,7 @@ async fn rs_controller_is_idempotent_at_steady_state() {
 
     // Second tick is a no-op.
     let report = ctrl.tick().await.unwrap();
-    assert_eq!(report.objects_changed, 0);
+    assert_eq!(report.objects_changed(), 0);
     assert_eq!(owned_pod_count(&store, &uid).await, 2);
 
     drop(ctrl);
@@ -131,7 +131,7 @@ async fn rs_controller_evicts_excess_when_replicas_decreases() {
 
     let report = ctrl.tick().await.unwrap();
     // The ReplicaSet changed (3 deletions + .status, replicas 4 → 1).
-    assert_eq!(report.objects_changed, 1);
+    assert_eq!(report.objects_changed(), 1);
     assert_eq!(owned_pod_count(&store, &uid).await, 1);
 
     drop(ctrl);
@@ -161,7 +161,7 @@ async fn rs_controller_scales_up_after_increasing_replicas() {
 
     let report = ctrl.tick().await.unwrap();
     // The ReplicaSet changed (4 new pods + .status, replicas 1 → 5).
-    assert_eq!(report.objects_changed, 1);
+    assert_eq!(report.objects_changed(), 1);
     assert_eq!(owned_pod_count(&store, &uid).await, 5);
 
     drop(ctrl);
@@ -179,7 +179,7 @@ async fn rs_controller_handles_two_replicasets_independently() {
     let report = ctrl.tick().await.unwrap();
     assert_eq!(report.objects_examined, 2);
     // Both ReplicaSets changed (2 pods + status, 3 pods + status).
-    assert_eq!(report.objects_changed, 2);
+    assert_eq!(report.objects_changed(), 2);
     assert_eq!(owned_pod_count(&store, &uid_a).await, 2);
     assert_eq!(owned_pod_count(&store, &uid_b).await, 3);
 

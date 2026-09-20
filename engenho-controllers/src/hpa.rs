@@ -216,7 +216,7 @@ impl Controller for HorizontalPodAutoscalerController {
 
         for (hpa_key, hpa_value) in &hpas {
             let Some((target_kind, target_name)) = Self::scale_target_ref(hpa_value) else {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             };
             let ns = hpa_key
@@ -230,7 +230,7 @@ impl Controller for HorizontalPodAutoscalerController {
                 (Ok(min), Ok(max)) => (min, max),
                 (Err(e), _) | (_, Err(e)) => {
                     warn_unreadable("hpa", &hpa_key.label(), &e);
-                    report.objects_skipped += 1;
+                    report.skip();
                     continue;
                 }
             };
@@ -239,14 +239,14 @@ impl Controller for HorizontalPodAutoscalerController {
             let (g, v) = Self::target_gv(&target_kind);
             let target_key = ResourceKey::namespaced(g, v, &target_kind, &ns, &target_name);
             let Some(target) = self.store.get(&target_key).await else {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             };
             let current = match REPLICAS.read(&target) {
                 Ok(current) => current,
                 Err(e) => {
                     warn_unreadable("hpa", &target_key.label(), &e);
-                    report.objects_skipped += 1;
+                    report.skip();
                     continue;
                 }
             };

@@ -99,7 +99,7 @@ async fn proposes_nothing(store: &StoreMesh, c: &impl Controller, why: &str) {
     let before = store.last_applied_index().await;
     for _ in 0..3 {
         let out = c.tick().await.unwrap();
-        assert_eq!(out.objects_changed, 0, "{why}: a change was reported");
+        assert_eq!(out.objects_changed(), 0, "{why}: a change was reported");
     }
     assert_eq!(
         store.last_applied_index().await,
@@ -522,7 +522,7 @@ async fn a_cronjob_replace_does_not_delete_a_terminating_job_again() {
     let before = store.last_applied_index().await;
     let out = c.tick().await.unwrap();
 
-    assert_eq!(out.objects_changed, 1, "the CronJob fired");
+    assert_eq!(out.objects_changed(), 1, "the CronJob fired");
     assert!(
         store
             .get(&ResourceKey::namespaced(
@@ -607,7 +607,8 @@ async fn gc_does_not_delete_a_terminating_orphan_again() {
     let gc = GcController::new(store.clone(), None);
     let first = gc.tick().await.unwrap();
     assert_eq!(
-        first.objects_changed, 1,
+        first.objects_changed(),
+        1,
         "the Terminating stamp is a change"
     );
     let terminating = store.get(&orphan).await.unwrap();

@@ -86,7 +86,7 @@ async fn deployment_creates_replicaset_with_correct_replicas() {
     // written (item-8: the freshly created RS has no status yet, so the
     // aggregated Deployment status differs from the empty live status).
     // The sweep counts changed objects, not the writes made for them.
-    assert_eq!(report.objects_changed, 1);
+    assert_eq!(report.objects_changed(), 1);
     assert_eq!(replicaset_count_owned_by(&store, &dep_uid).await, 1);
 
     // The RS has the desired replicas.
@@ -177,7 +177,7 @@ async fn deployment_rollout_creates_new_replicaset_for_template_change() {
     // the OLD RS to 0.
     let report = dc.tick().await.unwrap();
     // The Deployment changed (new RS + old scaled to 0 — counted by object).
-    assert_eq!(report.objects_changed, 1);
+    assert_eq!(report.objects_changed(), 1);
 
     let owned_rs_count = replicaset_count_owned_by(&store, &dep_uid).await;
     assert_eq!(owned_rs_count, 2); // revision history retained
@@ -213,7 +213,8 @@ async fn deployment_is_idempotent_at_steady_state() {
     dc.tick().await.unwrap();
     let report2 = dc.tick().await.unwrap();
     assert_eq!(
-        report2.objects_changed, 0,
+        report2.objects_changed(),
+        0,
         "steady state should not change anything"
     );
 
@@ -247,7 +248,7 @@ async fn gc_deletes_orphan_replicaset_when_deployment_is_removed() {
 
     // GC tick — orphan RS gets deleted.
     let report = gc.tick().await.unwrap();
-    assert!(report.objects_changed >= 1);
+    assert!(report.objects_changed() >= 1);
     assert_eq!(replicaset_count_owned_by(&store, &dep_uid).await, 0);
 
     drop((dc, gc));
@@ -296,7 +297,7 @@ async fn gc_deletes_orphan_pods_when_replicaset_is_removed() {
 
     // GC tick — orphan pods get deleted.
     let report = gc.tick().await.unwrap();
-    assert!(report.objects_changed >= 3);
+    assert!(report.objects_changed() >= 3);
     assert_eq!(pod_count_owned_by(&store, &rs_uid).await, 0);
 
     drop((dc, rc, gc));
@@ -317,7 +318,7 @@ async fn gc_leaves_non_orphans_alone() {
 
     let pods_before = store.list("", "v1", "Pod", Some("default")).await.len();
     let report = gc.tick().await.unwrap();
-    assert_eq!(report.objects_changed, 0, "no orphans expected");
+    assert_eq!(report.objects_changed(), 0, "no orphans expected");
 
     let pods_after = store.list("", "v1", "Pod", Some("default")).await.len();
     assert_eq!(pods_before, pods_after);

@@ -176,7 +176,7 @@ mod tests {
             Arc::new(StaticPromotionScope::new(vec![])),
         );
         let report = r.tick().await.unwrap();
-        assert_eq!(report.objects_changed, 0);
+        assert_eq!(report.objects_changed(), 0);
     }
 
     #[tokio::test]
@@ -188,7 +188,7 @@ mod tests {
             Arc::new(StaticPromotionScope::new(vec![DrvHash::from_bytes(b"x")])),
         );
         let report = r.tick().await.unwrap();
-        assert_eq!(report.objects_changed, 0);
+        assert_eq!(report.objects_changed(), 0);
     }
 
     #[tokio::test]
@@ -203,7 +203,7 @@ mod tests {
             Arc::new(StaticPromotionScope::new(vec![drv.drv_hash.clone()])),
         );
         let report = r.tick().await.unwrap();
-        assert_eq!(report.objects_changed, 1);
+        assert_eq!(report.objects_changed(), 1);
         // L0 now has the drv too.
         assert!(l0.get_drv(&drv.drv_hash).await.unwrap().is_some());
     }
@@ -220,7 +220,7 @@ mod tests {
             Arc::new(StaticPromotionScope::new(vec![drv.drv_hash])),
         );
         let report = r.tick().await.unwrap();
-        assert_eq!(report.objects_changed, 0);
+        assert_eq!(report.objects_changed(), 0);
     }
 
     #[tokio::test]
@@ -261,7 +261,7 @@ mod tests {
         );
         let report = r.tick().await.unwrap();
         // Both L0 and L1 promoted = 2 changes.
-        assert_eq!(report.objects_changed, 2);
+        assert_eq!(report.objects_changed(), 2);
         assert!(l0.get_drv(&drv.drv_hash).await.unwrap().is_some());
         assert!(l1.get_drv(&drv.drv_hash).await.unwrap().is_some());
     }
@@ -278,7 +278,7 @@ mod tests {
             )])),
         );
         let report = r.tick().await.unwrap();
-        assert_eq!(report.objects_changed, 0);
+        assert_eq!(report.objects_changed(), 0);
         assert!(
             l0.get_drv(&DrvHash::from_bytes(b"void"))
                 .await

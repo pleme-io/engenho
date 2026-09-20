@@ -702,7 +702,7 @@ impl Controller for CrdController {
         for (crd_key, crd_value) in &crds {
             let entries = Self::extract_entries(crd_value);
             if entries.is_empty() {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             }
             for entry in entries {
@@ -1080,10 +1080,11 @@ mod tests {
             "re-tick does not re-register the unchanged CRD"
         );
         assert_eq!(
-            first.objects_changed, 2,
+            first.objects_changed(),
+            2,
             "the new handler and the cleanup finalizer stamped on the CRD"
         );
-        assert_eq!(second.objects_changed, 0, "a re-tick changes nothing");
+        assert_eq!(second.objects_changed(), 0, "a re-tick changes nothing");
     }
 
     /// Tick until the CRD object has actually left the store (the drain
@@ -1135,7 +1136,7 @@ mod tests {
             "unregister was called"
         );
         assert!(ctrl.registered_entries().is_empty(), "bookkeeping cleared");
-        outcome.objects_changed
+        outcome.objects_changed()
     }
 
     /// An unregister is counted by the sink's answer, not by the call: a

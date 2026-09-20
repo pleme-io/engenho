@@ -95,11 +95,11 @@ impl Controller for DrvController {
                 .and_then(|s| s.get("drvHash"))
                 .and_then(|h| h.as_str());
             let Some(hash_str) = drv_hash_str else {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             };
             let Some(hash) = Self::parse_drv_hash(hash_str) else {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             };
 

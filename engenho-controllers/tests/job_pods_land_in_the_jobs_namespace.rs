@@ -122,7 +122,7 @@ async fn a_settled_job_writes_nothing_and_keeps_the_schedulers_binding() {
     //
     // The LOG is the assertion that sees this one. The store answers a
     // re-`Put` of bytes it already holds with no change, so the tick's
-    // own `objects_changed` stays 0 and the churn is invisible to it —
+    // own `objects_changed()` stays 0 and the churn is invisible to it —
     // measured: under the defect the counter read 0 for all three ticks
     // while `last_applied_index` went 5 → 8. Both are asserted; only the
     // second discriminates.
@@ -130,7 +130,8 @@ async fn a_settled_job_writes_nothing_and_keeps_the_schedulers_binding() {
     for _ in 0..3 {
         let out = c.tick().await.unwrap();
         assert_eq!(
-            out.objects_changed, 0,
+            out.objects_changed(),
+            0,
             "a settled Job reported a change: it is re-creating a pod it cannot find"
         );
     }

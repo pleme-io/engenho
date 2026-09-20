@@ -14,6 +14,8 @@
 //! * **E3** a gate, not a type: no source file in the workspace writes
 //!   `objects_changed` except through `ReconcileReport::record` and the sweep
 //!   conversion, and the sites not yet migrated stay under a ceiling.
+//! * **E3b** the same gate over `objects_skipped`, scoped to this crate,
+//!   whose sites have all moved to `ReconcileReport::skip`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -110,7 +112,8 @@ async fn a_write_the_store_answered_noop_is_not_a_change() {
         "the finalizer-bearing orphan is Terminating, not gone: {terminating}"
     );
     assert_eq!(
-        outcome.report.objects_changed, 2,
+        outcome.report.objects_changed(),
+        2,
         "both deletes landed: one removal, one Terminating stamp"
     );
 
@@ -120,7 +123,8 @@ async fn a_write_the_store_answered_noop_is_not_a_change() {
     let again = gc.tick().await.expect("gc tick");
     assert_eq!(store.get(&held).await.expect("held"), terminating);
     assert_eq!(
-        again.report.objects_changed, 0,
+        again.report.objects_changed(),
+        0,
         "a NoOp repeated every tick is not a change every tick"
     );
 }
@@ -172,7 +176,8 @@ async fn a_backend_removal_that_failed_is_not_a_change() {
     let reaped = c.tick().await.expect("tick");
     assert_eq!(working.rule_count().await, 0, "the stale rule was removed");
     assert_eq!(
-        reaped.report.objects_changed, 1,
+        reaped.report.objects_changed(),
+        1,
         "a removal that landed is a change"
     );
 
@@ -183,56 +188,96 @@ async fn a_backend_removal_that_failed_is_not_a_change() {
         .await
         .expect("a refused removal does not fail the tick");
     assert_eq!(
-        refused.report.objects_changed, 0,
+        refused.report.objects_changed(),
+        0,
         "a removal the enforcer refused is not a change"
     );
 }
 
 // ── E3: the legacy counter path, gated ──────────────────────────────────
 
-/// The only lines in any workspace `src/` that may write
-/// `ReconcileReport::objects_changed`: the field itself, the one increment
-/// in `record` (which reads an `Effect`), and the sweep conversion (whose
-/// count is of `Changed(Landed)` outcomes).
-const ALLOWED: [(&str, &str); 3] = [
-    (
-        "engenho-controllers/src/controller.rs",
-        "pub objects_changed: usize,",
-    ),
-    (
-        "engenho-controllers/src/controller.rs",
-        "Effect::Written(_) => self.objects_changed += 1,",
-    ),
-    (
-        "engenho-controllers/src/sweep.rs",
-        "objects_changed: s.changed,",
-    ),
-];
+/// One of the two tallies a tick keeps, and the lines that own it.
+struct Tally {
+    /// The `ReconcileReport` field the tally lives in.
+    field: &'static str,
+    /// `(workspace-relative path, exact trimmed line)` pairs that may write
+    /// it: the declaration, and the counters that read an `Effect` or a
+    /// deliberate skip. Every other write counts by hand.
+    allowed: &'static [(&'static str, &'static str)],
+}
 
-/// Bare writes that predate T1.8, in crates outside the controllers lane.
-/// Each file may keep at most this many; a new one fails the gate. Lower a
-/// ceiling when a site moves to `record(Effect)`. At zero everywhere the
-/// field goes private, which makes this whole gate a compile error, and
-/// this test is deleted.
+/// Changes: written only by `record`, which reads an `Effect`, and by the
+/// sweep conversion, whose count is of `Changed(Landed)` outcomes.
+const CHANGED: Tally = Tally {
+    field: "objects_changed",
+    allowed: &[
+        (
+            "engenho-controllers/src/controller.rs",
+            "pub objects_changed: usize,",
+        ),
+        (
+            "engenho-controllers/src/controller.rs",
+            "Effect::Written(_) => self.objects_changed += 1,",
+        ),
+        (
+            "engenho-controllers/src/sweep.rs",
+            "objects_changed: s.changed,",
+        ),
+    ],
+};
+
+/// Skips: written by `record` for a refused write, by `skip` for an object
+/// the controller reached and deliberately left alone, and by the sweep
+/// conversion.
+const SKIPPED: Tally = Tally {
+    field: "objects_skipped",
+    allowed: &[
+        (
+            "engenho-controllers/src/controller.rs",
+            "pub objects_skipped: usize,",
+        ),
+        (
+            "engenho-controllers/src/controller.rs",
+            "Effect::Rejected(_) => self.objects_skipped += 1,",
+        ),
+        (
+            "engenho-controllers/src/controller.rs",
+            "self.objects_skipped += 1;",
+        ),
+        (
+            "engenho-controllers/src/sweep.rs",
+            "objects_skipped: s.skipped,",
+        ),
+    ],
+};
+
+/// Bare writes of `objects_changed` that predate T1.8, in crates outside
+/// the controllers lane. Each file may keep at most this many; a new one
+/// fails the gate. Lower a ceiling when a site moves to `record(Effect)`.
+/// At zero everywhere both fields go private, which makes this whole gate a
+/// compile error, and this test is deleted.
 const NOT_YET_MIGRATED: [(&str, usize); 3] = [
     ("engenho-kubelet/src/kubelet.rs", 8),
     ("engenho-kubelet/src/csi_materializer.rs", 2),
     ("engenho-scheduler/src/scheduler.rs", 1),
 ];
 
-const FIELD: &str = "objects_changed";
+/// The crate whose skip sites have all moved to `ReconcileReport::skip`.
+/// The kubelet's and the scheduler's have not, and are theirs to move;
+/// this gate does not ceiling them, it only proves it can see them.
+const SKIP_MIGRATED_CRATE: &str = "engenho-controllers/";
 
-/// True iff this line assigns the field, compound-assigns it, or sets it
-/// in a struct literal. Reads (`, `, `)`, `==`, `>=`) are not writes. Text
-/// after `//` is ignored, so a write that follows a `//` inside a string
-/// literal on the same line is missed: this is a text gate over
-/// rustfmt-shaped code, not a parser.
-fn writes_the_field(line: &str) -> bool {
+/// True iff this line assigns `field`, compound-assigns it, or sets it in a
+/// struct literal. Reads (`, `, `)`, `==`, `>=`, and the `field()` accessor
+/// call) are not writes. Text after `//` is ignored, so a write that
+/// follows a `//` inside a string literal on the same line is missed: this
+/// is a text gate over rustfmt-shaped code, not a parser.
+fn writes_the_field(field: &str, line: &str) -> bool {
     let code = line.split("//").next().unwrap_or_default();
-    code.match_indices(FIELD).any(|(at, _)| {
+    code.match_indices(field).any(|(at, _)| {
         let ident = |c: char| c.is_alphanumeric() || c == '_';
         let before = code[..at].chars().next_back();
-        let rest = &code[at + FIELD.len()..];
+        let rest = &code[at + field.len()..];
         if before.is_some_and(ident) || rest.chars().next().is_some_and(ident) {
             return false;
         }
@@ -254,9 +299,9 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Every bare write of the field under each crate's `src/`, keyed by the
-/// file's workspace-relative path, as `line: text`.
-fn bare_writes(root: &Path) -> BTreeMap<String, Vec<String>> {
+/// Every bare write of the tally's field under each crate's `src/`, keyed
+/// by the file's workspace-relative path, as `line: text`.
+fn bare_writes(root: &Path, tally: &Tally) -> BTreeMap<String, Vec<String>> {
     let mut crates: Vec<PathBuf> = fs::read_dir(root)
         .expect("workspace root")
         .map(|e| e.expect("dir entry").path().join("src"))
@@ -276,10 +321,11 @@ fn bare_writes(root: &Path) -> BTreeMap<String, Vec<String>> {
             let text = fs::read_to_string(&file).expect("utf-8 source");
             for (n, line) in text.lines().enumerate() {
                 let trimmed = line.trim();
-                let allowed = ALLOWED
+                let allowed = tally
+                    .allowed
                     .iter()
                     .any(|&(path, ok)| path == rel && ok == trimmed);
-                if writes_the_field(line) && !allowed {
+                if writes_the_field(tally.field, line) && !allowed {
                     found
                         .entry(rel.clone())
                         .or_default()
@@ -291,39 +337,45 @@ fn bare_writes(root: &Path) -> BTreeMap<String, Vec<String>> {
     found
 }
 
+fn workspace_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crate sits in the workspace root")
+}
+
 #[test]
 fn the_gate_reads_writes_and_not_reads() {
-    for write in [
-        "report.objects_changed += 1;",
-        "report.objects_changed = 3;",
-        "objects_changed: report.bound.len(),",
-        "self.objects_changed -= 1;",
-    ] {
-        assert!(writes_the_field(write), "{write}");
-    }
-    for read in [
-        "assert_eq!(out.objects_changed, 1);",
-        "if self.objects_changed > 0 || x {",
-        "assert!(out.objects_changed >= 2);",
-        "changed = self.objects_changed,",
-        "x.objects_changed == 0",
-        "// report.objects_changed += 1;",
-        "report.objects_changed_total += 1;",
-        "my_objects_changed = 2;",
-    ] {
-        assert!(!writes_the_field(read), "{read}");
+    for field in [CHANGED.field, SKIPPED.field] {
+        for write in [
+            format!("report.{field} += 1;"),
+            format!("report.{field} = 3;"),
+            format!("{field}: report.bound.len(),"),
+            format!("self.{field} -= 1;"),
+        ] {
+            assert!(writes_the_field(field, &write), "{write}");
+        }
+        for read in [
+            format!("assert_eq!(out.{field}, 1);"),
+            format!("assert_eq!(out.{field}(), 1);"),
+            format!("if self.{field} > 0 || x {{"),
+            format!("assert!(out.{field}() >= 2);"),
+            format!("changed = self.{field},"),
+            format!("x.{field} == 0"),
+            format!("// report.{field} += 1;"),
+            format!("report.{field}_total += 1;"),
+            format!("my_{field} = 2;"),
+        ] {
+            assert!(!writes_the_field(field, &read), "{read}");
+        }
     }
 }
 
-/// E3. Every count in the workspace goes through an `Effect`, except the
-/// ceilinged sites above. CI-caught, not a type: `objects_changed` is still
-/// a public field.
+/// E3. Every change count in the workspace goes through an `Effect`, except
+/// the ceilinged sites above. CI-caught, not a type: `objects_changed` is
+/// still a public field.
 #[test]
 fn no_count_in_the_workspace_bypasses_effect() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("the crate sits in the workspace root");
-    let found = bare_writes(root);
+    let found = bare_writes(workspace_root(), &CHANGED);
 
     // Positive control: the gate sees the ceilinged sites, so an empty
     // result means "no bypass", not "read nothing".
@@ -339,6 +391,34 @@ fn no_count_in_the_workspace_bypasses_effect() {
             sites.len() <= ceiling,
             "{file} writes objects_changed without an Effect ({} sites, at most {ceiling} \
              allowed); count it with ReconcileReport::record(Effect::..):\n{}",
+            sites.len(),
+            sites.join("\n"),
+        );
+    }
+}
+
+/// E3b. No controller in this crate counts a skip by hand: a deliberate
+/// pass over an object goes through `ReconcileReport::skip`, and a refused
+/// write through `record(Effect::Rejected)`. Same tier as above — a text
+/// gate, not a type — and scoped to the one crate whose sites have all
+/// moved; the kubelet's and the scheduler's are theirs to move, and until
+/// they do the fields cannot go private.
+#[test]
+fn no_skip_in_the_controllers_crate_bypasses_skip() {
+    let found = bare_writes(workspace_root(), &SKIPPED);
+
+    // Positive control: the gate does see bare skip writes elsewhere, so an
+    // empty controllers result means "no bypass", not "read nothing".
+    assert!(
+        found.keys().any(|f| f.starts_with("engenho-kubelet/")),
+        "the gate must see the kubelet's known skip writes; found {found:#?}"
+    );
+
+    for (file, sites) in &found {
+        assert!(
+            !file.starts_with(SKIP_MIGRATED_CRATE),
+            "{file} writes objects_skipped by hand ({} sites); count a deliberate pass with \
+             ReconcileReport::skip() and a refused write with record(Effect::Rejected(..)):\n{}",
             sites.len(),
             sites.join("\n"),
         );

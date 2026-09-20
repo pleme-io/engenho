@@ -296,7 +296,7 @@ impl Controller for VolumeSnapshotController {
 
         for (key, snap) in &snaps {
             if Self::is_ready(snap) {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             }
             let ns = key.namespace.as_deref().unwrap_or("default");
@@ -309,7 +309,7 @@ impl Controller for VolumeSnapshotController {
             let id = match SnapshotId::of(snap) {
                 Ok(id) => id,
                 Err(why) => {
-                    report.objects_skipped += 1;
+                    report.skip();
                     report.note = Some(why.note().to_string());
                     continue;
                 }
@@ -322,7 +322,7 @@ impl Controller for VolumeSnapshotController {
                 .and_then(|s| s.get("persistentVolumeClaimName"))
                 .and_then(Value::as_str)
             else {
-                report.objects_skipped += 1;
+                report.skip();
                 report.note = Some(
                     "a VolumeSnapshot with no spec.source.persistentVolumeClaimName cannot be \
                      resolved; pre-provisioned content sources are not served"
@@ -334,7 +334,7 @@ impl Controller for VolumeSnapshotController {
                 .iter()
                 .find(|(k, _)| k.namespace.as_deref() == Some(ns) && k.name == pvc_name)
             else {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             };
             let Some(volume_name) = pvc
@@ -343,11 +343,11 @@ impl Controller for VolumeSnapshotController {
                 .and_then(Value::as_str)
             else {
                 // An unbound PVC has nothing to copy. Left not-ready.
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             };
             let Some((_, pv)) = pvs.iter().find(|(k, _)| k.name == volume_name) else {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             };
             let Some(src) = pv
@@ -359,7 +359,7 @@ impl Controller for VolumeSnapshotController {
                 // Not a local-path volume. Skipped with a NOTE rather than
                 // marked ready — a snapshot that copies nothing must never
                 // report success.
-                report.objects_skipped += 1;
+                report.skip();
                 report.note = Some(
                     "only local-path (hostPath) volumes can be snapshotted by this controller; \
                      the source PV has no hostPath and was left not-ready"
@@ -368,7 +368,7 @@ impl Controller for VolumeSnapshotController {
                 continue;
             };
             if !self.env.exists(src) {
-                report.objects_skipped += 1;
+                report.skip();
                 continue;
             }
 

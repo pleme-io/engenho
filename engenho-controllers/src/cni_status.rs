@@ -206,7 +206,7 @@ impl Controller for CniStatusController {
 
         let status = self.observe();
         if status.already_on(&node) {
-            report.objects_skipped = 1;
+            report.skip();
             return Ok(ReconcileOutcome::from(report));
         }
 
@@ -221,7 +221,7 @@ impl Controller for CniStatusController {
             .await
         {
             Ok(applied) => report.record(Effect::of(applied.op)),
-            Err(_) => report.objects_skipped = 1,
+            Err(_) => report.skip(),
         }
         Ok(ReconcileOutcome::from(report))
     }
