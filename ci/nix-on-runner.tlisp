@@ -30,6 +30,21 @@
 ;; governs a third way a tool reaches a job by accident, and the rule reads
 ;; the ONE fact that decides whether the step has a job to do.
 ;;
+;; The same class a FOURTH time, for the interpreter itself (integration item
+;; I22). Removing the credentials steps took away one way an old tatara-script
+;; reaches a job; it did not take away the others. The action prefers a
+;; tatara-script already on PATH — the one baked into the runner image — and
+;; takes that fast path whenever the caller expressed no version preference.
+;; Its `version:` input DEFAULTS to v0.2.5, and the action decides "no
+;; preference" by comparing the input against that same default: so
+;; `version: v0.2.5` and no `version:` at all are the same step, and both run
+;; whatever the image happens to carry. Every ci/*.tlisp here is written
+;; against a v0.3.58 interpreter — `status-of` is called by replay-backward,
+;; mutation-gate and release-contract — and an old interpreter does not report
+;; itself as old. It reports `unbound symbol status-of`, which reads as a bug
+;; in the script rather than an old binary under it. All eight call sites pin
+;; v0.3.58 today; nothing kept the ninth from omitting it.
+;;
 ;; RULES, per job of every .github/workflows/*.yml:
 ;;   seam     no step uses DeterminateSystems/nix-installer-action directly.
 ;;            Nix is installed only by pleme-io/actions/nix-setup, which owns
@@ -38,6 +53,11 @@
 ;;            holds no `source = "git+` entry. The rule is CONDITIONAL, not a
 ;;            ban: the day a private git dependency is locked again, it stands
 ;;            down on its own and the step may come back.
+;;   pin      a step that uses pleme-io/actions/tatara-script names a
+;;            `version:` OTHER than the action's own default. Absent, or equal
+;;            to the default, the action prefers whatever tatara-script the
+;;            runner image baked in, and a script written against a newer
+;;            primitive dies with `unbound symbol`.
 ;;   profile  no step writes a Nix profile (`nix profile install|add|upgrade|
 ;;            remove`, `nix-env -i`/`--install`). Tools come from nix-setup.
 ;;   nextest  a step that runs nextest (`cargo nextest`, `cargo llvm-cov
@@ -55,6 +75,17 @@
 ;; a git dependency reached some other way than a locked git source is
 ;; invisible to it too.
 ;;
+;; `pin` is the same tier again, with two limits worth naming. It compares
+;; the YAML's `version:` against a COPY of the action's default recorded here,
+;; because the action lives in another repository and this tree cannot read
+;; it: if that default is ever raised, this rule goes on refusing the OLD
+;; default — refusing a step that would by then be safe, never passing one
+;; that is not. And it reaches the tatara-script steps this repository writes,
+;; NOT pleme-io/actions/tlisp-test, which runs every ci/*.test.tlisp suite
+;; through a tatara-script step of its own and exposes no `version:` input to
+;; pin. That step takes the image's binary and no rule here can say otherwise;
+;; closing it needs a `version:` input on tlisp-test, upstream.
+;;
 ;; Exit codes: 0 clean · 1 a rule is broken · 3 the scan examined nothing
 ;; (no workflow, or no step that needs Nix), or there is no Cargo.lock to
 ;; decide `creds` from: the gate proved nothing, which is not the same as
@@ -68,6 +99,11 @@
 (define nor:SEAM-PREFIX "pleme-io/actions/nix-setup@")
 (define nor:BARE-INSTALLER "DeterminateSystems/nix-installer-action")
 (define nor:CREDENTIALS-PREFIX "pleme-io/actions/git-credentials@")
+(define nor:TATARA-PREFIX "pleme-io/actions/tatara-script@")
+;; A copy of the `version:` input default declared by that action. It is the
+;; value the action ITSELF reads as "the caller named no preference", so it is
+;; the threshold, not merely an old tag: see the TIER note above.
+(define nor:TATARA-DEFAULT-VERSION "v0.2.5")
 (define nor:LOCK "Cargo.lock")
 ;; Cargo writes a git-sourced package as `source = "git+https://…"`. A
 ;; crates.io package is `source = "registry+https://github.com/rust-lang/…"`,
@@ -99,6 +135,21 @@
 
 (define (nor:credentials? st)
   (string-starts-with? (alist-get st "uses" "") nor:CREDENTIALS-PREFIX))
+
+(define (nor:tatara-script? st)
+  (string-starts-with? (alist-get st "uses" "") nor:TATARA-PREFIX))
+
+;; The tag the step asked for, "" when it asked for none.
+(define (nor:tatara-version st)
+  (alist-get (alist-get st "with" (list)) "version" ""))
+
+;; Whether a `version:` beats the binary baked into the runner image. Named
+;; AND different from the action's default: equal to the default is how the
+;; action spells "no preference", so it loses to the baked binary exactly as
+;; an absent version does. A rule that only asked whether the KEY was present
+;; would pass `version: v0.2.5` and still ship the old interpreter.
+(define (nor:beats-baked? v)
+  (and (not (equal? v "")) (not (equal? v nor:TATARA-DEFAULT-VERSION))))
 
 ;; Whether a lockfile's TEXT locks at least one package to a git source.
 (define (nor:lock-has-git-source? lock-text) (string-contains? lock-text nor:GIT-SOURCE))
@@ -150,6 +201,14 @@
                         (string-append "uses " nor:CREDENTIALS-PREFIX
                           "main, but " nor:LOCK " holds no `" nor:GIT-SOURCE
                           "` entry: there is no private git dependency for it to carry, and it installs the default tatara-script over a later `version:`"))))
+                      consumers))
+                  ((and (nor:tatara-script? st) (not (nor:beats-baked? (nor:tatara-version st))))
+                    (list seen seen-nextest
+                      (append found (list (nor:finding wf job st
+                        (string-append "uses " nor:TATARA-PREFIX
+                          "main with no `version:` past the action's own default ("
+                          nor:TATARA-DEFAULT-VERSION
+                          "), so it takes whatever tatara-script the runner image baked in: a script written against a newer primitive dies with `unbound symbol`"))))
                       consumers))
                   ((nor:seam? st)
                     (list true (or seen-nextest (nor:seam-with-nextest? st)) found consumers))

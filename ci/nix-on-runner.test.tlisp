@@ -148,6 +148,68 @@ jobs:
   (assert (not (nor:lock-has-git-source? "name = \"git2\"\nversion = \"0.19.0\""))
     "and neither is a package whose NAME contains git"))
 
+;; ── pin: which interpreter the step actually gets ────────────────────────
+
+;; Integration item I22. The behaviour, not the rule: every tatara-script step
+;; in this repository names a version that beats the binary baked into the
+;; runner image. The floor is what keeps it from passing vacuously on a tree
+;; that had stopped calling tatara-script at all.
+(deftest "every real tatara-script step names a version past the action's default"
+  (let ((steps (filter nor:tatara-script? (t:real-steps))))
+    (assert (>= (length steps) 8) "at least eight steps use tatara-script")
+    (for-each
+      (fn (st)
+        (assert (nor:beats-baked? (nor:tatara-version st))
+          (string-append (nor:step-label st) " names a version past " nor:TATARA-DEFAULT-VERSION)))
+      steps)))
+
+;; A tatara-script step spliced into the fixture, with whatever `version:`
+;; line the test wants — "" for none at all.
+(define (t:with-tatara version-line)
+  (t:swap t:WORKFLOW "      - uses: actions/checkout@v4\n"
+    (string-append "      - uses: actions/checkout@v4\n"
+      "      - uses: pleme-io/actions/tatara-script@main\n"
+      "        with:\n"
+      "          script-file: ci/replay-backward.tlisp\n"
+      version-line)))
+
+(deftest "a tatara-script step with no version is refused: it runs the image's binary"
+  (let ((found (t:found (t:with-tatara ""))))
+    (assert (= (length found) 1) "one finding")
+    (assert (t:has? found "step `pleme-io/actions/tatara-script@main`") "names the step")
+    (assert (t:has? found "takes whatever tatara-script the runner image baked in")
+      "and the consequence it read, not merely a missing key")))
+
+;; The subtle half. The action decides "the caller named no preference" by
+;; comparing `version:` against its OWN default, so pinning that default is
+;; the same step as pinning nothing: both take the baked-binary fast path. A
+;; rule that only asked whether the key was present would pass this one.
+(deftest "pinning the action's own default is refused too: it is the same step"
+  (let ((found (t:found (t:with-tatara
+                          (string-append "          version: " nor:TATARA-DEFAULT-VERSION "\n")))))
+    (assert (= (length found) 1) "one finding")
+    (assert (t:has? found "takes whatever tatara-script the runner image baked in")
+      "the same finding an absent version earns")))
+
+(deftest "a version past the default is clean"
+  (assert (= (length (t:found (t:with-tatara "          version: v0.3.58\n"))) 0)
+    "v0.3.58 expresses a preference, so the action installs it"))
+
+(deftest "only a named, non-default version beats the baked binary"
+  (assert (not (nor:beats-baked? "")) "no version named")
+  (assert (not (nor:beats-baked? nor:TATARA-DEFAULT-VERSION)) "the action's own default")
+  (assert (nor:beats-baked? "v0.3.58") "a newer tag")
+  (assert (nor:beats-baked? "latest") "and `latest`, which resolves past the default"))
+
+(deftest "the version is read from `with:`, not from the step body"
+  (assert (equal? (nor:tatara-version
+                    (list (list "uses" "pleme-io/actions/tatara-script@main")
+                          (list "with" (list (list "version" "v0.3.58")))))
+            "v0.3.58")
+    "a version under with:")
+  (assert (equal? (nor:tatara-version (list (list "uses" "pleme-io/actions/tatara-script@main"))) "")
+    "a step with no with: block names no version"))
+
 ;; ── nextest ──────────────────────────────────────────────────────────────
 
 (deftest "a nextest step after a nix-setup without nextest fails"
