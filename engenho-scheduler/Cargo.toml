@@ -25,6 +25,12 @@ engenho-types       = { workspace = true }
 engenho-store       = { workspace = true }
 engenho-controllers = { workspace = true }   # for the shared Controller trait
 engenho-config      = { workspace = true }
+# Rollout gates: the Filter stage routes every plugin through a named
+# `Gate` into the daemon's `WouldRejectLedger`, the one that renders as
+# `engenho_would_reject_total{gate,reason}`. Already in the closure via
+# engenho-store and engenho-controllers; named here because this crate
+# uses it directly.
+engenho-substrate   = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"

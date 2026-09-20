@@ -12,6 +12,7 @@ use engenho_store::{
     command::{Reason, ResourceCommand},
     resource::ResourceKey,
 };
+use engenho_substrate::rollout::{WouldReject, WouldRejectLedger};
 use serde_json::Value;
 use tracing::{debug, info, warn};
 
@@ -23,12 +24,33 @@ use crate::observed::ObservedNode;
 use crate::scope::NamespaceScope;
 use crate::strategy::SchedulingStrategy;
 
+/// The fallback hook for a scheduler's private would-reject ledger.
+///
+/// The daemon's ledger carries the apiserver's hook, which is also what
+/// `/metrics` renders from; a scheduler hosted on its own has neither, so a
+/// shadowed filter still says out loud what it let through rather than
+/// counting into a ledger nobody reads.
+fn warn_would_reject(event: &WouldReject<'_>) {
+    warn!(
+        gate = event.gate,
+        reason = event.reason,
+        subject = %event.subject,
+        "a filter gate in shadow admitted a node it would have rejected"
+    );
+}
+
 /// The scheduler.
 pub struct Scheduler {
     store: Arc<StoreMesh>,
     strategy: Box<dyn SchedulingStrategy>,
     /// Which pods this scheduler places.
     scope: NamespaceScope,
+    /// Where a shadowed [`crate::FilterPlugin`] gate records the node it
+    /// admitted. One per process, so one `/metrics` scrape shows every
+    /// gate: [`Scheduler::with_would_reject_ledger`] hands over the
+    /// daemon's. Until it is handed over this is the scheduler's own, which
+    /// counts and warns but is rendered by nothing.
+    would_reject: Arc<WouldRejectLedger>,
 }
 
 impl Scheduler {
@@ -67,7 +89,30 @@ impl Scheduler {
             store,
             strategy,
             scope,
+            would_reject: Arc::new(WouldRejectLedger::new(warn_would_reject)),
         }
+    }
+
+    /// Record shadowed filter refusals into `ledger` instead of this
+    /// scheduler's private one.
+    ///
+    /// The daemon builds ONE [`WouldRejectLedger`] and gives it to every
+    /// gate it hosts, because `engenho_would_reject_total{gate,reason}` is
+    /// rendered from exactly one ledger: a gate counting anywhere else is a
+    /// gate no scrape shows.
+    #[must_use]
+    pub fn with_would_reject_ledger(mut self, ledger: Arc<WouldRejectLedger>) -> Self {
+        self.would_reject = ledger;
+        self
+    }
+
+    /// The ledger this scheduler's filter gates record into.
+    ///
+    /// Public so a caller that handed one over can check it is the one in
+    /// use (`Arc::ptr_eq`), rather than assume the builder call was made.
+    #[must_use]
+    pub fn would_reject(&self) -> &Arc<WouldRejectLedger> {
+        &self.would_reject
     }
 
     /// The store this scheduler reads and writes.
@@ -138,7 +183,7 @@ impl Scheduler {
             report.pending_pods += 1;
 
             let req = pod_requests(pod_value);
-            let node_name = match filter(pod_value, &req, &observed, &ledger) {
+            let node_name = match filter(pod_value, &req, &observed, &ledger, &self.would_reject) {
                 Filtered::Feasible(feasible) => self.strategy.pick(pod_value, &feasible).await,
                 Filtered::Infeasible(diagnosis) => {
                     report.unschedulable += 1;

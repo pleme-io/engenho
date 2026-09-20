@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "e628bea5fd123c82c28e037893b2b83c2548812678893bc742fea248f946cc47",
+  "cargo_lock_sha256": "1232b6780644521ee80adbffeb70b7f03f4521c1f494d708b396671991143895",
   "manifest_sha256": {
     "Cargo.toml": "8332a2d94b1671c5cf0841dc7e18819b41b16aeab29f2caaff1b43e5b2394ac2",
     "engenho-apiserver/Cargo.toml": "95b6377538af933cc2ffb4135b0ac3baeaf6609c0df8b06eccb9a25796bbf27f",
@@ -22,7 +22,7 @@
     "engenho-oracle/Cargo.toml": "9b0da2a6c1d469c28eb0617b8d71df0b0bf6db7751596956e0bb74a6ac979984",
     "engenho-revoada/Cargo.toml": "08cfd6e45e8acfb75f3073e3a70a9a11a9c33575c43509d0199b1e73bb8012f9",
     "engenho-runtime/Cargo.toml": "b4d974d57676d22934e4bc8fac33a3633658ef56b9c971637ba133be87f8df20",
-    "engenho-scheduler/Cargo.toml": "b8e178bbb3012942524cd91c4f5e3c1160e11d2ec81eb81ce5f18bd1504426d1",
+    "engenho-scheduler/Cargo.toml": "982bfee57eebeca7ebaa454c27d6469d5f272ec731231a0c005ee397c68714ea",
     "engenho-store/Cargo.toml": "c1630fdd51788287b06e85c72280af36a0953aa3b94f751dd64137ae2c59d404",
     "engenho-substrate-core/Cargo.toml": "3bc0b7054258b721c4ac21dc36f7bf1b949352bb0d345171db6f812461d5bf8b",
     "engenho-substrate-incubator/Cargo.toml": "97fc8cd31503b2fba136f5b55614ad07345cfbfa44cc59b9a7ddc378140be5d4",
@@ -6804,6 +6804,16 @@
           {
             "name": "engenho_store",
             "package_key": "engenho-store-0.53.118",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "engenho_substrate",
+            "package_key": "engenho-substrate-0.53.118",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,

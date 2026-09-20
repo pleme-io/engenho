@@ -23,7 +23,14 @@ use engenho_scheduler::{
     FilterPlugin, Headroom, NodeLedger, ObservedNode, Rejection, admit, holds_capacity,
     pod_requests,
 };
+use engenho_substrate::rollout::WouldRejectLedger;
 use serde_json::{Value, json};
+
+/// A would-reject ledger for a call site that is not what this file is
+/// about. Every filter gate enforces, so nothing records into it here.
+fn quiet_ledger() -> WouldRejectLedger {
+    WouldRejectLedger::new(|_| {})
+}
 
 /// A Node as `kubectl get nodes -o json` serves it.
 fn node(name: &str, cpu: &str, memory: &str) -> Value {
@@ -135,7 +142,7 @@ fn every_plugin_judges_a_bound_pod_against_its_own_node() {
         "900m of 1 cpu is spoken for"
     );
     assert_eq!(
-        admit(&subject, &req, &observed, &crowded).err(),
+        admit(&subject, &req, &observed, &crowded, &quiet_ledger()).err(),
         Some(Rejection::InsufficientResources),
         "the whole filter stage refuses for the same reason"
     );
@@ -152,7 +159,7 @@ fn every_plugin_judges_a_bound_pod_against_its_own_node() {
         );
     }
     assert_eq!(
-        admit(&elsewhere, &req, &observed, &spacious)
+        admit(&elsewhere, &req, &observed, &spacious, &quiet_ledger())
             .expect("admitted")
             .name(),
         "roomy"

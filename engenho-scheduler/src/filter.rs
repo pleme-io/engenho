@@ -29,6 +29,28 @@
 //! no `None` arm, and the "strategy found nothing" count the scheduler used to
 //! keep (`skipped_no_node`) has no way to be non-zero, so it is gone.
 //!
+//! ## Why every plugin has a gate
+//!
+//! A plugin is a check that got tighter, and a tighter check applied to a
+//! cluster that is already running refuses things that were running fine a
+//! release ago. The substrate already owns that shape: a named
+//! [`Gate`][engenho_substrate::rollout::Gate] with a
+//! [`Rollout`][engenho_substrate::rollout::Rollout], one
+//! [`WouldRejectLedger`] per process, and one metric family
+//! (`engenho_would_reject_total{gate,reason}`) the apiserver renders. Every
+//! plugin now runs through [`FilterPlugin::gate`], so flipping one to
+//! `Shadow` for a release is a one-line reviewed diff that keeps binding
+//! pods while an operator watches the series, rather than a new boolean
+//! beside the check.
+//!
+//! Every gate in this release is [`Rollout::Enforce`], which is exactly the
+//! behaviour before them: a failed check rejects the node and the ledger
+//! records nothing (an enforced refusal is not a would-reject). The one
+//! thing a gate cannot soften is the *name*: [`Candidate`] holds a `&str`,
+//! so a shadowed [`FilterPlugin::NodeName`] still cannot produce a binding
+//! to a node with no name — `bindable_name` runs after the plugins and its
+//! refusal is structural, not a policy choice.
+//!
 //! ## What this does NOT make impossible
 //!
 //! The type proves [`filter`] ran. It does not prove `filter` ran against the
@@ -41,6 +63,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroUsize;
 
+use engenho_substrate::rollout::{Gate, Proceed, RejectReason, Rollout, WouldRejectLedger};
 use serde_json::Value;
 
 use crate::fit::PodRequests;
@@ -97,6 +120,36 @@ impl FilterPlugin {
             Self::NodeSelector => "NodeSelector",
             Self::TaintToleration => "TaintToleration",
             Self::Resources => "Resources",
+        }
+    }
+
+    /// This plugin's rollout gate.
+    ///
+    /// The gate's name is the `gate` label of
+    /// `engenho_would_reject_total`, so it is `snake_case` and prefixed
+    /// `scheduler_filter_` to keep the Filter stage's series apart from
+    /// every other gate in the process sharing one [`WouldRejectLedger`].
+    ///
+    /// An exhaustive match, like [`Self::name`]: a plugin added to the
+    /// catalog has no gate until one is written here (E0004), so it cannot
+    /// be routed through a neighbour's series.
+    ///
+    /// ★ EVERY GATE IN THIS RELEASE ENFORCES. That is the behaviour that
+    /// shipped before the gates existed. [`Rollout::Shadow`] belongs to a
+    /// plugin a census shows would newly reject nodes that are running, and
+    /// it is set here, in a reviewed diff — `Rollout` implements neither
+    /// `Deserialize` nor `FromStr`, so no config file can carry one.
+    #[must_use]
+    pub const fn gate(self) -> Gate {
+        match self {
+            Self::NodeReady => Gate::new("scheduler_filter_node_ready", Rollout::Enforce),
+            Self::Cordon => Gate::new("scheduler_filter_cordon", Rollout::Enforce),
+            Self::NodeName => Gate::new("scheduler_filter_node_name", Rollout::Enforce),
+            Self::NodeSelector => Gate::new("scheduler_filter_node_selector", Rollout::Enforce),
+            Self::TaintToleration => {
+                Gate::new("scheduler_filter_taint_toleration", Rollout::Enforce)
+            }
+            Self::Resources => Gate::new("scheduler_filter_resources", Rollout::Enforce),
         }
     }
 
@@ -205,6 +258,29 @@ impl Rejection {
             Self::NodeSelectorMismatch => FilterPlugin::NodeSelector,
             Self::UntoleratedTaint { .. } => FilterPlugin::TaintToleration,
             Self::InsufficientResources | Self::UnreadableRequests => FilterPlugin::Resources,
+        }
+    }
+}
+
+/// The `reason` label of `engenho_would_reject_total` when a shadowed gate
+/// admits a node this rejection would have removed.
+///
+/// A small, closed, `snake_case` set, and deliberately NOT
+/// [`fmt::Display`]: the Display text is an operator sentence, and
+/// [`Self::UntoleratedTaint`] carries a taint key read off a Node, which is
+/// unbounded. A label built from cluster data is an unbounded metric
+/// cardinality, so the key travels only in the log line
+/// ([`WouldReject::subject`][engenho_substrate::rollout::WouldReject]).
+impl RejectReason for Rejection {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::NotReady => "not_ready",
+            Self::Cordoned => "cordoned",
+            Self::NodeNameMismatch => "node_name_mismatch",
+            Self::NodeSelectorMismatch => "node_selector_mismatch",
+            Self::UntoleratedTaint { .. } => "untolerated_taint",
+            Self::InsufficientResources => "insufficient_resources",
+            Self::UnreadableRequests => "unreadable_requests",
         }
     }
 }
@@ -351,21 +427,84 @@ pub enum Filtered<'n> {
     NoNodesObserved,
 }
 
+/// What a gate judged, for the would-reject log line: the pod, and the node
+/// it was judged against.
+///
+/// Log-only. [`Gate::judge`] takes the subject as a `&dyn fmt::Display` and
+/// hands it to the ledger's hook, never to a metric label, so this may carry
+/// the unbounded names [`RejectReason::label`] must not.
+struct Judged<'a> {
+    pod: &'a Value,
+    node: &'a ObservedNode,
+}
+
+impl fmt::Display for Judged<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let meta = &self.pod["metadata"];
+        write!(
+            f,
+            "{}/{} on {}",
+            meta["namespace"].as_str().unwrap_or("default"),
+            meta["name"].as_str().unwrap_or("<unnamed>"),
+            self.node.name().unwrap_or("<unnamed>")
+        )
+    }
+}
+
 /// Run one plugin after another for `pod` against `node`, and return the name
 /// the pod would be bound to.
 ///
+/// Each plugin runs through its own [`FilterPlugin::gate`]: a failed check
+/// refuses the node under an enforcing gate, and is recorded into
+/// `would_reject` and admitted under a shadowed one. Every gate in this
+/// release enforces, so `would_reject` is untouched here today.
+///
 /// # Errors
 ///
-/// The first plugin's [`Rejection`], in [`FilterPlugin::ALL`] order.
+/// The first plugin's [`Rejection`] whose gate enforces, in
+/// [`FilterPlugin::ALL`] order.
 pub fn admit<'n>(
     pod: &Value,
     req: &PodRequests,
     node: &'n ObservedNode,
     ledger: &NodeLedger,
+    would_reject: &WouldRejectLedger,
 ) -> Result<Candidate<'n>, Rejection> {
-    for plugin in FilterPlugin::ALL {
-        plugin.check(pod, req, node, ledger)?;
+    admit_with(pod, req, node, ledger, would_reject, FilterPlugin::gate)
+}
+
+/// [`admit`], with each plugin's gate supplied rather than looked up.
+///
+/// The ONE implementation; [`admit`] is this with [`FilterPlugin::gate`]
+/// bound, and [`filter`] goes through [`admit`]. The seam is `pub(crate)`
+/// and takes a function rather than a value, so nothing outside this crate
+/// can soften a shipped gate and no configuration can reach one. It exists
+/// because every gate ships [`Rollout::Enforce`]: without it, the Shadow arm
+/// of this routing has no caller and therefore no test, which is the exact
+/// "predicate with tests and no caller" failure the Filter stage was built
+/// to end.
+pub(crate) fn admit_with<'n>(
+    pod: &Value,
+    req: &PodRequests,
+    node: &'n ObservedNode,
+    ledger: &NodeLedger,
+    would_reject: &WouldRejectLedger,
+    gate_of: impl Fn(FilterPlugin) -> Gate,
+) -> Result<Candidate<'n>, Rejection> {
+    let judged = Judged { pod, node };
+    for &plugin in FilterPlugin::ALL {
+        match gate_of(plugin).judge(plugin.check(pod, req, node, ledger), would_reject, &judged) {
+            // Admitted: the check passed, or it failed under a shadowed
+            // gate, which counted and logged the refusal Enforce would have
+            // made before returning here.
+            Ok(Proceed::Clean | Proceed::Shadowed(_)) => {}
+            Err(refused) => return Err(refused.into_reason()),
+        }
     }
+    // Not gated, and not gateable: `Candidate` holds the name as a field, so
+    // there is no binding to write without one. Shadowing `NodeName` widens
+    // which nodes are candidates; it cannot invent a name for a node that
+    // has none.
     let name = bindable_name(pod, node)?;
     Ok(Candidate { name, node })
 }
@@ -380,11 +519,12 @@ pub fn filter<'n>(
     req: &PodRequests,
     nodes: &'n [ObservedNode],
     ledger: &NodeLedger,
+    would_reject: &WouldRejectLedger,
 ) -> Filtered<'n> {
     let mut admitted = Vec::new();
     let mut rejections: BTreeMap<Rejection, NonZeroUsize> = BTreeMap::new();
     for node in nodes {
-        match admit(pod, req, node, ledger) {
+        match admit(pod, req, node, ledger, would_reject) {
             Ok(candidate) => admitted.push(candidate),
             Err(rejection) => {
                 rejections
@@ -462,11 +602,21 @@ mod tests {
         NodeLedger::seed(nodes.iter().map(ObservedNode::value), [])
     }
 
+    /// A would-reject ledger whose hook says nothing.
+    fn quiet() -> WouldRejectLedger {
+        WouldRejectLedger::new(|_| {})
+    }
+
+    /// Every plugin shadowed, for driving the arm no shipped gate takes.
+    fn shadowed(plugin: FilterPlugin) -> Gate {
+        Gate::new(plugin.gate().name(), Rollout::Shadow)
+    }
+
     /// Run `filter` and return the first rejection of a single node.
     fn only_rejection(pod: &Value, node: ObservedNode) -> Option<Rejection> {
         let nodes = [node];
         let ledger = ledger_of(&nodes);
-        match filter(pod, &pod_requests(pod), &nodes, &ledger) {
+        match filter(pod, &pod_requests(pod), &nodes, &ledger, &quiet()) {
             Filtered::Feasible(_) => None,
             Filtered::Infeasible(d) => d.iter().next().map(|(r, _)| r.clone()),
             Filtered::NoNodesObserved => panic!("one node was observed"),
@@ -671,7 +821,7 @@ mod tests {
         ];
         let ledger = ledger_of(&nodes);
         let p = pod(json!({ "nodeSelector": { "gpu": "true" } }));
-        let out = filter(&p, &pod_requests(&p), &nodes, &ledger);
+        let out = filter(&p, &pod_requests(&p), &nodes, &ledger, &quiet());
         assert_eq!(names(&out), ["b-gpu", "c-gpu"]);
     }
 
@@ -680,7 +830,7 @@ mod tests {
         let ledger = NodeLedger::default();
         let p = pod(json!({}));
         assert!(matches!(
-            filter(&p, &pod_requests(&p), &[], &ledger),
+            filter(&p, &pod_requests(&p), &[], &ledger, &quiet()),
             Filtered::NoNodesObserved
         ));
     }
@@ -702,7 +852,8 @@ mod tests {
         ];
         let ledger = ledger_of(&nodes);
         let p = pod(json!({}));
-        let Filtered::Infeasible(d) = filter(&p, &pod_requests(&p), &nodes, &ledger) else {
+        let Filtered::Infeasible(d) = filter(&p, &pod_requests(&p), &nodes, &ledger, &quiet())
+        else {
             panic!("every node is excluded");
         };
         assert_eq!(d.nodes_observed(), 3);
@@ -716,16 +867,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn every_rejection_names_the_plugin_that_produced_it() {
-        // `check` and `plugin` must agree: a rejection attributed to the
-        // wrong plugin would make the census count the wrong filter.
+    /// One `(plugin, node, pod)` per plugin, where that plugin refuses.
+    fn rejecting_cases() -> Vec<(FilterPlugin, ObservedNode, Value)> {
         let tainted = ready_with(
             "n",
             json!({ "taints": [{ "key": "k", "effect": "NoSchedule" }] }),
             json!({ "gpu": "false" }),
         );
-        let cases = [
+        vec![
             (
                 FilterPlugin::NodeReady,
                 ObservedNode::project(node_value("n", json!({}), json!({})), None, NOW),
@@ -753,8 +902,14 @@ mod tests {
                 pod(json!({ "containers": [{ "name": "c",
                     "resources": { "requests": { "memory": "1Ti" } } }] })),
             ),
-        ];
-        for (plugin, node, p) in cases {
+        ]
+    }
+
+    #[test]
+    fn every_rejection_names_the_plugin_that_produced_it() {
+        // `check` and `plugin` must agree: a rejection attributed to the
+        // wrong plugin would make the census count the wrong filter.
+        for (plugin, node, p) in rejecting_cases() {
             let ledger = ledger_of(std::slice::from_ref(&node));
             let rejection = plugin
                 .check(&p, &pod_requests(&p), &node, &ledger)
@@ -763,12 +918,186 @@ mod tests {
         }
     }
 
+    /// `NodeReady` -> `node_ready`: the catalog name, lowercased at each
+    /// word boundary. Written out here rather than read from the source, so
+    /// a gate renamed without its plugin is a red test and not a silently
+    /// renamed metric series.
+    fn snake(name: &str) -> String {
+        let mut out = String::new();
+        for (i, c) in name.char_indices() {
+            if c.is_ascii_uppercase() && i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        }
+        out
+    }
+
+    #[test]
+    fn every_gate_is_its_plugin_under_one_prefix_and_no_two_share_a_series() {
+        // The gate name is the `gate` label of engenho_would_reject_total.
+        // Two plugins sharing one would merge two series, and an operator
+        // reading the count before flipping a gate to Enforce would be
+        // reading someone else's nodes.
+        let mut names = BTreeSet::new();
+        for &plugin in FilterPlugin::ALL {
+            let gate = plugin.gate();
+            assert_eq!(
+                gate.name(),
+                format!("scheduler_filter_{}", snake(plugin.name())),
+                "{plugin}"
+            );
+            assert!(names.insert(gate.name()), "{plugin} reuses {}", gate.name());
+        }
+        assert_eq!(names.len(), FilterPlugin::ALL.len());
+    }
+
+    #[test]
+    fn every_gate_in_this_release_enforces() {
+        // The tier-honest claim: the gates change nothing today. A plugin
+        // flipped to Shadow starts admitting nodes it used to reject, which
+        // is a decision, not a refactor — so it lands with this test.
+        for &plugin in FilterPlugin::ALL {
+            assert_eq!(plugin.gate().rollout(), Rollout::Enforce, "{plugin}");
+        }
+    }
+
+    #[test]
+    fn every_rejection_has_its_own_bounded_label_and_never_carries_a_taint_key() {
+        let rejections = [
+            Rejection::NotReady,
+            Rejection::Cordoned,
+            Rejection::NodeNameMismatch,
+            Rejection::NodeSelectorMismatch,
+            Rejection::UntoleratedTaint {
+                key: "dedicated".to_owned(),
+            },
+            Rejection::InsufficientResources,
+            Rejection::UnreadableRequests,
+        ];
+        let labels: BTreeSet<&str> = rejections.iter().map(RejectReason::label).collect();
+        assert_eq!(labels.len(), rejections.len(), "{labels:?}");
+        for label in &labels {
+            assert!(
+                label
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit()),
+                "{label} is not snake_case"
+            );
+        }
+        // The key is read off a Node, so it is unbounded: in a metric label
+        // it would be unbounded cardinality. It belongs in the log line.
+        assert_eq!(
+            Rejection::UntoleratedTaint {
+                key: "dedicated".to_owned()
+            }
+            .label(),
+            Rejection::UntoleratedTaint {
+                key: "whatever-an-operator-typed".to_owned()
+            }
+            .label()
+        );
+    }
+
+    thread_local! {
+        static SHADOW_LOG: std::cell::RefCell<Vec<String>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn remember(event: &engenho_substrate::rollout::WouldReject<'_>) {
+        SHADOW_LOG.with(|l| l.borrow_mut().push(event.to_string()));
+    }
+
+    #[test]
+    fn a_shadowed_gate_admits_the_node_and_records_what_enforce_would_refuse() {
+        // The routing itself: without it a failed check refuses whatever the
+        // gate says, and nothing ever reaches engenho_would_reject_total.
+        SHADOW_LOG.with(|l| l.borrow_mut().clear());
+        let wr = WouldRejectLedger::new(remember);
+        let wants_gpu = pod(json!({ "nodeSelector": { "gpu": "true" } }));
+        let no_gpu = ready_with("n", json!({}), json!({ "gpu": "false" }));
+        let ledger = ledger_of(std::slice::from_ref(&no_gpu));
+
+        let admitted = admit_with(
+            &wants_gpu,
+            &pod_requests(&wants_gpu),
+            &no_gpu,
+            &ledger,
+            &wr,
+            shadowed,
+        )
+        .expect("a shadowed gate admits the node it would have rejected");
+        assert_eq!(admitted.name(), "n");
+
+        assert_eq!(
+            wr.snapshot()
+                .iter()
+                .map(|c| (c.gate, c.reason, c.count))
+                .collect::<Vec<_>>(),
+            vec![(
+                "scheduler_filter_node_selector",
+                "node_selector_mismatch",
+                1
+            )],
+            "exactly the one plugin that refused, counted once"
+        );
+        // The unbounded half travels to the log, not to a label.
+        assert_eq!(
+            SHADOW_LOG.with(|l| l.borrow().clone()),
+            vec![
+                "gate scheduler_filter_node_selector would refuse default/p on n: \
+                 node_selector_mismatch"
+                    .to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn an_enforcing_gate_refuses_and_writes_no_would_reject() {
+        // Today's shipped behaviour, both halves: the node is still
+        // rejected, and an enforced refusal is not a would-reject (it has
+        // its own surface, the pod's Unschedulable condition).
+        let wr = WouldRejectLedger::new(|_| {});
+        let wants_gpu = pod(json!({ "nodeSelector": { "gpu": "true" } }));
+        let no_gpu = ready_with("n", json!({}), json!({ "gpu": "false" }));
+        let ledger = ledger_of(std::slice::from_ref(&no_gpu));
+        assert_eq!(
+            admit(&wants_gpu, &pod_requests(&wants_gpu), &no_gpu, &ledger, &wr).err(),
+            Some(Rejection::NodeSelectorMismatch)
+        );
+        assert!(wr.snapshot().is_empty(), "{:?}", wr.snapshot());
+    }
+
+    #[test]
+    fn each_plugin_records_under_its_own_gate_and_its_own_reason() {
+        // Attribution across the whole catalog: a rejection counted under a
+        // neighbour's gate would send an operator to the wrong filter, and
+        // no exhaustive match catches that.
+        for (plugin, node, p) in rejecting_cases() {
+            let ledger = ledger_of(std::slice::from_ref(&node));
+            let req = pod_requests(&p);
+            let rejection = plugin
+                .check(&p, &req, &node, &ledger)
+                .expect_err(plugin.name());
+            let wr = WouldRejectLedger::new(|_| {});
+            let _ = admit_with(&p, &req, &node, &ledger, &wr, shadowed);
+            assert_eq!(
+                wr.count(plugin.gate().name(), rejection.label()),
+                1,
+                "{plugin} did not record {} under {}",
+                rejection.label(),
+                plugin.gate().name()
+            );
+        }
+    }
+
     #[test]
     fn nth_wrapping_visits_every_candidate_in_order_and_wraps() {
         let nodes = [ready("a"), ready("b"), ready("c")];
         let ledger = ledger_of(&nodes);
         let p = pod(json!({}));
-        let Filtered::Feasible(fs) = filter(&p, &pod_requests(&p), &nodes, &ledger) else {
+        let Filtered::Feasible(fs) = filter(&p, &pod_requests(&p), &nodes, &ledger, &quiet())
+        else {
             panic!("all three are feasible");
         };
         assert_eq!(fs.len().get(), 3);
