@@ -154,7 +154,10 @@ cargo fmt --all -- --check                 # formatting gate
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
 nix build                          # release build via substrate.rust.workspace
-nix flake check                    # ⚠ compiles no Rust — see § CI + gating
+# evaluates 5 checks per system (build, gen-confirm, tests, typed-config,
+# flake-surface); ci.yml runs it `--no-build --all-systems`, so CI evaluates
+# every check and builds none — see § CI + gating
+nix flake check
 
 # property tests at 4,096 cases, as deep-test.yml runs them:
 PROPTEST_CASES=4096 cargo nextest run --workspace --all-targets \
@@ -205,6 +208,23 @@ test.yml's `ci-contract-tests`). It also fails on a step that raises
 `.cargo/config` `[profile]` that would override either from outside
 `Cargo.toml`. Under nextest, `--profile` names a nextest profile; the
 cargo profile is `--cargo-profile`.
+
+Beside it, [`ci/no-c-tls.tlisp`](./ci/no-c-tls.tlisp) reads the same
+manifests for a different fact: engenho asks for no C TLS stack. It fails
+if the `[workspace.dependencies]` reqwest line stops turning reqwest's
+default features off or stops naming `rustls-tls`,
+`rustls-tls-native-roots`, `charset`, `http2` and `system-proxy`; if a
+member writes its own reqwest line instead of inheriting that one with
+`workspace = true` (an own line passes the defaults-off rule and still
+drops what the workspace line turns ON); if a member asks reqwest for its
+`default` or `native-tls` features; if `Cargo.lock` loses `reqwest`,
+`rustls` or `hyper-rustls`; or if `openssl-sys`, `openssl`, `native-tls`,
+`hyper-tls` or `tokio-native-tls` is locked through a source its
+attribution table does not name. One named source remains: `sui-store`
+0.1.153 asks reqwest for its defaults (fixed in sui 66a289f, in no
+published release), and Cargo unifies features workspace-wide, so every
+Nix-built binary that uses reqwest compiles native-tls today. Its suite
+runs in `ci-contract-tests` too; it has no job of its own.
 
 ### Test count (measured 2026-07-27, not estimated)
 
@@ -259,37 +279,56 @@ where the oracle *does* exist and they are the entire point).
 
 ## CI + gating
 
-**`nix flake check` compiles no Rust, and neither does `ci.yml`.**
-`ci.yml` runs `gen confirm` (fatal: the `Cargo.lock` ↔ `Cargo.gen.lock`
-tie) and a non-fatal `nix flake check`. That builds only
-`checks.<system>.*`, and the flake declares one:
-`checks.<system>.typed-config` (since 51e702a), an eval-time test of the
-module trio's typed options that stubs `settings` instead of building
-engenho. On sibling repo `forge`, a flake with no Rust checks was probed:
-clean tree → exit 0; `compile_error!` in a test module → exit 0; literal
-non-Rust garbage in a function body → **exit 0**.
+**`ci.yml` compiles no Rust — and both of its steps are fatal.** It runs
+`gen confirm` (the `Cargo.lock` ↔ `Cargo.gen.lock` tie) and
+`nix flake check --no-build --all-systems`, both fatal. `--no-build`
+EVALUATES every `checks.<system>.*` and builds none, which is the whole
+point: evaluation is cheap and deterministic, so its verdict is acted on
+instead of discarded. This step used to be a plain `nix flake check` under
+`continue-on-error: true` — CI computed the verdict, then threw it away,
+and reported `success` for a tree that was breaking the fleet.
 
-The load-bearing fix — the flake exposing Rust `checks` — now exists
-upstream and engenho has **not adopted it yet**. Substrate 83bab67
-(2026-09-19) added an opt-in runner: `substrate.rust.workspace {
-tests.cargo.runs = [ … ]; }` yields `checks.<system>.tests`, which runs
-`cargo test --frozen` over a vendor directory built from this repo's
-`Cargo.lock`, and reads this repo's `[profile.*]` itself (so
-`--profile stress` means `[profile.stress]`). engenho's `flake.lock`
-pins substrate fcd3514, which predates it. Adoption is pending: bump
-the substrate input, declare `tests.cargo` in `flake.nix`, and check
-that the five private git dependencies vendor inside Nix. Only then can
-test.yml's cargo legs fold into `nix flake check`. Building an in-repo
-`checks` by hand would be a second, divergent Rust build path, which
-Operating Principle #1 forbids.
+The flake declares **five** checks per system, joined by `flake.nix`'s
+`mergeOutputs`:
+
+| Check | From | What it proves |
+|---|---|---|
+| `build` | substrate's `rust.workspace` | the workspace builds through `buildRustCrate` |
+| `gen-confirm` | substrate's `rust.workspace` | the `Cargo.lock` ↔ `Cargo.gen.lock` tie, inside Nix |
+| `tests` | `tests.cargo` in `flake.nix` | `cargo test --frozen` over a vendor dir from `Cargo.lock`, all-targets/all-features then doctests |
+| `typed-config` | [`nix/tests/typed-config-test.nix`](./nix/tests/typed-config-test.nix) | the module trio's typed options, at eval time (it stubs `settings`, so it needs no build) |
+| `flake-surface` | `flake.nix` | `mergeOutputs` keeps both layers' checks and refuses a clash, and `self.checks.<system>` really carries the four above |
+
+`flake-surface` exists because the layers were once joined with a plain
+`//`, which replaces an output both sides declare: the module-trio layer's
+`checks` erased base's, and `typed-config` became the flake's only check
+(integration item I36). Put a `//` back and evaluation now fails, naming
+the checks that went missing.
+
+**`checks.tests` is declared, not yet built** — tier-honest: a
+declaration that evaluates is not a green run. Building it needs a Linux
+builder with room for a ~17 GB target (a darwin host cannot build a Linux
+derivation natively, and the GitHub runner has not the disk), so
+`test.yml` stays the compile-and-test gate and `ci.yml` stays eval-only.
+Folding `test.yml`'s cargo legs into `nix flake check` waits on that
+first green build on rio (deferred as `meta-09`). Building an in-repo
+`checks` by hand instead would be a second, divergent Rust build path,
+which Operating Principle #1 forbids.
+
+Why that distinction is worth the words: on sibling repo `forge`, a flake
+with no Rust `checks` was probed, and `nix flake check` returned **exit
+0** three times — on a clean tree, on a `compile_error!` in a test
+module, and on literal non-Rust garbage in a function body. A check
+surface that compiles nothing cannot go red on Rust, whatever its exit
+code says.
 
 | Workflow | Trigger | Scope | Blocking |
 |---|---|---|---|
-| `test.yml` | push + PR | **the real gate** — whole workspace under substrate's nextest (selection from `.config/nextest.toml`), all-features, all-targets, + doctests on cargo, + `engenho-diff` compile-only, + fmt + clippy, + `ci/nix-on-runner.tlisp` (Nix installed only via `pleme-io/actions/nix-setup`, before any step needing it), + `ci/release-contract.tlisp` (release.yml moves `:latest` only after the gate), + `ci-contract-tests`: every `ci/*.test.tlisp` (release-contract, mutation-gate, cargo-profiles, whose suite checks `Cargo.toml`'s release and stress profiles and every stress lane, and doc-sources, whose suite checks that `docs/STATE-MACHINES.md` and `docs/TYPESCAPE.md` name only paths and items that exist) and a lint of the mutation gate's two lists | yes |
-| `release.yml` | `v*` tag | 2 binaries, 4 arch images, 2 multi-arch indexes, 1 chart, exact tags only; then `release-assets` (needs every publishing job, finds all 23 assets) and `promote-latest` (moves `:latest` per image). A red leg or a missing asset leaves `:latest` where it was | — |
+| `test.yml` | push + PR | **the real gate** — whole workspace under substrate's nextest (selection from `.config/nextest.toml`), all-features, all-targets, + doctests on cargo, + `engenho-diff` compile-only, + fmt + clippy, + `ci/nix-on-runner.tlisp` (Nix installed only via `pleme-io/actions/nix-setup`; it also fails a step that writes a Nix profile, and a nextest step with no `nextest: "true"` nix-setup before it), + `ci/release-contract.tlisp` (release.yml publishes only after the gate), + `replay-backward` (`ci/replay-backward.tlisp`: this tree writes a raft log, the previous release replays it — a rolled-back node boots), + `ci-contract-tests`: all **seven** `ci/*.test.tlisp` suites — release-contract, mutation-gate, cargo-profiles, doc-sources, no-c-tls, nix-on-runner, replay-backward — plus a lint of the mutation gate's two lists. `cargo-profiles`, `doc-sources` and `no-c-tls` have no job of their own; their first test runs the whole check against the real tree | yes |
+| `release.yml` | `v*` tag | 2 binaries (`artifact-only: true`, each with a `package:` naming its own package so features resolve per package, not workspace-wide), 4 arch images, 2 multi-arch indexes, 1 chart — exact tags only, no leg writes `:latest` or the GitHub Release. Then `release-assets` (needs every publishing job; verifies all 23 assets — the 16 binary files, each binary against its `.sha256`, the 4 arch images, the 2 indexes, the chart) → `publish-release` (the ONLY writer of the GitHub Release, `if-exists: fail`, uploading exactly the files release-assets checked) → `promote-latest` (moves `:latest` per image). A red leg or a missing asset means no GitHub Release at all, and `:latest` stays where it was | — |
 | `deep-test.yml` | schedule + dispatch | breadth — macOS leg, the whole workspace under `[profile.stress]` with `PROPTEST_CASES=4096`, coverage artifact, `cargo audit` | no |
 | `mutation.yml` | schedule + dispatch; push + PR touching a seam | `cargo mutants` over `ci/seam-files.txt`: every mutant nightly, the changed lines on a push. A surviving mutant fails unless `ci/mutants-allowlist.txt` says why (`ci/mutation-gate.tlisp`) | yes, on a push that touches a seam |
-| `ci.yml` | push + PR | `gen confirm` (fatal lock tie) + `nix flake check` (non-fatal; runs `checks.typed-config`, compiles no Rust) | fails only on `gen confirm` |
+| `ci.yml` | push + PR | `gen confirm` (fatal: the `Cargo.lock` ↔ `Cargo.gen.lock` tie) + `nix flake check --no-build --all-systems` (fatal, eval-only: every `checks.<system>.*` on every system is evaluated, none is built, so no Rust is compiled) | yes, on both steps |
 
 `deep-test.yml` deliberately has **no** `push`/`pull_request` trigger:
 it ran on every PR while permanently red, which is how a never-green
@@ -363,7 +402,7 @@ every leg over it blind.
 
 | Primitive | How engenho uses it |
 |---|---|
-| `substrate.rust.workspace` | `flake.nix` — the gen/`Cargo.gen.lock` pattern (routes `mk-rust-workspace.nix` → `lockfile-builder.nix`; no crate2nix, no committed `Cargo.nix`). Note it exposes **no Rust `checks`** — see § CI + gating |
+| `substrate.rust.workspace` | `flake.nix` — the gen/`Cargo.gen.lock` pattern (routes `mk-rust-workspace.nix` → `lockfile-builder.nix`; no crate2nix, no committed `Cargo.nix`). It exposes `checks.<system>.build` and, given a `tests.cargo` declaration, `checks.<system>.tests` — see § CI + gating |
 | `tatara` | engenho is a tatara binary; every subsystem under `defguest` daemon mode (small surgery in `pleme-io/tatara/docs/daemon-supervision.md`) |
 | `shigoto` | Every controller's reconcile loop is a `shigoto::Dag`; watch dispatch is fan-out wave execution |
 | `shikumi` | All operator config (engenho.lisp, per-component YAML overrides) typed |
