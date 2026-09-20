@@ -31,7 +31,8 @@ use crate::error::ControllerError;
 use crate::event_recorder::Reason as EventReason;
 use crate::meta::{ObjectMeta, REPLICAS, ShapeError};
 use crate::owned_children::{
-    OwnedChildrenReconciler, ParentGvk, ReconcileDelta, live_children, pod_from_template,
+    OwnedChildrenReconciler, ParentGvk, ReconcileDelta, child_namespace, live_children,
+    pod_from_template,
 };
 use crate::owner::{OwnerReference, owner_ref_for};
 use crate::reads::gvk;
@@ -189,10 +190,7 @@ impl OwnedChildrenReconciler for ReplicaSetController {
         };
         // Pods go in the RS's OWN namespace (where owned-pod gathering
         // looks), not the controller scope ns — same fix as deployment→RS.
-        let pod_ns = rs_value.namespace().map_or_else(
-            || self.namespace.as_deref().unwrap_or("default").to_string(),
-            |c| c.to_owned(),
-        );
+        let pod_ns = child_namespace(rs_value, self.namespace.as_deref());
         let mut commands = Vec::new();
 
         if observed < desired {
@@ -217,7 +215,7 @@ impl OwnedChildrenReconciler for ReplicaSetController {
                 else {
                     continue;
                 };
-                let pod_key = ResourceKey::namespaced("", "v1", "Pod", &pod_ns, &pod_name);
+                let pod_key = ResourceKey::namespaced("", "v1", "Pod", pod_ns, &pod_name);
                 commands.push(ResourceCommand::Put {
                     key: pod_key,
                     value: pod,

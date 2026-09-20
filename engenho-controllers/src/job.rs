@@ -57,7 +57,8 @@ use crate::error::ControllerError;
 use crate::event_recorder::Reason as EventReason;
 use crate::meta::{DefaultedInt, ObjectMeta, ShapeError, int_at, object_mut};
 use crate::owned_children::{
-    OwnedChildrenReconciler, ParentGvk, ReconcileDelta, pod_from_template, template_object_mut,
+    OwnedChildrenReconciler, ParentGvk, ReconcileDelta, child_namespace, pod_from_template,
+    template_object_mut,
 };
 use crate::owner::{OwnerReference, owner_ref_for, set_owner_reference};
 use crate::reads::{DeclaresReads, Reads, gvk};
@@ -130,7 +131,13 @@ impl JobController {
             == Some(phase)
     }
 
-    /// Build a Pod from the Job template + index, owned by `owner`.
+    /// Build a Pod from the Job template + index, in `namespace`, owned by
+    /// `owner` — returned WITH the key it is to be written under.
+    ///
+    /// The key and the body's `metadata.namespace` are both stamped from
+    /// the one `namespace` argument, so the address a pod is stored at and
+    /// the namespace it claims cannot disagree: there is no pair of values
+    /// to keep in step at the call site.
     ///
     /// `Ok(None)` when the Job has no name or no template.
     ///
@@ -141,20 +148,22 @@ impl JobController {
     fn build_pod(
         job: &Value,
         idx: usize,
+        namespace: &str,
         owner: OwnerReference,
-    ) -> Result<Option<(String, Value)>, ShapeError> {
+    ) -> Result<Option<(ResourceKey, Value)>, ShapeError> {
         let Some(job_name) = job.name() else {
             return Ok(None);
         };
         let pod_name = format!("{job_name}-{idx}");
-        let Some(mut pod) = pod_from_template(job, &pod_name, None, owner)? else {
+        let Some(mut pod) = pod_from_template(job, &pod_name, Some(namespace), owner)? else {
             return Ok(None);
         };
         // RestartPolicy: Never (Jobs don't restart pods).
         template_object_mut(&mut pod, &["spec"])?
             .entry("restartPolicy")
             .or_insert(Value::String("Never".into()));
-        Ok(Some((pod_name, pod)))
+        let key = ResourceKey::namespaced("", "v1", "Pod", namespace, &pod_name);
+        Ok(Some((key, pod)))
     }
 }
 
@@ -202,8 +211,13 @@ impl OwnedChildrenReconciler for JobController {
         let Some(owner_ref) = owner_ref_for(job_value, "batch/v1", "Job") else {
             return Ok(ReconcileDelta::none());
         };
-        let ns = self.namespace.as_deref();
-        let pod_ns = ns.unwrap_or("default");
+        // Pods go in the JOB's OWN namespace — the one the blanket gathers
+        // owned pods from — never the controller's scope namespace (an
+        // all-namespaces controller has none, so every Job's pods landed in
+        // `default`, out of reach of the gather, and were re-Put every tick
+        // over the scheduler's and kubelet's writes). Same fix as
+        // deployment→RS and RS→Pod.
+        let pod_ns = child_namespace(job_value, self.namespace.as_deref());
 
         let succeeded = owned
             .iter()
@@ -246,10 +260,10 @@ impl OwnedChildrenReconciler for JobController {
             while existing_indices.contains(&idx) {
                 idx += 1;
             }
-            let Some((pod_name, pod)) = Self::build_pod(job_value, idx, owner_ref.clone())? else {
+            let Some((pod_key, pod)) = Self::build_pod(job_value, idx, pod_ns, owner_ref.clone())?
+            else {
                 break;
             };
-            let pod_key = ResourceKey::namespaced("", "v1", "Pod", pod_ns, &pod_name);
             commands.push(ResourceCommand::Put {
                 key: pod_key,
                 value: pod,
@@ -782,12 +796,39 @@ mod tests {
             "Job",
         )
         .unwrap();
-        let (name, pod) = JobController::build_pod(&j, 0, owner).unwrap().unwrap();
-        assert_eq!(name, "compute-0");
+        let (key, pod) = JobController::build_pod(&j, 0, "batch", owner)
+            .unwrap()
+            .unwrap();
+        assert_eq!(key.name, "compute-0");
         assert_eq!(
             pod.get("spec").unwrap().get("restartPolicy").unwrap(),
             "Never"
         );
+    }
+
+    /// The key a pod is written under and the namespace its body claims
+    /// come from one argument, so they agree for every namespace.
+    #[test]
+    fn job_build_pod_stamps_the_same_namespace_on_the_key_and_the_body() {
+        let j = json!({
+            "metadata": {"name": "compute", "namespace": "work"},
+            "spec": {
+                "template": {
+                    "spec": {"containers": [{"image": "alpine"}]}
+                }
+            }
+        });
+        let owner = owner_ref_for(
+            &json!({"metadata": {"name": "compute", "uid": "u"}}),
+            "batch/v1",
+            "Job",
+        )
+        .unwrap();
+        let (key, pod) = JobController::build_pod(&j, 0, "work", owner)
+            .unwrap()
+            .unwrap();
+        assert_eq!(key.namespace.as_deref(), Some("work"));
+        assert_eq!(pod["metadata"]["namespace"], "work");
     }
 
     #[test]

@@ -35,7 +35,7 @@ use crate::event_recorder::Reason as EventReason;
 use crate::meta::ObjectMeta;
 use crate::meta::{REPLICAS, ShapeError, array_mut};
 use crate::owned_children::{OwnedChildrenReconciler, ParentGvk, ReconcileDelta};
-use crate::owned_children::{TEMPLATE, pod_from_template};
+use crate::owned_children::{TEMPLATE, child_namespace, pod_from_template};
 use crate::owner::{OwnerReference, owner_ref_for};
 use crate::reads::gvk;
 use crate::status::pod_is_ready;
@@ -308,10 +308,7 @@ impl OwnedChildrenReconciler for StatefulSetController {
         // deployment→RS and replicaset→pod. Keying under the scope ns
         // (None→"default") put pods where the owned-pod query never looked
         // → recreate-every-tick hot loop for namespaced StatefulSets.
-        let pod_ns = sts_value.namespace().map_or_else(
-            || self.namespace.as_deref().unwrap_or("default").to_string(),
-            |c| c.to_owned(),
-        );
+        let pod_ns = child_namespace(sts_value, self.namespace.as_deref());
 
         // Every owned pod, Terminating ones included: an ordinal is an
         // identity, and a Terminating `{sts}-{n}` still holds it until its
@@ -341,13 +338,13 @@ impl OwnedChildrenReconciler for StatefulSetController {
         // a creation-time shape, not a desired state.
         let existing_pvcs: std::collections::BTreeSet<String> = self
             .store
-            .list("", "v1", "PersistentVolumeClaim", Some(&pod_ns))
+            .list("", "v1", "PersistentVolumeClaim", Some(pod_ns))
             .await
             .into_iter()
             .map(|(k, _)| k.name)
             .collect();
         for ordinal in 0..desired {
-            for (pvc_name, pvc) in Self::build_pvcs(sts_value, sts_name, ordinal, &pod_ns) {
+            for (pvc_name, pvc) in Self::build_pvcs(sts_value, sts_name, ordinal, pod_ns) {
                 if existing_pvcs.contains(&pvc_name) {
                     continue;
                 }
@@ -357,7 +354,7 @@ impl OwnedChildrenReconciler for StatefulSetController {
                         "",
                         "v1",
                         "PersistentVolumeClaim",
-                        &pod_ns,
+                        pod_ns,
                         &pvc_name,
                     ),
                     value: pvc,
@@ -376,7 +373,7 @@ impl OwnedChildrenReconciler for StatefulSetController {
             else {
                 continue;
             };
-            let pod_key = ResourceKey::namespaced("", "v1", "Pod", &pod_ns, &pod_name);
+            let pod_key = ResourceKey::namespaced("", "v1", "Pod", pod_ns, &pod_name);
             debug!(sts = sts_name, ordinal, "creating ordered pod");
             commands.push(ResourceCommand::Put {
                 key: pod_key,

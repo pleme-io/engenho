@@ -49,7 +49,8 @@ use crate::error::ControllerError;
 use crate::event_recorder::Reason as EventReason;
 use crate::meta::{ObjectMeta, ShapeError};
 use crate::owned_children::{
-    OwnedChildrenReconciler, ParentGvk, ReconcileDelta, pod_from_template, template_object_mut,
+    OwnedChildrenReconciler, ParentGvk, ReconcileDelta, child_namespace, pod_from_template,
+    template_object_mut,
 };
 use crate::owner::{OwnerReference, owner_ref_for};
 use crate::reads::gvk;
@@ -195,10 +196,7 @@ impl OwnedChildrenReconciler for DaemonSetController {
 
         // Pods go in the DS's OWN namespace (where owned-pod gathering
         // looks), not the controller scope ns.
-        let pod_ns = ds_value.namespace().map_or_else(
-            || self.namespace.as_deref().unwrap_or("default").to_string(),
-            |c| c.to_owned(),
-        );
+        let pod_ns = child_namespace(ds_value, self.namespace.as_deref());
 
         // The nodes already covered by an owned pod. A Terminating pod
         // still covers its node: its replacement would take the same name
@@ -222,7 +220,7 @@ impl OwnedChildrenReconciler for DaemonSetController {
             else {
                 continue;
             };
-            let pod_key = ResourceKey::namespaced("", "v1", "Pod", &pod_ns, &pod_name);
+            let pod_key = ResourceKey::namespaced("", "v1", "Pod", pod_ns, &pod_name);
             debug!(node = %node_name, pod = %pod_name, "creating node-pinned daemon pod");
             commands.push(ResourceCommand::Put {
                 key: pod_key,

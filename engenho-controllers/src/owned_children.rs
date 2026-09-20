@@ -128,6 +128,26 @@ pub fn live_children(
     owned.iter().filter(|(_, child)| !child.is_terminating())
 }
 
+/// The namespace a templated child is born into: its PARENT's.
+///
+/// The parent's namespace is where [`gather_owned`] re-lists the child on
+/// the next tick, so it is the only namespace a child can be created in
+/// and still be found. The controller's own `scope` is the fallback for a
+/// parent carrying no namespace, and `default` the fallback for an
+/// all-namespaces controller (`scope` = `None`), which has no scope to
+/// fall back to.
+///
+/// Reading `scope` FIRST is how a writer loses its children: an
+/// all-namespaces controller would put every child in `default`, the
+/// gather would look in the parent's namespace and find none, and the
+/// writer would create the same child again on every tick — a `Put` with
+/// `expected: None` over whatever the scheduler and kubelet had written
+/// on it.
+#[must_use]
+pub fn child_namespace<'a>(parent: &'a Value, scope: Option<&'a str>) -> &'a str {
+    parent.namespace().or(scope).unwrap_or("default")
+}
+
 /// What the blanket does with one child command, decided from the object
 /// the store holds at the command's key when it is about to propose it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
