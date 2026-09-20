@@ -1,0 +1,43 @@
+# engenho-apiserver — crate-local clippy config.
+#
+# clippy reads exactly ONE clippy.toml per crate (the first one found
+# walking up from the crate manifest), so this file REPLACES the
+# workspace-root ../clippy.toml for engenho-apiserver. The root carries
+# comments only — no settings — so nothing is lost; if it ever gains any,
+# copy them here. Same arrangement as engenho-kubelet/clippy.toml.
+#
+# ── Every detached task names who it serves (T0.4) ───────────────────────
+#
+# A bare `tokio::spawn` cuts work loose from the thing that asked for it.
+# Nothing joins it, nothing cancels it when the client hangs up, and a
+# panic inside it surfaces only as a task that quietly stopped — the
+# apiserver keeps answering while the work it promised is gone. The two
+# spawns this crate ships in `src/` are not that: each one IS the server's
+# whole lifetime, owned by the `Server` handle that joins it on shutdown.
+#
+# Banning the methods does NOT make an unowned task unrepresentable — a
+# spawn is still spellable. It makes an UNEXPLAINED one fail the lint: the
+# only way past is `#[expect(clippy::disallowed_methods, reason = "…")]`
+# naming what the task serves. Tier: CI/lint-caught, not a type.
+#
+# The pairing is two-sided, which is what keeps it from rotting. An
+# unfulfilled `#[expect]` is itself a warning, so dropping the ban below
+# turns every attribute that was relying on it into an error, and adding a
+# new spawn without an attribute is an error too. Neither half drifts
+# alone. (Measured: emptying this list makes clippy reject four
+# `#[expect]`s in src/; the reverse red run is in the commit that added
+# this file.)
+#
+# `tokio::spawn` and `tokio::task::spawn` are the same function reached by
+# two paths, and clippy reports whichever one it resolved — the canonical
+# one. Both are listed so a reader grepping for the spelling they wrote
+# finds it here; note that deleting only the alias changes nothing, since
+# the canonical entry still matches. `JoinSet::spawn` is listed ahead of
+# its first use, so the owned-task refactor cannot bring an unexplained
+# spawn in with it.
+disallowed-methods = [
+  { path = "tokio::spawn", reason = "a detached task outlives the request that asked for it: own it (a JoinSet / a Server handle) or state what it serves in an #[expect] reason" },
+  { path = "tokio::task::spawn", reason = "a detached task outlives the request that asked for it: own it (a JoinSet / a Server handle) or state what it serves in an #[expect] reason" },
+  { path = "tokio::task::spawn_blocking", reason = "a detached blocking task outlives the request that asked for it: own it or state what it serves in an #[expect] reason" },
+  { path = "tokio::task::JoinSet::spawn", reason = "spawn onto a JoinSet the caller owns and state what the task serves in an #[expect] reason" },
+]

@@ -123,6 +123,12 @@ impl ApiServer {
         let bound_addr = listener.local_addr().map_err(ServerError::Bind)?;
 
         let (tx, rx) = tokio::sync::oneshot::channel();
+        // Detached from this function, not from the process: the handle goes
+        // straight into `Server::task`, and `shutdown()` joins it.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "server-lifetime task: the plaintext serve pump, owned by Server::task and joined by Server::shutdown"
+        )]
         let task = tokio::spawn(async move {
             axum::serve(listener, router)
                 .with_graceful_shutdown(async move {
@@ -190,6 +196,12 @@ impl ApiServer {
 
         let handle = Handle::new();
         let serve_handle = handle.clone();
+        // Same ownership as the plaintext pump: `Server::task` holds this
+        // handle and `shutdown()` joins it after signalling `Handle`.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "server-lifetime task: the TLS serve pump, owned by Server::task and joined by Server::shutdown"
+        )]
         let task = tokio::spawn(async move {
             axum_server::from_tcp(std_listener)
                 .acceptor(acceptor)

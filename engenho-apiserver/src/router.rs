@@ -3323,6 +3323,10 @@ mod tests {
         let state = RouterState::new(Vec::new());
         let s1 = state.clone();
         let s2 = state.clone();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test-scoped: one of two racing registrars, awaited below"
+        )]
         let t1 = tokio::spawn(async move {
             for i in 0..50 {
                 let plural = format!("widgets{i}");
@@ -3335,6 +3339,10 @@ mod tests {
                 ));
             }
         });
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test-scoped: the other racing registrar, awaited below"
+        )]
         let t2 = tokio::spawn(async move {
             for i in 0..50 {
                 let plural = format!("gadgets{i}");

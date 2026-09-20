@@ -71,6 +71,10 @@ impl Cluster {
         let first = path.clone();
         // The first lifetime runs on its own runtime, so dropping that runtime
         // ends every task holding the store: a kill after a clean flush.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test-scoped: the store's first lifetime on its own runtime, awaited before the reload"
+        )]
         tokio::task::spawn_blocking(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()

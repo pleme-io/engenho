@@ -1228,6 +1228,10 @@ async fn concurrent_patches_lose_no_update() {
     let mut writers = Vec::new();
     for i in 0..WRITERS {
         let (client, url) = (client.clone(), url.clone());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test-scoped: one concurrent PATCH writer, collected into `writers` and awaited"
+        )]
         writers.push(tokio::spawn(async move {
             client
                 .patch(&url)
@@ -1274,6 +1278,10 @@ async fn concurrent_creates_of_one_name_succeed_exactly_once() {
     let mut writers = Vec::new();
     for i in 0..WRITERS {
         let (client, url) = (client.clone(), url.clone());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test-scoped: one concurrent POST writer, collected into `writers` and awaited"
+        )]
         writers.push(tokio::spawn(async move {
             let status = client
                 .post(&url)

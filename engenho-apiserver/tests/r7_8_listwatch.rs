@@ -1138,6 +1138,10 @@ async fn a_list_ahead_of_the_store_is_served_once_the_store_reaches_it() {
     post_pod(&client, addr, "default", &pod_body("before")).await;
     let ahead = store.current_revision().await.get() + 1;
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test-scoped: the LIST that must park until the store reaches the asked-for revision, awaited below"
+    )]
     let list = tokio::spawn({
         let client = client.clone();
         async move {
