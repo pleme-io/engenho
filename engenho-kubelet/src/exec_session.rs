@@ -65,8 +65,8 @@ const SUBPROTOCOL: &str = crate::exec_channel::SUBPROTOCOL_V5;
 /// What the client asked for, as parsed off the query string.
 ///
 /// `command` repeats — `?command=sh&command=-c&command=ls` — which
-/// `serde_urlencoded` cannot express, so this is parsed by hand rather
-/// than derived. A derive here would silently keep only the LAST
+/// `serde_urlencoded` cannot express, so the pairs are folded by hand
+/// rather than derived. A derive here would silently keep only the LAST
 /// occurrence and run `ls` with no `sh -c`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExecQuery {
@@ -83,16 +83,26 @@ impl ExecQuery {
     ///
     /// Unknown parameters are ignored: upstream adds them over time and a
     /// kubelet that 400s on an unrecognised one breaks on a client upgrade.
+    ///
+    /// ★ THE DECODING IS [`form_urlencoded`], NOT A LOCAL DECODER. What is
+    /// needed here is exactly `application/x-www-form-urlencoded`: `+` to
+    /// space, `%XX` to a byte, lossy UTF-8, and — the property that matters
+    /// for a command line — an invalid escape kept VERBATIM rather than
+    /// dropped, because a command word silently losing a `%` runs a
+    /// different program than the operator typed. `url` already pulls
+    /// `form_urlencoded` in through reqwest, so that decoder is linked into
+    /// this binary whether or not this module calls it; a hand-written one
+    /// was a second implementation of code already present, with its own
+    /// escape-boundary arithmetic to get wrong. Only the FOLD stays local,
+    /// because `command` repeats.
     #[must_use]
     pub fn parse(raw: &str) -> Self {
         let mut q = Self::default();
-        for pair in raw.split('&').filter(|p| !p.is_empty()) {
-            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            let v = percent_decode(v);
-            let on = v == "true" || v == "1";
-            match percent_decode(k).as_str() {
-                "command" => q.command.push(v),
-                "container" => q.container = Some(v),
+        for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
+            let on = matches!(v.as_ref(), "true" | "1");
+            match k.as_ref() {
+                "command" => q.command.push(v.into_owned()),
+                "container" => q.container = Some(v.into_owned()),
                 "stdin" | "input" => q.stdin = on,
                 "stdout" | "output" => q.stdout = on,
                 "stderr" | "error" => q.stderr = on,
@@ -102,47 +112,6 @@ impl ExecQuery {
         }
         q
     }
-}
-
-/// Decode one `application/x-www-form-urlencoded` component.
-///
-/// Hand-written rather than pulled from a crate: the whole grammar is
-/// `+` → space and `%XX` → byte, this crate needs no other URL handling,
-/// and a dependency added for fifteen lines is a dependency to keep
-/// current forever. An invalid escape is kept VERBATIM rather than
-/// dropped — a command word silently losing a `%` would run a different
-/// program than the operator typed.
-#[must_use]
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
-                match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                    Some(b) => {
-                        out.push(b);
-                        i += 3;
-                    }
-                    None => {
-                        out.push(b'%');
-                        i += 1;
-                    }
-                }
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// A session engenho has agreed to serve.
@@ -246,13 +215,21 @@ mod tests {
     }
 
     #[test]
-    fn percent_decoding_handles_plus_escapes_and_malformed_input() {
-        assert_eq!(percent_decode("ls+%2Ftmp"), "ls /tmp");
-        assert_eq!(percent_decode("%E2%9C%93"), "\u{2713}");
-        // A truncated or non-hex escape is KEPT, never dropped: silently
-        // deleting a character changes which program runs.
-        assert_eq!(percent_decode("100%"), "100%");
-        assert_eq!(percent_decode("a%zz"), "a%zz");
+    fn a_command_word_arrives_decoded_exactly_as_typed() {
+        // Asserted through `parse`, not through a decoder function: what
+        // must hold is a property of the ARGV the runtime is handed, and
+        // that survives swapping which decoder produces it.
+        assert_eq!(q("command=ls+%2Ftmp").command, vec!["ls /tmp"]);
+        assert_eq!(q("command=%E2%9C%93").command, vec!["\u{2713}"]);
+    }
+
+    #[test]
+    fn a_malformed_escape_is_kept_verbatim_never_dropped() {
+        // A truncated or non-hex escape is KEPT: a decoder that deleted
+        // the `%` would hand the runtime a different program than the
+        // operator typed, and nothing downstream could tell.
+        assert_eq!(q("command=100%").command, vec!["100%"]);
+        assert_eq!(q("command=a%zz").command, vec!["a%zz"]);
     }
 
     #[test]

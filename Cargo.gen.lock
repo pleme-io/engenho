@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "100394f2985b33477d425787e2a7737e043d4d10150faa2354437724e6d76ac4",
+  "cargo_lock_sha256": "3c12ced9284faf79fa3cfe89b45725acbc63f04ab55e350b3eb19b0c278a5363",
   "manifest_sha256": {
     "Cargo.toml": "8332a2d94b1671c5cf0841dc7e18819b41b16aeab29f2caaff1b43e5b2394ac2",
     "engenho-apiserver/Cargo.toml": "95b6377538af933cc2ffb4135b0ac3baeaf6609c0df8b06eccb9a25796bbf27f",
@@ -17,7 +17,7 @@
     "engenho-kube-client/Cargo.toml": "91708a8a8ec2457678a3dcb977c6145d09b82a0930e609381cce93af4a1c7b3e",
     "engenho-kube-codegen/Cargo.toml": "2fd91bb5b562a4adbd5f8298595155bcdbb51c52070e49b2efc47cc805a070ea",
     "engenho-kube-proto/Cargo.toml": "7545b21650bdbf36fa4b0592ee3659069a39555f10174f42142bf337b1f1c00b",
-    "engenho-kubelet/Cargo.toml": "e6e0a52fade25343da69129b7ce04d396a15d930903084d09e564e0716fb2ee1",
+    "engenho-kubelet/Cargo.toml": "10e6d8b1fa4ced56f9cc820d9a6ba64797b4c4538710c42c62bde0253fd5c13e",
     "engenho-mcp/Cargo.toml": "dc06fc92995d436359c7da1e38aff4fa8fbd4ed1bdb9f70d815f1e0d27163086",
     "engenho-oracle/Cargo.toml": "9b0da2a6c1d469c28eb0617b8d71df0b0bf6db7751596956e0bb74a6ac979984",
     "engenho-revoada/Cargo.toml": "08cfd6e45e8acfb75f3073e3a70a9a11a9c33575c43509d0199b1e73bb8012f9",
@@ -5926,6 +5926,16 @@
           {
             "name": "engenho_types",
             "package_key": "engenho-types-0.53.118",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "form_urlencoded",
+            "package_key": "form_urlencoded-1.2.2",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
