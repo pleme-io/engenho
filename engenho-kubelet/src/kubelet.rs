@@ -6916,6 +6916,20 @@ impl crate::server::KubeletApi for Kubelet {
             .await
             .map_err(|e| e.to_string())
     }
+
+    /// A bare `Kubelet` has no supervisor observing its ticks, so the only
+    /// honest answer is [`engenho_substrate::Liveness::Unknown`] — and
+    /// `/healthz` renders that as a 500, never as ok.
+    ///
+    /// Written out rather than inherited from the trait's default on
+    /// purpose: this is the implementor a reader looks at, and "the kubelet
+    /// does not know" is a claim that should be stated where it is made.
+    /// The daemon does not serve this impl directly — it serves the
+    /// runtime's `WeakKubeletApi`, which is where the supervisor's liveness
+    /// row is reachable.
+    fn healthz(&self) -> engenho_substrate::Liveness {
+        engenho_substrate::Liveness::Unknown
+    }
 }
 
 impl Kubelet {

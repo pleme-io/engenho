@@ -19,6 +19,9 @@
 //!
 //! ★ WHAT IS AND IS NOT SERVED, stated plainly rather than discovered.
 //! `/containerLogs`, `/pods`, `/runningpods` and `/healthz` are served.
+//! `/healthz` answers from the kubelet's OBSERVED liveness, not from a
+//! constant — 200 only for [`engenho_substrate::Liveness::Alive`], 500 for
+//! unknown, stalled and dead. See [`KubeletApi::healthz`].
 //! `/exec` is served over the `v5.channel.k8s.io` WebSocket subprotocol
 //! for NON-interactive commands — `kubectl exec <pod> -- <cmd>` — which is
 //! the overwhelming majority of real exec traffic. `-i` and `-t` are
@@ -27,6 +30,7 @@
 //! `/attach` and `/portForward` remain a typed 501: both are inherently
 //! interactive and there is nothing honest to serve them with yet.
 
+use std::fmt;
 use std::sync::Arc;
 
 use axum::Router;
@@ -35,6 +39,7 @@ use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
+use engenho_substrate::Liveness;
 use serde::Deserialize;
 
 use crate::backend::{ExecOutcome, LogOptions};
@@ -78,6 +83,26 @@ pub trait KubeletApi: Send + Sync + 'static {
         container: &str,
         argv: &[String],
     ) -> Result<ExecOutcome, String>;
+
+    /// This kubelet's own liveness, as someone OBSERVED it.
+    ///
+    /// ★ THE ANSWER IS READ, NOT ASSERTED. `/healthz` used to be the
+    /// constant `"ok"` with a test pinning that constant, so the endpoint
+    /// reported health for a kubelet whose controller had been retired for
+    /// twelve hours (ryn, 2026-09-18) and for a process whose retry loop had
+    /// pegged a core and hung every API read (plo, 2026-09-06). Both were
+    /// visible in data the process already held and invisible in what it
+    /// said. Returning a [`Liveness`] is what forces the endpoint to read
+    /// it; see [`engenho_substrate::freshness`] for the judge.
+    ///
+    /// The default is [`Liveness::Unknown`] because that is the TRUTHFUL
+    /// answer for an implementor nobody observes — not a convenience and
+    /// not a fallback. An implementor that holds a supervisor's rows
+    /// overrides this and answers from them; one that holds none is already
+    /// correct, and renders a 500 rather than a false ok.
+    fn healthz(&self) -> Liveness {
+        Liveness::Unknown
+    }
 }
 
 /// Query parameters `kubectl logs` sends.
@@ -261,8 +286,56 @@ async fn run_exec(
     let _ = socket.close().await;
 }
 
-async fn healthz() -> impl IntoResponse {
-    "ok"
+/// What `/healthz` answers for one observed [`Liveness`].
+///
+/// ★ ONE VALUE DECIDES BOTH FACES. The status code and the body are both
+/// derived from the same `Liveness`, so a 200 carrying a body that says
+/// `dead` cannot be written: the handler never picks a status, and there is
+/// no constructor that takes one.
+#[derive(Debug, Clone, Copy)]
+pub struct Healthz(Liveness);
+
+impl Healthz {
+    /// Render an observation.
+    #[must_use]
+    pub const fn of(liveness: Liveness) -> Self {
+        Self(liveness)
+    }
+
+    /// 200 for [`Liveness::Alive`] and 500 for every other state.
+    ///
+    /// `Unknown` is a 500 deliberately: never-observed is its own state, and
+    /// folding it into ok would be the constant answer again, just computed.
+    #[must_use]
+    pub const fn status(self) -> StatusCode {
+        if self.0.is_alive() {
+            StatusCode::OK
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    }
+}
+
+impl fmt::Display for Healthz {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            // Upstream's body, and what every probe already matches on.
+            Liveness::Alive => f.write_str("ok"),
+            // `Liveness`'s own `Display` names the state and, for a stall,
+            // when the child was last seen.
+            other => write!(f, "kubelet is not alive: {other}"),
+        }
+    }
+}
+
+impl IntoResponse for Healthz {
+    fn into_response(self) -> axum::response::Response {
+        (self.status(), self.to_string()).into_response()
+    }
+}
+
+async fn healthz(State(s): State<KubeletServer>) -> impl IntoResponse {
+    Healthz::of(s.api.healthz())
 }
 
 async fn stream_unsupported() -> impl IntoResponse {
@@ -279,12 +352,22 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
+    use engenho_substrate::Instant;
     use tower::ServiceExt as _;
 
-    struct FakeApi;
+    /// The fake reports whatever liveness a test hands it, because
+    /// `/healthz` now has four distinguishable answers and a fixture that
+    /// can only produce one of them cannot tell them apart.
+    struct FakeApi {
+        liveness: Liveness,
+    }
 
     #[async_trait::async_trait]
     impl KubeletApi for FakeApi {
+        fn healthz(&self) -> Liveness {
+            self.liveness
+        }
+
         async fn container_logs(
             &self,
             namespace: &str,
@@ -325,8 +408,30 @@ mod tests {
         }
     }
 
+    fn app_reporting(liveness: Liveness) -> Router {
+        KubeletServer::new(Arc::new(FakeApi { liveness })).routes()
+    }
+
     fn app() -> Router {
-        KubeletServer::new(Arc::new(FakeApi)).routes()
+        app_reporting(Liveness::Alive)
+    }
+
+    /// `/healthz` against a kubelet observed in `liveness`.
+    async fn healthz_of(liveness: Liveness) -> (StatusCode, String) {
+        let res = app_reporting(liveness)
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("routes");
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// A GET carrying the v5 subprotocol offer but NO upgrade — enough to
@@ -417,10 +522,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn healthz_answers_so_a_probe_can_tell_the_kubelet_is_up() {
-        let (status, body) = get_body("/healthz").await;
+    async fn healthz_is_ok_only_for_a_kubelet_observed_alive() {
+        let (status, body) = healthz_of(Liveness::Alive).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, "ok");
+    }
+
+    #[tokio::test]
+    async fn healthz_refuses_every_state_that_is_not_alive_and_names_it() {
+        // The defect this pins: a constant "ok" reported health for a
+        // kubelet that had not ticked in twelve hours, and a test pinned
+        // the constant. Unknown is NOT folded into ok — never-observed is
+        // its own answer, and an operator reading the body learns WHICH of
+        // the three it got.
+        for (liveness, state) in [
+            (Liveness::Unknown, "unknown"),
+            (
+                Liveness::Stalled {
+                    since: Instant::from_ms(1_000),
+                },
+                "stalled",
+            ),
+            (Liveness::Dead, "dead"),
+        ] {
+            let (status, body) = healthz_of(liveness).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{state}");
+            assert!(body.contains(state), "{state}: got {body}");
+        }
     }
 
     #[tokio::test]
