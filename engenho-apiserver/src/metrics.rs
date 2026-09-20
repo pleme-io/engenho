@@ -39,6 +39,25 @@
 //! | `controller_runtime_reconcile_total{controller,result}` | the [`MetricsSource`] |
 //! | `engenho_controller_last_tick_timestamp_seconds{controller}` | the [`MetricsSource`] |
 //! | `engenho_would_reject_total{gate,reason}` | the rollout-gate ledger |
+//! | `engenho_watch_ends_total{end}` | the router's [`crate::counters::ApiCounters`] |
+//! | `engenho_content_negotiation_total{direction,served}` | the same counters |
+//!
+//! ★ THE ROUTER'S OWN COUNTERS RENDER EVERY ROW, ZEROS INCLUDED, and that
+//! is not the same claim the source-derived families refuse to make. A row
+//! there would be a number nobody took; a row here is one this process
+//! counted and found to be none. Rendering the whole closed series set from
+//! the first scrape is also what lets an alert on the rate of a bad watch
+//! end exist before the first bad watch end does. See
+//! [`crate::counters`] for the label vocabulary, which is closed: every
+//! value comes from an enum, never from a request.
+//!
+//! ★ ONE REQUEST CAN COUNT TWICE IN THE NEGOTIATION FAMILY, on purpose.
+//! The family counts DECISIONS, not requests. A client that prefers
+//! protobuf is counted once as `direction="response",served="protobuf"`
+//! when `Accept` is read, and again as `served="json_fallback"` if the
+//! object turns out to have no exact protobuf form. Summing the response
+//! direction therefore over-counts requests, and the fallback rate is read
+//! against the protobuf count rather than against the total.
 //!
 //! ★ NAMES ARE UPSTREAM'S WHERE UPSTREAM HAS ONE. `etcd_object_counts` is
 //! the name kube-apiserver published this gauge under, and
@@ -411,6 +430,64 @@ pub fn log_would_reject(event: &engenho_substrate::WouldReject<'_>) {
     );
 }
 
+/// The name of the watch-end counter. engenho-native: kube-apiserver counts
+/// watch events and watchers, never how a watch STOPPED, because its cacher
+/// has only one bad ending (`too old resource version`) to report.
+pub const WATCH_ENDS_TOTAL: &str = "engenho_watch_ends_total";
+
+/// The name of the content-negotiation counter. engenho-native for the same
+/// reason: upstream's negotiation cannot fall back, so it has nothing to
+/// count.
+pub const CONTENT_NEGOTIATION_TOTAL: &str = "engenho_content_negotiation_total";
+
+/// `engenho_watch_ends_total{end}`: how streaming watches stopped, by what
+/// it cost the client.
+///
+/// Every [`crate::counters::WatchEndLabel`] renders, in `ALL` order, so the
+/// series set is the same at every scrape and from the first one.
+#[must_use]
+pub fn watch_ends_family(counters: &crate::counters::ApiCounters) -> MetricFamily {
+    MetricFamily {
+        name: WATCH_ENDS_TOTAL.into(),
+        help: "Streaming watches that stopped, by how they ended.".into(),
+        kind: MetricType::Counter,
+        samples: counters
+            .watch_ends()
+            .into_iter()
+            .map(|(end, count)| Sample {
+                labels: vec![("end".into(), end.label().into())],
+                value: as_sample(count),
+            })
+            .collect(),
+    }
+}
+
+/// `engenho_content_negotiation_total{direction,served}`: what each
+/// content-type decision resolved to, on each side of the exchange.
+///
+/// Label order is fixed (`direction`, then `served`) and the samples are in
+/// the two enums' `ALL` order. A response can be counted twice — see this
+/// module's header — because the family counts decisions, not requests.
+#[must_use]
+pub fn content_negotiation_family(counters: &crate::counters::ApiCounters) -> MetricFamily {
+    MetricFamily {
+        name: CONTENT_NEGOTIATION_TOTAL.into(),
+        help: "Content-type decisions, by direction and what they resolved to.".into(),
+        kind: MetricType::Counter,
+        samples: counters
+            .negotiations()
+            .into_iter()
+            .map(|(direction, served, count)| Sample {
+                labels: vec![
+                    ("direction".into(), direction.label().into()),
+                    ("served".into(), served.label().into()),
+                ],
+                value: as_sample(count),
+            })
+            .collect(),
+    }
+}
+
 /// Everything `GET /metrics` serves, rendered from the router's state and,
 /// when one is installed, its [`MetricsSource`].
 pub async fn render_state(state: &crate::router::RouterState) -> String {
@@ -419,6 +496,8 @@ pub async fn render_state(state: &crate::router::RouterState) -> String {
         families.extend(source_families(&source.snapshot().await));
     }
     families.push(would_reject_family(&state.would_reject.snapshot()));
+    families.push(watch_ends_family(&state.counters));
+    families.push(content_negotiation_family(&state.counters));
     render(&families)
 }
 

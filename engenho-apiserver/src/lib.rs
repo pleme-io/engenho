@@ -35,6 +35,7 @@ pub mod audit;
 pub mod authn;
 pub mod authz;
 pub mod coords;
+pub mod counters;
 pub mod defaulting;
 pub mod discovery;
 pub mod error;
@@ -73,6 +74,7 @@ pub use coords::{
     RequestInfo, RequestInfoError, RequestTarget, ResourceCoords, parse_resource_path,
     resource_verb,
 };
+pub use counters::{ApiCounters, Direction, Negotiated, WatchEndLabel};
 pub use discovery::{
     APIGroup, APIGroupList, APIResource, APIResourceList, APIVersions, GroupVersionForDiscovery,
     ServerAddressByClientCIDR,

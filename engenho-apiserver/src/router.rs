@@ -52,6 +52,7 @@ use engenho_types::patch::PatchType;
 use utoipa::OpenApi;
 
 use crate::accept::{self, Served};
+use crate::counters::{ApiCounters, Direction, Negotiated, WatchEndLabel};
 use crate::discovery;
 use crate::error::{ApiError, MethodNotSupported};
 use crate::field_validation::{
@@ -148,6 +149,19 @@ pub struct RouterState {
     /// `None` ⇒ those families are absent from the scrape (a dashboard
     /// reads "no data"), never rendered as zeros it would chart as real.
     pub metrics_source: Option<Arc<dyn crate::metrics::MetricsSource>>,
+    /// What the router counts about its OWN decisions: how streaming
+    /// watches ended, and what each content-type decision resolved to.
+    /// `/metrics` renders them as `engenho_watch_ends_total{end}` and
+    /// `engenho_content_negotiation_total{direction,served}`.
+    ///
+    /// Unlike [`Self::would_reject`] this is NOT an argument and has no
+    /// installer: nothing outside this crate increments it, so there is no
+    /// second owner to share one with, and a fresh set per router is
+    /// exactly right — the counts belong to the router that made the
+    /// decisions. Every clone of a `RouterState` shares the same counters,
+    /// which is what makes a per-request handler clone's increment visible
+    /// to the `/metrics` handler's clone.
+    pub counters: Arc<ApiCounters>,
 }
 
 impl RouterState {
@@ -214,6 +228,9 @@ impl RouterState {
             liveness: None,
             readyz_store_read_timeout: crate::health::DEFAULT_STORE_READ_TIMEOUT,
             metrics_source: None,
+            // Zeroed, not absent: this router has decided nothing yet, and
+            // that is a measurement the scrape can render.
+            counters: Arc::new(ApiCounters::default()),
         }
     }
 
@@ -892,7 +909,12 @@ impl ResponseCodec {
     /// `Accept: text/html` returned **200 with a JSON body** — the server
     /// ignored the header entirely and sent something the client had
     /// explicitly said it could not read.
-    fn from_headers(headers: &HeaderMap) -> Result<Self, ApiError> {
+    ///
+    /// Every outcome, the 406 included, is counted into `counters` as a
+    /// `direction="response"` negotiation. Table and `PartialObjectMetadata`
+    /// count as JSON: both are carried as `application/json`, which is what
+    /// the client selects its decoder from.
+    fn from_headers(headers: &HeaderMap, counters: &ApiCounters) -> Result<Self, ApiError> {
         let accept = headers
             .get(ACCEPT)
             .and_then(|v| v.to_str().ok())
@@ -902,6 +924,7 @@ impl ResponseCodec {
         // failed negotiation.
         let negotiated = accept::negotiate(accept);
         if !accept.trim().is_empty() && negotiated.is_none() {
+            counters.negotiated(Direction::Response, Negotiated::NotAcceptable);
             return Err(ApiError::NotAcceptable(
                 [
                     "only the following media types are acceptable: application/json, \
@@ -920,6 +943,7 @@ impl ResponseCodec {
         if crate::table::accept_wants_table(accept) {
             // `includeObject` is a query parameter, not part of Accept. The
             // upstream default (Metadata) is what kubectl and k9s rely on.
+            counters.negotiated(Direction::Response, Negotiated::Json);
             Ok(ResponseCodec::Table(crate::table::IncludeObject::default()))
         } else if crate::table::accept_wants_partial_metadata(accept) {
             // BEFORE protobuf, for the same reason Table is: the metadata
@@ -934,10 +958,13 @@ impl ResponseCodec {
             // `application/json`, and client-go selects its decoder from the
             // response Content-Type, so this is honest negotiation rather
             // than ignoring the preference.
+            counters.negotiated(Direction::Response, Negotiated::Json);
             Ok(ResponseCodec::PartialMetadata)
         } else if negotiated == Some(Served::Protobuf) {
+            counters.negotiated(Direction::Response, Negotiated::Protobuf);
             Ok(ResponseCodec::Protobuf(JsonFallback::from_accept(accept)))
         } else {
+            counters.negotiated(Direction::Response, Negotiated::Json);
             Ok(ResponseCodec::Json)
         }
     }
@@ -983,8 +1010,12 @@ fn handler_gvk(h: &Arc<dyn ResourceHandler>) -> Gvk {
 /// `/status` or `/scale` PUT, a `TokenRequest`). See [`decode_body`]; what a
 /// protobuf transcode could not carry is answered with warnings only where
 /// the body IS the object ([`decode_object_body`]).
-fn decode_write_body(headers: &HeaderMap, raw: &[u8]) -> Result<serde_json::Value, ApiError> {
-    decode_body(headers, raw).map(|decoded| decoded.value)
+fn decode_write_body(
+    headers: &HeaderMap,
+    raw: &[u8],
+    counters: &ApiCounters,
+) -> Result<serde_json::Value, ApiError> {
+    decode_body(headers, raw, counters).map(|decoded| decoded.value)
 }
 
 /// Decode a protobuf request body through the descriptor-driven transcoder.
@@ -1003,13 +1034,22 @@ pub(crate) fn decode_protobuf_body(raw: &[u8]) -> Result<Decoded, ApiError> {
 ///     JSON upstream serves).
 ///   * anything else → a typed [`ApiError::UnsupportedMediaType`] (HTTP
 ///     415, proper K8s `Status` body) — NOT axum's plain-text rejection.
-fn decode_body(headers: &HeaderMap, raw: &[u8]) -> Result<Decoded, ApiError> {
+///
+/// Which of the three it was is counted into `counters` as a
+/// `direction="request"` negotiation, BEFORE the body is parsed: the count
+/// says which decoder was selected, not whether the bytes decoded.
+fn decode_body(
+    headers: &HeaderMap,
+    raw: &[u8],
+    counters: &ApiCounters,
+) -> Result<Decoded, ApiError> {
     let content_type = headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let media = content_type.split(';').next().unwrap_or("").trim();
     if media.is_empty() || media.eq_ignore_ascii_case("application/json") {
+        counters.negotiated(Direction::Request, Negotiated::Json);
         serde_json::from_slice(raw)
             .map(|value| Decoded {
                 value,
@@ -1017,8 +1057,10 @@ fn decode_body(headers: &HeaderMap, raw: &[u8]) -> Result<Decoded, ApiError> {
             })
             .map_err(|e| ApiError::BadRequest(format!("invalid JSON request body: {e}")))
     } else if is_protobuf_content_type(content_type) {
+        counters.negotiated(Direction::Request, Negotiated::Protobuf);
         decode_protobuf_body(raw)
     } else {
+        counters.negotiated(Direction::Request, Negotiated::UnsupportedMediaType);
         Err(ApiError::UnsupportedMediaType(format!(
             "the body of the request was in an unsupported format - \
              accepted media types are application/json, \
@@ -1046,7 +1088,7 @@ fn decode_object_body(
         ObjectBody::normalize(h.group(), h.kind(), body)
             .map_err(|e| e.request_error(h.version(), h.kind()))
     };
-    let Decoded { value, losses } = decode_body(headers, raw)?;
+    let Decoded { value, losses } = decode_body(headers, raw, border.counters)?;
     // A protobuf body can carry what the transcode cannot keep (a field
     // number newer than the vendored descriptors): stored without it, and
     // the client is told, as a dropped JSON field is told under `Warn`.
@@ -1071,6 +1113,10 @@ struct Border<'a> {
     directive: Directive,
     warnings: Warnings,
     ledger: &'a engenho_substrate::WouldRejectLedger,
+    /// The router's counters, so a write's own content-type decisions —
+    /// its body's decoder and its response's encoder — are counted from
+    /// the same place the rest of the request's are.
+    counters: &'a ApiCounters,
 }
 
 impl<'a> Border<'a> {
@@ -1079,6 +1125,7 @@ impl<'a> Border<'a> {
             directive,
             warnings: Warnings::default(),
             ledger: &state.would_reject,
+            counters: &state.counters,
         }
     }
 
@@ -1202,6 +1249,7 @@ fn render_list(
     codec: ResponseCodec,
     gvk: &Gvk,
     value: serde_json::Value,
+    counters: &ApiCounters,
 ) -> Result<Response, ApiError> {
     // ── ★ A LIST IS ENCODED AS `<Kind>List`, NOT AS `<Kind>` ──────────────
     // The protobuf codec derives its descriptor from this GVK. Passing the
@@ -1229,7 +1277,7 @@ fn render_list(
             k
         },
     };
-    render_object(codec, &list_gvk, StatusCode::OK, value)
+    render_object(codec, &list_gvk, StatusCode::OK, value, counters)
 }
 
 fn render_object(
@@ -1237,6 +1285,7 @@ fn render_object(
     gvk: &Gvk,
     status: StatusCode,
     value: serde_json::Value,
+    counters: &ApiCounters,
 ) -> Result<Response, ApiError> {
     match codec {
         ResponseCodec::Json => Ok((status, Json(value)).into_response()),
@@ -1253,12 +1302,19 @@ fn render_object(
         // object omitted TypeMeta. JSON answers whenever protobuf would not
         // be exact and the client takes JSON: a kind with no vendored
         // message, a stored value with no protobuf form, or a known loss.
+        //
+        // That fallback is the SECOND content-type decision this request
+        // makes — `Accept` already counted `protobuf` — and it is counted
+        // here, where it is taken. Until now it left only a `debug!` no
+        // dashboard reads, so a Go client silently getting JSON for every
+        // Job in the cluster was invisible from outside the log.
         ResponseCodec::Protobuf(fallback) => match (proto_transcode::encode(gvk, &value), fallback)
         {
             (Ok(encoded), JsonFallback::Admitted) if encoded.losses.is_empty() => {
                 Ok(protobuf_response(status, encoded.bytes))
             }
             (Ok(encoded), JsonFallback::Admitted) => {
+                counters.negotiated(Direction::Response, Negotiated::JsonFallback);
                 tracing::debug!(
                     kind = %gvk.kind,
                     losses = ?encoded.losses,
@@ -1267,6 +1323,7 @@ fn render_object(
                 Ok((status, Json(value)).into_response())
             }
             (Err(error), JsonFallback::Admitted) => {
+                counters.negotiated(Direction::Response, Negotiated::JsonFallback);
                 tracing::debug!(kind = %gvk.kind, %error, "no protobuf form; answering JSON");
                 Ok((status, Json(value)).into_response())
             }
@@ -1300,9 +1357,10 @@ async fn do_get(
     ns: Option<&str>,
     name: &str,
     codec: ResponseCodec,
+    counters: &ApiCounters,
 ) -> Result<Response, ApiError> {
     let v = h.get(ns, name).await?;
-    render_object(codec, &handler_gvk(h), StatusCode::OK, v)
+    render_object(codec, &handler_gvk(h), StatusCode::OK, v, counters)
 }
 
 async fn do_create(
@@ -1316,8 +1374,14 @@ async fn do_create(
 ) -> Result<Response, ApiError> {
     let body = decode_object_body(h, headers, raw, border)?;
     let v = h.create(ns, body, user_info, dry_run).await?;
-    let codec = ResponseCodec::from_headers(headers)?;
-    render_object(codec, &handler_gvk(h), StatusCode::CREATED, v)
+    let codec = ResponseCodec::from_headers(headers, border.counters)?;
+    render_object(
+        codec,
+        &handler_gvk(h),
+        StatusCode::CREATED,
+        v,
+        border.counters,
+    )
 }
 
 #[allow(clippy::too_many_arguments)] // the request, its target, and its border
@@ -1333,8 +1397,8 @@ async fn do_replace(
 ) -> Result<Response, ApiError> {
     let body = decode_object_body(h, headers, raw, border)?;
     let v = h.replace(ns, name, body, user_info, dry_run).await?;
-    let codec = ResponseCodec::from_headers(headers)?;
-    render_object(codec, &handler_gvk(h), StatusCode::OK, v)
+    let codec = ResponseCodec::from_headers(headers, border.counters)?;
+    render_object(codec, &handler_gvk(h), StatusCode::OK, v, border.counters)
 }
 
 #[allow(clippy::too_many_arguments)] // the request, its target, and its border
@@ -1401,10 +1465,11 @@ async fn do_patch(
     // surfaces the status via the response — here we keep 200 for parity with
     // the existing patch path (kubectl apply --server-side accepts both, and
     // the read-back object carries the committed state either way).
-    let codec = ResponseCodec::from_headers(headers)?;
-    render_object(codec, &gvk, StatusCode::OK, v)
+    let codec = ResponseCodec::from_headers(headers, border.counters)?;
+    render_object(codec, &gvk, StatusCode::OK, v, border.counters)
 }
 
+#[allow(clippy::too_many_arguments)] // the request, its target, and its counters
 async fn do_delete(
     h: &Arc<dyn ResourceHandler>,
     ns: Option<&str>,
@@ -1413,6 +1478,7 @@ async fn do_delete(
     p: &ListWatchParams,
     user_info: &UserInfo,
     dry_run: DryRun,
+    counters: &ApiCounters,
 ) -> Result<Response, ApiError> {
     // `?resourceVersion=N` is the K8s DELETE precondition
     // (`Preconditions.resourceVersion`); absent/"0" → unconditional.
@@ -1425,7 +1491,7 @@ async fn do_delete(
     let obj = h
         .delete_with_precondition(ns, name, expected, user_info, dry_run)
         .await?;
-    let codec = ResponseCodec::from_headers(headers)?;
+    let codec = ResponseCodec::from_headers(headers, counters)?;
     // PROTOBUF CAVEAT: the deleted-object branch encodes cleanly (its GVK
     // — Deployment, ConfigMap, … — is in the proto pool). The Status-Success
     // fallback only arises when no object existed; `Status` lives in
@@ -1435,9 +1501,15 @@ async fn do_delete(
     // to conformance: the conformance DELETE always targets an existing
     // object (object path → protobuf works).
     if is_status_value(&obj) {
-        return render_object(ResponseCodec::Json, &handler_gvk(h), StatusCode::OK, obj);
+        return render_object(
+            ResponseCodec::Json,
+            &handler_gvk(h),
+            StatusCode::OK,
+            obj,
+            counters,
+        );
     }
-    render_object(codec, &handler_gvk(h), StatusCode::OK, obj)
+    render_object(codec, &handler_gvk(h), StatusCode::OK, obj, counters)
 }
 
 /// `true` iff `v` is a `kind: "Status"` envelope — the meta/v1 Status that
@@ -1480,10 +1552,11 @@ async fn do_list_or_watch(
     watch: bool,
     p: ListWatchParams,
     codec: ResponseCodec,
+    counters: &Arc<ApiCounters>,
 ) -> Result<Response, ApiError> {
     let sel = p.selectors()?;
     if watch {
-        watch_response(h, namespace, p, sel, codec).await
+        watch_response(h, namespace, p, sel, codec, Arc::clone(counters)).await
     } else {
         p.validate_list()?;
         // Paged path when `limit` or `continue` is present; otherwise the
@@ -1513,6 +1586,7 @@ async fn do_list_or_watch(
                 codec,
                 &handler_gvk(&h),
                 h.list_response(items, rv, cont, remaining),
+                counters,
             )
         } else {
             let (items, rv) = h.list_at(namespace.as_deref(), &sel).await?;
@@ -1520,6 +1594,7 @@ async fn do_list_or_watch(
                 codec,
                 &handler_gvk(&h),
                 h.list_response(items, rv, None, None),
+                counters,
             )
         }
     }
@@ -1549,6 +1624,10 @@ struct WatchStreamState {
     deadline: Option<tokio::time::Instant>,
     /// Project every emitted object to its metadata (see `watch_response`).
     partial: bool,
+    /// The router's counters, owned by the stream because how a watch ends
+    /// is decided inside the `unfold` — after the response has been
+    /// returned and the request's own scope is gone.
+    counters: Arc<ApiCounters>,
 }
 
 /// The object a watch line carries: the stored object, or just its metadata
@@ -1592,6 +1671,7 @@ async fn watch_response(
     p: ListWatchParams,
     sel: Selectors,
     codec: ResponseCodec,
+    counters: Arc<ApiCounters>,
 ) -> Result<Response, ApiError> {
     // A metadata-only client sends ONE Accept for its LIST and its WATCH, so
     // a stream that ignores the `as=` parameter hands a full object to a
@@ -1624,7 +1704,7 @@ async fn watch_response(
         // than the client demanded, so the watch is refused in-band instead,
         // checked against the snapshot's own revision.
         if let Some(refusal) = WatchRefusal::ahead_of(requested, rv) {
-            return refused_watch_response(&refusal);
+            return refused_watch_response(&refusal, &counters);
         }
         let api_version = h.api_version();
         let gvk = WatchGvk {
@@ -1659,7 +1739,7 @@ async fn watch_response(
         .await?
     {
         WatchStart::Streaming(stream) => stream,
-        WatchStart::Refused(refusal) => return refused_watch_response(&refusal),
+        WatchStart::Refused(refusal) => return refused_watch_response(&refusal, &counters),
     };
 
     // Nothing has been read from the stream yet, so its `last_seen` is the
@@ -1674,6 +1754,7 @@ async fn watch_response(
         progress,
         deadline: p.timeout()?.map(|d| tokio::time::Instant::now() + d),
         partial,
+        counters,
     };
 
     let live = futures::stream::unfold(init, |mut st| async move {
@@ -1756,7 +1837,14 @@ async fn watch_response(
                     // The old WatchStream surfaces its terminal Err once and
                     // then None, so a line returned here is the last one, and
                     // with no line the body ends now.
-                    let end = match st.progress.after(&gone) {
+                    //
+                    // Counted HERE, once, off the decision itself: the
+                    // mapping is exhaustive over both enums, so a new way
+                    // for a watch to stop cannot be added without a label,
+                    // and no arm below can be reached without being seen.
+                    let after = st.progress.after(&gone);
+                    st.counters.watch_ended(WatchEndLabel::from(&after));
+                    let end = match after {
                         AfterGone::End(end) => end,
                         AfterGone::Resume(resume) => {
                             let reopened = st
@@ -1781,6 +1869,9 @@ async fn watch_response(
                                 // The store compacted past the resume
                                 // point: the 410 a re-watch would get.
                                 Ok(WatchStart::Refused(refusal)) => {
+                                    // The resume above is already counted;
+                                    // this is what became of it.
+                                    st.counters.watch_ended(WatchEndLabel::Refused);
                                     return Some((Ok(refusal.status_line()), st));
                                 }
                                 // The store could not open a watch at all.
@@ -1815,7 +1906,11 @@ async fn watch_response(
 
 /// The whole response to a watch that cannot start at its resume point: the
 /// refusal's single in-band `ERROR` 410 line, then the end of the body.
-fn refused_watch_response(refusal: &WatchRefusal) -> Result<Response, ApiError> {
+fn refused_watch_response(
+    refusal: &WatchRefusal,
+    counters: &ApiCounters,
+) -> Result<Response, ApiError> {
+    counters.watch_ended(WatchEndLabel::Refused);
     let line: Result<Bytes, Infallible> = Ok(refusal.status_line());
     watch_ok_response(Body::from_stream(futures::stream::iter([line])))
 }
@@ -2001,7 +2096,7 @@ async fn do_token_request(
     let req: serde_json::Value = if raw.is_empty() {
         serde_json::json!({})
     } else {
-        decode_write_body(headers, raw)?
+        decode_write_body(headers, raw, &state.counters)?
     };
     let spec = req.get("spec");
 
@@ -2098,9 +2193,10 @@ async fn do_get_status(
     ns: Option<&str>,
     name: &str,
     codec: ResponseCodec,
+    counters: &ApiCounters,
 ) -> Result<Response, ApiError> {
     let v = h.get_status(ns, name).await?;
-    render_object(codec, &handler_gvk(h), StatusCode::OK, v)
+    render_object(codec, &handler_gvk(h), StatusCode::OK, v, counters)
 }
 
 async fn do_put_status(
@@ -2109,11 +2205,12 @@ async fn do_put_status(
     name: &str,
     headers: &HeaderMap,
     raw: &[u8],
+    counters: &ApiCounters,
 ) -> Result<Response, ApiError> {
-    let body = decode_write_body(headers, raw)?;
+    let body = decode_write_body(headers, raw, counters)?;
     let v = h.put_status(ns, name, body).await?;
-    let codec = ResponseCodec::from_headers(headers)?;
-    render_object(codec, &handler_gvk(h), StatusCode::OK, v)
+    let codec = ResponseCodec::from_headers(headers, counters)?;
+    render_object(codec, &handler_gvk(h), StatusCode::OK, v, counters)
 }
 
 async fn do_patch_status(
@@ -2122,12 +2219,13 @@ async fn do_patch_status(
     name: &str,
     headers: &HeaderMap,
     raw: &[u8],
+    counters: &ApiCounters,
 ) -> Result<Response, ApiError> {
     let gvk = handler_gvk(h);
     let (patch, patch_type) = decode_patch(headers, raw, &gvk)?;
     let v = h.patch_status(ns, name, patch, patch_type).await?;
-    let codec = ResponseCodec::from_headers(headers)?;
-    render_object(codec, &gvk, StatusCode::OK, v)
+    let codec = ResponseCodec::from_headers(headers, counters)?;
+    render_object(codec, &gvk, StatusCode::OK, v, counters)
 }
 
 async fn do_get_scale(
@@ -2172,8 +2270,9 @@ async fn do_put_scale(
     name: &str,
     headers: &HeaderMap,
     raw: &[u8],
+    counters: &ApiCounters,
 ) -> Result<Response, ApiError> {
-    let body = decode_write_body(headers, raw)?;
+    let body = decode_write_body(headers, raw, counters)?;
     let v = h.put_scale(ns, name, body).await?;
     Ok((StatusCode::OK, Json(v)).into_response())
 }
@@ -2253,10 +2352,10 @@ async fn resource_get_or_list(
     if let Some(SubresourceTarget { subresource, name }) = resolve_subresource(&coords, &h)? {
         // A subresource always targets an instance — the resolved target
         // carries that instance's name.
-        let codec = ResponseCodec::from_headers(&headers)?;
+        let codec = ResponseCodec::from_headers(&headers, &state.counters)?;
         return match subresource {
             Subresource::Status => {
-                do_get_status(&h, coords.namespace.as_deref(), name, codec).await
+                do_get_status(&h, coords.namespace.as_deref(), name, codec, &state.counters).await
             }
             Subresource::Scale => do_get_scale(&h, coords.namespace.as_deref(), name).await,
             // `/log` — read-only; the typed LogQuery is already decoded above.
@@ -2277,8 +2376,16 @@ async fn resource_get_or_list(
         // ArcSwap-snapshot clone) — exactly what the watch unfold stream
         // needs, no extra `.clone()`.
         None => {
-            let codec = ResponseCodec::from_headers(&headers)?;
-            do_list_or_watch(h, coords.namespace, info.is_watch(), p, codec).await
+            let codec = ResponseCodec::from_headers(&headers, &state.counters)?;
+            do_list_or_watch(
+                h,
+                coords.namespace,
+                info.is_watch(),
+                p,
+                codec,
+                &state.counters,
+            )
+            .await
         }
         // Instance GET → the shared `do_get` body. Bind the owned `Arc`,
         // pass it by reference (`do_get` takes `&Arc`).
@@ -2287,7 +2394,8 @@ async fn resource_get_or_list(
                 &h,
                 coords.namespace.as_deref(),
                 name,
-                ResponseCodec::from_headers(&headers)?,
+                ResponseCodec::from_headers(&headers, &state.counters)?,
+                &state.counters,
             )
             .await
         }
@@ -2404,12 +2512,28 @@ async fn resource_put(
     match resolve_subresource(&coords, &h)?.map(|t| t.subresource) {
         Some(Subresource::Status) => {
             subresource_directive(raw_directive, WriteOptions::Update, "status", &mut warnings)?;
-            let result = do_put_status(&h, coords.namespace.as_deref(), name, &headers, &raw).await;
+            let result = do_put_status(
+                &h,
+                coords.namespace.as_deref(),
+                name,
+                &headers,
+                &raw,
+                &state.counters,
+            )
+            .await;
             Ok(warnings.attach(result))
         }
         Some(Subresource::Scale) => {
             subresource_directive(raw_directive, WriteOptions::Update, "scale", &mut warnings)?;
-            let result = do_put_scale(&h, coords.namespace.as_deref(), name, &headers, &raw).await;
+            let result = do_put_scale(
+                &h,
+                coords.namespace.as_deref(),
+                name,
+                &headers,
+                &raw,
+                &state.counters,
+            )
+            .await;
             Ok(warnings.attach(result))
         }
         // `/token` is create-only; PUT has no meaning on a thing that is
@@ -2474,8 +2598,15 @@ async fn resource_patch(
     match resolve_subresource(&coords, &h)?.map(|t| t.subresource) {
         Some(Subresource::Status) => {
             subresource_directive(raw_directive, WriteOptions::Patch, "status", &mut warnings)?;
-            let result =
-                do_patch_status(&h, coords.namespace.as_deref(), name, &headers, &raw).await;
+            let result = do_patch_status(
+                &h,
+                coords.namespace.as_deref(),
+                name,
+                &headers,
+                &raw,
+                &state.counters,
+            )
+            .await;
             Ok(warnings.attach(result))
         }
         Some(Subresource::Scale) => {
@@ -2569,6 +2700,7 @@ async fn resource_delete(
         &p,
         &user_info.0,
         dry_run,
+        &state.counters,
     )
     .await
 }
@@ -3061,14 +3193,33 @@ mod tests {
         from: u64,
         bookmarks: bool,
     ) -> Vec<serde_json::Value> {
+        watch_lines_scraped(h, from, bookmarks).await.0
+    }
+
+    /// The watch's lines, and the `/metrics` scrape of the router that
+    /// served it — the two halves of "how did this watch end" as a client
+    /// and as an operator see them.
+    async fn watch_lines_scraped(
+        h: Arc<FakeHandler>,
+        from: u64,
+        bookmarks: bool,
+    ) -> (Vec<serde_json::Value>, String) {
+        let state = RouterState::new(vec![], test_ledger());
         let p = ListWatchParams {
             resource_version: Some(from.to_string()),
             allow_watch_bookmarks: bookmarks,
             ..ListWatchParams::default()
         };
-        let resp = watch_response(h, None, p, Selectors::default(), ResponseCodec::Json)
-            .await
-            .unwrap();
+        let resp = watch_response(
+            h,
+            None,
+            p,
+            Selectors::default(),
+            ResponseCodec::Json,
+            Arc::clone(&state.counters),
+        )
+        .await
+        .unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "every watch end is in-band");
         let body = tokio::time::timeout(
             std::time::Duration::from_secs(3),
@@ -3077,10 +3228,12 @@ mod tests {
         .await
         .expect("the watch body ended")
         .unwrap();
-        body.split(|b| *b == b'\n')
+        let lines = body
+            .split(|b| *b == b'\n')
             .filter(|line| !line.is_empty())
             .map(|line| serde_json::from_slice(line).unwrap())
-            .collect()
+            .collect();
+        (lines, crate::metrics::render_state(&state).await)
     }
 
     fn line_types(lines: &[serde_json::Value]) -> Vec<&str> {
@@ -3194,6 +3347,98 @@ mod tests {
                 "bookmarks={bookmarks}: {second:?}"
             );
         }
+    }
+
+    /// How a watch ends reaches `/metrics` as itself. An overflow the
+    /// client can resume past costs it a re-watch; a compaction costs it a
+    /// relist; a resume costs it nothing. Charting all three as one number
+    /// would hide the expensive one, so each has its own series, and this
+    /// holds the overflow-past-the-client case to the row it belongs in.
+    #[tokio::test]
+    async fn an_overflow_past_the_client_is_counted_as_progressed_not_as_an_end_in_general() {
+        let stream = overflowing(vec![
+            created("Pod", "p", 11),
+            created("ConfigMap", "c", 12),
+            created("Pod", "q", 13),
+        ]);
+        let h = FakeHandler::watching("Pod", "pods", FakeWatch::Once(Some(stream)));
+        let (lines, scrape) = watch_lines_scraped(h, 10, true).await;
+        assert_eq!(line_types(&lines), ["ADDED", "BOOKMARK"], "{lines:?}");
+        assert!(
+            scrape.contains("engenho_watch_ends_total{end=\"progressed\"} 1\n"),
+            "{scrape}"
+        );
+        for other in ["compacted", "resumed", "no_progress", "refused"] {
+            assert!(
+                scrape.contains(&["engenho_watch_ends_total{end=\"", other, "\"} 0\n"].concat()),
+                "{other} must not be counted: {scrape}"
+            );
+        }
+    }
+
+    /// A resume the store then refuses is TWO facts, and the scrape keeps
+    /// them apart: the router did resume the store watch (the client saw
+    /// nothing), and that resume was then refused (the client relists).
+    /// Counting only the refusal would hide the resume work entirely;
+    /// counting only the resume would report a relist as free.
+    #[tokio::test]
+    async fn a_resume_the_store_refuses_counts_both_the_resume_and_the_refusal() {
+        let h = pod_history(
+            vec![
+                created("ConfigMap", "a", 11),
+                created("ConfigMap", "b", 12),
+                created("ConfigMap", "c", 13),
+                created("Pod", "p", 14),
+            ],
+            Reopen::CompactedBelow(Revision(13)),
+        );
+        let (lines, scrape) = watch_lines_scraped(h, 10, false).await;
+        assert_eq!(line_types(&lines), ["ERROR"], "{lines:?}");
+        assert_eq!(lines[0]["object"]["code"], 410);
+        assert!(
+            scrape.contains("engenho_watch_ends_total{end=\"resumed\"} 1\n"),
+            "{scrape}"
+        );
+        assert!(
+            scrape.contains("engenho_watch_ends_total{end=\"refused\"} 1\n"),
+            "{scrape}"
+        );
+        assert!(
+            scrape.contains("engenho_watch_ends_total{end=\"compacted\"} 0\n"),
+            "a refused resume is not the mid-stream compaction row: {scrape}"
+        );
+    }
+
+    /// The in-band 429 is the one end a retry can go differently after, so
+    /// it is the one an operator most wants to see rising. It has its own
+    /// row and is not folded into the overflow ends that cannot retry.
+    #[tokio::test]
+    async fn an_overflow_with_nothing_past_the_opening_revision_is_counted_as_no_progress() {
+        let mut registry = engenho_store::watch_backend::WatcherRegistry::new();
+        let opts = engenho_store::WatchOpts {
+            from: Revision(10),
+            buffer: 1,
+            bookmark_every: std::time::Duration::from_millis(1),
+        };
+        let stream = registry.register_captured(Vec::new(), Revision(10), &opts);
+        registry.tick_bookmarks(
+            Revision(10),
+            tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+        );
+        registry.fan_change(&created("Pod", "p", 11));
+        drop(registry);
+
+        let h = FakeHandler::watching("Pod", "pods", FakeWatch::Once(Some(stream)));
+        let (lines, scrape) = watch_lines_scraped(h, 10, true).await;
+        assert_eq!(lines[0]["object"]["code"], 429, "{lines:?}");
+        assert!(
+            scrape.contains("engenho_watch_ends_total{end=\"no_progress\"} 1\n"),
+            "{scrape}"
+        );
+        assert!(
+            scrape.contains("engenho_watch_ends_total{end=\"progressed\"} 0\n"),
+            "{scrape}"
+        );
     }
 
     /// A resume point the store compacted away while the watch was
