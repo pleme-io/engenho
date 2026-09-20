@@ -11,6 +11,7 @@
 //! * **V4** read-only from EITHER the PV or the pod reaches the driver
 //! * **V5** teardown unpublishes and unstages
 //! * **V6** a driver that fails leaves the pod Pending, never a fake mount
+//! * **V7** deleting the pod releases the claim, through the KUBELET
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -373,4 +374,164 @@ async fn volume_attributes_are_carried_to_the_driver_unchanged() {
         req.volume_attributes.get("backend").map(String::as_str),
         Some("pool-a")
     );
+}
+
+// =====================================================================
+// V7 — the KUBELET's delete path releases the claim
+// =====================================================================
+//
+// V5 proves the materializer's verb in isolation: call `unpublish_csi` and
+// the driver is unpublished + unstaged. That says nothing about whether the
+// kubelet ever CALLS it, and "teardown on pod delete" was future work in
+// docs/CNI-CSI-PROGRAMME.md §A.3 long after T2.10 wired it. A published CSI
+// volume whose release is never reached is a leaked node mount that no pod
+// mounts and no operator sees — the driver holds the device, and the next
+// pod scheduled onto the node gets an attach error that reads as a storage
+// backend fault.
+//
+// So this asserts the whole route: a pod with a CSI-backed PVC is started
+// through a real `Kubelet` over a real driver, deleted, and the driver is
+// asked to unpublish and unstage — with the before/after split so a driver
+// that was never published cannot make the assertion vacuous.
+
+use engenho_controllers::Controller;
+use engenho_kubelet::{FakeBackend, Kubelet};
+use engenho_store::{
+    InProcessRouter, ResourceKey, StoreMesh,
+    command::{Reason, ResourceCommand},
+    default_config,
+};
+use std::time::Duration;
+
+async fn boot_store(name: &str) -> Arc<StoreMesh> {
+    let router = InProcessRouter::new();
+    let cfg = default_config(name).unwrap();
+    let store = Arc::new(
+        StoreMesh::start(1, "in-process://1".into(), router, cfg)
+            .await
+            .unwrap(),
+    );
+    store.initialize_singleton().await.unwrap();
+    assert!(store.wait_for_leadership(Duration::from_secs(3)).await);
+    store
+}
+
+async fn put(store: &StoreMesh, key: ResourceKey, value: Value) {
+    store
+        .propose(ResourceCommand::Put {
+            key,
+            value,
+            expected: None,
+            reason: Reason::Operator,
+        })
+        .await
+        .unwrap();
+}
+
+fn kinds(calls: &[DriverCall]) -> Vec<&'static str> {
+    calls
+        .iter()
+        .map(|c| match c {
+            DriverCall::NodeStage(..) => "stage",
+            DriverCall::NodePublish(..) => "publish",
+            DriverCall::NodeUnpublish(..) => "unpublish",
+            DriverCall::NodeUnstage(..) => "unstage",
+            _ => "other",
+        })
+        .collect()
+}
+
+/// V7 — deleting the pod releases the claim, through the kubelet.
+#[tokio::test]
+async fn a_deleted_pod_releases_its_csi_claim_through_the_kubelet() {
+    let d = TestDriver::start_default().await;
+    let root = tempfile::tempdir().unwrap();
+    let m = Arc::new(materializer_for(&d, root.path()).await);
+
+    let store = boot_store("csi-teardown-on-delete").await;
+    let backend = Arc::new(FakeBackend::new());
+    let kubelet = Kubelet::new(store.clone(), backend.clone(), "node-A")
+        .with_volume_materializer(m as Arc<dyn VolumeMaterializer>);
+
+    // The bound pair the pod's claim resolves through: a cluster-scoped PV
+    // with a `csi` source, and a Bound PVC naming it.
+    put(
+        &store,
+        ResourceKey::cluster_scoped("", "v1", "PersistentVolume", "pv-1"),
+        json!({
+            "kind": "PersistentVolume", "apiVersion": "v1",
+            "metadata": { "name": "pv-1" },
+            "spec": { "csi": {
+                "driver": DRIVER,
+                "volumeHandle": "vol-handle-42",
+                "fsType": "ext4",
+                "volumeAttributes": { "backend": "pool-a" },
+            }}
+        }),
+    )
+    .await;
+    put(
+        &store,
+        ResourceKey::namespaced("", "v1", "PersistentVolumeClaim", "default", "c"),
+        json!({
+            "kind": "PersistentVolumeClaim", "apiVersion": "v1",
+            "metadata": { "name": "c", "namespace": "default" },
+            "spec": { "volumeName": "pv-1" },
+            "status": { "phase": "Bound" }
+        }),
+    )
+    .await;
+    let pod_key = ResourceKey::namespaced("", "v1", "Pod", "default", "p1");
+    put(
+        &store,
+        pod_key.clone(),
+        json!({
+            "kind": "Pod", "apiVersion": "v1",
+            "metadata": { "name": "p1", "namespace": "default" },
+            "spec": {
+                "nodeName": "node-A",
+                "volumes": [ {
+                    "name": "data",
+                    "persistentVolumeClaim": { "claimName": "c" }
+                } ],
+                "containers": [ {
+                    "name": "main", "image": "busybox",
+                    "volumeMounts": [ { "name": "data", "mountPath": "/data" } ]
+                } ]
+            }
+        }),
+    )
+    .await;
+
+    // Start tick: the volume is staged and published, the container runs,
+    // and NOTHING is released — the before half of the split.
+    kubelet.tick().await.unwrap();
+    assert_eq!(
+        kinds(&d.calls()),
+        vec!["stage", "publish"],
+        "a running pod's claim is published and still held"
+    );
+
+    // Delete the pod. The next tick reaps its containers and THEN discharges
+    // what its volumes owe.
+    store
+        .propose(ResourceCommand::delete(pod_key, Reason::Operator))
+        .await
+        .unwrap();
+    kubelet.tick().await.unwrap();
+
+    assert_eq!(
+        kinds(&d.calls()),
+        vec!["stage", "publish", "unpublish", "unstage"],
+        "deleting the pod must unpublish, and unstage a stage_unstage driver"
+    );
+
+    drop(kubelet);
+    Arc::try_unwrap(store)
+        .ok()
+        .unwrap()
+        .terminate()
+        .await
+        .unwrap();
+    d.stop().await;
 }

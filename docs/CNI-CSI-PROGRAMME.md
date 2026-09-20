@@ -126,9 +126,12 @@ Wire `PodVolumeSource::PersistentVolumeClaim` to route on the bound PV's source:
 - PV has `hostPath`/`local` → today's behavior, unchanged (byte-identical argv).
 - PV has `csi` → `NodeStageVolume` (if the driver declares
   `STAGE_UNSTAGE_VOLUME`) then `NodePublishVolume` at the pod's mount dir, then
-  a `MountSource::HostDir` pointing at it.
-- Teardown: `NodeUnpublishVolume` / `NodeUnstageVolume` on pod delete, in the
-  same place `remove_empty_dir` already runs.
+  a `MountSource::PvcHostDir` pointing at it (read-only honoured).
+- Teardown: **wired** (T2.10, `34996d7`). A `PvcHostDir` owes a
+  `VolumeTeardown::ReleaseClaim`, which `cleanup_pod_containers` discharges
+  after every container is gone — the same place `remove_empty_dir` runs —
+  calling `NodeUnpublishVolume` and, when the driver declares
+  `STAGE_UNSTAGE_VOLUME`, `NodeUnstageVolume`.
 
 This is where `VolumeRuntime` finally gets its producer — and the `CsiVolumeBackend`
 its header has named since R13 gets written. **Do not add a second trait.**
