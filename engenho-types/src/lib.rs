@@ -71,6 +71,7 @@ pub mod error;
 )]
 pub mod generated_v1_34;
 pub mod informer;
+pub mod json_kind;
 pub mod kind;
 pub mod meta;
 pub mod name;
@@ -85,6 +86,8 @@ pub mod translator;
 pub mod watch;
 
 pub use consistency_tier::{CONSISTENCY_TIER_ANNOTATION, ConsistencyTier, tier_from_metadata};
+pub use curated_enums::{InitKind, InitKindError};
+pub use json_kind::JsonKind;
 pub use spec_int::SpecInt;
 
 /// The single Kubernetes API surface version this engenho build vendors,

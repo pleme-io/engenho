@@ -12,6 +12,9 @@
 //! promote any other prose-only-enum field to a typed enum.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::json_kind::JsonKind;
 
 /// `PodPhase` — the simple high-level summary of a Pod's lifecycle.
 ///
@@ -153,8 +156,131 @@ pub enum KnownSecretType {
     BootstrapToken,
 }
 
+/// How one `spec.initContainers[i]` runs, read from its `restartPolicy`.
+///
+/// The field is a plain `string` upstream with no `enum` array, and its value
+/// set is closed in prose: `Always` is the ONLY value the API permits on an
+/// init container. That is exactly the shape this module exists for.
+///
+/// ── ★ ONE RULE, ONE PLACE ───────────────────────────────────────────────
+/// Two subsystems read this field for different reasons — the kubelet, to
+/// decide whether to block the next init container on this one, and the
+/// scheduler, to decide how much of a node the pod occupies while it starts.
+/// Each carried its own copy of the rule, and the copies had already drifted
+/// on the same pod: for `restartPolicy: 1` the kubelet read the field through
+/// `Value::as_str`, saw `None`, and ran a REGULAR init container, while the
+/// scheduler charged it as a SIDECAR and latched the spec malformed. One
+/// pod, two answers, neither of them an error. The rule is stated here once
+/// and both read it from here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InitKind {
+    /// A classic init container: runs to completion, and the next one does
+    /// not start until it exits 0.
+    ///
+    /// The default, and the serde default: the kubelet persists this on every
+    /// container record it writes, app containers included.
+    #[default]
+    Regular,
+    /// A **native sidecar** — `initContainers[i].restartPolicy: Always`,
+    /// KEP-753, GA in Kubernetes 1.29.
+    ///
+    /// The kubelet starts it, does NOT wait for it to exit, proceeds to the
+    /// next init container once it has STARTED, keeps it running for the
+    /// pod's whole lifetime, and terminates it AFTER the app containers.
+    Sidecar,
+}
+
+impl InitKind {
+    /// Read `restartPolicy` off one `initContainers[i]` object.
+    ///
+    /// The field name is spelled here, once, so no caller can look up a
+    /// different key and get an answer that still type-checks.
+    ///
+    /// # Errors
+    /// [`InitKindError`], naming what was found — see [`Self::of`].
+    pub fn from_container(container: &Value) -> Result<Self, InitKindError> {
+        Self::of(container.get("restartPolicy"))
+    }
+
+    /// Read an already-extracted `initContainers[i].restartPolicy`.
+    ///
+    /// Absent and `null` are both [`Self::Regular`]: upstream's Go decoder
+    /// turns a JSON `null` into the empty policy and defaults it exactly as
+    /// it defaults a missing key, so this is the same answer, not a leniency.
+    ///
+    /// ── ★ AN UNRECOGNISED VALUE IS AN ERROR, NEVER A DEFAULT ────────────
+    /// `Always` is the only value the API permits here. Defaulting anything
+    /// else to [`Self::Regular`] — the way `RestartPolicy::from_spec_str`
+    /// defaults a bad POD-level policy to `Always` — would make
+    /// `restartPolicy: always` (lowercase) silently revert to blocking
+    /// semantics: straight back to the forever-Pending hang native sidecars
+    /// exist to remove, now triggered by a typo, with no error anywhere.
+    ///
+    /// A value that is not a string at all is the same mistake wearing a
+    /// different shape, and is refused the same way. It is the case the two
+    /// hand-written copies disagreed on.
+    ///
+    /// # Errors
+    /// [`InitKindError::UnknownPolicy`] for a string other than `Always`,
+    /// [`InitKindError::NotAString`] for any other JSON shape.
+    pub fn of(raw: Option<&Value>) -> Result<Self, InitKindError> {
+        match raw {
+            None | Some(Value::Null) => Ok(Self::Regular),
+            Some(Value::String(policy)) if policy == "Always" => Ok(Self::Sidecar),
+            Some(Value::String(policy)) => Err(InitKindError::UnknownPolicy(policy.clone())),
+            Some(Value::Bool(_)) => Err(InitKindError::NotAString(JsonKind::Bool)),
+            Some(Value::Number(_)) => Err(InitKindError::NotAString(JsonKind::Number)),
+            Some(Value::Array(_)) => Err(InitKindError::NotAString(JsonKind::Array)),
+            Some(Value::Object(_)) => Err(InitKindError::NotAString(JsonKind::Object)),
+        }
+    }
+
+    /// The same rule for a caller that already holds a `&str`.
+    ///
+    /// ★ This entry point cannot see the non-string case: a caller that got
+    /// here through `Value::as_str` has already turned `restartPolicy: 1`
+    /// into `None`, i.e. into a regular init container, which is the defect
+    /// [`Self::of`] exists to close. Prefer [`Self::from_container`]; this is
+    /// for callers whose input was never a [`Value`].
+    ///
+    /// # Errors
+    /// [`InitKindError::UnknownPolicy`] naming the offending value.
+    pub fn from_spec_str(raw: Option<&str>) -> Result<Self, InitKindError> {
+        match raw {
+            None => Ok(Self::Regular),
+            Some("Always") => Ok(Self::Sidecar),
+            Some(other) => Err(InitKindError::UnknownPolicy(other.to_string())),
+        }
+    }
+
+    /// Whether this is a sidecar.
+    #[must_use]
+    pub const fn is_sidecar(self) -> bool {
+        matches!(self, Self::Sidecar)
+    }
+}
+
+/// An `initContainers[i].restartPolicy` value Kubernetes does not permit.
+///
+/// Two arms, because there are two ways to be wrong and the operator fixes
+/// them differently: a misspelled policy, and a field that is not a policy
+/// at all.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InitKindError {
+    /// A string other than `Always`.
+    #[error("initContainers[].restartPolicy must be absent or \"Always\", got {0:?}")]
+    UnknownPolicy(String),
+    /// Present, and not a string at all. The shape is named rather than the
+    /// value, which can be an entire object.
+    #[error("initContainers[].restartPolicy must be absent or the string \"Always\", got {0}")]
+    NotAString(JsonKind),
+}
+
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -232,5 +358,128 @@ mod tests {
             serde_json::from_str::<SecretType>("\"Opaque\"").unwrap(),
             SecretType::Known(KnownSecretType::Opaque)
         );
+    }
+
+    /// The whole `initContainers[i].restartPolicy` rule as one table, which
+    /// is the point: the kubelet and the scheduler read this table, they do
+    /// not each carry a reading of it.
+    #[test]
+    fn the_init_restart_policy_rule_is_one_table() {
+        let table: [(Option<Value>, Result<InitKind, InitKindError>); 8] = [
+            (None, Ok(InitKind::Regular)),
+            (Some(json!(null)), Ok(InitKind::Regular)),
+            (Some(json!("Always")), Ok(InitKind::Sidecar)),
+            (
+                Some(json!("always")),
+                Err(InitKindError::UnknownPolicy("always".to_string())),
+            ),
+            (
+                Some(json!("OnFailure")),
+                Err(InitKindError::UnknownPolicy("OnFailure".to_string())),
+            ),
+            (
+                Some(json!(1)),
+                Err(InitKindError::NotAString(JsonKind::Number)),
+            ),
+            (
+                Some(json!(true)),
+                Err(InitKindError::NotAString(JsonKind::Bool)),
+            ),
+            (
+                Some(json!({})),
+                Err(InitKindError::NotAString(JsonKind::Object)),
+            ),
+        ];
+        for (raw, expected) in table {
+            assert_eq!(InitKind::of(raw.as_ref()), expected, "{raw:?}");
+        }
+    }
+
+    /// ★ THE DEFECT THIS PINS. A `restartPolicy` that is not a string was
+    /// read through `Value::as_str`, which answers `None` for a number — the
+    /// same answer as an ABSENT field — so `restartPolicy: 1` ran as a
+    /// regular init container and nothing anywhere said so. The scheduler,
+    /// reading the same pod with its own copy of the rule, charged it as a
+    /// sidecar. A present-but-unreadable value is neither: it is refused.
+    #[test]
+    fn a_non_string_restart_policy_is_refused_not_read_as_absent() {
+        let container = json!({ "name": "init-0", "restartPolicy": 1 });
+        let read = InitKind::from_container(&container);
+        assert_ne!(
+            read,
+            Ok(InitKind::Regular),
+            "a present restartPolicy must not read as an absent one"
+        );
+        assert_eq!(read, Err(InitKindError::NotAString(JsonKind::Number)));
+        let refusal = read.expect_err("a non-string restartPolicy is refused");
+        assert!(
+            refusal.to_string().contains("a number"),
+            "the refusal names what was found: {refusal}"
+        );
+    }
+
+    /// The offending policy appears in the message, so the log says what to
+    /// fix rather than that something was wrong.
+    #[test]
+    fn an_unrecognised_policy_names_itself() {
+        let refusal =
+            InitKind::from_spec_str(Some("always")).expect_err("`always` is not `Always`");
+        assert!(refusal.to_string().contains("always"), "{refusal}");
+    }
+
+    /// The field name is spelled in one place, so a caller cannot read a
+    /// neighbouring key and still type-check.
+    #[test]
+    fn from_container_reads_the_restart_policy_field_and_no_other() {
+        assert_eq!(
+            InitKind::from_container(&json!({ "restartPolicy": "Always" })),
+            Ok(InitKind::Sidecar)
+        );
+        assert_eq!(
+            InitKind::from_container(&json!({ "name": "init-0" })),
+            Ok(InitKind::Regular)
+        );
+        assert_eq!(
+            InitKind::from_container(&json!({ "restartpolicy": "Always" })),
+            Ok(InitKind::Regular),
+            "JSON keys are case-sensitive: that pod declares no restartPolicy"
+        );
+    }
+
+    /// The `&str` shim and the `Value` reading must not drift: every string
+    /// gets the same answer from both. Drift between two readings of this
+    /// one field is the defect the shared type exists to remove.
+    #[test]
+    fn the_str_shim_agrees_with_the_value_reading_on_every_string() {
+        for policy in ["Always", "always", "OnFailure", "", "ALWAYS"] {
+            assert_eq!(
+                InitKind::from_spec_str(Some(policy)),
+                InitKind::of(Some(&json!(policy))),
+                "{policy:?}"
+            );
+        }
+        assert_eq!(InitKind::from_spec_str(None), InitKind::of(None));
+    }
+
+    /// The kubelet persists this on every container record it writes, so the
+    /// wire text is part of the contract: renaming an arm would misread a
+    /// record written by the previous binary.
+    #[test]
+    fn init_kind_persists_as_snake_case_and_defaults_to_regular() {
+        assert_eq!(InitKind::default(), InitKind::Regular);
+        assert_eq!(
+            serde_json::to_string(&InitKind::Regular).unwrap(),
+            "\"regular\""
+        );
+        assert_eq!(
+            serde_json::to_string(&InitKind::Sidecar).unwrap(),
+            "\"sidecar\""
+        );
+        assert_eq!(
+            serde_json::from_str::<InitKind>("\"sidecar\"").unwrap(),
+            InitKind::Sidecar
+        );
+        assert!(InitKind::Sidecar.is_sidecar());
+        assert!(!InitKind::Regular.is_sidecar());
     }
 }

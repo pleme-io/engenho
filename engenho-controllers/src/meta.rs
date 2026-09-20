@@ -234,43 +234,11 @@ impl fmt::Display for Container {
 
 /// The JSON type found where a [`Container`] was needed.
 ///
-/// There is no `Null` arm: the accessors treat null as empty and never
-/// report it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JsonKind {
-    Bool,
-    Number,
-    String,
-    Array,
-    Object,
-}
-
-impl JsonKind {
-    /// The kind of `value`; `None` for `null`, which is never reported.
-    #[must_use]
-    pub const fn of(value: &Value) -> Option<Self> {
-        match value {
-            Value::Null => None,
-            Value::Bool(_) => Some(Self::Bool),
-            Value::Number(_) => Some(Self::Number),
-            Value::String(_) => Some(Self::String),
-            Value::Array(_) => Some(Self::Array),
-            Value::Object(_) => Some(Self::Object),
-        }
-    }
-}
-
-impl fmt::Display for JsonKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Bool => "a boolean",
-            Self::Number => "a number",
-            Self::String => "a string",
-            Self::Array => "an array",
-            Self::Object => "an object",
-        })
-    }
-}
+/// Defined in engenho-types — the shape of a JSON value is a fact about the
+/// wire, not about a controller, and the `initContainers[].restartPolicy`
+/// reading needs the same names. Re-exported here so every
+/// `engenho_controllers::JsonKind` path still resolves.
+pub use engenho_types::JsonKind;
 
 /// A dotted path into an object, as the operator reads it.
 ///
