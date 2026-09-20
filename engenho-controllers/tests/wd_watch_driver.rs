@@ -122,6 +122,10 @@ async fn driver_filter_skips_irrelevant_events() {
     );
     let handle = tokio::spawn(driver.run());
     tokio::time::sleep(Duration::from_millis(50)).await;
+    // The driver ticks once as soon as it is up. What this test measures
+    // is what the NODE event adds on top of that, so baseline it — and
+    // with an hour-long fallback nothing else can move the count.
+    let baseline = *counter.count.lock().await;
 
     // Fire a NODE event — should NOT wake the Pod-filtered driver.
     store
@@ -137,7 +141,7 @@ async fn driver_filter_skips_irrelevant_events() {
 
     assert_eq!(
         *counter.count.lock().await,
-        0,
+        baseline,
         "Pod-filtered driver should NOT tick on Node events"
     );
     handle.abort();
@@ -170,6 +174,8 @@ async fn driver_coalesces_burst_events_into_one_tick() {
     );
     let handle = tokio::spawn(driver.run());
     tokio::time::sleep(Duration::from_millis(50)).await;
+    // The start tick is not one of the burst's; count from it.
+    let baseline = *counter.count.lock().await;
 
     // Fire 5 events in a tight burst.
     for i in 0..5 {
@@ -190,7 +196,7 @@ async fn driver_coalesces_burst_events_into_one_tick() {
     // Coalescing means we should see fewer ticks than events. In
     // practice with a 100ms window + Raft commit pacing, we expect
     // typically 1-2 ticks for 5 events.
-    let count = *counter.count.lock().await;
+    let count = *counter.count.lock().await - baseline;
     assert!(
         (1..=5).contains(&count),
         "expected 1-5 coalesced ticks for 5 events; got {count}"
@@ -227,10 +233,15 @@ async fn driver_fallback_timer_ticks_with_no_events() {
     );
     let handle = tokio::spawn(driver.run());
 
-    // No events; just wait for the fallback timer to fire twice.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The start tick lands before the first 150 ms fallback; baseline it,
+    // so what is counted below is the fallback timer and nothing else.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let baseline = *counter.count.lock().await;
 
-    let count = *counter.count.lock().await;
+    // No events; just wait for the fallback timer to fire twice.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let count = *counter.count.lock().await - baseline;
     assert!(
         count >= 2,
         "fallback timer should have fired ≥2 times; got {count}"

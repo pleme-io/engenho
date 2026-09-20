@@ -157,21 +157,12 @@ async fn requeue_result_arms_the_requeue_slot_not_swallowed() {
         },
     );
     let handle = tokio::spawn(driver.run());
-    tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // Fire ONE Pod event → tick #1 (returns Requeue(20ms)).
-    store
-        .propose(ResourceCommand::Put {
-            key: ResourceKey::namespaced("", "v1", "Pod", "default", "p1"),
-            value: json!({"spec": {}}),
-            expected: None,
-            reason: Reason::Operator,
-        })
-        .await
-        .unwrap();
-
-    // The single event drives tick #1; the requeue timer (20ms) then
-    // drives tick #2. Wait well past both.
+    // Tick #1 is the driver's start tick, and it returns Requeue(20ms).
+    // NOTHING else can tick this driver: nobody writes a Pod, and the
+    // fallback is an hour out. So a second tick is the requeue slot or it
+    // is nothing — deliberately no event is fired, because an event would
+    // let a driver that dropped the requeue reach two ticks anyway.
     tokio::time::sleep(Duration::from_millis(250)).await;
 
     let ticks = ctrl.ticks.load(Ordering::SeqCst);

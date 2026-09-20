@@ -357,6 +357,22 @@ async fn run<C: Controller + ?Sized + 'static, S: WatchSource + ?Sized>(
         "watch driver started"
     );
 
+    // ── THE INITIAL TICK ───────────────────────────────────────────────
+    //
+    // Upstream's informer reconciles what its initial List returned before
+    // it ever delivers a watch event; a driver that waited for one had no
+    // equivalent. Its first tick came from an event or, on a quiet boot,
+    // from the fallback — up to `fallback_interval` (30 s by default)
+    // later — so `/livez` read Unknown for that whole window and anything
+    // gating on `/healthz` waited it out for nothing.
+    //
+    // ORDER IS LOAD-BEARING: subscribe first (above), tick second. A write
+    // committed WHILE this tick runs then arrives on the subscription that
+    // is already open and wakes the loop again. Ticking before subscribing
+    // would drop exactly those writes — reconciled by neither the tick
+    // that ran too early nor an event that had nowhere to land.
+    ticker.tick().await;
+
     // ── THE LOOP NEVER RETURNS ─────────────────────────────────────────
     //
     // And it cannot: `run` is `-> Infallible`, so a `break` or `return`
@@ -1234,10 +1250,100 @@ mod tests {
         );
     }
 
+    // ── I10: the first tick does not wait for an event ─────────────────
+    //
+    // Upstream's informer reconciles what its initial List returned; a
+    // driver used to have no equivalent, so on a quiet boot its first tick
+    // came from the fallback — 30 s by default — and `/livez` read Unknown
+    // for that whole window while rio's bootstrap sat on `/healthz`.
+
+    /// A driver ticks once as soon as it is running, with no event and no
+    /// fallback to explain it. `Duration::MAX` rules the fallback out and
+    /// a quiet feed rules events out, so the one tick can only be the
+    /// start tick.
+    #[tokio::test(start_paused = true)]
+    async fn a_driver_ticks_once_at_start() {
+        let probe = Probe::new(Answer::Done);
+        let s = drive(
+            &probe,
+            &Feed::new(),
+            Duration::MAX,
+            None,
+            Duration::from_secs(1),
+        )
+        .await;
+
+        assert_eq!(
+            s.ticks, 1,
+            "{} ticks in the first second with no event and no fallback: a booting \
+             driver must reconcile what it already has, not wait to be told",
+            s.ticks
+        );
+    }
+
+    /// Why the start tick goes AFTER the subscribe and not before: a write
+    /// that commits while the initial reconcile is running must still wake
+    /// the driver. Ticking first would leave that write reconciled by
+    /// neither the tick that ran too early nor an event with nowhere to
+    /// land.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_during_the_start_tick_still_wakes_the_driver() {
+        /// Emits one change into the feed from inside its first tick.
+        struct EmitsOnFirstTick {
+            feed: Arc<Feed>,
+            ticks: AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl Controller for EmitsOnFirstTick {
+            fn name(&self) -> &'static str {
+                "emits_on_first_tick"
+            }
+
+            async fn tick(&self) -> Result<ReconcileOutcome, ControllerError> {
+                if self.ticks.fetch_add(1, Ordering::SeqCst) == 0 {
+                    self.feed.emit();
+                }
+                Ok(ReconcileOutcome::new(
+                    ReconcileReport::default(),
+                    ReconcileResult::Done,
+                ))
+            }
+        }
+
+        let feed = Feed::new();
+        let controller = Arc::new(EmitsOnFirstTick {
+            feed: feed.clone(),
+            ticks: AtomicUsize::new(0),
+        });
+        // No fallback and no other writer: the second tick can only come
+        // from the change this controller made during its first one.
+        let config = WatchDriverConfig {
+            fallback_interval: Duration::MAX,
+            ..WatchDriverConfig::default()
+        };
+        let driver = tokio::spawn(run(
+            controller.clone(),
+            feed,
+            config,
+            Arc::new(Heartbeat::new()),
+        ));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        driver.abort();
+        let _ = driver.await;
+
+        assert_eq!(
+            controller.ticks.load(Ordering::SeqCst),
+            2,
+            "the write made during the start tick never came back as an event: \
+             the driver ticked before it subscribed"
+        );
+    }
+
     /// `WatchDriverConfig::fallback_interval`'s doc says `Duration::MAX`
     /// disables the fallback. Nothing checked it (I20): a driver with no
-    /// events and that fallback never ticks, while the same quiet day with
-    /// a finite fallback ticks once per interval.
+    /// events and that fallback ticks once at start and never again, while
+    /// the same quiet day with a finite fallback ticks once per interval.
     #[tokio::test(start_paused = true)]
     async fn a_fallback_of_duration_max_never_fires() {
         let day = Duration::from_secs(24 * 3600);
@@ -1245,20 +1351,23 @@ mod tests {
         let disabled = Probe::new(Answer::Done);
         let s = drive(&disabled, &Feed::new(), Duration::MAX, None, day).await;
         assert_eq!(
-            s.ticks, 0,
-            "{} ticks in a quiet day with the fallback disabled",
+            s.ticks, 1,
+            "{} ticks in a quiet day with the fallback disabled; exactly the \
+             start tick is owed and nothing more",
             s.ticks
         );
 
-        // The control: the same quiet day with a 30 s fallback. Each wait
-        // starts after the previous 100 ms tick returns.
+        // The control: the same quiet day with a 30 s fallback. The start
+        // tick runs at zero and each later wait starts after the previous
+        // 100 ms tick returns, so the day holds one more tick than it holds
+        // fallback intervals.
         let enabled = Probe::new(Answer::Done);
         let s = drive(&enabled, &Feed::new(), FALLBACK, None, day).await;
         let period = u64::try_from((FALLBACK + TICK_TAKES).as_millis()).unwrap();
-        let expected = u64::try_from(day.as_millis()).unwrap() / period;
+        let expected = u64::try_from(day.as_millis()).unwrap() / period + 1;
         assert!(
             s.ticks.abs_diff(expected) <= 1,
-            "{} fallback ticks in a quiet day, expected about {expected}",
+            "{} ticks in a quiet day, expected about {expected}",
             s.ticks
         );
     }
@@ -1317,10 +1426,11 @@ mod tests {
     // failed sweeps, each a log line and a round-trip. The retry now grows
     // on one curve, and forgets on success.
 
-    /// Measured on the real loop, with no events. The fallback fires the
-    /// first tick and is longer than the cap, so it never fires again once
-    /// the retries start: every later tick is a targeted retry. Each gap is
-    /// at least 1.8x the one before until the cap, and then holds at it.
+    /// Measured on the real loop, with no events. The start tick is the
+    /// first failure and the fallback is longer than the cap, so the
+    /// fallback never fires at all: every later tick is a targeted retry.
+    /// Each gap is at least 1.8x the one before until the cap, and then
+    /// holds at it.
     #[tokio::test(start_paused = true)]
     async fn transient_retry_gaps_grow_until_the_cap() {
         const KICK: Duration = Duration::from_secs(90);
@@ -1493,8 +1603,8 @@ mod tests {
             ..WatchDriverConfig::default()
         };
         let driver = tokio::spawn(run(probe.clone(), Feed::new(), config, beat.clone()));
-        // The first fallback tick begins at 30 s and runs until 50 s.
-        tokio::time::sleep(FALLBACK + Duration::from_secs(5)).await;
+        // The start tick begins at 0 s and runs until 20 s; sample it 5 s in.
+        tokio::time::sleep(Duration::from_secs(5)).await;
         let mid = beat.snapshot();
         driver.abort();
         let _ = driver.await;
@@ -1554,9 +1664,10 @@ mod tests {
             "a contained panic ended the driver: one bad object retired the controller"
         );
         assert_eq!(
-            ticks, 3,
-            "95 s with a 30 s fallback and no events is three ticks: a panic is \
-             re-ticked by the fallback and never by a targeted retry"
+            ticks, 4,
+            "95 s with a 30 s fallback and no events is the start tick plus three \
+             fallback ticks: a panic is re-ticked by the fallback and never by a \
+             targeted retry"
         );
         assert_eq!(
             snap.panics, ticks,
