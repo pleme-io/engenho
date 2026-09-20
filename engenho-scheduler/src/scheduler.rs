@@ -4,7 +4,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use engenho_controllers::{Controller, ControllerError, ReconcileOutcome, ReconcileReport};
+use engenho_controllers::{
+    Controller, ControllerError, DeclaresReads, Reads, ReconcileOutcome, ReconcileReport, gvk,
+};
 use engenho_store::{
     StoreMesh,
     command::{Reason, ResourceCommand},
@@ -303,6 +305,31 @@ impl Controller for Scheduler {
             SchedulerError::Internal(s) => ControllerError::Internal(s),
         })?;
         Ok(report.controller_report().into())
+    }
+}
+
+/// What the scheduler's tick reads: the Pods it binds, the Nodes it binds
+/// them to, and each candidate Node's **Lease**.
+///
+/// The Lease is the one a reader would not guess, and it is the one that
+/// matters most: a Node's `Ready` is derived from its own heartbeat
+/// (`ObservedNode::observe`) and never from the condition storage happens to
+/// hold, so a Lease is an input to every placement decision this tick makes.
+/// That read is made one call away, in `observed.rs`, through
+/// `engenho_controllers::node_lease::lease_key` — the runtime's read census
+/// scans this file for store reads by literal kind and so cannot see it. The
+/// declaration is the only place it can be said.
+///
+/// Left out, the wake filter derived from this declaration drops every Lease
+/// event: a node that has just begun heartbeating wakes nothing, and the
+/// pending pods it could take wait for the fallback tick instead.
+impl DeclaresReads for Scheduler {
+    fn reads(&self) -> Reads {
+        Reads::of(&[
+            gvk("", "v1", "Pod"),
+            gvk("", "v1", "Node"),
+            gvk("coordination.k8s.io", "v1", "Lease"),
+        ])
     }
 }
 

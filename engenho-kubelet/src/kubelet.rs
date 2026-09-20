@@ -42,9 +42,10 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use engenho_controllers::{
-    Controller, ControllerError, Effect, ObjectOutcome, ReconcileOutcome, ReconcileReport,
-    ReconcileResult, Sweep,
+    Controller, ControllerError, DeclaresReads, Effect, ObjectOutcome, Reads, ReconcileOutcome,
+    ReconcileReport, ReconcileResult, Sweep,
     dns::DEFAULT_CLUSTER_DOMAIN,
+    gvk,
     selector::{matches_labels, service_selector},
     status::{resource_version_of, write_status_cas},
 };
@@ -2695,6 +2696,37 @@ impl Controller for Kubelet {
         // that can say a pod FAILED while the rest were reconciled.
         outcome.sweep = Some(swept);
         Ok(outcome)
+    }
+}
+
+/// What the kubelet's tick reads: the Pods (it keeps those bound to its
+/// node), its own Node and node Lease (the Ready condition is judged from the
+/// Lease read back out of the store), the Services it resolves into a pod's
+/// environment and host aliases, and the `ConfigMaps`, Secrets,
+/// `ServiceAccounts`, claims and volumes a pod's volumes and env name.
+///
+/// The Lease and Node are also what it writes, once per renewal and on a
+/// readiness change: its own write wakes it once more, bounded, never in a
+/// loop. The filter is by kind, so a Lease renewed by any other holder wakes
+/// it too; a filter narrowed to its own objects is not built yet.
+///
+/// The Node read goes through `node_readiness::publish_ready`, which takes
+/// the key as an argument, so the runtime's read census counts it as computed
+/// and cannot name it. It is named here because the wake filter is derived
+/// from this declaration and from nothing else.
+impl DeclaresReads for Kubelet {
+    fn reads(&self) -> Reads {
+        Reads::of(&[
+            gvk("", "v1", "Pod"),
+            gvk("", "v1", "Node"),
+            gvk("coordination.k8s.io", "v1", "Lease"),
+            gvk("", "v1", "Service"),
+            gvk("", "v1", "ConfigMap"),
+            gvk("", "v1", "Secret"),
+            gvk("", "v1", "ServiceAccount"),
+            gvk("", "v1", "PersistentVolumeClaim"),
+            gvk("", "v1", "PersistentVolume"),
+        ])
     }
 }
 

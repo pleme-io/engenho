@@ -781,3 +781,15 @@ impl engenho_controllers::Controller for CsiRegistrarController {
         ))
     }
 }
+
+/// It reads nothing from the store: registration is a filesystem event, so
+/// no store event wakes it and the fallback tick drives the scan.
+///
+/// The hand list this replaced woke it on `CSINode`, a kind it never reads —
+/// a driver woken by objects it ignores, and never by the sockets it is
+/// actually watching for.
+impl engenho_controllers::DeclaresReads for CsiRegistrarController {
+    fn reads(&self) -> engenho_controllers::Reads {
+        engenho_controllers::Reads::nothing()
+    }
+}

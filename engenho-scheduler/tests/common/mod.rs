@@ -14,6 +14,7 @@ use engenho_store::{
 pub const STALE_RENEW_TIME: &str = "2020-01-01T00:00:00Z";
 
 /// Write `node`'s Lease with the given `renewTime`.
+#[allow(dead_code)] // Each test binary compiles this module; not all use every item.
 pub async fn put_lease(store: &StoreMesh, node: &str, renew_time: &str) {
     store
         .propose(ResourceCommand::Put {
