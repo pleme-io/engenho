@@ -51,10 +51,14 @@ engenho_controllers::closed_enum! {
         Ingress,
         /// The cluster DNS controller.
         Dns,
-        /// The Plantio (roça) controller. Before it is wired in, the path
-        /// that issues a PASS receipt for a check that never ran goes
-        /// (T5.6): `bootstrap_pipeline`, `RoceiroChoice`'s default, and
-        /// `FakeVerifier`'s allow-when-no-policy.
+        /// The Plantio (roça) controller. The path that issued a PASS
+        /// receipt for a check that never ran is GONE (T5.6):
+        /// `FakeVerifier` refuses a kind nobody pinned with
+        /// `VerifyError::Unsupported`, and `bootstrap_pipeline` and
+        /// `RoceiroChoice::default` are deleted — both held by
+        /// `compile_fail` doctests on
+        /// `engenho_controllers::RoceiroChoice`. What still keeps this
+        /// controller dormant is only that no binary assembles the plane.
         Plantio,
         /// The Derivation controller.
         Drv,

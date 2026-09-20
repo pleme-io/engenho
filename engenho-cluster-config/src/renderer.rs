@@ -70,8 +70,9 @@ impl ClusterConfigRenderer for K3sRenderer {
 }
 
 /// Stub renderer for engenho-native (M0.4+ destination). Compiles +
-/// satisfies the trait so the surface is exercised; rendering itself
-/// is a `todo!()` panic — replace when engenho-native init lands.
+/// satisfies the trait so the surface is exercised; every render
+/// returns EMPTY — no config text, no server args, no manifests — and
+/// does not panic. Replace when engenho-native init lands.
 ///
 /// Why ship a stub: the trait surface is the load-bearing thing.
 /// Consumers (nixos-k3s-vm + future engenho-vm) select a renderer
@@ -86,12 +87,16 @@ impl ClusterConfigRenderer for EngenhoNativeRenderer {
     }
 
     fn render_config_yaml(&self, _cfg: &ClusterConfig) -> String {
-        // engenho-native consumes a different on-disk config shape
-        // (TBD per theory/ENGENHO.md §IX — typed via tatara-lisp's
-        // defguest daemon-supervision form, not a YAML file). Until
-        // M0.4 lands the actual renderer, callers MUST NOT instantiate
-        // this renderer; the build-time selection in nixos-k3s-vm
-        // gates on the kasou-VM-vs-engenho-vm distinction.
+        // engenho-native consumes a different config shape, and that
+        // shape now exists: `engenho_config::EngenhoConfig`, the
+        // shikumi-backed tiered YAML surface the daemon resolves and
+        // boots on, together with the closed catalog of long-lived tasks
+        // the runtime spawns from it (`engenho-runtime/src/child.rs`,
+        // T2.6). What is missing is the mapping from a `ClusterConfig`
+        // onto that surface, not the surface. Until that renderer lands,
+        // callers MUST NOT instantiate this renderer; the build-time
+        // selection in nixos-k3s-vm gates on the
+        // kasou-VM-vs-engenho-vm distinction.
         String::new()
     }
 

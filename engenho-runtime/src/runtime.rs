@@ -1195,8 +1195,12 @@ fn apiserver_reachability(boot: &BootConfig) -> ApiserverReachability {
 /// Construct the container backend from the operator's config choice.
 fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, RuntimeError> {
     // A node-level fact, set once here rather than resolved per pod — and it
-    // must reach the backend, because the kubelet has THREE `backend.start`
-    // call sites and stamping any one of them misses the restart path.
+    // is carried by the BACKEND rather than stamped at a start site. Every
+    // container start funnels through `Kubelet::launch` (T2.4), the one
+    // sanctioned `ContainerRuntime::start` call: a pod's first starts, a
+    // restart after an exit or a probe failure, and every init container all
+    // come through it. So a fact the backend holds is a fact all three see,
+    // and no path can be left unstamped.
     //
     // What is injected is a REACHABILITY CLAIM, not a constant: see
     // `ApiserverReachability`. `None` means "tell pods nothing", which is a
@@ -3299,8 +3303,15 @@ async fn serve_kubelet_http(addr: String, api: Arc<dyn engenho_kubelet::server::
 /// no etcd and its apiserver never speaks it — the INTERFACE is the
 /// obligation, not the technology.
 ///
-/// READ-ONLY: Kv serves Range; Put/DeleteRange/Txn are absent rather than
-/// silently dropping writes. See `etcd_facade`'s header.
+/// READ-ONLY, and the refusals are SERVED rather than absent. `etcdctl get`,
+/// `etcdctl watch` and `endpoint status` work. Put, DeleteRange, Txn and
+/// Compact are served and answered `Unimplemented` with the reason in the
+/// message — writes go through engenho's apiserver, which owns admission,
+/// defaulting and validation. `snapshot save` is refused the same way
+/// (`Maintenance.Snapshot`), because a fake backup is worse than none. Lease,
+/// Cluster and Auth are not mounted at all: only Kv, Watch and Maintenance are
+/// added to the server below. The refusals themselves are pinned by
+/// `engenho_etcd::server`'s own tests. See `etcd_facade`'s header.
 ///
 /// Ownership (I13, T5.4). `MeshEtcdStore` holds a `Weak<StoreMesh>`, not an
 /// `Arc`, and the three services (Kv, Watch, Maintenance) share clones of that
