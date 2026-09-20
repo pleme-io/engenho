@@ -2729,6 +2729,13 @@ impl<C> DeclaresReads for DeclaredHere<C> {
 /// readiness change: its own write wakes it once more, bounded, never in a
 /// loop. The filter is by kind, so a Lease renewed by any other holder
 /// wakes it too; a filter narrowed to its own objects is not built yet.
+///
+/// The Lease half of that sentence is going: since I9 the lease child renews
+/// it, and the kubelet's own renewal is the kubelet's half of T1.3c
+/// (`pending-node-lease: kubelet-renewal`, engenho-runtime/src/node_lease.rs).
+/// `engenho-runtime/tests/node_lease_writers.rs` ticks a real kubelet and
+/// fails this sentence the moment that renewal stops, so it cannot be left
+/// behind describing a writer that no longer exists.
 const KUBELET_READS: &[GroupVersionKind] = &[
     gvk("", "v1", "Pod"),
     gvk("", "v1", "Node"),

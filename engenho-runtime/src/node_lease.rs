@@ -61,7 +61,12 @@
 //!   same Lease at the top of its tick (engenho-kubelet `renew_node_lease`).
 //!   That write cannot keep a wedged or dead kubelet's node Ready (it is
 //!   made only when a tick begins), but it is a second writer; deleting it
-//!   is the kubelet's half of T1.3c.
+//!   is the kubelet's half of T1.3c. This bullet is not left to be
+//!   remembered: `engenho-runtime/tests/node_lease_writers.rs` ticks a real
+//!   kubelet and holds the bullet to what that tick does with the Lease, so
+//!   the half that lands first turns the other one red — the renewal going
+//!   while this bullet stays fails as loudly as this bullet going while the
+//!   renewal stays.
 //! * The lease and the runtime's health reading cannot disagree about the
 //!   runtime: the lease reads the one judgement of the relists' ledger
 //!   ([`RuntimeSight::permits_renewal`]). Structural, within this crate.
