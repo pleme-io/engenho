@@ -200,6 +200,13 @@ push + helm chart push would fail with `unauthorized`.
     table with a `Source` column names a path. Declarations are matched
     by text, so an item declared through a macro is not seen. The suite
     also fails if `engenho-machines` comes back (improvement plan T5.3).
+    One rule of that check runs wider than `src:DOCS`: every Markdown
+    document in the repository is scanned, as text, for the citations
+    withdrawn in `src:RETRACTED`. It has to be text, and it has to be
+    every document: the withdrawn tatara supervision link reached three
+    of its four sites in a form the path rules above cannot see — an
+    absolute `https://` link, and table cells in `CLAUDE.md` and
+    `README.md`, neither document in `src:DOCS` (T5.10).
   * `ci/no-c-tls.test.tlisp` (test.yml, job `ci-contract-tests`) runs
     `ci/no-c-tls.tlisp` against the real `Cargo.toml`, every member
     manifest and `Cargo.lock` (improvement plan T0.8). The workspace

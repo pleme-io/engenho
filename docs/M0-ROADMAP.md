@@ -173,6 +173,11 @@ complete single-node Kubernetes distribution ready for `rio`.**
 4. **NixAST for emitted Nix.** No `format!()`-of-Nix in any emitter.
 5. **Determinism.** Every output is bit-reproducible from the same
    inputs (theory/ENGENHO.md §VI).
-6. **Tatara daemon supervision.** Every long-running engenho subsystem
-   runs under tatara's `defguest` daemon mode per
-   [tatara/docs/daemon-supervision.md](https://github.com/pleme-io/tatara/blob/main/docs/daemon-supervision.md).
+6. **Supervised children.** Every long-running engenho subsystem is one
+   `ChildHandle` in the closed `Child` catalog
+   (`engenho-runtime/src/child.rs::Child`), spawned only by
+   `Children::spawn_catalog`. A driver loop cannot return — `run` is
+   `-> Infallible` — so a child's task ends only by panic or abort, and
+   `Children::next_dead` is how `main` learns that one did (T2.6). Not
+   tatara's `defguest` daemon mode: engenho is a tatara binary, but its
+   supervision is its own.

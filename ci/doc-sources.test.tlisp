@@ -63,6 +63,43 @@
     (assert (not (any? (fn (m) (equal? m "engenho-machines")) members)) "engenho-machines is not a workspace member")
     (assert (not (path-exists? "engenho-machines")) "engenho-machines has no directory")))
 
+;; ── The retracted citations, over the real repository ────────────────────
+;; The rules above read only src:DOCS, and only a backtick span or a
+;; relative link. This one is a text scan over every Markdown document of
+;; ours, because the claim it retires reached three of its four sites in a
+;; form none of those rules sees: an absolute https:// link in
+;; docs/M0-ROADMAP.md, and table cells in CLAUDE.md and README.md, neither
+;; document in src:DOCS.
+
+(deftest "no document brings back a retracted citation"
+  (let* ((docs (src:markdown-docs))
+         (vs (src:retracted-scan docs (src:real-fs))))
+    (for-each (fn (v) (print-line v)) vs)
+    ;; Positive controls: a glob that stops matching, or a filter that eats
+    ;; everything, would otherwise pass this by scanning nothing.
+    (assert (> (length src:RETRACTED) 0) "the retracted catalog names at least one citation")
+    (assert (> (length docs) 10) "the scan found this repository's Markdown documents")
+    (assert (any? (fn (d) (equal? d "CLAUDE.md")) docs) "CLAUDE.md is scanned")
+    (assert (any? (fn (d) (equal? d "README.md")) docs) "README.md is scanned")
+    (assert (any? (fn (d) (equal? d "docs/M0-ROADMAP.md")) docs) "docs/M0-ROADMAP.md is scanned")
+    (assert (not (any? (fn (d) (string-contains? d "vendor/")) docs)) "vendored upstream trees are not scanned")
+    (assert (= (length vs) 0) "no retracted citation is back")))
+
+;; Absence is only half of it: a document that simply dropped the sentence
+;; would pass the test above while telling the reader nothing. Each of the
+;; four documents that carried the withdrawn citation must name what is
+;; true instead.
+(deftest "the documents that carried the retracted tatara citation name the Child catalog instead"
+  (for-each
+    (fn (doc)
+      (assert (path-exists? doc) (string-append doc " is present"))
+      (let ((text (read-file doc)))
+        (assert (string-contains? text "engenho-runtime/src/child.rs")
+          (string-append doc " names engenho-runtime/src/child.rs, where supervision lives"))
+        (assert (string-contains? text "spawn_catalog")
+          (string-append doc " names Children::spawn_catalog, the one spawner"))))
+    (list "CLAUDE.md" "README.md" "docs/M0-ROADMAP.md" "docs/IMPROVEMENT-PLAN.md")))
+
 ;; ── A fixture repository ─────────────────────────────────────────────────
 ;; A filesystem built from (path text) pairs: a path exists when it is a
 ;; file or a directory holding one.
@@ -215,3 +252,32 @@ engenho-gone/src/lib.rs::Nothing in a fence is not read: `engenho-gone/src/lib.r
     "a link that climbs out of the repository resolves to nothing")
   (assert (equal? (src:resolve-link "docs/CATALOG.md" "../engenho-a/src/") "engenho-a/src/")
     "a link into the repository resolves from the document's directory"))
+
+;; ── retracted ────────────────────────────────────────────────────────────
+;; The two shapes the withdrawn tatara citation actually took, plus the
+;; wording that replaced it. The fenced copy is here because a retracted
+;; citation is not a path: fencing it hides it from every rule above and
+;; must not hide it from this one.
+
+(define t:RETRACTED-DOC "# A document
+
+Supervision is described in `pleme-io/tatara/docs/daemon-supervision.md`.
+
+```
+[the doc](https://github.com/pleme-io/tatara/blob/main/docs/daemon-supervision.md)
+```
+")
+
+(deftest "retracted: a withdrawn citation is refused wherever it appears, fence included"
+  (let ((vs (src:retracted-violations "docs/EXAMPLE.md" t:RETRACTED-DOC)))
+    (for-each (fn (v) (print-line v)) vs)
+    (assert (= (length vs) 2) "both occurrences are refused")
+    (assert (t:has? vs "docs/EXAMPLE.md:3: retracted citation") "the backtick span, with its line")
+    (assert (t:has? vs "docs/EXAMPLE.md:6: retracted citation") "the fenced absolute link, with its line")
+    (assert (t:has? vs "engenho-runtime/src/child.rs") "the message names what is true instead")))
+
+(deftest "retracted: the corrected wording is not refused"
+  (assert (= (length (src:retracted-violations "docs/EXAMPLE.md"
+    "Every long-lived task is one `ChildHandle` in `engenho-runtime/src/child.rs::Child`,
+spawned only by `Children::spawn_catalog`. Not tatara's `defguest` daemon mode.")) 0)
+    "naming the catalog, and naming defguest in order to deny it, both pass"))

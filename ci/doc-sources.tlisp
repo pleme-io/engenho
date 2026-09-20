@@ -32,6 +32,17 @@
 ;;   source  in every table with a `Source` column, each row names at least
 ;;           one repository path in that column.
 ;;
+;; ONE RULE OVER EVERY MARKDOWN DOCUMENT IN THE REPOSITORY (glob `**/*.md`),
+;; not only src:DOCS:
+;;   retracted  no document brings back a citation listed in src:RETRACTED —
+;;           a reference withdrawn because the thing it names does not
+;;           exist. This one is a text scan, and it has to be: the rules
+;;           above read a path only in a document listed in src:DOCS, and
+;;           only as a backtick span or a relative link. The occurrence that
+;;           opened this rule was an absolute `https://github.com/...` link
+;;           in docs/M0-ROADMAP.md, which is in neither set, so every path
+;;           rule was blind to it while three siblings repeated the claim.
+;;
 ;; WHAT COUNTS AS A PATH. A backtick span outside a fenced block, made of
 ;; path characters, containing `/`, and ending in `/` or a known extension,
 ;; optionally followed by `::Item`; and every relative Markdown link target,
@@ -43,7 +54,9 @@
 ;; `Item::member` proves the file declares a fn or variant of that name,
 ;; not that it belongs to Item. A path with no trailing `/` and no known
 ;; extension is not checked. External repositories, and links that leave
-;; this one, are not read.
+;; this one, are not read. `retracted` is weaker still, a phrase tripwire:
+;; it stops one spelling coming back and a reworded claim passes it, and it
+;; reads Markdown only, so the same claim in a Rust comment is not seen.
 ;;
 ;; Exit codes: 0 clean · 1 a rule is broken · 3 nothing was examined (no
 ;; document, or no workspace member): the check proved nothing, which is
@@ -61,6 +74,27 @@
 ;; Roots that name another repository, as (root why). Not read.
 (define src:EXTERNAL
   (list (list "kikai" "pleme-io/kikai, the cluster-lifecycle backend (SM ①)")))
+
+;; Citations withdrawn because the thing they name does not exist, as
+;; (phrase why). A phrase, not a path: it is matched anywhere in any
+;; Markdown document, link text and fenced blocks included.
+;;
+;; The tatara row: four documents (CLAUDE.md, README.md, docs/M0-ROADMAP.md
+;; and this plan's own T5.10 row) sent the reader to a tatara document for
+;; how engenho supervises its subsystems. pleme-io/tatara declares no such
+;; document, and engenho does not supervise that way: every long-lived task
+;; is one `ChildHandle` in the closed `Child` catalog in
+;; engenho-runtime/src/child.rs, spawned only by `Children::spawn_catalog`
+;; and reaped through `Children::next_dead` (T2.6). `tatara` is still a
+;; declared external root here, so the correct pointer is not refused —
+;; only this withdrawn one.
+(define src:RETRACTED
+  (list
+    (list "daemon-supervision.md"
+          (string-append
+            "pleme-io/tatara declares no such document, and engenho does not supervise "
+            "subsystems with tatara's defguest daemon mode: every long-lived task is one "
+            "ChildHandle in the closed Child catalog, engenho-runtime/src/child.rs (T2.6)"))))
 
 (define src:PATH-CHARS "[A-Za-z0-9_.{},/-]")
 (define src:EXTENSIONS "\\.(rs|md|toml|nix|ya?ml|tlisp|lisp|json|txt|proto)$")
@@ -163,6 +197,42 @@
 
 (define (src:real-fs)
   (list (fn (p) (path-exists? p)) (fn (p) (is-dir? p)) (fn (p) (read-file p))))
+
+;; ── Rule: a retracted citation never comes back ──────────────────────────
+
+;; (line-number text) for every line, fenced blocks included — unlike
+;; src:prose-lines. A withdrawn citation must not return inside an example
+;; either, and it is not a path, so fencing it does not make it harmless.
+(define (src:numbered-lines text)
+  (car
+    (reduce
+      (fn (acc line)
+        (let ((out (car acc)) (no (car (cdr acc))))
+          (list (append out (list (list no line))) (+ no 1))))
+      (list (list) 1)
+      (string-split text "\n"))))
+
+;; Every Markdown document of ours, `./` stripped. Build output, git
+;; internals and vendored upstream trees are not ours to hold to this.
+(define (src:markdown-docs)
+  (map (fn (p) (re-replace "^\\./" p ""))
+    (filter (fn (p) (not (re-match? "(^|/)(\\.git|target|node_modules|vendor)/" p)))
+      (glob "**/*.md"))))
+
+;; Every retracted citation one document brings back.
+(define (src:retracted-violations doc text)
+  (reduce
+    (fn (acc row)
+      (let ((phrase (car row)) (why (car (cdr row))))
+        (append acc
+          (map (fn (l) (string-append doc ":" (src:n (car l)) ": retracted citation `" phrase "`: " why))
+            (filter (fn (l) (string-contains? (car (cdr l)) phrase)) (src:numbered-lines text))))))
+    (list)
+    src:RETRACTED))
+
+;; The same, over a list of documents.
+(define (src:retracted-scan docs fs)
+  (reduce (fn (acc d) (append acc (src:retracted-violations d (src:fs-read fs d)))) (list) docs))
 
 ;; ── Rules over one reference ─────────────────────────────────────────────
 
@@ -312,14 +382,17 @@
          (docs (src:load-docs))
          (read (filter src:doc-present? docs))
          (refs (src:ref-count docs))
-         (vs (src:violations docs (src:real-fs) members)))
-    (when (or (= (length read) 0) (= (length members) 0))
-      (print-line "FATAL: no document read, or no workspace member in Cargo.toml; the check proved nothing")
+         (markdown (src:markdown-docs))
+         (vs (append (src:violations docs (src:real-fs) members)
+                     (src:retracted-scan markdown (src:real-fs)))))
+    (when (or (= (length read) 0) (= (length members) 0) (= (length markdown) 0))
+      (print-line "FATAL: no document read, no workspace member in Cargo.toml, or no Markdown document found; the check proved nothing")
       (exit 3))
     (for-each (fn (v) (print-line (string-append "FAIL " v))) vs)
     (print-line
       (string-append "doc sources: " (src:n (length read)) " documents · " (src:n refs)
-        " path references · " (src:n (length members)) " workspace members · violations: " (src:n (length vs))))
+        " path references · " (src:n (length markdown)) " scanned for retracted citations · "
+        (src:n (length members)) " workspace members · violations: " (src:n (length vs))))
     (exit (if (> (length vs) 0) 1 0))))
 
 (cond

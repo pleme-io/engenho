@@ -403,7 +403,7 @@ every leg over it blind.
 | Primitive | How engenho uses it |
 |---|---|
 | `substrate.rust.workspace` | `flake.nix` — the gen/`Cargo.gen.lock` pattern (routes `mk-rust-workspace.nix` → `lockfile-builder.nix`; no crate2nix, no committed `Cargo.nix`). It exposes `checks.<system>.build` and, given a `tests.cargo` declaration, `checks.<system>.tests` — see § CI + gating |
-| `tatara` | engenho is a tatara binary; every subsystem under `defguest` daemon mode (small surgery in `pleme-io/tatara/docs/daemon-supervision.md`) |
+| `tatara` | engenho is a tatara binary. Supervision is **not** tatara's: every long-lived task is one `ChildHandle` in the closed `Child` catalog (`engenho-runtime/src/child.rs::Child`), spawned only by `Children::spawn_catalog` and reaped through `engenho-runtime/src/child.rs::Children::next_dead` (T2.6) |
 | `shigoto` | Every controller's reconcile loop is a `shigoto::Dag`; watch dispatch is fan-out wave execution |
 | `shikumi` | All operator config (engenho.lisp, per-component YAML overrides) typed |
 | `cofre` | kubelet has cofre client; k8s Secret objects carry references, not plaintext |

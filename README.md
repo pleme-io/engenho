@@ -276,7 +276,7 @@ distribution to pass.
 |---|---|
 | `substrate/lib/rust-workspace-release-flake.nix` | `flake.nix` — one import, no hand-rolled build glue |
 | `forge-gen` + `kube-forge` (sibling, M0.0.3) | OpenAPI v3 → typed Rust catalog. No hand-authored kinds. |
-| `tatara` | engenho is a tatara binary; every subsystem under `defguest` daemon mode (small tatara surgery — see `pleme-io/tatara/docs/daemon-supervision.md`) |
+| `tatara` | engenho is a tatara binary. Supervision is **not** tatara's: every long-lived task is one `ChildHandle` in the closed `Child` catalog (`engenho-runtime/src/child.rs::Child`), spawned only by `Children::spawn_catalog` (T2.6) |
 | `shigoto` | Every controller's reconcile loop is a `shigoto::Dag` |
 | `shikumi` | All operator config typed |
 | `cofre` | kubelet has cofre client; k8s Secrets carry references, not plaintext |

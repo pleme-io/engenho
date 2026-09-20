@@ -305,7 +305,12 @@ jobs:
   # read by a test of its own (improvement plan T5.3). They fail if one of the
   # three names a path that does not exist, a path into a crate that is not a
   # workspace member, a `path.rs::Item` that file does not declare, or an
-  # index row with no source; and if engenho-machines comes back.
+  # index row with no source; and if engenho-machines comes back. One rule
+  # runs wider: every Markdown document in the repository, src:DOCS or not,
+  # is scanned as text for the citations withdrawn in src:RETRACTED. Three
+  # of the four sites of the one it retires were invisible to the path
+  # rules above — an absolute https:// link, and table cells in CLAUDE.md
+  # and README.md (T5.10).
   # no-c-tls has no job of its own either: its suite's first tests run the
   # check against the real Cargo.toml, every member manifest and Cargo.lock
   # (improvement plan T0.8). They fail if the workspace reqwest line stops
