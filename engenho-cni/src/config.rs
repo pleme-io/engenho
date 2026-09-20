@@ -91,7 +91,7 @@ pub enum ConfigError {
     },
 }
 
-engenho_substrate::impl_error_kind! {
+engenho_substrate_core::impl_error_kind! {
     ConfigError {
         { Read { .. } } => "read",
         { Parse { .. } } => "parse",

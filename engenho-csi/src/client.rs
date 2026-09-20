@@ -54,7 +54,7 @@ pub enum CsiError {
     },
 }
 
-engenho_substrate::impl_error_kind! {
+engenho_substrate_core::impl_error_kind! {
     CsiError {
         (UnsupportedEndpoint(_)) => "unsupported_endpoint",
         { Connect { .. } } => "connect",

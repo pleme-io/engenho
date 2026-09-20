@@ -61,7 +61,7 @@ pub enum IpamError {
     },
 }
 
-engenho_substrate::impl_error_kind! {
+engenho_substrate_core::impl_error_kind! {
     IpamError {
         (BadCidr(_)) => "bad_cidr",
         (EmptyRange(_)) => "empty_range",

@@ -91,7 +91,7 @@ pub enum RegistrationError {
     Driver(#[from] CsiError),
 }
 
-engenho_substrate::impl_error_kind! {
+engenho_substrate_core::impl_error_kind! {
     RegistrationError {
         { ReadDir { .. } } => "read_dir",
         { GetInfo { .. } } => "get_info",

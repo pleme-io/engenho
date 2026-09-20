@@ -37,7 +37,12 @@ serde_json   = { workspace = true }
 thiserror    = { workspace = true }
 tracing      = { workspace = true }
 tracing-subscriber = { workspace = true }
-engenho-substrate = { path = "../engenho-substrate" }
+# The core, not the leaf: the only thing this crate takes from the
+# substrate is `impl_error_kind!`, which is defined in the tokio-free
+# core. Naming the leaf would link its ledger, derivation and
+# materialization surface — and serde_yaml — for one macro.
+# `tests/core_only_substrate.rs` holds this edge.
+engenho-substrate-core = { workspace = true }
 tempfile     = { version = "3", optional = true }
 
 [build-dependencies]

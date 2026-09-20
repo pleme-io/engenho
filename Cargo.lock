@@ -1452,7 +1452,7 @@ name = "engenho-cni"
 version = "0.53.118"
 dependencies = [
  "async-trait",
- "engenho-substrate",
+ "engenho-substrate-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -1507,7 +1507,7 @@ version = "0.53.118"
 dependencies = [
  "async-trait",
  "engenho-csi",
- "engenho-substrate",
+ "engenho-substrate-core",
  "http",
  "hyper-util",
  "prost",

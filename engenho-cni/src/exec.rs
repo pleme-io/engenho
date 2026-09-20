@@ -298,7 +298,7 @@ pub enum ExecError {
     },
 }
 
-engenho_substrate::impl_error_kind! {
+engenho_substrate_core::impl_error_kind! {
     ExecError {
         { NotInvocable { .. } } => "not_invocable",
         { PluginNotFound { .. } } => "plugin_not_found",
