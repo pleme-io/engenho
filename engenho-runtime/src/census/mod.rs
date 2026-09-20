@@ -3,10 +3,11 @@
 //!
 //! ## Why a census comes before a change
 //!
-//! Seven rows of the plan change a rule that already has data under it: RBAC
+//! Eight rows of the plan change a rule that already has data under it: RBAC
 //! matching (T4.2), the capacity ledger (T1.5), the scheduler's filters
-//! (T5.7), defaulting and validation of stored objects (T4.4, T4.5), the
-//! Deployment's `ReplicaSet` matcher (T4.10) and the store's boot image
+//! (T5.7), whose pods the scheduler still places (T2.5), the write border's
+//! normalizing, defaulting and validation of stored objects (T4.4, T4.5),
+//! the Deployment's `ReplicaSet` matcher (T4.10) and the store's boot image
 //! (T3.4). Each can strand a workload or reject an object that was accepted
 //! yesterday, and none of them fails loudly when it does. The census answers
 //! "how many live objects would this rule refuse?" before the rule ships, and
@@ -16,7 +17,8 @@
 //!
 //! Every [`Predicate`] calls, unchanged, the function the change ships:
 //! [`engenho_scheduler::NodeLedger`], [`engenho_scheduler::FilterPlugin`],
-//! [`engenho_controllers::current_replicaset`], the apiserver's
+//! [`engenho_controllers::current_replicaset`], the write border's
+//! [`engenho_apiserver::ObjectBody::normalize`], the apiserver's
 //! `defaulting`, `validation` and `schema_validation` stages, the
 //! [`engenho_apiserver::authz::RbacAuthorizer`], and the store's own boot
 //! (`StoreMesh::start_durable`) with its image tripwire. A census that
@@ -55,6 +57,7 @@ mod source;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use engenho_apiserver::MetaShapeError;
 use engenho_apiserver::schema_validation::SchemaViolation;
 use engenho_apiserver::validation::Violation;
 use engenho_controllers::DEFAULT_SCHEDULER;
@@ -127,6 +130,13 @@ census_predicates! {
     /// structural schema would refuse today.
     StoredWouldReject => "stored-would-reject", "T4.4/T4.5",
         "stored objects defaulting + validation + CRD schema would refuse";
+    /// Stored objects the write border's normalizer
+    /// ([`engenho_apiserver::ObjectBody::normalize`]) would not store back as
+    /// they stand: refused outright (a POST or PUT of them answers 400), or
+    /// rewritten — silently, the next time anything writes them through the
+    /// border.
+    StoredWouldNormalize => "stored-would-normalize", "T4.4",
+        "stored objects the POST/PUT border would refuse (400) or rewrite";
     /// Disagreements the store's boot found in its own durable image
     /// ([`engenho_store::ImageTripwire`]). A data directory only.
     StoreImageInconsistent => "store-image-inconsistent", "T3.4",
@@ -343,6 +353,19 @@ pub enum Finding {
     Invalid(Violation),
     /// [`Predicate::StoredWouldReject`]: the CRD's structural schema.
     SchemaInvalid(SchemaViolation),
+    /// [`Predicate::StoredWouldNormalize`]: the write border refuses the
+    /// stored object outright — a POST or PUT of it as it stands is a 400.
+    NormalizeRefused(MetaShapeError),
+    /// [`Predicate::StoredWouldNormalize`]: the write border accepts the
+    /// stored object and stores something else — what is in the store is not
+    /// what a POST or PUT of it would put there.
+    NormalizeRewrote,
+    /// [`Predicate::StoredWouldNormalize`]: the rewrite reaches the
+    /// Deployment's pod template, and the controller's own matcher
+    /// ([`engenho_controllers::NormalizedTemplate`]) sees the difference — so
+    /// writing the object back through the border leaves no `ReplicaSet`
+    /// running its template, and rolls it.
+    NormalizeRollsTemplate,
     /// [`Predicate::StoreImageInconsistent`].
     ImageInconsistent {
         /// Which disagreement.
@@ -425,6 +448,19 @@ impl fmt::Display for Finding {
             ),
             Self::Invalid(v) => write!(f, "invalid: {}: {}", v.field, v.message),
             Self::SchemaInvalid(v) => write!(f, "schema: {v}"),
+            Self::NormalizeRefused(e) => write!(
+                f,
+                "the write border refuses it: {e}; a POST or PUT of it as it \
+                 stands answers 400"
+            ),
+            Self::NormalizeRewrote => f.write_str(
+                "the write border would rewrite it: what is stored is not what a \
+                 POST or PUT of it would store",
+            ),
+            Self::NormalizeRollsTemplate => f.write_str(
+                "and the rewrite changes spec.template: writing it back through \
+                 the border leaves no ReplicaSet running its template",
+            ),
             Self::ImageInconsistent { kind, hits } => write!(f, "{kind}: {hits} hit(s)"),
             Self::SubresourceLost(lost) => write!(f, "{lost}"),
             Self::OtherScheduler(scheduler) => write!(
@@ -448,6 +484,9 @@ impl fmt::Display for Reason<'_> {
             Finding::NoReplicaSetRunsTemplate => f.write_str("no_replicaset_runs_template"),
             Finding::Invalid(v) => f.write_str(&v.field),
             Finding::SchemaInvalid(v) => f.write_str(&v.path),
+            Finding::NormalizeRefused(e) => write!(f, "{}", e.path),
+            Finding::NormalizeRewrote => f.write_str("rewritten"),
+            Finding::NormalizeRollsTemplate => f.write_str("rolls_template"),
             Finding::ImageInconsistent { kind, .. } => f.write_str(kind.reason()),
             Finding::SubresourceLost(lost) => write!(f, "{}", lost.resource()),
             Finding::OtherScheduler(scheduler) => write!(f, "{scheduler}"),
@@ -806,21 +845,13 @@ async fn run_at<S: Source + ?Sized>(
                 .list(&Builtin::CustomResourceDefinition.gvk())
                 .await?;
             let schemas = predicates::crd_schemas(&crds);
-            let mut found = Vec::new();
-            for gvk in source.kinds().await? {
-                match report.read(source, &gvk).await {
-                    Ok(objects) => {
-                        found.extend(predicates::would_reject(&gvk, &objects, schemas.get(&gvk)));
-                    }
-                    // A kind the server will not LIST holds nothing a LIST
-                    // can judge. It is named in the report, not counted.
-                    Err(CensusError::NotListable { gvk, url }) => {
-                        report.unlisted.insert(gvk, url);
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            found
+            over_every_kind(&mut report, source, |gvk: &Gvk, objects: &[Value]| {
+                predicates::would_reject(gvk, objects, schemas.get(gvk))
+            })
+            .await?
+        }
+        Predicate::StoredWouldNormalize => {
+            over_every_kind(&mut report, source, predicates::would_normalize).await?
         }
         Predicate::StoreImageInconsistent => {
             let Some(tripwire) = source.image().await else {
@@ -849,6 +880,41 @@ async fn run_at<S: Source + ?Sized>(
     };
     report.matches = found;
     Ok(report)
+}
+
+/// Judge EVERY kind the source lists, with `judge`, counting what was read.
+///
+/// The two predicates that ask a question of every stored object — what the
+/// write border would do to it (T4.4) and what the create path's stages would
+/// say about it (T4.4/T4.5) — walk the same kinds under the same rule about
+/// a kind that will not answer, so they walk them here rather than each
+/// keeping a copy: a kind the server will not LIST holds nothing a LIST can
+/// judge, so it is NAMED in the report and never counted as a kind with
+/// nothing wrong in it, while any other refusal fails the whole census.
+///
+/// # Errors
+///
+/// Whatever the source raised, other than [`CensusError::NotListable`].
+async fn over_every_kind<S, F>(
+    report: &mut Report,
+    source: &S,
+    mut judge: F,
+) -> Result<Vec<Match>, CensusError>
+where
+    S: Source + ?Sized,
+    F: FnMut(&Gvk, &[Value]) -> Vec<Match>,
+{
+    let mut found = Vec::new();
+    for gvk in source.kinds().await? {
+        match report.read(source, &gvk).await {
+            Ok(objects) => found.extend(judge(&gvk, &objects)),
+            Err(CensusError::NotListable { gvk, url }) => {
+                report.unlisted.insert(gvk, url);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(found)
 }
 
 /// The string at `pointer`, if it is one.

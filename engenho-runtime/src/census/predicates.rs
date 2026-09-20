@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use engenho_apiserver::{defaulting, schema_validation, validation};
+use engenho_apiserver::{ObjectBody, defaulting, schema_validation, validation};
 use engenho_controllers::node_lease::LEASE_NAMESPACE;
 use engenho_controllers::{
     CrdController, CrdHandlerSpec, DEFAULT_SCHEDULER, NormalizedTemplate, ObjectMeta as _,
@@ -235,6 +235,61 @@ pub(super) fn would_reject(gvk: &Gvk, objects: &[Value], schema: Option<&Value>)
                     finding: Finding::SchemaInvalid(violation),
                 });
             }
+        }
+    }
+    found
+}
+
+/// T4.4 (ii): every stored object the write border's normalizer
+/// ([`ObjectBody::normalize`]) would not store back as it stands.
+///
+/// The census calls the shipped normalizer rather than a copy of its rules,
+/// so it counts what the border DOES, and it keeps the border's two answers
+/// apart because they cost different things. An object of the wrong JSON
+/// shape is REFUSED: a POST or PUT of it is a 400, so anything that reads it
+/// and writes it back — a controller, `kubectl replace`, a restore — fails
+/// loudly. An object carrying a `null` the border drops or fills is
+/// REWRITTEN: the write succeeds and stores something else, silently.
+///
+/// A rewrite that reaches an `apps/v1` Deployment's `spec.template` is
+/// counted a third time. The Deployment controller matches its `ReplicaSet`s
+/// by comparing [`NormalizedTemplate`]s, so a template that normalizes to a
+/// different value has no `ReplicaSet` running it: the write rolls the
+/// Deployment. The question is put to the controller's OWN matcher, so a
+/// rewrite that matcher already ignores — a `labels: null` both sides drop —
+/// is a rewrite and not a roll.
+///
+/// An object the border refuses is not asked the template question: there is
+/// no normalized form of it to compare against.
+pub(super) fn would_normalize(gvk: &Gvk, objects: &[Value]) -> Vec<Match> {
+    let deployment = Builtin::Deployment.gvk();
+    let mut found = Vec::new();
+    for object in objects {
+        let body = match ObjectBody::normalize(&gvk.group, &gvk.kind, object.clone()) {
+            Ok(body) => body,
+            Err(shape) => {
+                found.push(Match {
+                    subject: Subject::object(gvk, object),
+                    finding: Finding::NormalizeRefused(shape),
+                });
+                continue;
+            }
+        };
+        if body.as_value() == object {
+            continue;
+        }
+        found.push(Match {
+            subject: Subject::object(gvk, object),
+            finding: Finding::NormalizeRewrote,
+        });
+        if *gvk == deployment
+            && NormalizedTemplate::of_spec_template(body.as_value())
+                != NormalizedTemplate::of_spec_template(object)
+        {
+            found.push(Match {
+                subject: Subject::object(gvk, object),
+                finding: Finding::NormalizeRollsTemplate,
+            });
         }
     }
     found

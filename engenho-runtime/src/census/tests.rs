@@ -525,6 +525,125 @@ async fn a_kind_the_source_refuses_is_named_and_a_blind_one_fails_the_census() {
     );
 }
 
+// ── stored-would-normalize (T4.4) ────────────────────────────────────────
+
+fn config_map(name: &str, meta: Value) -> Value {
+    let mut meta = meta;
+    meta["name"] = json!(name);
+    meta["namespace"] = json!("default");
+    json!({"metadata": meta})
+}
+
+/// The border gives two different answers and the census keeps them apart,
+/// because they cost different things: a `labels` of the wrong JSON kind is
+/// REFUSED (a POST or PUT of the object as it stands is a 400), a `null`
+/// label ENTRY the border fills is REWRITTEN (the write succeeds and stores
+/// something else), and an object the border stores back unchanged is
+/// neither. Each is counted under the field it is about.
+#[tokio::test]
+async fn the_borders_refusals_and_its_silent_rewrites_are_counted_apart() {
+    let cm = Gvk::new("", "v1", "ConfigMap");
+    let source = Fixture::default().with(
+        cm,
+        vec![
+            config_map("filled", json!({"labels": {"a": null}})),
+            config_map("mis-shaped", json!({"labels": "x"})),
+            config_map("clean", json!({"labels": {"a": "b"}})),
+        ],
+    );
+    let report = census(Predicate::StoredWouldNormalize, &source).await;
+    assert_eq!(
+        names(&report),
+        [
+            "v1/ConfigMap default/filled",
+            "v1/ConfigMap default/mis-shaped"
+        ]
+    );
+    assert_eq!(report.matches()[0].finding, Finding::NormalizeRewrote);
+    assert!(
+        matches!(
+            &report.matches()[1].finding,
+            Finding::NormalizeRefused(e) if e.path.to_string() == "metadata.labels"
+        ),
+        "{:?}",
+        report.matches()[1].finding
+    );
+    assert_eq!(
+        report.counts(),
+        BTreeMap::from([
+            (("v1/ConfigMap".into(), "metadata.labels".into()), 1),
+            (("v1/ConfigMap".into(), "rewritten".into()), 1),
+        ])
+    );
+}
+
+/// A rewrite reaching a Deployment's pod template is counted a second time —
+/// writing the object back through the border would leave no `ReplicaSet`
+/// running its template. The question is put to the controller's own
+/// matcher, so a rewrite that matcher already ignores is a rewrite and NOT a
+/// roll: `spec.template.metadata.labels: {"team": null}` becomes `""`, which
+/// the matcher keeps verbatim and so notices, while
+/// `spec.template.metadata.annotations: null` is dropped by the border and
+/// by the matcher alike.
+#[tokio::test]
+async fn only_a_rewrite_the_template_matcher_notices_is_counted_as_a_roll() {
+    let mut rolls = deployment("rolls", "u-rolls", "web:1");
+    rolls["spec"]["template"]["metadata"]["labels"]["team"] = json!(null);
+    let mut quiet = deployment("quiet", "u-quiet", "web:1");
+    quiet["spec"]["template"]["metadata"]["annotations"] = json!(null);
+    let source = Fixture::default().with(Builtin::Deployment.gvk(), vec![rolls, quiet]);
+    let report = census(Predicate::StoredWouldNormalize, &source).await;
+    let got: Vec<(String, Finding)> = report
+        .matches()
+        .iter()
+        .map(|m| (m.subject.to_string(), m.finding.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "apps/v1/Deployment default/rolls".to_owned(),
+                Finding::NormalizeRewrote
+            ),
+            (
+                "apps/v1/Deployment default/rolls".to_owned(),
+                Finding::NormalizeRollsTemplate
+            ),
+            (
+                "apps/v1/Deployment default/quiet".to_owned(),
+                Finding::NormalizeRewrote
+            ),
+        ]
+    );
+    assert_eq!(
+        report.subjects_matched(),
+        2,
+        "two Deployments, three findings"
+    );
+}
+
+/// This census walks every listable kind too, so a kind the source refuses
+/// to LIST is NAMED and never counted as a kind holding nothing the border
+/// would touch.
+#[tokio::test]
+async fn a_kind_the_source_refuses_is_named_by_the_normalize_census_too() {
+    let review = Gvk::new("authorization.k8s.io", "v1", "SelfSubjectAccessReview");
+    let source = Fixture::default()
+        .with(
+            Gvk::new("", "v1", "ConfigMap"),
+            vec![config_map("clean", json!({}))],
+        )
+        .failing(review.clone(), Failure::NotListable);
+    let report = census(Predicate::StoredWouldNormalize, &source).await;
+    assert!(report.matches().is_empty(), "{report}");
+    assert_eq!(
+        report.unlisted().keys().collect::<Vec<_>>(),
+        [&review],
+        "the refused kind is named"
+    );
+    assert!(!report.examined().contains_key(&review), "and not counted");
+}
+
 // ── store-image-inconsistent (T3.4) ──────────────────────────────────────
 
 /// A source with no store image refuses the image census: it could not
