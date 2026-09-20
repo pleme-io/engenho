@@ -160,6 +160,16 @@ impl RbacStoreEnv for ListedEnv<'_> {
 
 /// The URL segment of a catalog subresource. Exhaustive: a subresource the
 /// catalog adds does not compile here until it is named.
+///
+/// `pending-dedup: Subresource::segment` — engenho-apiserver's
+/// `discovery::subresource_row` spells these same four segments a second
+/// time (`format!("{}/status", h.plural())`, once per arm). Both retire in
+/// favour of one `pub const fn segment(self)` on `Subresource`, which can
+/// only live in engenho-types — an inherent impl compiles nowhere but the
+/// defining crate — and that crate is outside this lane's file boundary. The
+/// accessor is deferred; until it lands, the two spellings are held to each
+/// other by `tests::the_census_probes_exactly_the_subresources_the_apiserver_advertises`
+/// rather than by a comment claiming they agree.
 const fn segment(sub: Subresource) -> &'static str {
     match sub {
         Subresource::Status => "status",
@@ -606,4 +616,143 @@ fn probes(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeSet, HashSet};
+
+    use engenho_apiserver::{RouterState, discovery, handlers_from_catalog};
+
+    use super::{RESOURCE_CATALOG, Served, Subresource};
+    use crate::testing::single_voter_store;
+
+    /// One served subresource as a triple: `(group, plural, URL segment)`.
+    type Row = (String, String, String);
+
+    /// The URL segment upstream serves each subresource at.
+    ///
+    /// Written out a second time ON PURPOSE: a test whose expectation is the
+    /// code under test asserts nothing. The `match` is exhaustive, so a
+    /// subresource the catalog adds does not compile here until this oracle
+    /// names its segment too.
+    const fn upstream_segment(sub: Subresource) -> &'static str {
+        match sub {
+            Subresource::Status => "status",
+            Subresource::Scale => "scale",
+            Subresource::Log => "log",
+            Subresource::Token => "token",
+        }
+    }
+
+    /// Refuse a row set that does not exercise every subresource the catalog
+    /// serves. Counts only — HOW each one is spelled is what the tests below
+    /// are for, and a guard that also checked the spelling would answer them
+    /// first and report a misspelling as a coverage hole.
+    ///
+    /// Set equality is satisfied by two empty sets, and both sides here are
+    /// folded out of registered handlers: a fold that registered nothing
+    /// would make this whole module a test that cannot fail.
+    fn covers_every_subresource(rows: &BTreeSet<Row>, side: &str) {
+        let served: HashSet<Subresource> = RESOURCE_CATALOG
+            .iter()
+            .flat_map(|d| d.subresources)
+            .copied()
+            .collect();
+        let segments: HashSet<&str> = rows.iter().map(|(_, _, seg)| seg.as_str()).collect();
+        assert_eq!(
+            segments.len(),
+            served.len(),
+            "{side} names {} distinct subresource segments where the catalog \
+             serves {} kinds of subresource, so an equality against it proves \
+             less than it appears to",
+            segments.len(),
+            served.len()
+        );
+        assert!(
+            !rows.is_empty(),
+            "{side} is empty, so an equality against it is vacuous"
+        );
+    }
+
+    /// Every subresource the RBAC census probes, exactly as it probes it —
+    /// the catalog half, with no CRD serving `status`.
+    fn probed() -> BTreeSet<Row> {
+        let mut rows = BTreeSet::new();
+        for (plural, subs) in Served::of(&[]).0 {
+            for (group, segment) in subs {
+                rows.insert((group, plural.clone(), segment.to_owned()));
+            }
+        }
+        rows
+    }
+
+    /// Every subresource the apiserver ADVERTISES, exactly as it spells it in
+    /// discovery — the answer kubectl and every controller read.
+    async fn advertised() -> BTreeSet<Row> {
+        let store = single_voter_store("subresource-segments").await;
+        let state = RouterState::new(handlers_from_catalog(store));
+        let mut rows = BTreeSet::new();
+        for core in [true, false] {
+            for group in discovery::build_aggregated(&state, core).items {
+                let name = group.metadata.name;
+                for version in group.versions {
+                    for resource in version.resources {
+                        for sub in resource.subresources {
+                            rows.insert((name.clone(), resource.resource.clone(), sub.subresource));
+                        }
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    /// The census asks the authorizer about `pods/log`, not `pods/logs`. A
+    /// probe naming a segment upstream does not serve is refused by every
+    /// rule, so a misspelling here does not fail loudly — it reports a grant
+    /// as LOST that was never held.
+    #[test]
+    fn the_census_probes_every_subresource_at_its_upstream_segment() {
+        let expected: BTreeSet<Row> = RESOURCE_CATALOG
+            .iter()
+            .flat_map(|d| {
+                d.subresources.iter().map(|sub| {
+                    (
+                        d.group.to_owned(),
+                        d.plural.to_owned(),
+                        upstream_segment(*sub).to_owned(),
+                    )
+                })
+            })
+            .collect();
+        let probed = probed();
+        covers_every_subresource(&probed, "the census's probe set");
+        assert_eq!(
+            probed, expected,
+            "the census spells a served subresource's URL segment its own way \
+             (census/rbac.rs `segment`); one of them is not the segment \
+             upstream serves that subresource at"
+        );
+    }
+
+    /// The census and the apiserver each spell `status`/`scale`/`log`/`token`
+    /// separately — `segment` here, `format!(\"{{}}/status\", ..)` in
+    /// engenho-apiserver's `subresource_row`. While two spellings exist they
+    /// must agree, or the census probes a subresource nothing serves and
+    /// answers for a surface the cluster does not have.
+    #[tokio::test]
+    async fn the_census_probes_exactly_the_subresources_the_apiserver_advertises() {
+        let probed = probed();
+        let advertised = advertised().await;
+        covers_every_subresource(&probed, "the census's probe set");
+        covers_every_subresource(&advertised, "the apiserver's discovery document");
+        assert_eq!(
+            probed, advertised,
+            "the RBAC census and the apiserver's discovery document disagree \
+             about which subresources are served, or about how one of them is \
+             spelled; the census can only answer for the surface the \
+             apiserver actually serves"
+        );
+    }
 }
