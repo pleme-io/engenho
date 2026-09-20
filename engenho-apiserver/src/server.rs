@@ -11,10 +11,27 @@
 //!   * **Plaintext (tests + explicit dev opt-out).** The original
 //!     `axum::serve` path, kept for `tls.enabled = false`.
 //!
-//! Both paths preserve the same graceful-shutdown semantics: signal a
-//! shutdown, give in-flight requests a bounded 2s grace, then sever any
-//! still-open long-poll WATCH streams (a K8s apiserver severs watches on
-//! shutdown; clients reconnect).
+//! Both paths shut down the same way, in three ordered moves:
+//!
+//!   1. **Flip the stop signal.** A long-poll WATCH body has no reason of
+//!      its own to end, so asking connections to drain around one waits
+//!      forever. [`StopSignal`] reaches every streaming body through
+//!      [`RouterState`], and each ends CLEANLY on it — the same close
+//!      `?timeoutSeconds=N` produces, which client-go and kube-rs answer by
+//!      re-LISTing and re-WATCHing. A real kube-apiserver severs watches on
+//!      shutdown for exactly this reason.
+//!   2. **Ask the serve path to drain**, bounded by [`SHUTDOWN_GRACE`].
+//!   3. **Join the serve task**, bounded by [`SHUTDOWN_JOIN_BOUND`] — which
+//!      is deliberately LONGER than the grace, so the join never races the
+//!      drain it is waiting on. If the join times out anyway the task is
+//!      aborted AND AWAITED: `abort()` only *schedules* cancellation, so
+//!      returning on it left the listener bound (the next bind got
+//!      `EADDRINUSE`) and left the whole `RouterState` — every handler, and
+//!      through them every `Arc` the store is shared by — alive.
+//!
+//! What that buys: when `shutdown()` returns, the serve task is joined, so
+//! nothing it owned is still running, and a serve `io::Error` that used to
+//! be discarded is returned as [`ServerError::Serve`].
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -31,7 +48,62 @@ mod tls_acceptor;
 
 /// How long graceful shutdown waits for in-flight requests to drain
 /// before severing open long-poll watches.
-const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+pub const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The outer bound on joining the serve task, and the whole cost of
+/// [`ApiServer::shutdown`].
+///
+/// STRICTLY LONGER than [`SHUTDOWN_GRACE`], and that is the point: the join
+/// is waiting for a drain that is itself allowed a full grace, so an equal
+/// bound races it and loses more often than not — which is how the old code
+/// reached its abort path on a server that was about to finish cleanly.
+pub const SHUTDOWN_JOIN_BOUND: std::time::Duration =
+    SHUTDOWN_GRACE.saturating_add(std::time::Duration::from_secs(1));
+
+/// The server-wide stop signal a streaming response ends on.
+///
+/// A body that streams until its client goes away — a long-poll WATCH — has
+/// no reason of its own to finish, so a shutdown that only asks connections
+/// to drain waits on it forever, and the whole [`RouterState`] behind it
+/// stays alive with it. Every such body races its next item against this
+/// signal and ends CLEANLY when it fires: the same close `?timeoutSeconds=N`
+/// produces, which client-go and kube-rs both answer by re-LISTing and
+/// re-WATCHing from their last resourceVersion.
+#[derive(Clone, Debug)]
+pub enum StopSignal {
+    /// Nothing in this process can stop these streams: a [`RouterState`]
+    /// built outside [`ApiServer`] — every direct [`build`] caller, every
+    /// unit test. Named, rather than modelled as a channel whose sender was
+    /// dropped: "there is no server to stop" and "the server stopped" are
+    /// different observations and must not render as the same one.
+    Never,
+    /// The receiving end of one [`ApiServer`]'s stop channel.
+    Watching(tokio::sync::watch::Receiver<bool>),
+}
+
+impl StopSignal {
+    /// Resolves once the server has been told to stop — never, for
+    /// [`Self::Never`], so a `select!` arm over it simply keeps whichever
+    /// other arm the stream was already waiting on.
+    pub async fn stopped(&mut self) {
+        let Self::Watching(rx) = self else {
+            std::future::pending::<()>().await;
+            return;
+        };
+        loop {
+            if *rx.borrow_and_update() {
+                return;
+            }
+            // The sender is the `ApiServer` itself. Gone without ever
+            // sending means the server was DROPPED rather than shut down —
+            // still a server that is no longer there, so the stream ends
+            // rather than outliving it.
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
@@ -68,6 +140,11 @@ pub struct ApiServer {
     addr: SocketAddr,
     task: JoinHandle<Result<(), std::io::Error>>,
     gate: ShutdownGate,
+    /// The sending half of the [`StopSignal`] every streaming body in this
+    /// server's [`RouterState`] is waiting on. Held here, never cloned, so
+    /// the only thing that can end those streams is this server's own
+    /// [`Self::shutdown`] — or this server being dropped.
+    stop: tokio::sync::watch::Sender<bool>,
 }
 
 impl ApiServer {
@@ -118,17 +195,26 @@ impl ApiServer {
         state: RouterState,
         tls: Option<TlsMaterial>,
     ) -> Result<Self, ServerError> {
-        let router: Router = build(state);
+        // Installed BEFORE `build`, so every per-request clone of the state
+        // this router dispatches on carries the receiver. A state the caller
+        // retains a clone of keeps its own `StopSignal::Never`; that clone
+        // registers handlers, it does not serve requests.
+        let (stop, stop_rx) = tokio::sync::watch::channel(false);
+        let router: Router = build(state.with_stop_signal(StopSignal::Watching(stop_rx)));
 
         match tls {
-            Some(material) => Self::start_tls(addr, router, material).await,
-            None => Self::start_plain(addr, router).await,
+            Some(material) => Self::start_tls(addr, router, material, stop).await,
+            None => Self::start_plain(addr, router, stop).await,
         }
     }
 
     /// Plaintext serve path (tls.enabled = false). The original
     /// `axum::serve` lifecycle.
-    async fn start_plain(addr: SocketAddr, router: Router) -> Result<Self, ServerError> {
+    async fn start_plain(
+        addr: SocketAddr,
+        router: Router,
+        stop: tokio::sync::watch::Sender<bool>,
+    ) -> Result<Self, ServerError> {
         let listener = tokio::net::TcpListener::bind(addr)
             .await
             .map_err(ServerError::Bind)?;
@@ -153,6 +239,7 @@ impl ApiServer {
             addr: bound_addr,
             task,
             gate: ShutdownGate::Plain(tx),
+            stop,
         })
     }
 
@@ -174,6 +261,7 @@ impl ApiServer {
         addr: SocketAddr,
         router: Router,
         material: TlsMaterial,
+        stop: tokio::sync::watch::Sender<bool>,
     ) -> Result<Self, ServerError> {
         // A single rustls crypto provider must be installed before any
         // `ServerConfig::builder()` runs. Both `ring` (via reqwest's
@@ -226,6 +314,7 @@ impl ApiServer {
             addr: bound_addr,
             task,
             gate: ShutdownGate::Tls(handle),
+            stop,
         })
     }
 
@@ -234,21 +323,36 @@ impl ApiServer {
         self.addr
     }
 
-    /// Initiate graceful shutdown + await the server task.
+    /// Initiate graceful shutdown and JOIN the server task.
     ///
-    /// Signals graceful shutdown, then waits a bounded grace for in-flight
-    /// requests to drain. Long-poll WATCH streams never drain on their own
-    /// (they stay open until the client disconnects), so a K8s apiserver
-    /// SEVERS them on shutdown — after the grace elapses we abort the serve
-    /// task, dropping any open watch connections. This is the correct
-    /// production behavior (clients reconnect) AND keeps shutdown bounded
-    /// instead of hanging forever on an open watch.
+    /// The three moves this module's header names, in order:
+    ///
+    ///   1. Flip the [`StopSignal`], so every streaming body in the router
+    ///      ends cleanly. A long-poll WATCH has no other reason to end, and
+    ///      until this existed the drain below had nothing to drain to.
+    ///   2. Signal the serve path's own graceful shutdown, bounded by
+    ///      [`SHUTDOWN_GRACE`].
+    ///   3. Join the serve task within [`SHUTDOWN_JOIN_BOUND`] — longer than
+    ///      the grace on purpose, so step 3 does not race step 2. If it
+    ///      times out regardless, the task is aborted AND AWAITED, because
+    ///      `abort()` alone only schedules cancellation: returning on it
+    ///      left the listener bound (`EADDRINUSE` on the next bind) and the
+    ///      router, its handlers and their store clones alive.
+    ///
+    /// When this returns, the serve task is joined. Nothing it owned is
+    /// still running.
     ///
     /// # Errors
     ///
-    /// Never returns `Err` today — kept fallible so a future serve path can
-    /// surface a real shutdown failure without a signature change.
+    /// [`ServerError::Serve`] when the serve task finished with an
+    /// `io::Error` (it used to be dropped on the floor), or ended without
+    /// producing one at all — a panic, or an abort from outside.
     pub async fn shutdown(self) -> Result<(), ServerError> {
+        // 1. Every streaming body ends. Before the drain, not after: the
+        //    drain is what waits for them.
+        let _ = self.stop.send(true);
+
+        // 2. Stop accepting, and let in-flight requests finish.
         match self.gate {
             ShutdownGate::Plain(tx) => {
                 let _ = tx.send(());
@@ -258,16 +362,24 @@ impl ApiServer {
                 handle.graceful_shutdown(Some(SHUTDOWN_GRACE));
             }
         }
-        let abort = self.task.abort_handle();
-        if tokio::time::timeout(SHUTDOWN_GRACE, self.task)
-            .await
-            .is_err()
-        {
-            // Open long-poll watches didn't drain within the grace —
-            // sever them by aborting the serve task (no leaked task).
-            abort.abort();
+
+        // 3. Join.
+        let mut task = self.task;
+        match tokio::time::timeout(SHUTDOWN_JOIN_BOUND, &mut task).await {
+            Ok(Ok(served)) => served.map_err(ServerError::Serve),
+            // The task ended without returning its `io::Result`: it panicked,
+            // or something outside aborted it. Both are real failures of the
+            // serve path and are said as such.
+            Ok(Err(joined)) => Err(ServerError::Serve(std::io::Error::other(joined))),
+            Err(_) => {
+                // The grace expired with the connection still open. Sever it
+                // — and AWAIT the cancellation, so the listener and the
+                // router are actually gone by the time this returns.
+                task.abort();
+                let _ = task.await;
+                Ok(())
+            }
         }
-        Ok(())
     }
 }
 
@@ -323,4 +435,44 @@ fn build_server_config(material: &TlsMaterial) -> Result<rustls::ServerConfig, S
     // Same ALPN as `RustlsConfig::from_pem` so HTTP/2 + HTTP/1.1 both work.
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
+}
+#[cfg(test)]
+mod tests {
+    use super::StopSignal;
+
+    /// A tick long enough to let a flipped signal be observed, short
+    /// enough that a signal that never fires is not merely slow here.
+    const TICK: std::time::Duration = std::time::Duration::from_millis(200);
+
+    #[tokio::test]
+    async fn a_never_signal_does_not_end_a_stream() {
+        let mut never = StopSignal::Never;
+        assert!(
+            tokio::time::timeout(TICK, never.stopped()).await.is_err(),
+            "`Never` is a router with no server to stop it; it must not resolve"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_flipped_signal_ends_a_stream() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let mut signal = StopSignal::Watching(rx);
+        let _ = tx.send(true);
+        assert!(
+            tokio::time::timeout(TICK, signal.stopped()).await.is_ok(),
+            "a stop already sent is observed, not missed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dropped_sender_ends_a_stream_too() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let mut signal = StopSignal::Watching(rx);
+        drop(tx);
+        assert!(
+            tokio::time::timeout(TICK, signal.stopped()).await.is_ok(),
+            "an `ApiServer` dropped rather than shut down is still a server \
+             that is gone: the stream must not outlive it"
+        );
+    }
 }

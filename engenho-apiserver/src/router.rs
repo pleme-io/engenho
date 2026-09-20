@@ -162,6 +162,21 @@ pub struct RouterState {
     /// which is what makes a per-request handler clone's increment visible
     /// to the `/metrics` handler's clone.
     pub counters: Arc<ApiCounters>,
+    /// What every streaming body in this router ends on.
+    ///
+    /// A long-poll WATCH streams until its client goes away, so it has no
+    /// reason of its own to finish and a shutdown that only asks
+    /// connections to drain waits on it forever — keeping this whole state
+    /// alive, and with it every handler and every `Arc` the store is shared
+    /// by. The unfold in [`watch_response`] races its next store signal
+    /// against this signal and ends the body cleanly when it fires.
+    ///
+    /// Defaults to [`crate::server::StopSignal::Never`]: a router built
+    /// outside [`crate::server::ApiServer`] has no server to be stopped by,
+    /// and that is said rather than faked with a sender nobody holds.
+    /// [`crate::server::ApiServer::start_with_state`] installs the real one
+    /// via [`Self::with_stop_signal`] before it builds the router.
+    pub stopping: crate::server::StopSignal,
 }
 
 impl RouterState {
@@ -231,7 +246,20 @@ impl RouterState {
             // Zeroed, not absent: this router has decided nothing yet, and
             // that is a measurement the scrape can render.
             counters: Arc::new(ApiCounters::default()),
+            // No server owns this state yet; `ApiServer` installs its own.
+            stopping: crate::server::StopSignal::Never,
         }
+    }
+
+    /// Install the signal every streaming body in this router ends on.
+    /// Builder style mirroring [`Self::with_authorizer`];
+    /// [`crate::server::ApiServer::start_with_state`] is the one caller,
+    /// and it calls this before [`build`] so that every per-request clone
+    /// of the state carries the receiver.
+    #[must_use]
+    pub fn with_stop_signal(mut self, stopping: crate::server::StopSignal) -> Self {
+        self.stopping = stopping;
+        self
     }
 
     /// Install what the health endpoints are derived from. Builder style
@@ -1553,10 +1581,11 @@ async fn do_list_or_watch(
     p: ListWatchParams,
     codec: ResponseCodec,
     counters: &Arc<ApiCounters>,
+    stopping: crate::server::StopSignal,
 ) -> Result<Response, ApiError> {
     let sel = p.selectors()?;
     if watch {
-        watch_response(h, namespace, p, sel, codec, Arc::clone(counters)).await
+        watch_response(h, namespace, p, sel, codec, Arc::clone(counters), stopping).await
     } else {
         p.validate_list()?;
         // Paged path when `limit` or `continue` is present; otherwise the
@@ -1624,6 +1653,11 @@ struct WatchStreamState {
     deadline: Option<tokio::time::Instant>,
     /// Project every emitted object to its metadata (see `watch_response`).
     partial: bool,
+    /// The server's stop signal. A watch with no `timeoutSeconds` waits on
+    /// the store forever, so without this the stream is the one thing a
+    /// graceful shutdown can never drain — and it holds the handler, and
+    /// through it the store, for as long as the client stays connected.
+    stopping: crate::server::StopSignal,
     /// The router's counters, owned by the stream because how a watch ends
     /// is decided inside the `unfold` — after the response has been
     /// returned and the request's own scope is gone.
@@ -1672,6 +1706,7 @@ async fn watch_response(
     sel: Selectors,
     codec: ResponseCodec,
     counters: Arc<ApiCounters>,
+    stopping: crate::server::StopSignal,
 ) -> Result<Response, ApiError> {
     // A metadata-only client sends ONE Accept for its LIST and its WATCH, so
     // a stream that ignores the `as=` parameter hands a full object to a
@@ -1755,21 +1790,45 @@ async fn watch_response(
         deadline: p.timeout()?.map(|d| tokio::time::Instant::now() + d),
         partial,
         counters,
+        stopping,
     };
 
     let live = futures::stream::unfold(init, |mut st| async move {
         loop {
-            // Honour `?timeoutSeconds=N`: at the deadline the server ENDS the
-            // stream cleanly (`None`), which is a normal close on the wire, not
-            // an error. The client re-LISTs and re-WATCHes — the K8s contract.
+            // Two things end this stream cleanly (`None`) without the store
+            // saying anything, and they end it the SAME way — a normal close
+            // on the wire, not an error, which the client answers by
+            // re-LISTing and re-WATCHing (the K8s contract):
+            //
+            //   * `?timeoutSeconds=N` reaching its deadline;
+            //   * the server shutting down. A watch is the one body a
+            //     graceful drain can never wait out, so a kube-apiserver
+            //     severs watches on shutdown. Until this arm existed, the
+            //     drain waited the full grace and then aborted the serve
+            //     task without joining it.
+            //
             // Racing here rather than wrapping the whole stream keeps the
-            // in-band 410 paths below reachable right up to the deadline.
-            let next = match st.deadline {
-                Some(at) => match tokio::time::timeout_at(at, st.stream.next_change()).await {
-                    Ok(item) => item,
-                    Err(_) => return None,
-                },
-                None => st.stream.next_change().await,
+            // in-band 410 paths below reachable right up to either end.
+            let next = {
+                let deadline = st.deadline;
+                let stream = &mut st.stream;
+                let stopping = &mut st.stopping;
+                tokio::select! {
+                    biased;
+                    () = stopping.stopped() => return None,
+                    item = async move {
+                        match deadline {
+                            Some(at) => tokio::time::timeout_at(at, stream.next_change())
+                                .await
+                                .ok(),
+                            None => Some(stream.next_change().await),
+                        }
+                    } => match item {
+                        Some(item) => item,
+                        // The deadline, not the store: end here.
+                        None => return None,
+                    },
+                }
             };
             match next {
                 Some(Ok(ChangeSignal::Change(change))) => {
@@ -2384,6 +2443,7 @@ async fn resource_get_or_list(
                 p,
                 codec,
                 &state.counters,
+                state.stopping.clone(),
             )
             .await
         }
@@ -3217,6 +3277,7 @@ mod tests {
             Selectors::default(),
             ResponseCodec::Json,
             Arc::clone(&state.counters),
+            state.stopping.clone(),
         )
         .await
         .unwrap();

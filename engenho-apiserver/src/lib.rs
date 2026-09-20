@@ -107,7 +107,7 @@ pub use scale::{
     Scale, ScaleMeta, ScaleSpec, ScaleStatus, UnprojectableScale, label_selector_to_string,
     project_scale,
 };
-pub use server::{ApiServer, ServerError};
+pub use server::{ApiServer, SHUTDOWN_GRACE, SHUTDOWN_JOIN_BOUND, ServerError, StopSignal};
 pub use watch_end::{
     AfterGone, Compacted, NO_PROGRESS_RETRY_AFTER_SECONDS, NoProgress, Progressed, Resume,
     WatchEnd, WatchProgress,
