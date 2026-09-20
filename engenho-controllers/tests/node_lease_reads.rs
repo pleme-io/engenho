@@ -64,9 +64,19 @@ const OBSERVE: &str = "engenho-controllers/src/node_lease.rs";
 ///   is a different shape rather than a copy of one.
 const SPELLS_ITS_OWN_LEASE_READ: &[&str] = &[
     "engenho-apiserver/src/handler.rs",
-    "engenho-kubelet/src/kubelet.rs",
+    STANDING,
     "engenho-scheduler/src/scheduler.rs",
 ];
+
+/// The one row of [`SPELLS_ITS_OWN_LEASE_READ`] that is not in motion, named
+/// separately because the anti-blindness control below is anchored on it.
+///
+/// The other two rows are pending migrations, so a control naming either of
+/// them would go red on the commit that migrates it — reporting a scan that
+/// saw correctly as a scan that stopped seeing. This one is a different shape
+/// by design rather than a copy awaiting removal, so it is the row that can
+/// carry a claim about the scan for as long as the gate exists.
+const STANDING: &str = "engenho-kubelet/src/kubelet.rs";
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -193,13 +203,21 @@ fn the_scan_finds_the_lease_reads_that_exist() {
         "`{OBSERVE}` must itself read a Lease, or the scan matches nothing"
     );
 
+    // ★ THE CONTROL IS ANCHORED ON THE STANDING ROW, NOT A PENDING ONE.
+    // A control naming `handler.rs` or `scheduler.rs` reads well today and
+    // expires: those are the two rows the ledger exists to migrate, so the
+    // commit that finally deletes a row would turn this red for the opposite
+    // of its reason — the scan seeing correctly, reported as the scan having
+    // gone blind. `kubelet.rs` is the row documented as never migrating (a
+    // writer path, a different shape rather than a copy), so it proves the
+    // scan reaches another crate's `src/` for as long as the gate exists.
     let sites = lease_read_sites(&root);
-    for expected in ["engenho-apiserver/src/handler.rs"] {
-        assert!(
-            sites.contains(expected),
-            "the scan must see `{expected}`, which reads a node Lease today; found {sites:?}"
-        );
-    }
+    assert!(
+        sites.contains(STANDING),
+        "the scan must see `{STANDING}`, the standing row — it reads a node Lease today and is \
+         not slated to migrate, so its absence is the scan having gone blind across crates, \
+         never the work having landed; found {sites:?}"
+    );
 
     // A comment is not a lookup, and a test fixture is not one either: the
     // runtime's Lease reads are all inside its `#[cfg(test)] mod`.

@@ -504,9 +504,14 @@ pub fn project_ready_condition(node: &mut ResourceValue, lease: Option<&Resource
 ///
 /// `name` is `None` — and the store is **not read at all** — for a Node with
 /// no readable name. An empty name is the same case: there is no Lease to
-/// fetch, and a fetch by `""` would be a lookup of a key nothing writes. Both
+/// fetch, and a fetch by `""` would be a lookup of a key no node owns. Both
 /// read `Unknown` / `NodeStatusNeverUpdated`, which is the honest answer:
 /// there is no heartbeat to judge, as opposed to a fresh one.
+///
+/// The empty-name filter is pinned against a store that HAS a Lease under the
+/// empty key, because against a store that does not, an unfiltered lookup
+/// returns `None` and reads `Unknown` too — the assertion passes either way
+/// and the guard goes untested.
 ///
 /// ── ★ WHAT THIS DOES AND DOES NOT MAKE IMPOSSIBLE ─────────────────────────
 /// A gate, not a type. What is gone is the second *copy* of the pairing — a
@@ -626,27 +631,59 @@ mod observe_tests {
     }
 
     #[tokio::test]
-    async fn a_node_with_no_name_reads_unknown_and_never_touches_the_store() {
+    async fn a_node_with_no_name_reads_unknown_instead_of_its_stored_ready() {
         // A Node whose name cannot be read has no Lease to look up. The answer
         // is `Unknown`, never the stored `Ready=True` left standing.
+        //
+        // The store is seeded on purpose: `node-a`'s own Lease is fresh and
+        // readable, so `Unknown` here is the missing NAME deciding the answer
+        // rather than an empty store agreeing with it by accident.
         let store = live_store().await;
         renew(&store, "node-a").await;
+        assert!(
+            store.get(&lease_key("node-a")).await.is_some(),
+            "the seeded Lease must be readable, or this test proves nothing"
+        );
 
         let mut node = node_claiming_ready("node-a");
         observe(&store, None, &mut node, NOW).await;
         assert_eq!(
             ready(&node),
             ("Unknown", "NodeStatusNeverUpdated"),
-            "{node}"
+            "no name means no Lease to judge, not the object's own stale claim: {node}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_name_does_not_read_the_lease_filed_under_the_empty_key() {
+        // ★ WHY THIS TEST SEEDS A KEY NO NODE OWNS.
+        // `observe` drops an empty name before the lookup. Asserting only that
+        // an empty name reads `Unknown` does NOT pin that guard: against a
+        // store holding no such key, an UNFILTERED `store.get(&lease_key(""))`
+        // returns `None` and the projection lands on the very same
+        // `Unknown`/`NodeStatusNeverUpdated`. Both spellings satisfy the
+        // assertion, so deleting the filter leaves it green — a test named for
+        // a guard it never exercised.
+        //
+        // Seeding the empty key is what makes the two spellings disagree:
+        // filtered still reads `Unknown`, unfiltered now finds a Lease renewed
+        // this instant and reads `Ready`/`KubeletReady`. Which is the real
+        // claim — a name the caller could not resolve must never be answered
+        // with whatever happens to sit under the empty key.
+        let store = live_store().await;
+        renew(&store, "").await;
+        assert!(
+            store.get(&lease_key("")).await.is_some(),
+            "the empty-key Lease must be readable, or the guard is untested again"
         );
 
-        // An empty name is the same case, not a lookup of the key `""`.
-        let mut empty = node_claiming_ready("node-a");
-        observe(&store, Some(""), &mut empty, NOW).await;
+        let mut node = node_claiming_ready("node-a");
+        observe(&store, Some(""), &mut node, NOW).await;
+
         assert_eq!(
-            ready(&empty),
+            ready(&node),
             ("Unknown", "NodeStatusNeverUpdated"),
-            "{empty}"
+            "an empty name must not be keyed into the store: {node}"
         );
     }
 
