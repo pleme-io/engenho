@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use engenho_substrate::{OwnedTask, TaskStop};
 use openraft::error::{CheckIsLeaderError, RaftError};
@@ -20,6 +20,7 @@ use crate::command::{LoggedCommand, ResourceCommand};
 use crate::fjall_store::{FjallStore, Flushed, ImageTripwire};
 use crate::network::{InProcessRouter, RpcRequest};
 use crate::pagination::PageAtRevision;
+use crate::propose_rate::{ProposeRateDetector, ProposeRates};
 use crate::read::{ReadConsistency, ReadRefused};
 use crate::resource::{ListScope, ResourceKey, ResourceValue};
 use crate::state::ResourceCatalog;
@@ -288,6 +289,10 @@ pub struct StoreMesh {
     /// Feeds peer RPCs from the router into `raft`, holding a `Raft` clone.
     /// Owned so [`Self::quiesce`] can abort AND await it.
     rpc_pump: OwnedTask,
+    /// Counts the writes that LANDED, per (object, [`crate::scope`]). The
+    /// outside view of a controller's claim to have changed nothing — see
+    /// [`Self::propose_rates`].
+    propose_rate: ProposeRateDetector,
 }
 
 impl StoreMesh {
@@ -495,6 +500,7 @@ impl StoreMesh {
             listen_addr,
             router,
             rpc_pump,
+            propose_rate: ProposeRateDetector::new(),
         })
     }
 
@@ -557,12 +563,47 @@ impl StoreMesh {
     /// an identical `Put` or `Patch` comes back
     /// [`crate::ResourceOp::Unchanged`] with the revision untouched.
     pub async fn propose(&self, cmd: ResourceCommand) -> Result<ApplyResult, StoreError> {
+        // Taken BEFORE the command moves into the log entry, and kept as the
+        // key alone: the detector counts objects, never their contents.
+        let written = cmd.single_key().cloned();
         let resp: ClientWriteResponse<TypeConfig> = self
             .raft
             .client_write(LoggedCommand::proposed(cmd))
             .await
             .map_err(|e| StoreError::ClientWriteFailed(e.to_string()))?;
+        // AFTER the write returns, so what is counted is what the state
+        // machine DID rather than what the caller asked for — an identical
+        // Put comes back `Unchanged` and does not count.
+        if let Some(key) = written {
+            self.propose_rate.observe(
+                &key,
+                crate::scope::current_controller(),
+                resp.data.op,
+                Instant::now(),
+            );
+        }
         Ok(resp.data)
+    }
+
+    /// Which objects are being rewritten far more often than a settled
+    /// reconciler rewrites them, and by whom.
+    ///
+    /// The store's outside view of a claim each controller makes about
+    /// itself. A controller whose change-detection is broken writes an
+    /// equal-but-not-identical object every tick and reports the sweep as
+    /// changed-nothing, because the counter it reports IS the broken one;
+    /// the writes still arrive here, and here they are counted by outcome.
+    ///
+    /// Attribution comes from the [`crate::scope`] the calling future ran
+    /// in — see [`crate::scoped`] — so a caller that enters no scope is
+    /// named [`crate::UNSCOPED`] rather than guessed at.
+    ///
+    /// Returns [`ProposeRates`], not a bare `Vec`: the table is bounded, and
+    /// an empty row list from a table that ran out of room must not read as
+    /// a quiet cluster.
+    #[must_use]
+    pub fn propose_rates(&self) -> ProposeRates {
+        self.propose_rate.rates(Instant::now())
     }
 
     /// Read a single resource by typed key — synchronous catalog
@@ -1057,6 +1098,11 @@ impl StoreMesh {
             // A registry of senders, not a task; `terminate` deregisters.
             router: _,
             rpc_pump,
+            // Counters behind a mutex: no task, no handle, nothing to stop.
+            // Left intact on purpose — a quiesced mesh's last minute of
+            // write attribution is exactly what a shutdown investigation
+            // wants, and clearing it here would erase it.
+            propose_rate: _,
         } = self;
         let rpc_pump = rpc_pump.stop().await;
         let bookmark_ticker = store.quiesce_bookmarks().await;

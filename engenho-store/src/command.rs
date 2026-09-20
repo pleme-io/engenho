@@ -188,6 +188,20 @@ pub enum ResourceCommand {
 }
 
 impl ResourceCommand {
+    /// The ONE object this command writes, when it writes exactly one.
+    ///
+    /// `None` for [`Self::Txn`], which is multi-key BY CONSTRUCTION — its
+    /// branch may touch any number of keys, so there is no single key to
+    /// name and inventing one (the first op's, say) would attribute a
+    /// transaction's whole weight to an arbitrary member of it.
+    #[must_use]
+    pub const fn single_key(&self) -> Option<&ResourceKey> {
+        match self {
+            Self::Put { key, .. } | Self::Patch { key, .. } | Self::Delete { key, .. } => Some(key),
+            Self::Txn { .. } => None,
+        }
+    }
+
     /// Construct an UNCONDITIONAL `Put` (no CAS precondition) — the
     /// common case for controllers + reconcilers that own the object
     /// and don't race a concurrent writer. Equivalent to the struct
@@ -512,6 +526,43 @@ pub enum ResourceOp {
     /// Idempotent no-op (delete-not-found, etc.).
     #[default]
     NoOp,
+}
+
+impl ResourceOp {
+    /// `true` when this op CHANGED the catalog: a revision was consumed, a
+    /// history entry was written and a watch event fired.
+    ///
+    /// The one place that question is answered in this crate. Everything
+    /// that counts writes — the propose-rate detector, a controller's own
+    /// changed-objects tally — must read the SAME classification, because
+    /// two tables that answer it separately drift on the next variant and
+    /// then disagree about whether a reconciler is settled.
+    ///
+    /// Exhaustive with NO wildcard arm, deliberately: a new [`ResourceOp`]
+    /// variant is a compile error here rather than a silent `false`, which
+    /// is the shape that would quietly stop the detector seeing a whole
+    /// class of write.
+    ///
+    /// The refusals ([`Self::Conflict`], [`Self::PatchRejected`],
+    /// [`Self::ApplyConflict`]) are `false` because the catalog is
+    /// byte-identical after them; [`Self::Unchanged`] and [`Self::NoOp`]
+    /// are `false` for the same reason under T3.5 — a revision means a
+    /// change, so no revision means no change.
+    #[must_use]
+    pub const fn is_landed_change(self) -> bool {
+        match self {
+            Self::Created
+            | Self::Replaced
+            | Self::Patched
+            | Self::Deleted
+            | Self::DeletionPending => true,
+            Self::Conflict
+            | Self::PatchRejected
+            | Self::ApplyConflict
+            | Self::Unchanged
+            | Self::NoOp => false,
+        }
+    }
 }
 
 #[cfg(test)]

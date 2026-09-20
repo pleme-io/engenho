@@ -107,9 +107,11 @@ pub mod nats_network;
 pub mod network;
 pub mod pagination;
 pub mod patch_apply;
+pub mod propose_rate;
 pub mod read;
 pub mod resource;
 pub mod revision;
+pub mod scope;
 pub mod ssa;
 pub mod state;
 pub mod store;
@@ -151,9 +153,13 @@ pub use patch_apply::{
     Gvk, JsonPath, ListMergeStrategy, MockPatchEnv, OpenApiPatchEnv, PatchBody, PatchDirective,
     PatchError, PatchSchemaEnv, apply as apply_patch_algorithm,
 };
+pub use propose_rate::{
+    ProposeRate, ProposeRateDetector, ProposeRates, TRACKED_PAIRS, WINDOW, WINDOW_BUDGET,
+};
 pub use read::{ReadConsistency, ReadRefused};
 pub use resource::{ListScope, ResourceKey, ResourceValue};
 pub use revision::{Change, ChangeKind, CompactedTooOld, Revision, VersionMeta};
+pub use scope::{StoreScope, UNSCOPED, current_controller, scoped};
 pub use ssa::{ApplyConflicts, Conflict, FieldSet, PathElement, SsaOutcome, apply_ssa};
 pub use state::{ApplyOutcome, DEFAULT_HISTORY_CAPACITY, check_precondition, unchanged};
 pub use store::InMemoryStore;

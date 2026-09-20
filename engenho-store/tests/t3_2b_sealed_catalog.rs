@@ -80,6 +80,12 @@ const DECLARED: &[(&str, &str, Bound)] = &[
     // Hit counts per `ImageInconsistency` kind: bounded by that enum.
     ("StoreMesh", "image_tripwire", Bound::NotTheCatalog),
     ("FjallStore", "image_tripwire", Bound::NotTheCatalog),
+    // store-07: rows come from the propose-rate detector's OWN table, whose
+    // size is `TRACKED_PAIRS` by construction, and each row carries one key
+    // it was given plus a counter. The catalog is never read to build one —
+    // an object deleted from the catalog still has a row until its writes
+    // age out of the window, which is the proof the two are unrelated.
+    ("StoreMesh", "propose_rates", Bound::NotTheCatalog),
 ];
 
 /// The crate's own sources, as `(path, text)`, excluding the test-only
