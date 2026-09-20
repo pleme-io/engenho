@@ -135,6 +135,7 @@
 
 pub mod census;
 pub mod etcd_facade;
+pub mod etcd_identity;
 
 mod boot_config;
 mod child;
@@ -164,6 +165,7 @@ pub use child::{
 pub use dormant::{Dormant, DormantReason};
 pub use error::{RuntimeError, ShutdownStage};
 pub use etcd_facade::MeshEtcdStore;
+pub use etcd_identity::NodeEtcdIdentity;
 pub use health::{CONTINUOUS_AFTER, Health, ProposeRate, ProposeWindow, Pulse, SPAN, Windows};
 pub use node_registration::NodeRegistrationError;
 pub use panics::PanicCounter;

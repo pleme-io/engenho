@@ -45,6 +45,7 @@ use tracing::{error, info, warn};
 use crate::boot_config::{ApiserverTls, BootConfig, Validated};
 use crate::child::{Child, ChildTask, Children, DeadChild, Driver, Listener, TickLoop, Wiring};
 use crate::error::{RuntimeError, ShutdownStage, StrongCounts};
+use crate::etcd_identity::NodeEtcdIdentity;
 use crate::health::{Health, Row, Tallied, Tally, Windows};
 use crate::node_lease::NodeLease;
 use crate::node_registration::{HostOwned, register_node};
@@ -3076,11 +3077,15 @@ pub(crate) fn listener_task(
         }
         Listener::EtcdFacade => {
             let addr = boot.etcd_listen_addr.clone();
+            // The ids this node answers with, derived from the two names
+            // that distinguish it. Derived here because this is where both
+            // are known ([`NodeEtcdIdentity`]).
+            let identity = NodeEtcdIdentity::derive(&boot.cluster_name, &boot.node_name);
             let etcd_store = crate::etcd_facade::MeshEtcdStore::new(store);
             ChildTask::new(
                 beat.clone(),
                 serve_rebinding(listener, beat, move || {
-                    serve_etcd_facade(addr.clone(), etcd_store.clone())
+                    serve_etcd_facade(addr.clone(), identity, etcd_store.clone())
                 }),
             )
         }
@@ -3313,6 +3318,15 @@ async fn serve_kubelet_http(addr: String, api: Arc<dyn engenho_kubelet::server::
 /// added to the server below. The refusals themselves are pinned by
 /// `engenho_etcd::server`'s own tests. See `etcd_facade`'s header.
 ///
+/// Identity (rt-18). The `cluster_id`/`member_id` every response header
+/// carries are derived from `cluster.name` and `runtime.node_name` — the
+/// only two names that tell one engenho node from another — so a client
+/// repointed at a DIFFERENT cluster reads different ids and can notice.
+/// They arrive as a [`NodeEtcdIdentity`], which has one constructor and no
+/// `Default`: the fleet-wide `ServerIdentity::default()` this used to serve
+/// cannot be handed to this function. `Status.leader` keeps naming this
+/// member, which is true — the façade is a single voter.
+///
 /// Ownership (I13, T5.4). `MeshEtcdStore` holds a `Weak<StoreMesh>`, not an
 /// `Arc`, and the three services (Kv, Watch, Maintenance) share clones of that
 /// one `Weak`, so they read one store. A call upgrades it for as long as the
@@ -3321,14 +3335,18 @@ async fn serve_kubelet_http(addr: String, api: Arc<dyn engenho_kubelet::server::
 /// open watch keeps nothing alive across a stop, and a Range or Status still
 /// in flight holds the store until it returns. Pinned by
 /// `etcd_facade::tests::the_facade_and_its_clones_hold_no_strong_reference_and_see_one_store`.
-async fn serve_etcd_facade(addr: String, etcd_store: crate::etcd_facade::MeshEtcdStore) {
+async fn serve_etcd_facade(
+    addr: String,
+    identity: NodeEtcdIdentity,
+    etcd_store: crate::etcd_facade::MeshEtcdStore,
+) {
     match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => {
             let bound = listener
                 .local_addr()
                 .map_or_else(|_| addr.clone(), |a| a.to_string());
             info!(addr = %bound, "etcd v3 facade bound (read-only)");
-            let identity = engenho_etcd::server::ServerIdentity::default();
+            let identity = identity.server_identity();
             let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
             let kv = engenho_etcd::server::ReadOnlyKv {
                 store: etcd_store.clone(),
