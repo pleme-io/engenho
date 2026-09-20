@@ -315,6 +315,30 @@ jobs:
           version: v0.3.58
 
   # ───────────────────────────────────────────────────────────────────────────
+  # The shell ratchet, read (improvement plan T0.6). `.github/shell-budget`
+  # has been committed since this repository adopted the fleet ratchet, and
+  # until this job landed no workflow ran pleme-io/actions/workflow-shim-lint:
+  # nothing read the file. It declared 14 while the workflows carried 20 lines
+  # of `run:` shell, and nothing ever compared the two, so the number was
+  # neither enforced nor true — a ratchet with no consumer, which is quieter
+  # than a green step that does nothing and fails the same way.
+  # `fail-on-budget` defaults to true, so a push that ADDS shell is red.
+  # `fail-on-violation` stays at its default false: engenho's three
+  # hand-authored workflows (ci.yml, test.yml, deep-test.yml) are the fleet's
+  # shim backlog, reported here and gated elsewhere. No `shell-budget:` input
+  # is passed — the value belongs in the committed file, where lowering it is
+  # an edit inside the repository it constrains rather than someone else's.
+  # ci/shell-budget.tlisp keeps this step here and able to fail; its suite,
+  # ci/shell-budget.test.tlisp, runs in ci-contract-tests below.
+  # ───────────────────────────────────────────────────────────────────────────
+  shell-budget:
+    name: the workflow shell budget is read (workflow contract)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pleme-io/actions/workflow-shim-lint@main
+
+  # ───────────────────────────────────────────────────────────────────────────
   # The FluxCD stack's references resolve, as a checked contract (improvement
   # plan §5.1, integration item I11). The engenho-stack Kustomization carries
   # no kustomize kustomization.yaml, so Flux applies every manifest under its
@@ -354,9 +378,9 @@ jobs:
   # Second step: pleme-io/actions/tlisp-test runs each ci/<name>.test.tlisp
   # against ci/<name>.tlisp. min-files is the number of suites that exist
   # (release-contract, mutation-gate, cargo-profiles, doc-sources, no-c-tls,
-  # nix-on-runner, replay-backward, flux-fabric, rustdoc-gate), so losing one
-  # is red, not a smaller green; mutation-gate's suite fails if the floor and
-  # the count disagree. The first step pins the tatara-script tlisp-test
+  # nix-on-runner, replay-backward, flux-fabric, rustdoc-gate, shell-budget),
+  # so losing one is red, not a smaller green; mutation-gate's suite fails if
+  # the floor and the count disagree. The first step pins the tatara-script tlisp-test
   # reuses from PATH.
   # cargo-profiles has no job of its own: its suite's first test runs the
   # whole check against the real Cargo.toml, .cargo/config.toml and every
@@ -402,6 +426,15 @@ jobs:
   # --all-features — three ways a doc build reports rustdoc's refusal without
   # acting on it; or if a workflow, job or step sets RUSTDOCFLAGS that allows
   # the lint or caps lints. The `doc` job above is what satisfies it.
+  # shell-budget has no job of its own either, though the thing it checks does:
+  # its suite's first tests run the check against the real .github/shell-budget
+  # and the real workflows. They fail if the committed budget is not read by a
+  # pleme-io/actions/workflow-shim-lint step, if such a step runs with no
+  # budget committed, if one sets `fail-on-budget: false` or passes a
+  # `shell-budget:` input (the first disarms the ratchet, the second moves its
+  # value out of the repository it constrains), if the step or its job is
+  # continue-on-error, or if the budget is not a whole number. The
+  # `shell-budget` job above is what satisfies it.
   # ───────────────────────────────────────────────────────────────────────────
   ci-contract-tests:
     name: ci/*.test.tlisp + mutation-gate lists
@@ -416,7 +449,7 @@ jobs:
           MUTATION_GATE_MODE: lint
       - uses: pleme-io/actions/tlisp-test@main
         with:
-          min-files: 9
+          min-files: 10
 
   # ───────────────────────────────────────────────────────────────────────────
   # Backward replay (improvement plan T3.1 case 5, integration item I28). A

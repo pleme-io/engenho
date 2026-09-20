@@ -1,0 +1,187 @@
+;; shell-budget — the committed shell ratchet is READ by CI, or CI is red.
+;;
+;; WHY (improvement plan T0.6). `.github/shell-budget` has been committed
+;; since the repository adopted the fleet ratchet, and until this check landed
+;; NO workflow ran `pleme-io/actions/workflow-shim-lint`. Nothing read the
+;; file. It was a number with no consumer: the same class as a scanner that
+;; skips every package and exits 0, except quieter — there was not even a
+;; green step to mistrust. The value made that visible and nobody saw it
+;; either: the file said 14 while the workflows carried 20 lines of `run:`
+;; shell, so the budget it declared had never once been compared against the
+;; tree it constrains.
+;;
+;; The fix is the step, in test.yml's `shell-budget` job. This check keeps the
+;; step there, and keeps it able to fail.
+;;
+;; RULES. A committed budget and a step that reads it are each other's
+;; precondition — neither half is allowed to exist alone, because either half
+;; alone reports rather than enforces:
+;;   wired      some job step `uses: pleme-io/actions/workflow-shim-lint@…`,
+;;              if a budget is committed.
+;;   committed  a budget file exists, if such a step runs. The action reads
+;;              the file only when its `shell-budget` input is empty, and with
+;;              neither set it reports the count and enforces nothing.
+;;   enforced   no such step sets `fail-on-budget: false`. That input defaults
+;;              to true; setting it false leaves the count reported and the
+;;              budget unenforced, which is the defect this check exists for,
+;;              wearing a flag instead of an absence.
+;;   in-repo    no such step passes a `shell-budget` input. It wins over the
+;;              committed file, so the ratchet's value would live in the
+;;              caller's YAML — a number invisible from inside the repository
+;;              it constrains, whose lowering becomes someone else's edit.
+;;   gating     neither the step nor its job is `continue-on-error`, the third
+;;              way a gate reports a verdict CI then discards.
+;;   numeric    the committed budget is a run of digits. The action refuses a
+;;              budget it cannot parse (exit 2) rather than guessing zero; a
+;;              typo would therefore take the whole job red at the moment
+;;              someone edits the ratchet, and this says so at lint time.
+;;
+;; WHAT THIS DOES NOT PROVE, and must not be read as proving. It proves the
+;; budget is READ and that the step CAN fail its job. It does not prove the
+;; budget is TIGHT: a number far above what the workflows carry admits new
+;; shell silently, and catching that needs the line count, which belongs to
+;; the action — counting it here would be a second implementation of the
+;; fleet's counter, drifting from the one that gates. It does not prove the
+;; job RAN, either; a workflow-level trigger change is outside these rules.
+;;
+;; TIER: a CI gate, not a type. The bad state stays representable — anyone can
+;; delete the step — and this makes it red on the next push rather than
+;; impossible.
+;;
+;; Tests: ci/shell-budget.test.tlisp (tlisp-test sets TLISP_TEST=1, which
+;; loads these definitions and skips the main at the bottom). It has no job of
+;; its own: its suite's first test runs the whole check against the real
+;; `.github/shell-budget` and the real workflows, in ci-contract-tests.
+
+(define sb:BUDGET-PATH ".github/shell-budget")
+(define sb:ACTION-PREFIX "pleme-io/actions/workflow-shim-lint@")
+(define sb:DIGITS "^[0-9]+$")
+
+;; ── Reading parsed YAML ──────────────────────────────────────────────────
+
+(define (sb:get al key) (if (list? al) (alist-get al key "") ""))
+(define (sb:as-list v) (if (list? v) v (list)))
+(define (sb:n x) (string-format "{}" x))
+
+;; A YAML flag is OFF only when it is absent or explicitly false, and ON
+;; otherwise — `true`, `"true"`, a ${{ }} expression. This check cannot
+;; evaluate an expression and must not round one down.
+(define (sb:off? v) (or (equal? v false) (equal? v "false")))
+(define (sb:on? v) (not (or (equal? v "") (sb:off? v))))
+
+(define (sb:step-label st)
+  (let ((name (sb:get st "name")))
+    (if (equal? name "")
+      (string-append "step `" (sb:get st "uses") "`")
+      (string-append "step `" name "`"))))
+
+;; ── The scan ─────────────────────────────────────────────────────────────
+;; (findings wired): findings, and how many workflow-shim-lint steps were
+;; seen at all. A step with a finding is still a step that was seen — the
+;; count is the anti-vacuity denominator, not a verdict.
+
+(define (sb:scan-step at job-off? st)
+  (if (not (string-starts-with? (sb:get st "uses") sb:ACTION-PREFIX))
+    (list (list) 0)
+    (let* ((with (sb:get st "with"))
+           (given (string-trim (sb:n (sb:get with "shell-budget")))))
+      (list
+        (append
+          (if (sb:off? (sb:get with "fail-on-budget"))
+            (list (string-append at " sets `fail-on-budget: false`, so the shell count is reported and the budget in "
+                    sb:BUDGET-PATH " enforces nothing"))
+            (list))
+          (if (equal? given "")
+            (list)
+            (list (string-append at " passes `shell-budget: " given "`, which wins over " sb:BUDGET-PATH
+                    ": the ratchet's value would live in the caller's YAML, invisible from inside the repository it constrains")))
+          (if (or job-off? (sb:on? (sb:get st "continue-on-error")))
+            (list (string-append at " is continue-on-error, so an exceeded budget leaves the job green"))
+            (list)))
+        1))))
+
+(define (sb:scan-job wf-name entry)
+  (let* ((job-name (car entry))
+         (job (car (cdr entry)))
+         (job-off? (sb:on? (sb:get job "continue-on-error"))))
+    (reduce
+      (fn (acc st)
+        (let ((r (sb:scan-step
+                   (string-append wf-name " job `" job-name "` " (sb:step-label st))
+                   job-off?
+                   st)))
+          (list (append (car acc) (car r)) (+ (nth 1 acc) (nth 1 r)))))
+      (list (list) 0)
+      (sb:as-list (sb:get job "steps")))))
+
+(define (sb:scan-workflow wf-name wf)
+  (reduce
+    (fn (acc entry)
+      (let ((r (sb:scan-job wf-name entry)))
+        (list (append (car acc) (car r)) (+ (nth 1 acc) (nth 1 r)))))
+    (list (list) 0)
+    (sb:as-list (sb:get wf "jobs"))))
+
+(define (sb:scan named-workflows)
+  (reduce
+    (fn (acc pair)
+      (let ((r (sb:scan-workflow (car pair) (car (cdr pair)))))
+        (list (append (car acc) (car r)) (+ (nth 1 acc) (nth 1 r)))))
+    (list (list) 0)
+    named-workflows))
+
+;; ── The check ────────────────────────────────────────────────────────────
+;; `budget` is an OPTION, not a string: `(list text)` when a budget file is
+;; committed and `(list)` when none is. A missing file and an empty file are
+;; different states and stay different here — an empty file is a budget that
+;; does not parse, a missing file is no budget at all — and a bare string with
+;; "" for absent would collapse them.
+
+(define (sb:check-all budget named-workflows)
+  (let* ((scan (sb:scan named-workflows))
+         (wired (nth 1 scan))
+         (committed? (not (null? budget)))
+         (text (if committed? (string-trim (car budget)) "")))
+    (append
+      (car scan)
+      (if (and committed? (= wired 0))
+        (list (string-append sb:BUDGET-PATH " declares a budget of `" text "` and no workflow step uses "
+                sb:ACTION-PREFIX "…, so nothing reads it: the ratchet is a number with no consumer"))
+        (list))
+      (if (and (not committed?) (> wired 0))
+        (list (string-append "a step uses " sb:ACTION-PREFIX "… but no " sb:BUDGET-PATH
+                " is committed, so the action reports the shell count and enforces no budget"))
+        (list))
+      (if (and committed? (not (re-match? sb:DIGITS text)))
+        (list (string-append sb:BUDGET-PATH " holds `" text
+                "`, which is not a whole number; the action refuses a budget it cannot parse rather than guessing one, so the job exits 2"))
+        (list)))))
+
+;; ── Loading the real files ───────────────────────────────────────────────
+
+(define (sb:budget)
+  (if (path-exists? sb:BUDGET-PATH) (list (read-file sb:BUDGET-PATH)) (list)))
+
+(define (sb:workflows)
+  (map (fn (p) (list p (yaml-parse (read-file p))))
+    (append (glob ".github/workflows/*.yml") (glob ".github/workflows/*.yaml"))))
+
+(define (sb:main)
+  (let* ((workflows (sb:workflows))
+         (budget (sb:budget))
+         (found (sb:check-all budget workflows)))
+    (when (= (length workflows) 0)
+      (print-line "FATAL: no workflow was read; the check proved nothing")
+      (exit 3))
+    (for-each (fn (f) (print-line (string-append "FAIL " f))) found)
+    (print-line
+      (string-append "shell budget: "
+        (if (null? budget) "not committed" (string-append "`" (string-trim (car budget)) "` in " sb:BUDGET-PATH))
+        " · " (sb:n (length workflows)) " workflows · "
+        (sb:n (nth 1 (sb:scan workflows))) " workflow-shim-lint steps · violations: "
+        (sb:n (length found))))
+    (exit (if (> (length found) 0) 1 0))))
+
+(cond
+  ((equal? (env-get "TLISP_TEST" "") "1") (print-line "TLISP_TEST=1: shell-budget loaded; main skipped"))
+  (else (sb:main)))

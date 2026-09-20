@@ -5,6 +5,13 @@
 > `pleme-io/substrate/.github/workflows/`. Hand-authored composite
 > steps inside `engenho/.github/workflows/` are drift and get
 > refactored into substrate primitives on sight.
+>
+> **Measured 2026-09-20, and not yet true:** three of the seven
+> workflows here are hand-authored — `ci.yml`, `test.yml` and
+> `deep-test.yml`, each for a reason the file states. The `shell-budget`
+> job reports that verdict on every push and does not gate it; what it
+> does gate is the shell those files carry, against
+> `.github/shell-budget`.
 
 ## Why
 
@@ -248,6 +255,25 @@ push + helm chart push would fail with `unauthorized`.
     allows the lint or caps lints, at workflow, job or step scope. It
     proves the step exists and can fail the job; it does not prove the
     step passed.
+  * `pleme-io/actions/workflow-shim-lint` (test.yml, job
+    `shell-budget`) counts the lines of shell inside `run:` bodies
+    across `.github/workflows/` and fails the job when the total
+    exceeds `.github/shell-budget`. The budget is a RATCHET: it is set
+    to what the workflows measure today (20 lines, 2026-09-20), so it
+    can only fail a push that ADDS shell, and it is lowered as shell
+    moves into actions, never raised to admit more. The action's other
+    verdict, whether each workflow is a shim over a catalogued
+    reusable, is reported and not gated — three of engenho's seven are
+    hand-authored (ci.yml, test.yml, deep-test.yml), a fleet-wide
+    backlog rather than this job's subject.
+    `ci/shell-budget.test.tlisp` (test.yml, job `ci-contract-tests`)
+    runs `ci/shell-budget.tlisp`, which keeps that step wired and able
+    to fail: it refuses a committed budget no step reads, a step with
+    no budget committed, `fail-on-budget: false`, a `shell-budget:`
+    input that moves the value out of this repository, a
+    continue-on-error step or job, and a budget that is not a whole
+    number. Until it landed the budget file had no consumer at all,
+    and said 14 while the workflows carried 20.
   * `ci/release-contract.tlisp` (test.yml, job `release-contract`)
     checks that release.yml creates the GitHub Release only in
     `publish-release` and moves `:latest` only in `promote-latest`,
