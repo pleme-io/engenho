@@ -25,7 +25,10 @@ use std::sync::Arc;
 
 use engenho_apiserver::metrics::{FixedMetrics, render_state};
 use engenho_apiserver::router::RouterState;
-use engenho_apiserver::{LastTick, MetricsSnapshot, ObjectCount, ReconcileCount, ReconcileResult};
+use engenho_apiserver::{
+    LastTick, MetricsSnapshot, ObjectCount, ProposeRateSample, ProposeVerdict, ReconcileCount,
+    ReconcileResult,
+};
 use engenho_substrate::rollout::{Gate, RejectReason, Rollout};
 
 /// The source the header lives in, read at compile time so an edit to the
@@ -221,7 +224,7 @@ async fn full_scrape() -> String {
             resource: "pods".into(),
             count: 2,
         }],
-        store_revision: engenho_store::Revision(11),
+        store_revision: Some(engenho_store::Revision(11)),
         panics_total: Some(1),
         reconciles: vec![ReconcileCount {
             controller: "deployment",
@@ -231,6 +234,14 @@ async fn full_scrape() -> String {
         last_ticks: vec![LastTick {
             controller: "deployment",
             at: engenho_substrate::Instant::from_ms(1_758_000_000_000),
+        }],
+        // Continuous, so BOTH propose families carry a sample: a `Below`
+        // verdict alone would leave the busy-second family empty, which
+        // `render` omits, and the header check would then read as a
+        // family named but not rendered.
+        propose_rates: vec![ProposeRateSample {
+            controller: "gc",
+            verdict: ProposeVerdict::Continuous { busy_seconds: 58 },
         }],
     };
     let state = RouterState::new(

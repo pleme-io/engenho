@@ -38,6 +38,8 @@
 //! | `engenho_panics_total` | the [`MetricsSource`], once a panic hook counts |
 //! | `controller_runtime_reconcile_total{controller,result}` | the [`MetricsSource`] |
 //! | `engenho_controller_last_tick_timestamp_seconds{controller}` | the [`MetricsSource`] |
+//! | `engenho_controller_proposing_continuously{controller}` | the [`MetricsSource`] |
+//! | `engenho_controller_propose_busy_seconds{controller}` | the [`MetricsSource`] |
 //! | `engenho_would_reject_total{gate,reason}` | the rollout-gate ledger |
 //! | `engenho_watch_ends_total{end}` | the router's [`crate::counters::ApiCounters`] |
 //! | `engenho_content_negotiation_total{direction,served}` | the same counters |
@@ -74,6 +76,28 @@
 //! one [`MetricsSnapshot`] read per scrape through the source the runtime
 //! installs. With no source installed they are ABSENT, which a dashboard
 //! shows as "no data" rather than charting a zero as fact.
+//!
+//! ★ A SCRAPE AFTER THE STORE IS GONE HAS NO REVISION TO REPORT, and says
+//! so by omitting the family. [`MetricsSnapshot::store_revision`] is an
+//! `Option`, so a source with nothing left to read cannot hand the
+//! renderer a number: the last revision anyone read is a fact about the
+//! past, and republishing it every 15s as the present is how a shut-down
+//! store charts as a quiet one. Absent is the state a dashboard already
+//! renders as "no data".
+//!
+//! ★ THE PROPOSE-RATE FAMILIES CARRY A JUDGEMENT AND, ONLY WHERE THERE IS
+//! ONE, ITS EVIDENCE. `engenho_controller_proposing_continuously` renders
+//! every controller the runtime's detector judged, zeros included, because
+//! a `0` here is a verdict the detector reached and not a number nobody
+//! took — which is what makes an alert on the gc-churn class
+//! (`rate(...) == 1` for N minutes) expressible before the first churn.
+//! `engenho_controller_propose_busy_seconds` renders only the controllers
+//! judged [`ProposeVerdict::Continuous`], which is the only verdict that
+//! carries the count behind it: the busy-second total of a quiet
+//! controller is absent rather than `0`, since the detector never reports
+//! one. [`ProposeVerdict`] is an enum, not a flag beside a number, so a
+//! "continuous" sample whose busy seconds are missing has no
+//! representation to render from.
 
 use std::fmt::Write as _;
 
@@ -215,7 +239,10 @@ pub struct MetricsSnapshot {
     /// publishing zeros a dashboard would chart as "everything vanished".
     pub object_counts: Vec<ObjectCount>,
     /// The store's current global revision (`engenho_store_revision`).
-    pub store_revision: engenho_store::Revision,
+    /// `None` once the store is gone: the family is then omitted rather
+    /// than re-publishing the last revision anyone read as the present
+    /// one, which would chart a shut-down store as an idle one.
+    pub store_revision: Option<engenho_store::Revision>,
     /// Panics counted since the process started (`engenho_panics_total`).
     /// `None` until a panic hook counts them: absent, not zero, because
     /// zero would claim a count nobody took.
@@ -224,6 +251,74 @@ pub struct MetricsSnapshot {
     pub reconciles: Vec<ReconcileCount>,
     /// `engenho_controller_last_tick_timestamp_seconds{controller}`.
     pub last_ticks: Vec<LastTick>,
+    /// `engenho_controller_proposing_continuously{controller}` and, for
+    /// the controllers it is reported for,
+    /// `engenho_controller_propose_busy_seconds{controller}`.
+    ///
+    /// One entry per controller the runtime's propose-rate detector
+    /// judged. Empty omits both families — the detector judged nobody,
+    /// which is what an unwired source or an un-spawned catalog looks
+    /// like, and is not the same claim as "every controller is quiet".
+    pub propose_rates: Vec<ProposeRateSample>,
+}
+
+/// What the runtime's propose-rate detector said about one controller: it
+/// is churning, or it is not, and the churn carries the count behind it.
+///
+/// ★ AN ENUM, NOT A FLAG BESIDE A NUMBER. The detector reports a verdict
+/// and, when that verdict is [`Self::Continuous`], the busy-second count
+/// that reached it; below the threshold it reports the verdict alone. A
+/// `bool` plus a `u32` would let a caller say "continuous" while carrying
+/// no evidence, or "below" while carrying 60 busy seconds, and the two
+/// families rendered from it would then disagree with each other on the
+/// same scrape. Here neither is representable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposeVerdict {
+    /// A write landed in fewer than the detector's threshold of seconds,
+    /// including none at all. Not a claim the controller is settled: only
+    /// that the detector has no evidence it is not. The detector does not
+    /// report the count behind this verdict, so
+    /// `engenho_controller_propose_busy_seconds` carries no sample for it.
+    Below,
+    /// A write landed in `busy_seconds` of the detector's window, enough
+    /// for it to judge the controller as never reaching a fixpoint.
+    Continuous {
+        /// Seconds of the detector's window in which a write landed.
+        busy_seconds: u32,
+    },
+}
+
+impl ProposeVerdict {
+    /// The `engenho_controller_proposing_continuously` gauge value: `1`
+    /// for a churning controller, `0` for one the detector judged below
+    /// its threshold.
+    #[must_use]
+    pub const fn gauge(self) -> f64 {
+        match self {
+            Self::Below => 0.0,
+            Self::Continuous { .. } => 1.0,
+        }
+    }
+
+    /// The busy-second count this verdict carries, or `None` where the
+    /// detector reported none.
+    #[must_use]
+    pub const fn busy_seconds(self) -> Option<u32> {
+        match self {
+            Self::Below => None,
+            Self::Continuous { busy_seconds } => Some(busy_seconds),
+        }
+    }
+}
+
+/// One controller's propose-rate verdict, as one pair of samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProposeRateSample {
+    /// The controller's name: a `&'static str`, like every other
+    /// controller label here, so a label value can only come from code.
+    pub controller: &'static str,
+    /// What the detector judged.
+    pub verdict: ProposeVerdict,
 }
 
 /// How one reconcile ended, in controller-runtime's `result` vocabulary.
@@ -299,11 +394,57 @@ impl MetricsSource for FixedMetrics {
 /// Unix time.
 pub const LAST_TICK_TIMESTAMP_SECONDS: &str = "engenho_controller_last_tick_timestamp_seconds";
 
+/// The name of the propose-rate verdict gauge. engenho-native: neither
+/// kube-apiserver nor controller-runtime has a churn detector to publish.
+pub const PROPOSING_CONTINUOUSLY: &str = "engenho_controller_proposing_continuously";
+
+/// The name of the busy-second gauge behind a `Continuous` verdict.
+pub const PROPOSE_BUSY_SECONDS: &str = "engenho_controller_propose_busy_seconds";
+
+/// The two propose-rate families, rendered from the detector's verdicts.
+///
+/// The verdict family carries every controller judged, zeros included; the
+/// busy-second family carries only those whose verdict reports a count, so
+/// a quiet controller's busy seconds are absent rather than a `0` the
+/// detector never measured. Both are sorted by controller.
+fn propose_families(rates: &[ProposeRateSample]) -> [MetricFamily; 2] {
+    let mut rates = rates.to_vec();
+    rates.sort_by_key(|p| p.controller);
+    [
+        MetricFamily {
+            name: PROPOSING_CONTINUOUSLY.into(),
+            help: "1 where the propose-rate detector judged a controller to be landing writes continuously, 0 where it judged it below that threshold.".into(),
+            kind: MetricType::Gauge,
+            samples: rates
+                .iter()
+                .map(|p| Sample {
+                    labels: vec![("controller".into(), p.controller.into())],
+                    value: p.verdict.gauge(),
+                })
+                .collect(),
+        },
+        MetricFamily {
+            name: PROPOSE_BUSY_SECONDS.into(),
+            help: "Seconds of the detector's window in which a write landed, for each controller it judged to be proposing continuously.".into(),
+            kind: MetricType::Gauge,
+            samples: rates
+                .iter()
+                .filter_map(|p| {
+                    p.verdict.busy_seconds().map(|busy| Sample {
+                        labels: vec![("controller".into(), p.controller.into())],
+                        value: as_sample(u64::from(busy)),
+                    })
+                })
+                .collect(),
+        },
+    ]
+}
+
 /// The runtime's families, rendered from one snapshot.
 ///
-/// Object-count, reconcile and last-tick samples are sorted by their
-/// labels, so the output does not depend on the order the source happened
-/// to report in.
+/// Object-count, reconcile, last-tick and propose-rate samples are sorted
+/// by their labels, so the output does not depend on the order the source
+/// happened to report in.
 #[must_use]
 pub fn source_families(snapshot: &MetricsSnapshot) -> Vec<MetricFamily> {
     let mut object_counts: Vec<&ObjectCount> = snapshot.object_counts.iter().collect();
@@ -312,7 +453,7 @@ pub fn source_families(snapshot: &MetricsSnapshot) -> Vec<MetricFamily> {
     reconciles.sort_by_key(|r| (r.controller, r.result));
     let mut last_ticks = snapshot.last_ticks.clone();
     last_ticks.sort_by_key(|t| t.controller);
-    vec![
+    let mut families = vec![
         MetricFamily {
             name: "etcd_object_counts".into(),
             help: "Number of stored objects, by resource.".into(),
@@ -329,10 +470,14 @@ pub fn source_families(snapshot: &MetricsSnapshot) -> Vec<MetricFamily> {
             name: "engenho_store_revision".into(),
             help: "The store's current global revision.".into(),
             kind: MetricType::Gauge,
-            samples: vec![Sample {
-                labels: vec![],
-                value: as_sample(snapshot.store_revision.get()),
-            }],
+            samples: snapshot
+                .store_revision
+                .map(|r| Sample {
+                    labels: vec![],
+                    value: as_sample(r.get()),
+                })
+                .into_iter()
+                .collect(),
         },
         MetricFamily {
             name: "engenho_panics_total".into(),
@@ -374,7 +519,9 @@ pub fn source_families(snapshot: &MetricsSnapshot) -> Vec<MetricFamily> {
                 })
                 .collect(),
         },
-    ]
+    ];
+    families.extend(propose_families(&snapshot.propose_rates));
+    families
 }
 
 /// A count as a Prometheus sample, which is an `f64`.
@@ -679,7 +826,7 @@ mod tests {
                     count: 7,
                 },
             ],
-            store_revision: engenho_store::Revision(store_revision),
+            store_revision: Some(engenho_store::Revision(store_revision)),
             panics_total: Some(3),
             reconciles: vec![
                 ReconcileCount {
@@ -706,6 +853,18 @@ mod tests {
                 LastTick {
                     controller: "deployment",
                     at: engenho_substrate::Instant::from_ms(1_758_000_000_000),
+                },
+            ],
+            // One churning controller and one quiet one, reported in the
+            // wrong order on purpose: the render sorts by controller.
+            propose_rates: vec![
+                ProposeRateSample {
+                    controller: "gc",
+                    verdict: ProposeVerdict::Continuous { busy_seconds: 58 },
+                },
+                ProposeRateSample {
+                    controller: "cronjob",
+                    verdict: ProposeVerdict::Below,
                 },
             ],
         }
@@ -798,6 +957,8 @@ mod tests {
             "engenho_panics_total",
             "controller_runtime_reconcile_total",
             LAST_TICK_TIMESTAMP_SECONDS,
+            PROPOSING_CONTINUOUSLY,
+            PROPOSE_BUSY_SECONDS,
         ] {
             assert!(!out.contains(absent), "{absent} must be absent; got: {out}");
         }
@@ -814,6 +975,68 @@ mod tests {
         let out = render_state(&sourced(snap)).await;
         assert!(!out.contains("engenho_panics_total"), "got: {out}");
         assert!(out.contains("engenho_store_revision 7\n"), "got: {out}");
+    }
+
+    #[tokio::test]
+    async fn the_propose_rate_detectors_verdict_reaches_the_scrape_for_every_controller() {
+        // The gc-churn class (ryn, 2026-09-18) was invisible because the
+        // detector's verdict stopped at a log line. A quiet controller
+        // renders `0` — a verdict the detector reached, not a number
+        // nobody took — so an alert on the churning one can exist before
+        // the first churn does.
+        let out = render_state(&sourced(snapshot(41))).await;
+        let lines: Vec<&str> = out
+            .lines()
+            .filter(|l| l.starts_with(PROPOSING_CONTINUOUSLY))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "engenho_controller_proposing_continuously{controller=\"cronjob\"} 0",
+                "engenho_controller_proposing_continuously{controller=\"gc\"} 1",
+            ],
+            "got: {out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_continuous_verdict_carries_its_busy_seconds() {
+        // `Below` reports no count, so charting one for it would be a
+        // measurement nobody made.
+        let out = render_state(&sourced(snapshot(41))).await;
+        let lines: Vec<&str> = out
+            .lines()
+            .filter(|l| l.starts_with(PROPOSE_BUSY_SECONDS))
+            .collect();
+        assert_eq!(
+            lines,
+            ["engenho_controller_propose_busy_seconds{controller=\"gc\"} 58"],
+            "got: {out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_source_that_judged_nobody_omits_both_propose_families() {
+        let mut snap = snapshot(41);
+        snap.propose_rates.clear();
+        let out = render_state(&sourced(snap)).await;
+        assert!(!out.contains(PROPOSING_CONTINUOUSLY), "got: {out}");
+        assert!(!out.contains(PROPOSE_BUSY_SECONDS), "got: {out}");
+        assert!(out.contains("engenho_store_revision 41\n"), "got: {out}");
+    }
+
+    #[tokio::test]
+    async fn a_scrape_with_no_store_left_omits_the_revision_rather_than_a_stale_one() {
+        // Republishing the last revision anyone read charts a shut-down
+        // store as an idle one: a flat line, which is what a healthy
+        // quiet cluster looks like too.
+        let mut snap = snapshot(41);
+        snap.store_revision = None;
+        let out = render_state(&sourced(snap)).await;
+        assert!(!out.contains("engenho_store_revision"), "got: {out}");
+        // The rest of the snapshot still renders: the store is what went
+        // away, not the scrape.
+        assert!(out.contains("engenho_panics_total 3\n"), "got: {out}");
     }
 
     #[test]

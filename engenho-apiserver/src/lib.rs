@@ -86,7 +86,8 @@ pub use handler::{
 };
 pub use health::{ChildLiveness, DrainState, LivenessSource, VersionInfo};
 pub use metrics::{
-    LastTick, MetricsSnapshot, MetricsSource, ObjectCount, ReconcileCount, ReconcileResult,
+    LastTick, MetricsSnapshot, MetricsSource, ObjectCount, ProposeRateSample, ProposeVerdict,
+    ReconcileCount, ReconcileResult,
 };
 pub use object_body::{FieldPath, JsonKind, MetaShapeError, ObjectBody};
 pub use openapi::ApiDoc;

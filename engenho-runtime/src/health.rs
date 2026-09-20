@@ -46,9 +46,13 @@
 //!
 //! ## The metrics
 //!
-//! One [`MetricsSnapshot`] per scrape: the store's real revision, the panic
-//! count of the hook [`PanicCounter`] proves installed, each driver's
-//! reconciles by result, and when each driver last finished a tick. Every
+//! One [`MetricsSnapshot`] per scrape: the store's real revision while
+//! there is a store to read (and nothing at all once it is gone — the last
+//! revision read is a fact about the past, and re-publishing it every 15s
+//! charts a shut-down store as an idle one), the panic count of the hook
+//! [`PanicCounter`] proves installed, each driver's reconciles by result,
+//! when each driver last finished a tick, and the propose-rate detector's
+//! verdict per driver. Every
 //! driven controller is wrapped in [`Tallied`], which counts how each tick
 //! ended; a tick that panicked never returns to the wrapper, so it is counted
 //! as an `error` from the heartbeat's panic count (controller-runtime counts
@@ -61,7 +65,10 @@
 //! the store applied). A controller that landed a write in at least
 //! [`CONTINUOUS_AFTER`] of the last [`SPAN`] seconds is proposing
 //! continuously ([`ProposeRate::Continuous`]) and is logged at WARN once when
-//! it starts and at INFO once when it stops. That is the gc churn class: on
+//! it starts and at INFO once when it stops — and, since the verdict also
+//! reaches [`MetricsSnapshot::propose_rates`], is scrapable as
+//! `engenho_controller_proposing_continuously{controller}` rather than only
+//! greppable. That is the gc churn class: on
 //! ryn (2026-09-18) gc deleted `pitr-lab/mysql-0` about ten times a second
 //! for days, `changed=1` on every tick, and nothing flagged it. A burst (a
 //! rollout, a boot sweep) fills a handful of seconds; a Job whose pods finish
@@ -91,7 +98,7 @@ use std::time::Duration;
 
 use engenho_apiserver::{
     ChildLiveness, DrainState, LastTick, LivenessSource, MetricsSnapshot, MetricsSource,
-    ReconcileCount, ReconcileResult,
+    ProposeRateSample, ProposeVerdict, ReconcileCount, ReconcileResult,
 };
 use engenho_controllers::node_lease::RENEW_INTERVAL;
 use engenho_controllers::{
@@ -621,8 +628,6 @@ pub struct Health {
     windows: Windows,
     draining: AtomicBool,
     store: Weak<StoreMesh>,
-    /// The last revision a scrape read, reported if the store is gone.
-    last_revision: AtomicU64,
     panics: PanicCounter,
 }
 
@@ -633,7 +638,6 @@ impl Health {
             windows,
             draining: AtomicBool::new(false),
             store: Arc::downgrade(store),
-            last_revision: AtomicU64::new(0),
             panics,
         }
     }
@@ -694,16 +698,16 @@ impl Health {
             .collect()
     }
 
-    /// The store's current revision, or the last one read if it is gone.
-    async fn store_revision(&self) -> Revision {
-        match self.store.upgrade() {
-            Some(store) => {
-                let revision = store.current_revision().await;
-                self.last_revision.store(revision.get(), Ordering::Relaxed);
-                revision
-            }
-            None => Revision(self.last_revision.load(Ordering::Relaxed)),
-        }
+    /// The store's current revision, or `None` once the store is gone.
+    ///
+    /// It used to answer the last revision a scrape had read, which is a
+    /// fact about the past re-published every 15s as the present: a
+    /// shut-down store then charts as a quiet one, flat at its final
+    /// revision, which is what a healthy idle cluster looks like too.
+    /// `None` omits the family instead, and a dashboard shows "no data".
+    async fn store_revision(&self) -> Option<Revision> {
+        let store = self.store.upgrade()?;
+        Some(store.current_revision().await)
     }
 }
 
@@ -776,6 +780,22 @@ impl MetricsSource for Health {
             panics_total: Some(self.panics.total()),
             reconciles,
             last_ticks,
+            // The detector's verdict, which until now reached only a log
+            // line: the gc churn on ryn ran for days with nothing to
+            // alert on.
+            propose_rates: self
+                .propose_rates()
+                .into_iter()
+                .map(|(driver, rate)| ProposeRateSample {
+                    controller: driver.name(),
+                    verdict: match rate {
+                        ProposeRate::Below => ProposeVerdict::Below,
+                        ProposeRate::Continuous { busy_seconds } => {
+                            ProposeVerdict::Continuous { busy_seconds }
+                        }
+                    },
+                })
+                .collect(),
         }
     }
 }
@@ -1217,9 +1237,23 @@ mod tests {
             .unwrap();
         let health = Health::new(&store, windows(), PanicCounter::install());
         let snapshot = health.snapshot().await;
-        assert_eq!(snapshot.store_revision, store.current_revision().await);
-        assert_ne!(snapshot.store_revision, Revision(0));
+        assert_eq!(
+            snapshot.store_revision,
+            Some(store.current_revision().await)
+        );
+        assert_ne!(snapshot.store_revision, Some(Revision(0)));
         assert!(snapshot.panics_total.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_scrape_after_the_store_is_gone_reports_no_revision_at_all() {
+        // It used to answer the last revision it had read, so a store that
+        // had shut down charted as one sitting idle at that revision.
+        let health = {
+            let store = store().await;
+            Health::new(&store, windows(), PanicCounter::install())
+        };
+        assert_eq!(health.snapshot().await.store_revision, None);
     }
 
     // ── the tally and the propose-rate detector ──────────────────────
