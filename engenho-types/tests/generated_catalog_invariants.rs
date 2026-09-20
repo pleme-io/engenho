@@ -707,3 +707,117 @@ fn contract_derived_verbs_match_the_advertised_crud_set() {
          document) — the corpus collapsed; this gate was verifying almost nothing"
     );
 }
+
+/// The URL segment each subresource MUST be served under, written out a
+/// second time, independently of the generator.
+///
+/// Deliberately an exhaustive `match` and not a lookup: a new `Subresource`
+/// variant does not compile until its segment is named here, so the wire
+/// spelling of a subresource can never be introduced without a human writing
+/// it down twice. These four strings are the Kubernetes API contract
+/// (`/api/v1/namespaces/<ns>/pods/<name>/status`, …) — they are not ours to
+/// change, which is why pinning them is not pinning an implementation
+/// detail.
+fn contract_segment(sub: Subresource) -> &'static str {
+    match sub {
+        Subresource::Status => "status",
+        Subresource::Scale => "scale",
+        Subresource::Log => "log",
+        Subresource::Token => "token",
+    }
+}
+
+/// Every variant, listed once for completeness checks against
+/// `Subresource::ALL`. Kept beside `contract_segment` so the two are edited
+/// together when a variant lands.
+const EVERY_SUBRESOURCE: &[Subresource] = &[
+    Subresource::Status,
+    Subresource::Scale,
+    Subresource::Log,
+    Subresource::Token,
+];
+
+/// `Subresource::segment` agrees with the contract, `ALL` is complete, and
+/// `from_segment` inverts `segment` exactly.
+///
+/// This is what lets the router parse a path segment and discovery advertise
+/// a row name from ONE table: if the generator ever emitted `"scal"` for
+/// `Scale`, the mismatch surfaces here rather than as a 404 on a URL kubectl
+/// was told to use.
+#[test]
+fn subresource_segments_match_the_contract_and_round_trip() {
+    for &sub in EVERY_SUBRESOURCE {
+        assert!(
+            Subresource::ALL.contains(&sub),
+            "{sub:?} is missing from Subresource::ALL"
+        );
+    }
+    assert_eq!(
+        Subresource::ALL.len(),
+        EVERY_SUBRESOURCE.len(),
+        "Subresource::ALL and the test's variant list disagree on the set of variants"
+    );
+
+    for &sub in Subresource::ALL {
+        assert_eq!(
+            sub.segment(),
+            contract_segment(sub),
+            "{sub:?} is served under the wrong URL segment"
+        );
+        assert_eq!(
+            Subresource::from_segment(sub.segment()),
+            Some(sub),
+            "{sub:?} does not survive segment -> from_segment"
+        );
+    }
+
+    // Distinct: two subresources sharing a segment would make the router's
+    // parse ambiguous and one of them unreachable.
+    let mut segments: Vec<&'static str> = Subresource::ALL.iter().map(|s| s.segment()).collect();
+    segments.sort_unstable();
+    let distinct = segments.len();
+    segments.dedup();
+    assert_eq!(
+        segments.len(),
+        distinct,
+        "two subresources share a URL segment: {segments:?}"
+    );
+    assert_eq!(
+        segments,
+        vec!["log", "scale", "status", "token"],
+        "the served subresource segment set changed"
+    );
+
+    // An unknown segment resolves to nothing — the caller 404s instead of
+    // falling through to some default variant.
+    for unknown in ["", "statuses", "Status", "exec", "scale/", "logs"] {
+        assert_eq!(
+            Subresource::from_segment(unknown),
+            None,
+            "{unknown:?} must not resolve to a subresource"
+        );
+    }
+}
+
+/// Every subresource any catalog row declares is one `ALL` knows about, so
+/// iterating `ALL` can never miss a subresource a kind actually serves.
+#[test]
+fn catalog_rows_declare_only_known_subresources() {
+    let mut seen = 0usize;
+    for d in RESOURCE_CATALOG {
+        for sub in d.subresources {
+            assert!(
+                Subresource::ALL.contains(sub),
+                "{}: declares {sub:?}, absent from Subresource::ALL",
+                d.kind
+            );
+            seen += 1;
+        }
+    }
+    // ANTI-VACUITY: the catalog really does declare subresources, so the
+    // loop above is not passing by iterating nothing.
+    assert!(
+        seen >= 20,
+        "only {seen} subresource declarations in the catalog — the corpus collapsed"
+    );
+}

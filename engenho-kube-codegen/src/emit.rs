@@ -362,6 +362,41 @@ pub enum Subresource {
     Token,
 }
 
+impl Subresource {
+    /// Every declared subresource, in declaration order.
+    ///
+    /// Consumers that need to walk the set (the RBAC census, a segment
+    /// lookup) iterate THIS instead of re-listing the variants, so a new
+    /// variant reaches them without an edit at each site.
+    pub const ALL: &'static [Self] = &[Self::Status, Self::Scale, Self::Log, Self::Token];
+
+    /// The URL path segment this subresource is served under
+    /// (`/\u{2026}/<name>/<segment>`), and the suffix of its discovery row
+    /// name (`<plural>/<segment>`).
+    ///
+    /// The ONE place the wire spelling lives: the router's path match, the
+    /// discovery row builder and the RBAC census all derive it from here, so
+    /// a misspelling cannot exist in one of them and not the others.
+    #[must_use]
+    pub const fn segment(self) -> &'static str {
+        match self {
+            Self::Status => \"status\",
+            Self::Scale => \"scale\",
+            Self::Log => \"log\",
+            Self::Token => \"token\",
+        }
+    }
+
+    /// Parse a URL path segment back into a subresource.
+    ///
+    /// `None` \u{21d2} the segment names no subresource this server knows; the
+    /// caller answers `404` rather than defaulting to some variant.
+    #[must_use]
+    pub fn from_segment(segment: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|s| s.segment() == segment)
+    }
+}
+
 /// One runtime row describing a routable/discoverable Kubernetes kind.
 ///
 /// `plural` is the curated URL segment (`KindEntry.resource`) — irregular
@@ -826,6 +861,20 @@ mod tests {
             src.contains("pub enum Subresource"),
             "the generated catalog emits the Subresource enum decl"
         );
+        // …and its URL-segment accessor: consumers (discovery rows, the
+        // router's path match, the RBAC census) read the wire spelling from
+        // the catalog instead of each re-typing "status"/"scale"/"log"/"token".
+        assert!(
+            src.contains("pub const fn segment(self) -> &'static str"),
+            "the generated catalog emits Subresource::segment"
+        );
+        assert!(
+            src.contains("pub fn from_segment(segment: &str) -> Option<Self>"),
+            "the generated catalog emits Subresource::from_segment"
+        );
+        for seg in ["\"status\"", "\"scale\"", "\"log\"", "\"token\""] {
+            assert!(src.contains(seg), "the emitted segment table carries {seg}");
+        }
     }
 
     #[test]

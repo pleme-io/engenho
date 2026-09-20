@@ -178,6 +178,18 @@ fn rows_of(h: &dyn ResourceHandler) -> Vec<APIResource> {
     rows
 }
 
+/// The discovery row `name` for one subresource: `<plural>/<segment>`.
+///
+/// The segment is read from the catalog's typed accessor, never re-typed
+/// here — the router's path match (`Subresource::from_segment`) and this row
+/// therefore cannot disagree about what a subresource is called on the wire,
+/// which is the way "advertised == routable" is held mechanically rather
+/// than by two lists staying in step. Concatenation of typed pieces, not a
+/// format string (★★ TYPED EMISSION).
+fn row_name(h: &dyn ResourceHandler, sub: Subresource) -> String {
+    [h.plural(), "/", sub.segment()].concat()
+}
+
 /// Build the `APIResource` discovery row for one subresource of `h`.
 ///
 ///   * **status** — `name: "<plural>/status"`, `singularName: ""`, parent's
@@ -190,7 +202,7 @@ fn subresource_row(h: &dyn ResourceHandler, sub: Subresource) -> APIResource {
     let verbs = SUBRESOURCE_VERBS.iter().map(|v| (*v).to_string()).collect();
     match sub {
         Subresource::Status => APIResource {
-            name: format!("{}/status", h.plural()),
+            name: row_name(h, sub),
             singular_name: String::new(),
             namespaced: h.namespaced(),
             kind: h.kind().to_string(),
@@ -201,7 +213,7 @@ fn subresource_row(h: &dyn ResourceHandler, sub: Subresource) -> APIResource {
             version: None,
         },
         Subresource::Scale => APIResource {
-            name: format!("{}/scale", h.plural()),
+            name: row_name(h, sub),
             singular_name: String::new(),
             namespaced: h.namespaced(),
             kind: "Scale".to_string(),
@@ -214,7 +226,7 @@ fn subresource_row(h: &dyn ResourceHandler, sub: Subresource) -> APIResource {
         // `/log` is READ-ONLY — verbs `get` only (no patch/update). Kind is the
         // parent's (`Pod`); group/version inherit the parent's GV.
         Subresource::Log => APIResource {
-            name: format!("{}/log", h.plural()),
+            name: row_name(h, sub),
             singular_name: String::new(),
             namespaced: h.namespaced(),
             kind: h.kind().to_string(),
@@ -231,7 +243,7 @@ fn subresource_row(h: &dyn ResourceHandler, sub: Subresource) -> APIResource {
         // and advertising the parent's kind here would tell kubectl to send
         // the wrong body.
         Subresource::Token => APIResource {
-            name: format!("{}/token", h.plural()),
+            name: row_name(h, sub),
             singular_name: String::new(),
             namespaced: h.namespaced(),
             kind: "TokenRequest".to_string(),

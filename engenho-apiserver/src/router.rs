@@ -1834,12 +1834,16 @@ struct SubresourceTarget<'a> {
 /// is the single authority for whether a subresource is served.
 ///
 ///   * `None`               → `Ok(None)` (the base-object verb path).
-///   * `Some("status")` + the kind declares `Subresource::Status`
-///                          → `Ok(Some(target))` with `Subresource::Status`.
-///   * `Some("scale")`  + the kind declares `Subresource::Scale`
-///                          → `Ok(Some(target))` with `Subresource::Scale`.
+///   * a segment `Subresource::from_segment` knows AND the kind declares
+///                          → `Ok(Some(target))` with that variant.
 ///   * anything else, or a declared-absent subresource
 ///                          → a typed K8s `Status` 404 (no stub Ok, no panic).
+///
+/// The segment spellings are NOT written here: `from_segment` inverts
+/// `Subresource::segment`, the same accessor discovery builds its
+/// `<plural>/<segment>` row names from, so what this server routes and what
+/// it advertises are two reads of one table rather than two lists kept in
+/// step by hand.
 ///
 /// `name` is required for a subresource (a subresource always targets an
 /// instance) — a collection-path subresource is a typed `BadRequest`. The
@@ -1857,15 +1861,18 @@ fn resolve_subresource<'a>(
             "subresource {sub:?} requires a resource name (instance path)"
         )));
     };
-    let subresource = match sub {
-        "status" if h.subresources().contains(&Subresource::Status) => Subresource::Status,
-        "scale" if h.subresources().contains(&Subresource::Scale) => Subresource::Scale,
-        "log" if h.subresources().contains(&Subresource::Log) => Subresource::Log,
-        "token" if h.subresources().contains(&Subresource::Token) => Subresource::Token,
-        other => {
+    // Two independent conditions, both required: the segment must NAME a
+    // subresource this build knows (`from_segment`), and this kind must
+    // DECLARE it in its catalog row. Neither is re-typed here — the wire
+    // spellings live once, on `Subresource::segment`, which is also what
+    // discovery advertises, so a kind can never be routable under a segment
+    // it is not advertised under (or the reverse).
+    let subresource = match Subresource::from_segment(sub) {
+        Some(known) if h.subresources().contains(&known) => known,
+        _ => {
             return Err(ApiError::NotFound(format!(
                 "the server could not find the requested resource: {} does not serve subresource {:?}",
-                coords.plural, other
+                coords.plural, sub
             )));
         }
     };
