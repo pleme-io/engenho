@@ -827,6 +827,179 @@ fn the_service_account_groups_are_the_authenticators() {
     );
 }
 
+// ── unbound-custom-scheduler (T2.5) ──────────────────────────────────────
+
+/// An unbound pod, Pending, asking for `scheduler`; `scheduler` is written
+/// verbatim, so a caller can hand it a value that is not a string.
+fn unbound_pod(name: &str, scheduler: Value) -> Value {
+    let mut pod = json!({
+        "metadata": {"name": name, "namespace": "default"},
+        "spec": {"containers": [{"name": "c", "image": "i"}]},
+        "status": {"phase": "Pending"}
+    });
+    pod["spec"]["schedulerName"] = scheduler;
+    pod
+}
+
+/// An unbound pod naming another scheduler is counted, and the finding
+/// names the scheduler it asks for, so the count says which one.
+#[tokio::test]
+async fn an_unbound_pod_naming_another_scheduler_is_counted_with_that_name() {
+    let source = Fixture::default().with(
+        Builtin::Pod.gvk(),
+        vec![unbound_pod("batch", json!("volcano"))],
+    );
+    let report = census(Predicate::UnboundCustomScheduler, &source).await;
+    assert_eq!(names(&report), ["v1/Pod default/batch"]);
+    assert_eq!(
+        report.matches()[0].finding,
+        Finding::OtherScheduler(SchedulerName::Named("volcano".into()))
+    );
+    assert_eq!(
+        report.counts().get(&("v1/Pod".into(), "volcano".into())),
+        Some(&1),
+        "{report}"
+    );
+}
+
+/// A pod already bound to a node is not counted, whatever it names: the
+/// scheduler is not going to place it again, so nothing stops moving.
+///
+/// This is the whole point of the census — it answers "how many pods would
+/// stop being placed", not "how many pods name another scheduler" — so a
+/// predicate that forgot `spec.nodeName` would count a cluster's entire
+/// history of finished custom-scheduler work as pending breakage.
+#[tokio::test]
+async fn a_pod_already_bound_to_a_node_is_not_counted() {
+    let mut bound = unbound_pod("running", json!("volcano"));
+    bound["spec"]["nodeName"] = json!("n1");
+    let mut running = bound.clone();
+    running["metadata"]["name"] = json!("also-running");
+    running["status"]["phase"] = json!("Running");
+    let source = Fixture::default().with(Builtin::Pod.gvk(), vec![bound, running]);
+    let report = census(Predicate::UnboundCustomScheduler, &source).await;
+    assert!(
+        report.matches().is_empty(),
+        "a bound pod was counted as one the scheduler would stop placing: {report}"
+    );
+    assert_eq!(
+        report.examined().get(&Builtin::Pod.gvk()),
+        Some(&2),
+        "both pods were read, and neither matched"
+    );
+}
+
+/// The three ways of naming ours are all ours: the name written out, the
+/// field absent, and the field empty. The apiserver defaults the last two,
+/// so a census that read the string itself would count them as foreign.
+#[tokio::test]
+async fn a_pod_that_names_our_scheduler_however_it_says_so_is_not_counted() {
+    let mut absent = unbound_pod("absent", json!(null));
+    absent["spec"]
+        .as_object_mut()
+        .expect("a pod spec")
+        .remove("schedulerName");
+    let source = Fixture::default().with(
+        Builtin::Pod.gvk(),
+        vec![
+            unbound_pod("named", json!(DEFAULT_SCHEDULER)),
+            unbound_pod("null", json!(null)),
+            unbound_pod("empty", json!("")),
+            absent,
+        ],
+    );
+    let report = census(Predicate::UnboundCustomScheduler, &source).await;
+    assert!(report.matches().is_empty(), "{report}");
+}
+
+/// A pod observed `Succeeded` or `Failed` is never placed again, so it is
+/// not counted; the same pod still Pending is.
+#[tokio::test]
+async fn a_terminal_pod_is_not_counted_and_the_same_pod_pending_is() {
+    let terminal = |phase: &str| {
+        let mut pod = unbound_pod(phase, json!("volcano"));
+        pod["status"]["phase"] = json!(phase);
+        pod
+    };
+    let source = Fixture::default().with(
+        Builtin::Pod.gvk(),
+        vec![
+            terminal("Succeeded"),
+            terminal("Failed"),
+            unbound_pod("still-waiting", json!("volcano")),
+        ],
+    );
+    let report = census(Predicate::UnboundCustomScheduler, &source).await;
+    assert_eq!(names(&report), ["v1/Pod default/still-waiting"]);
+}
+
+/// A `spec.schedulerName` that is not a string matches no scheduler and
+/// takes no default, so the pod is counted — under its own reason, not
+/// under some name it never had.
+#[tokio::test]
+async fn a_scheduler_name_that_is_not_a_name_is_counted_as_one() {
+    let source = Fixture::default().with(Builtin::Pod.gvk(), vec![unbound_pod("odd", json!(7))]);
+    let report = census(Predicate::UnboundCustomScheduler, &source).await;
+    assert_eq!(names(&report), ["v1/Pod default/odd"]);
+    assert_eq!(
+        report.matches()[0].finding,
+        Finding::OtherScheduler(SchedulerName::NotAName)
+    );
+}
+
+/// The census agrees with the rule it gates, pod for pod: every pod it
+/// counts is one the shipped `PodSchedulingState` calls `OtherScheduler`,
+/// and every live pod it leaves out is one the rule does not.
+#[tokio::test]
+async fn every_count_is_a_pod_the_shipped_rule_refuses_and_no_other_live_pod_is() {
+    use engenho_controllers::PodSchedulingState;
+    use engenho_scheduler::holds_capacity;
+    use engenho_store::ResourceKey;
+
+    let mut bound = unbound_pod("bound", json!("volcano"));
+    bound["spec"]["nodeName"] = json!("n1");
+    let mut deleting = unbound_pod("deleting", json!("volcano"));
+    deleting["metadata"]["deletionTimestamp"] = json!(NOW);
+    let mut done = unbound_pod("done", json!("volcano"));
+    done["status"]["phase"] = json!("Succeeded");
+    let pods = vec![
+        unbound_pod("foreign", json!("volcano")),
+        unbound_pod("odd", json!(7)),
+        unbound_pod("ours", json!(DEFAULT_SCHEDULER)),
+        unbound_pod("default", json!("")),
+        bound,
+        deleting,
+        done,
+    ];
+    let source = Fixture::default().with(Builtin::Pod.gvk(), pods.clone());
+    let report = census(Predicate::UnboundCustomScheduler, &source).await;
+    let counted: BTreeSet<String> = names(&report).into_iter().collect();
+
+    for pod in &pods {
+        let key = ResourceKey::namespaced(
+            "",
+            "v1",
+            "Pod",
+            "default",
+            text_at(pod, "/metadata/name").expect("a name"),
+        );
+        let refused = matches!(
+            PodSchedulingState::of(&key, pod, DEFAULT_SCHEDULER),
+            PodSchedulingState::OtherScheduler
+        );
+        // The rule refuses a terminal pod too, for a reason this census does
+        // not gate: nothing places it again, so nothing about it stops.
+        let live = holds_capacity(pod).holds();
+        let subject = Subject::object(&Builtin::Pod.gvk(), pod).to_string();
+        let was_counted = counted.contains(&subject);
+        assert_eq!(
+            was_counted,
+            refused && live,
+            "{subject}: counted={was_counted} rule-refuses={refused} live={live}"
+        );
+    }
+}
+
 // ── the apiserver's discovery ────────────────────────────────────────────
 
 /// An apiserver that answers `GET <path>` with the document at that path and

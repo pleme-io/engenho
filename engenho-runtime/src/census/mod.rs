@@ -57,6 +57,7 @@ use std::fmt;
 
 use engenho_apiserver::schema_validation::SchemaViolation;
 use engenho_apiserver::validation::Violation;
+use engenho_controllers::DEFAULT_SCHEDULER;
 use engenho_scheduler::filter::Rejection;
 use engenho_store::{ImageInconsistency, StoreError};
 use engenho_types::error::KubeError;
@@ -135,6 +136,11 @@ census_predicates! {
     /// never granted and the shipped authorizer no longer grants.
     RbacBareParentOnly => "rbac-bare-parent-only", "T4.2",
         "subjects that reached a subresource only through a bare parent";
+    /// Unbound, non-terminal pods whose `spec.schedulerName` names someone
+    /// other than [`DEFAULT_SCHEDULER`]: once the scheduler reads
+    /// [`engenho_controllers::PodSchedulingState`], it stops placing them.
+    UnboundCustomScheduler => "unbound-custom-scheduler", "T2.5",
+        "unbound, non-terminal pods naming a scheduler other than default-scheduler";
 }
 
 impl Predicate {
@@ -346,6 +352,46 @@ pub enum Finding {
     },
     /// [`Predicate::RbacBareParentOnly`].
     SubresourceLost(LostGrant),
+    /// [`Predicate::UnboundCustomScheduler`]: the pod is unbound and asks
+    /// for a scheduler that is not ours, so the shipped rule leaves it
+    /// where it is.
+    OtherScheduler(SchedulerName),
+}
+
+/// What a pod's `spec.schedulerName` holds, for a pod the shipped
+/// [`engenho_controllers::PodSchedulingState`] already classified as
+/// naming another scheduler.
+///
+/// Two arms, because the rule has two ways to refuse a pod: a name that is
+/// not ours, and a value that is not a name at all. Unset, `null` and empty
+/// are neither — the apiserver defaults them to [`DEFAULT_SCHEDULER`], so
+/// the rule accepts them and they never reach this type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SchedulerName {
+    /// A scheduler name, which is not [`DEFAULT_SCHEDULER`].
+    Named(String),
+    /// `spec.schedulerName` is not a string: no scheduler's name equals it
+    /// and the apiserver's default does not apply to it.
+    NotAName,
+}
+
+impl SchedulerName {
+    /// What `pod` asks for.
+    fn of(pod: &Value) -> Self {
+        match pod.pointer("/spec/schedulerName") {
+            Some(Value::String(name)) => Self::Named(name.clone()),
+            _ => Self::NotAName,
+        }
+    }
+}
+
+impl fmt::Display for SchedulerName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Named(name) => f.write_str(name),
+            Self::NotAName => f.write_str("not-a-name"),
+        }
+    }
 }
 
 impl Finding {
@@ -381,6 +427,11 @@ impl fmt::Display for Finding {
             Self::SchemaInvalid(v) => write!(f, "schema: {v}"),
             Self::ImageInconsistent { kind, hits } => write!(f, "{kind}: {hits} hit(s)"),
             Self::SubresourceLost(lost) => write!(f, "{lost}"),
+            Self::OtherScheduler(scheduler) => write!(
+                f,
+                "unbound, and spec.schedulerName is {scheduler}: only a pod \
+                 naming {DEFAULT_SCHEDULER} is placed"
+            ),
         }
     }
 }
@@ -399,6 +450,7 @@ impl fmt::Display for Reason<'_> {
             Finding::SchemaInvalid(v) => f.write_str(&v.path),
             Finding::ImageInconsistent { kind, .. } => f.write_str(kind.reason()),
             Finding::SubresourceLost(lost) => write!(f, "{}", lost.resource()),
+            Finding::OtherScheduler(scheduler) => write!(f, "{scheduler}"),
         }
     }
 }
@@ -789,6 +841,10 @@ async fn run_at<S: Source + ?Sized>(
                     .await?,
             };
             rbac::bare_parent_only(listed).await
+        }
+        Predicate::UnboundCustomScheduler => {
+            let pods = report.read(source, &Builtin::Pod.gvk()).await?;
+            predicates::unbound_custom_scheduler(&pods)
         }
     };
     report.matches = found;

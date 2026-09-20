@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use engenho_apiserver::{defaulting, schema_validation, validation};
 use engenho_controllers::node_lease::LEASE_NAMESPACE;
 use engenho_controllers::{
-    CrdController, CrdHandlerSpec, NormalizedTemplate, ObjectMeta as _, REPLICAS,
-    current_replicaset, is_owned_by,
+    CrdController, CrdHandlerSpec, DEFAULT_SCHEDULER, NormalizedTemplate, ObjectMeta as _,
+    PodSchedulingState, REPLICAS, current_replicaset, is_owned_by,
 };
 use engenho_scheduler::{
     FilterPlugin, Headroom, NodeLedger, ObservedNode, holds_capacity, pod_requests,
@@ -15,7 +15,7 @@ use engenho_scheduler::{
 use engenho_store::{ImageInconsistency, ImageTripwire, ResourceKey};
 use serde_json::Value;
 
-use super::{Builtin, Finding, Gvk, Match, Subject, text_at};
+use super::{Builtin, Finding, Gvk, Match, SchedulerName, Subject, text_at};
 
 /// T1.5: every node [`NodeLedger::headroom`] reports overcommitted, from the
 /// same [`NodeLedger::seed`] the scheduler opens its books with each tick.
@@ -98,6 +98,53 @@ pub(super) fn bound_pod_rejected(
                 });
             }
         }
+    }
+    found
+}
+
+/// T2.5: every unbound, non-terminal pod the shipped
+/// [`PodSchedulingState::of`] classifies [`PodSchedulingState::OtherScheduler`]
+/// — `spec.schedulerName` names someone other than [`DEFAULT_SCHEDULER`], or
+/// holds something that is not a name at all.
+///
+/// The scheduler places such a pod today. Once it reads
+/// [`PodSchedulingState`], it stops, so this counts what would stop moving.
+///
+/// The classification is the shipped one rather than a copy of its string
+/// test, which is the difference between counting and guessing: an absent,
+/// `null` or empty `spec.schedulerName` is the apiserver's default and does
+/// NOT match, while a `schedulerName` that is not a string does.
+///
+/// Two pods the shipped rule already leaves alone are not counted either.
+/// A pod observed `Succeeded` or `Failed` is skipped exactly as in
+/// [`bound_pod_rejected`]: it is never placed again, so no scheduler decides
+/// anything about it. A pod carrying `metadata.deletionTimestamp` classifies
+/// `Terminating` before its scheduler name is read, so the rule already
+/// refuses it for a reason this census does not gate.
+pub(super) fn unbound_custom_scheduler(pods: &[Value]) -> Vec<Match> {
+    let gvk = Builtin::Pod.gvk();
+    let mut found = Vec::new();
+    for pod in pods {
+        if !holds_capacity(pod).holds() {
+            continue;
+        }
+        let key = ResourceKey::namespaced(
+            &gvk.group,
+            &gvk.version,
+            &gvk.kind,
+            pod.namespace().unwrap_or_default(),
+            pod.name().unwrap_or_default(),
+        );
+        if !matches!(
+            PodSchedulingState::of(&key, pod, DEFAULT_SCHEDULER),
+            PodSchedulingState::OtherScheduler
+        ) {
+            continue;
+        }
+        found.push(Match {
+            subject: Subject::object(&gvk, pod),
+            finding: Finding::OtherScheduler(SchedulerName::of(pod)),
+        });
     }
     found
 }
