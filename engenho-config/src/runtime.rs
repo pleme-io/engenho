@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use shikumi::TieredConfig;
 
 use crate::error::ConfigError;
-use crate::node_local::{LoopbackAddr, NodeLocalListener};
+use crate::node_local::{LoopbackAddr, NodeLocalListener, WrittenAddr};
 use crate::tls::TlsConfig;
 
 /// Operator-facing kubelet backend choice — the only one.
@@ -301,7 +301,15 @@ pub struct RuntimeConfig {
     /// tailnet address, and a hostname are all refused with
     /// [`ConfigError::NodeLocalListener`]. The refusal lifts when :10250 has
     /// authentication, not before. See [`crate::NodeLocalListener`].
-    pub kubelet_listen_addr: String,
+    ///
+    /// Empty string DISABLES the listener: nothing binds, and the runtime
+    /// spawns no kubelet-HTTP child. It used to spawn one and hand it `""`,
+    /// which bound nothing and warned on a rebind loop forever.
+    ///
+    /// A [`WrittenAddr`], not a `String`: the text goes nowhere but
+    /// [`Self::node_local_addr`], which returns the [`LoopbackAddr`] a
+    /// listener binds.
+    pub kubelet_listen_addr: WrittenAddr,
 
     /// Where the etcd v3 FAÇADE binds — upstream's :2379.
     ///
@@ -324,8 +332,13 @@ pub struct RuntimeConfig {
     /// [`Self::validate`] refuses any other address (T4.9), the same way it
     /// refuses one for :10250.
     ///
-    /// Empty string DISABLES the listener, which is what tests use.
-    pub etcd_listen_addr: String,
+    /// Empty string DISABLES the listener, which is what tests use — the
+    /// same rule as `kubelet_listen_addr` above, and now the same mechanism:
+    /// both are read through [`Self::node_local_addr`], whose `None` is what
+    /// "does not bind" means.
+    ///
+    /// A [`WrittenAddr`], not a `String`, for the reason given there.
+    pub etcd_listen_addr: WrittenAddr,
 
     /// Which container backend the kubelet drives.
     ///
@@ -375,8 +388,8 @@ impl TieredConfig for RuntimeConfig {
             pod_kubeconfig_publish_path: String::new(),
             advertise_address: String::new(),
             remote_kubeconfig_publish_path: String::new(),
-            kubelet_listen_addr: String::new(),
-            etcd_listen_addr: String::new(),
+            kubelet_listen_addr: WrittenAddr::default(),
+            etcd_listen_addr: WrittenAddr::default(),
             kubelet_backend: KubeletBackendKind::Fake,
             podman_binary: None,
             host_path_allowlist: Vec::new(),
@@ -587,7 +600,8 @@ impl RuntimeConfig {
         if raw.is_empty() {
             return Ok(None);
         }
-        raw.parse::<LoopbackAddr>()
+        raw.as_str()
+            .parse::<LoopbackAddr>()
             .map(Some)
             .map_err(|rejection| ConfigError::NodeLocalListener {
                 listener,
@@ -782,8 +796,8 @@ mod tests {
             pod_kubeconfig_publish_path: String::new(),
             advertise_address: String::new(),
             remote_kubeconfig_publish_path: String::new(),
-            kubelet_listen_addr: String::new(),
-            etcd_listen_addr: String::new(),
+            kubelet_listen_addr: WrittenAddr::default(),
+            etcd_listen_addr: WrittenAddr::default(),
             kubelet_backend: KubeletBackendKind::Fake,
             podman_binary: None,
             host_path_allowlist: Vec::new(),

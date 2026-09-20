@@ -44,8 +44,8 @@ use std::time::Duration;
 use engenho_config::{
     ClusterConfig, ConfigDeprecation, ConfigError, ConsistencyConfig, ConsistencyTierKind,
     ControllerEnable, ControllersConfig, DatapathMode, EngenhoConfig, Fabric, KubeconfigVisibility,
-    KubeletBackendKind, NetworkingConfig, RevoadaConfig, RuntimeConfig, SchedulerConfig, TlsConfig,
-    TopologyConfig, TopologyStrategyKind,
+    KubeletBackendKind, LoopbackAddr, NetworkingConfig, NodeLocalListener, RevoadaConfig,
+    RuntimeConfig, SchedulerConfig, TlsConfig, TopologyConfig, TopologyStrategyKind,
 };
 
 use crate::health::Windows;
@@ -75,7 +75,19 @@ use crate::health::Windows;
 /// pin what the preflight does with it. It is compiled out of the shipped
 /// crate, where `check` is the only constructor.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Validated<'a>(&'a EngenhoConfig);
+pub(crate) struct Validated<'a> {
+    config: &'a EngenhoConfig,
+    /// What judging the node-local listener fields PRODUCED: the loopback
+    /// address each one binds, or `None` for a field the operator left
+    /// empty.
+    ///
+    /// Resolved here rather than in [`BootConfig::read`] because here is
+    /// where a refusal is still expressible: `check` already returns
+    /// [`ConfigError`], and `read` does not, so a second parse down there
+    /// could only report a refusal by panicking on a value `validate` has
+    /// in fact already accepted.
+    node_local: NodeLocalAddrs,
+}
 
 impl<'a> Validated<'a> {
     /// Judge `config`. The returned token IS the verdict — there is no way to
@@ -87,7 +99,16 @@ impl<'a> Validated<'a> {
     /// [`EngenhoConfig::validate`] names it.
     pub(crate) fn check(config: &'a EngenhoConfig) -> Result<Self, ConfigError> {
         config.validate()?;
-        Ok(Self(config))
+        Ok(Self {
+            config,
+            node_local: NodeLocalAddrs::resolve(config)?,
+        })
+    }
+
+    /// The address `listener` binds, as judging the config resolved it, or
+    /// `None` when its field is empty and it does not bind.
+    const fn node_local(self, listener: NodeLocalListener) -> Option<LoopbackAddr> {
+        self.node_local.get(listener)
     }
 }
 
@@ -100,8 +121,65 @@ impl<'a> Validated<'a> {
     /// preflight refuses it too, and they cannot do that through `check`.
     /// No shipped path can reach this, so the ordering the token enforces
     /// holds in the binary whatever the tests do.
-    pub(crate) const fn unchecked(config: &'a EngenhoConfig) -> Self {
-        Self(config)
+    ///
+    /// An unjudged node-local address reads as "does not bind": the token
+    /// says nothing was judged, so it cannot claim one is loopback.
+    pub(crate) fn unchecked(config: &'a EngenhoConfig) -> Self {
+        Self {
+            config,
+            node_local: NodeLocalAddrs::resolve(config).unwrap_or(NodeLocalAddrs::NONE),
+        }
+    }
+}
+
+/// The loopback address each node-local listener binds, resolved once when
+/// the config was judged.
+///
+/// ★ THE GATE AND THE BINDER READ ONE VALUE. `RuntimeConfig::validate`
+/// parsed both fields into a [`LoopbackAddr`] and threw it away, and the
+/// listeners bound the raw `String` beside it. They disagreed: an empty
+/// `kubelet_listen_addr` — which the config reads as "does not bind" —
+/// still spawned a listener that called `bind("")` and retried forever.
+/// This is that parse, kept.
+#[derive(Clone, Copy, Debug)]
+struct NodeLocalAddrs {
+    /// `runtime.kubelet_listen_addr`, resolved.
+    kubelet: Option<LoopbackAddr>,
+    /// `runtime.etcd_listen_addr`, resolved.
+    etcd: Option<LoopbackAddr>,
+}
+
+impl NodeLocalAddrs {
+    /// Neither listener binds. Reached only by [`Validated::unchecked`],
+    /// which is `#[cfg(test)]`.
+    #[cfg(test)]
+    const NONE: Self = Self {
+        kubelet: None,
+        etcd: None,
+    };
+
+    /// Resolve both fields through the config's own judgement.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::NodeLocalListener`] for a field that is not a
+    /// loopback `IP:port` literal, exactly as
+    /// [`RuntimeConfig::node_local_addr`] refuses it.
+    fn resolve(config: &EngenhoConfig) -> Result<Self, ConfigError> {
+        Ok(Self {
+            kubelet: config.runtime.node_local_addr(NodeLocalListener::Kubelet)?,
+            etcd: config
+                .runtime
+                .node_local_addr(NodeLocalListener::EtcdFacade)?,
+        })
+    }
+
+    /// `listener`'s resolved address.
+    const fn get(self, listener: NodeLocalListener) -> Option<LoopbackAddr> {
+        match listener {
+            NodeLocalListener::Kubelet => self.kubelet,
+            NodeLocalListener::EtcdFacade => self.etcd,
+        }
     }
 }
 
@@ -133,10 +211,15 @@ pub(crate) struct BootConfig {
     pub(crate) advertise_address: String,
     /// `runtime.remote_kubeconfig_publish_path`.
     pub(crate) remote_kubeconfig_publish_path: String,
-    /// `runtime.kubelet_listen_addr`.
-    pub(crate) kubelet_listen_addr: String,
-    /// `runtime.etcd_listen_addr`. Empty disables the façade.
-    pub(crate) etcd_listen_addr: String,
+    /// `runtime.kubelet_listen_addr`, resolved: the loopback address the
+    /// :10250 listener binds. `None` when the field is empty, which is what
+    /// "the kubelet HTTP surface does not bind" means — and, because
+    /// [`crate::Listener::enabled`] reads this same value, what keeps the
+    /// listener from being spawned at all.
+    pub(crate) kubelet_listen_addr: Option<LoopbackAddr>,
+    /// `runtime.etcd_listen_addr`, resolved. `None` disables the façade, by
+    /// the same one reading.
+    pub(crate) etcd_listen_addr: Option<LoopbackAddr>,
     /// `runtime.kubelet_backend`. Read by [`Runtime::start`](crate::Runtime::start)
     /// only: [`Runtime::start_with_backend`](crate::Runtime::start_with_backend)
     /// is handed the backend it drives.
@@ -187,7 +270,7 @@ impl BootConfig {
         // Every accepted-and-ignored key, named once by the config crate
         // (which destructures with no `..` of its own) rather than derived a
         // second time here, where the two derivations could drift.
-        let deprecated = config.0.deprecations();
+        let deprecated = config.config.deprecations();
         // ★ No `..` here or in the section readers it calls. A new field is
         // E0027 until it is run, refused, recorded as not run, or named a
         // deprecation.
@@ -205,7 +288,7 @@ impl BootConfig {
             consistency,
             networking,
             runtime,
-        } = config.0;
+        } = config.config;
         let ClusterConfig { name, region } = cluster;
         // Section order: the not-run records read in the order the config does.
         let not_run = [
@@ -240,8 +323,13 @@ impl BootConfig {
             pod_kubeconfig_publish_path,
             advertise_address,
             remote_kubeconfig_publish_path,
-            kubelet_listen_addr,
-            etcd_listen_addr,
+            // Read through the [`Validated`] token, which resolved both into
+            // the [`LoopbackAddr`] a listener binds when the config was
+            // judged. There is nothing bindable here to read instead: a
+            // `WrittenAddr` hands out no string, so `TcpListener::bind` has
+            // nothing to take from one (E0599).
+            kubelet_listen_addr: _,
+            etcd_listen_addr: _,
             kubelet_backend,
             podman_binary,
             host_path_allowlist,
@@ -260,8 +348,8 @@ impl BootConfig {
             pod_kubeconfig_publish_path: pod_kubeconfig_publish_path.clone(),
             advertise_address: advertise_address.clone(),
             remote_kubeconfig_publish_path: remote_kubeconfig_publish_path.clone(),
-            kubelet_listen_addr: kubelet_listen_addr.clone(),
-            etcd_listen_addr: etcd_listen_addr.clone(),
+            kubelet_listen_addr: config.node_local(NodeLocalListener::Kubelet),
+            etcd_listen_addr: config.node_local(NodeLocalListener::EtcdFacade),
             kubelet_backend: *kubelet_backend,
             podman_binary: podman_binary.clone(),
             host_path_allowlist: host_path_allowlist.clone(),

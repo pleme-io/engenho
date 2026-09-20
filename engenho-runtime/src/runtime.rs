@@ -10,7 +10,9 @@ use engenho_apiserver::{
     handlers_from_catalog_with_admission, issue_admin_client_material, issue_server_material,
     load_or_generate_ca, metrics::log_would_reject,
 };
-use engenho_config::{EngenhoConfig, KubeconfigVisibility, KubeletBackendKind, ResolvedDatapath};
+use engenho_config::{
+    EngenhoConfig, KubeconfigVisibility, KubeletBackendKind, LoopbackAddr, ResolvedDatapath,
+};
 use engenho_controllers::{
     Controller, ControllerError, ControllerType, CrdController, CronJobController,
     DaemonSetController, DeclaresReads, DeploymentController, DynamicHandlerSink,
@@ -2817,12 +2819,21 @@ impl<'a> Parts<'a> {
     fn task(&self, child: Child, before: &Children) -> Option<ChildTask> {
         match child {
             Child::Driver(driver) => Some(self.driver(driver)),
-            Child::Listener(listener) => Some(listener_task(
-                listener,
-                self.boot,
-                Arc::downgrade(&self.kubelet),
-                self.store,
-            )),
+            // A listener is built from the address it binds, so one whose
+            // field the operator left empty has nothing to build a body
+            // with and is not spawned. `spawn_catalog` filters on
+            // `Listener::enabled`, which is this same `addr` being `Some`,
+            // so the `None` arm is unreachable in the walk rather than a
+            // second, disagreeing opinion.
+            Child::Listener(listener) => listener.addr(self.boot).map(|addr| {
+                listener_task(
+                    listener,
+                    addr,
+                    self.boot,
+                    Arc::downgrade(&self.kubelet),
+                    self.store,
+                )
+            }),
             // Renewed by the kubelet's row, so built from it. The kubelet is
             // walked first and always enabled; were it absent, the lease
             // would have nothing to renew by, and is not spawned.
@@ -3066,15 +3077,24 @@ impl<'a> Parts<'a> {
     }
 }
 
-/// A listener's body: bind and serve at the address `config` gives it, and
-/// bind again whenever that ends or panics ([`serve_rebinding`], T2.7).
+/// A listener's body: bind and serve at `addr`, and bind again whenever that
+/// ends or panics ([`serve_rebinding`], T2.7).
 ///
 /// The one place a listener's body is built: the runtime's walk and the
 /// fault-injection matrix (W6) both call it. `kubelet` is held weakly — a
 /// strong `Arc<Kubelet>` behind the :10250 router keeps the store alive past
 /// shutdown ([`WeakKubeletApi`]).
+///
+/// ★ IT TAKES THE ADDRESS, PROVEN. `addr` is a [`LoopbackAddr`], the value
+/// the config's own judgement produced ([`Listener::addr`]) — not the text
+/// the operator wrote. So a listener with no address cannot be built here
+/// (there is nothing to pass), and one that is built cannot bind off
+/// loopback (a `LoopbackAddr` holds no other address). It used to clone the
+/// raw `String` out of `BootConfig` and hand it to `bind`, which is how the
+/// empty one reached `bind("")`.
 pub(crate) fn listener_task(
     listener: Listener,
+    addr: LoopbackAddr,
     boot: &BootConfig,
     kubelet: std::sync::Weak<Kubelet>,
     store: &Arc<StoreMesh>,
@@ -3084,16 +3104,14 @@ pub(crate) fn listener_task(
         Listener::KubeletHttp => {
             let api: Arc<dyn engenho_kubelet::server::KubeletApi> =
                 Arc::new(WeakKubeletApi { kubelet });
-            let addr = boot.kubelet_listen_addr.clone();
             ChildTask::new(
                 beat.clone(),
                 serve_rebinding(listener, beat, move || {
-                    serve_kubelet_http(addr.clone(), api.clone())
+                    serve_kubelet_http(addr, api.clone())
                 }),
             )
         }
         Listener::EtcdFacade => {
-            let addr = boot.etcd_listen_addr.clone();
             // The ids this node answers with, derived from the two names
             // that distinguish it. Derived here because this is where both
             // are known ([`NodeEtcdIdentity`]).
@@ -3102,7 +3120,7 @@ pub(crate) fn listener_task(
             ChildTask::new(
                 beat.clone(),
                 serve_rebinding(listener, beat, move || {
-                    serve_etcd_facade(addr.clone(), identity, etcd_store.clone())
+                    serve_etcd_facade(addr, identity, etcd_store.clone())
                 }),
             )
         }
@@ -3293,12 +3311,10 @@ fn build_kubelet(
 /// and killing a working control plane because one auxiliary port is taken
 /// trades a partial outage for a total one. This is ONE attempt; when it
 /// ends, [`serve_rebinding`] records it and binds again after a backoff.
-async fn serve_kubelet_http(addr: String, api: Arc<dyn engenho_kubelet::server::KubeletApi>) {
-    match tokio::net::TcpListener::bind(&addr).await {
+async fn serve_kubelet_http(addr: LoopbackAddr, api: Arc<dyn engenho_kubelet::server::KubeletApi>) {
+    match tokio::net::TcpListener::bind(addr.socket_addr()).await {
         Ok(listener) => {
-            let bound = listener
-                .local_addr()
-                .map_or_else(|_| addr.clone(), |a| a.to_string());
+            let bound = listener.local_addr().unwrap_or_else(|_| addr.socket_addr());
             info!(addr = %bound, "kubelet HTTP surface bound");
             let app = engenho_kubelet::server::KubeletServer::new(api).routes();
             match axum::serve(listener, app).await {
@@ -3353,15 +3369,13 @@ async fn serve_kubelet_http(addr: String, api: Arc<dyn engenho_kubelet::server::
 /// in flight holds the store until it returns. Pinned by
 /// `etcd_facade::tests::the_facade_and_its_clones_hold_no_strong_reference_and_see_one_store`.
 async fn serve_etcd_facade(
-    addr: String,
+    addr: LoopbackAddr,
     identity: NodeEtcdIdentity,
     etcd_store: crate::etcd_facade::MeshEtcdStore,
 ) {
-    match tokio::net::TcpListener::bind(&addr).await {
+    match tokio::net::TcpListener::bind(addr.socket_addr()).await {
         Ok(listener) => {
-            let bound = listener
-                .local_addr()
-                .map_or_else(|_| addr.clone(), |a| a.to_string());
+            let bound = listener.local_addr().unwrap_or_else(|_| addr.socket_addr());
             info!(addr = %bound, "etcd v3 facade bound (read-only)");
             let identity = identity.server_identity();
             let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
@@ -4039,7 +4053,7 @@ mod tests {
         let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = blocker.local_addr().unwrap();
         let mut cfg = ephemeral_test_config();
-        cfg.runtime.kubelet_listen_addr = addr.to_string();
+        cfg.runtime.kubelet_listen_addr = addr.to_string().into();
         let rt = Runtime::start(cfg).await.unwrap();
         let kubelet_http = Child::Listener(Listener::KubeletHttp);
 

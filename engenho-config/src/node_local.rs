@@ -21,10 +21,17 @@
 //!   over [`NodeLocalListener::ALL`], so every path that validates (the YAML
 //!   parse, the progressive fold, `discover`, and `Runtime::start`) refuses a
 //!   non-loopback address with [`crate::ConfigError::NodeLocalListener`].
-//! - The config FIELDS are still `String`, so a `RuntimeConfig` holding
-//!   `0.0.0.0:10250` can be built in code; only `validate()` stops it. That is
-//!   a parse-boundary gate, not a type. The destination is the runtime binding
-//!   the [`LoopbackAddr`] this module returns instead of the raw string.
+//! - The runtime binds the [`LoopbackAddr`] this module returns, never the
+//!   text the operator wrote. The config FIELDS hold a [`WrittenAddr`], whose
+//!   inner string no other crate can reach: there is no `as_str`, no `Deref`,
+//!   no `Display`, so `TcpListener::bind` has nothing to take from one
+//!   (E0599). A second binder would have to go back through
+//!   [`crate::RuntimeConfig::node_local_addr`], which is the judgement.
+//! - A `RuntimeConfig` holding `0.0.0.0:10250` can still be BUILT in code —
+//!   [`WrittenAddr`] accepts any text, because refusing it there would leave
+//!   the parse boundary with no way to say WHICH address it refused. Only
+//!   `validate()` stops it, so widening is parse-time-rejected, not
+//!   unrepresentable.
 //!
 //! ## Why a hostname is refused
 //!
@@ -36,7 +43,57 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// A node-local listener's address exactly as the operator wrote it, before
+/// anything judges it.
+///
+/// ★ IT HANDS OUT NO STRING. The inner text is private to this crate and has
+/// no accessor, no `Deref`, no `Display` and no `AsRef<str>`. So the one way
+/// another crate can turn a config field into something bindable is
+/// [`crate::RuntimeConfig::node_local_addr`], which returns a
+/// [`LoopbackAddr`] or refuses. A listener that binds the raw text does not
+/// compile.
+///
+/// It exists because the two fields it types were plain `String`s that the
+/// runtime cloned straight into `TcpListener::bind`, beside a `validate()`
+/// that had already parsed them into a [`LoopbackAddr`] nothing read. The
+/// gate and the binder disagreed, silently, and an empty string still went
+/// to `bind("")`.
+///
+/// Its wire form is the string itself (`#[serde(transparent)]`), so the YAML
+/// and JSON an operator writes is unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WrittenAddr(String);
+
+impl WrittenAddr {
+    /// Whether the operator left the field empty, which means the listener
+    /// does not bind. Says nothing about whether a non-empty value is
+    /// bindable — that is [`crate::RuntimeConfig::node_local_addr`]'s answer.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The written text, for this crate's own judgement only.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for WrittenAddr {
+    fn from(raw: &str) -> Self {
+        Self(raw.to_owned())
+    }
+}
+
+impl From<String> for WrittenAddr {
+    fn from(raw: String) -> Self {
+        Self(raw)
+    }
+}
 
 /// A listener engenho binds on the node that cannot yet authenticate its
 /// callers, and so binds loopback only.

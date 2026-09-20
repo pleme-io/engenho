@@ -82,7 +82,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use engenho_config::ControllerEnable;
+use engenho_config::{ControllerEnable, LoopbackAddr};
 pub use engenho_controllers::TickState;
 use engenho_controllers::{ControllerType, Heartbeat, KindFilter, PanicMessage, Reads};
 use tokio::task::{AbortHandle, Id, JoinSet};
@@ -288,14 +288,31 @@ impl Listener {
         }
     }
 
-    /// Whether the config binds this listener. An empty `etcd_listen_addr`
-    /// disables the façade.
+    /// The address this listener binds, as judging the config resolved it,
+    /// or `None` when the operator left its field empty and it does not
+    /// bind.
+    ///
+    /// ★ ONE READING ANSWERS BOTH QUESTIONS. [`Self::enabled`] is this being
+    /// `Some`, and `listener_task` binds this same value, so "the supervisor
+    /// spawned it" and "it has an address to bind" cannot disagree. They
+    /// did: `enabled` answered a bare `true` for :10250 while the listener's
+    /// body bound the raw `kubelet_listen_addr` string beside it, so an
+    /// empty field spawned a child that called `bind("")`, failed, and
+    /// rebound on a backoff for the life of the node.
     #[must_use]
-    pub(crate) fn enabled(self, boot: &BootConfig) -> bool {
+    pub(crate) const fn addr(self, boot: &BootConfig) -> Option<LoopbackAddr> {
         match self {
-            Self::KubeletHttp => true,
-            Self::EtcdFacade => !boot.etcd_listen_addr.is_empty(),
+            Self::KubeletHttp => boot.kubelet_listen_addr,
+            Self::EtcdFacade => boot.etcd_listen_addr,
         }
+    }
+
+    /// Whether the config binds this listener: whether [`Self::addr`] gave
+    /// it an address. An empty `kubelet_listen_addr` or `etcd_listen_addr`
+    /// disables its listener.
+    #[must_use]
+    pub(crate) const fn enabled(self, boot: &BootConfig) -> bool {
+        self.addr(boot).is_some()
     }
 }
 

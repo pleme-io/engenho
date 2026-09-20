@@ -152,8 +152,8 @@ impl World {
             .expect("the held port's address")
             .to_string();
         let mut config = EngenhoConfig::prescribed_default();
-        config.runtime.kubelet_listen_addr.clone_from(&addr);
-        config.runtime.etcd_listen_addr = addr;
+        config.runtime.kubelet_listen_addr = addr.clone().into();
+        config.runtime.etcd_listen_addr = addr.into();
         let validated =
             Validated::check(&config).expect("a held loopback port leaves the config valid");
         let boot = BootConfig::read(validated).expect("the prescribed default is run");
@@ -202,9 +202,15 @@ fn listener_with(listener: Listener, fault: Fault, world: &World) -> ChildTask {
             serve_rebinding(listener, beat, returning_attempt),
         ),
         // The listener's own body, binding its own address, which is taken.
-        Fault::BindFailure => {
-            listener_task(listener, &world.boot, std::sync::Weak::new(), &world.store)
-        }
+        Fault::BindFailure => listener_task(
+            listener,
+            listener
+                .addr(&world.boot)
+                .expect("the matrix binds both listeners to the held port"),
+            &world.boot,
+            std::sync::Weak::new(),
+            &world.store,
+        ),
     }
 }
 

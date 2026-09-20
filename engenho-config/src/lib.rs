@@ -121,7 +121,7 @@ pub use discovery::{HostnameLayer, NODE_NAME_FALLBACK};
 pub use error::ConfigError;
 pub use fabric::{ConfigDeprecation, Fabric, LegacyTeiaSection};
 pub use networking::{DatapathMode, NetworkingConfig, ResolvedDatapath, parse_ipv4_cidr};
-pub use node_local::{ListenerAddrRejection, LoopbackAddr, NodeLocalListener};
+pub use node_local::{ListenerAddrRejection, LoopbackAddr, NodeLocalListener, WrittenAddr};
 pub use revoada::{RevoadaConfig, TopologyConfig, TopologyStrategyKind};
 pub use runtime::{KubeconfigVisibility, KubeletBackendKind, KubeletBackendRefusal, RuntimeConfig};
 pub use scheduler::{SchedulerConfig, SchedulerStrategyKind};
