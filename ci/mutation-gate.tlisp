@@ -38,9 +38,8 @@
 ;;              rust-cache target is reused; elsewhere cargo-mutants works in
 ;;              a copy and leaves your tree alone.
 ;;           3. judge mutants.out/outcomes.json and missed.txt (below).
-;;         Tools come from `nix shell`: cargo-mutants from nixpkgs as pinned by
-;;         this repo's flake.lock (`--inputs-from .`), nextest from
-;;         github:pleme-io/substrate#cargo-nextest, the build test.yml runs.
+;;         Both tools come from `nix shell` at one pin: cargo-mutants and
+;;         nextest from github:pleme-io/substrate, the build test.yml runs.
 ;;         Writes verdict, mutants-killed and mutants-survived to GITHUB_OUTPUT.
 ;;
 ;; THE JUDGE reads every outcome, not the summary counts. Receipt: the
@@ -95,10 +94,28 @@
 ;; An allowlist key: `path.rs: description`.
 (define mg:KEY "^([^:\\s]+\\.rs): (.+)$")
 (define mg:SUMMARIES (list "CaughtMutant" "MissedMutant" "Timeout" "Unviable" "Failure"))
-;; Tools. `nixpkgs` resolves through `--inputs-from .` to this repo's locked
-;; nixpkgs (cargo-mutants 25.3.1 at the time of writing, the version whose
-;; outcomes.json the fixtures in ci/fixtures/mutation-gate/ come from).
-(define mg:MUTANTS-REF "nixpkgs#cargo-mutants")
+;; Tools, BOTH FROM ONE PIN. A mutation gate takes its mutator and its test
+;; runner from the same place or it is measuring two toolchains: the mutator
+;; decides what to change, the runner decides whether a test noticed, and a
+;; verdict is only as reproducible as the less-pinned of the two. This gate
+;; used to split them -- nextest through substrate, cargo-mutants through
+;; `nixpkgs#...` resolved by `--inputs-from .` against engenho's own
+;; flake.lock -- so the pair moved whenever EITHER lock moved, independently
+;; and silently. Naming both at substrate leaves one lock to move.
+;;
+;; Tier-honest: this removes a drift RISK, it does not fix an observed skew.
+;; Measured 2026-09-19, the two refs resolved to the same derivation --
+;; /nix/store/jfgq3m2x83ypbqqascw2sxz1nnmkhsvh-cargo-mutants-27.0.0.drv from
+;; both engenho's lock and substrate's. They agreed that day; nothing made
+;; them agree. Separately and unchanged by this: the outcomes.json fixtures
+;; in ci/fixtures/mutation-gate/ come from a 25.3.1 run, while both locks now
+;; carry 27.0.0. That costs the judge tests nothing (they read the fixture
+;; files from disk and never invoke cargo-mutants), but it does mean the
+;; fixtures are a record of one past run, not of the pinned tool's output.
+;;
+;; Both refs are absolute, so `nix shell` needs no `--inputs-from .` and the
+;; tool shell no longer evaluates this repo's flake at all.
+(define mg:MUTANTS-REF "github:pleme-io/substrate#cargo-mutants")
 (define mg:NEXTEST-REF "github:pleme-io/substrate#cargo-nextest")
 ;; cargo-mutants' own exit codes: 0 all caught, 2 a mutant missed, 3 a
 ;; timeout, 4 the baseline failed. Anything else is an error, not a verdict.
@@ -456,7 +473,7 @@
   (mg:nix-probe (fn () (exec-capture "nix" "--version")) status-of))
 
 (define (mg:mutants-argv tail)
-  (append (list "nix" "shell" "--inputs-from" "." mg:MUTANTS-REF mg:NEXTEST-REF "--command" "cargo" "mutants") tail))
+  (append (list "nix" "shell" mg:MUTANTS-REF mg:NEXTEST-REF "--command" "cargo" "mutants") tail))
 
 (define (mg:report! file result)
   (for-each print-line (mg:get result "lines"))

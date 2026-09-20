@@ -353,3 +353,56 @@
       "mg:run-main's probe is wired and resolves a state")
     (assert (or (equal? (mg:get p "state") "present") (not (equal? (t:why p) "")))
       "a state that blinds always carries why")))
+
+;; ── The tool shell ───────────────────────────────────────────────────────
+;;
+;; The mutator and the test runner must come from ONE pin. cargo-mutants
+;; decides what to change; nextest decides whether a test noticed. A verdict
+;; is only as reproducible as the less-pinned of the two, so a gate that
+;; takes them from two independent locks is measuring two toolchains and
+;; cannot say which one moved when a verdict changes.
+;;
+;; This gate used to do exactly that: nextest through substrate, cargo-mutants
+;; through `nixpkgs#cargo-mutants` resolved against engenho's own flake.lock
+;; by `--inputs-from .`. Either lock could move the pair alone, silently.
+;;
+;; These pin the property -- one flake, and no dependence on this repository's
+;; lock -- rather than the spelling of either ref, so they still hold if a
+;; third tool joins or an attribute is renamed.
+
+;; What `nix shell` is asked to realise: everything between `shell` and the
+;; `--command` that ends the tool list.
+(define (t:tool-refs argv)
+  (take-while (fn (a) (not (equal? a "--command"))) (drop 2 argv)))
+
+;; The flake a ref names: `github:o/r#attr` -> `github:o/r`.
+(define (t:flake ref) (car (string-split ref "#")))
+
+(deftest "the mutator and the test runner are realised from one flake"
+  (let* ((argv (mg:mutants-argv (list)))
+         (refs (t:tool-refs argv))
+         (flakes (map t:flake refs)))
+    (assert (= (length refs) 2) "the shell realises exactly the two tools")
+    (assert (any? (fn (r) (string-contains? r "cargo-mutants")) refs)
+      "the mutator is one of them")
+    (assert (any? (fn (r) (string-contains? r "cargo-nextest")) refs)
+      "the test runner is the other")
+    (assert (every? (fn (f) (equal? f (car flakes))) flakes)
+      "and both name ONE flake, so a single lock moves the pair")
+    (assert (equal? (car flakes) "github:pleme-io/substrate")
+      "which is substrate, where the fleet's pinned tools live")))
+
+(deftest "neither tool resolves through this repository's own flake.lock"
+  (let ((argv (mg:mutants-argv (list))))
+    (assert (not (member? "--inputs-from" argv))
+      "the tool shell does not borrow this repo's inputs")
+    (assert (every? (fn (r) (not (string-starts-with? r "nixpkgs#"))) (t:tool-refs argv))
+      "and no ref is a bare `nixpkgs#...`, which resolves against whatever lock or registry is at hand")))
+
+(deftest "the tool list ends at `--command cargo mutants`, and the caller's tail follows it"
+  (let* ((tail (list "--file" "engenho-kubelet/src/native_backend.rs"))
+         (argv (mg:mutants-argv tail)))
+    (assert (equal? (take 2 argv) (list "nix" "shell")) "it is a `nix shell`")
+    (assert (equal? (drop (+ 2 (length (t:tool-refs argv))) argv)
+                    (append (list "--command" "cargo" "mutants") tail))
+      "the refs are followed by `--command cargo mutants` and then the caller's tail, unchanged")))
