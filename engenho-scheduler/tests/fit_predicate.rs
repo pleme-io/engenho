@@ -211,7 +211,8 @@ async fn pod_binds_only_to_a_fitting_node() {
         let report = sched.tick().await.unwrap();
         assert_eq!(report.bound.len(), 1, "exactly one bind");
         assert_eq!(
-            report.bound[0].node_name, "node-big",
+            report.bound[0].node_name(),
+            "node-big",
             "pod requesting 2 cores must land on node-big, never node-small"
         );
 
@@ -242,7 +243,8 @@ async fn full_node_is_skipped_pod_goes_elsewhere() {
 
     assert_eq!(report.bound.len(), 1);
     assert_eq!(
-        report.bound[0].node_name, "node-B",
+        report.bound[0].node_name(),
+        "node-B",
         "newcomer must bind to node-B (node-A is full), not overcommit node-A"
     );
 
@@ -355,7 +357,7 @@ async fn terminal_bound_pods_release_their_node_capacity() {
 
     assert_eq!(report.unschedulable, 0, "terminal pods hold nothing");
     assert_eq!(report.bound.len(), 1);
-    assert_eq!(report.bound[0].node_name, "node-1");
+    assert_eq!(report.bound[0].node_name(), "node-1");
 
     teardown(store, sched).await;
 }

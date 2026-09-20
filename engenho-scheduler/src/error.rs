@@ -33,6 +33,13 @@ pub enum SchedulerError {
     )]
     ZeroTickInterval,
 
+    /// A T2.5 scheduling primitive ([`engenho_controllers::bind_cas`],
+    /// [`engenho_controllers::mark_unschedulable_cas`]) could not reach the
+    /// store. A write the store REFUSED is never this: a refusal is an
+    /// answer the tick reads and counts, not an error it propagates.
+    #[error("controller primitive: {0}")]
+    Controller(#[from] engenho_controllers::ControllerError),
+
     #[error("internal: {0}")]
     Internal(String),
 }
@@ -46,6 +53,7 @@ impl SchedulerError {
             Self::InvalidPodMetadata => "invalid_pod_metadata",
             Self::UnsupportedStrategy { .. } => "unsupported_strategy",
             Self::ZeroTickInterval => "zero_tick_interval",
+            Self::Controller(_) => "controller",
             Self::Internal(_) => "internal",
         }
     }
@@ -71,6 +79,12 @@ mod tests {
                 "unsupported_strategy",
             ),
             (SchedulerError::ZeroTickInterval, "zero_tick_interval"),
+            (
+                SchedulerError::Controller(engenho_controllers::ControllerError::Internal(
+                    "x".into(),
+                )),
+                "controller",
+            ),
             (SchedulerError::Internal("x".into()), "internal"),
         ] {
             assert_eq!(e.kind(), k);

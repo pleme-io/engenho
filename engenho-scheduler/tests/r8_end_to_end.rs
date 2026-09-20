@@ -115,7 +115,7 @@ async fn scheduler_binds_single_pending_pod_to_only_available_node() {
     assert_eq!(report.pending_pods, 1);
     assert_eq!(report.bound.len(), 1);
     assert_eq!(report.unschedulable, 0);
-    assert_eq!(report.bound[0].node_name, "node-1");
+    assert_eq!(report.bound[0].node_name(), "node-1");
 
     assert_eq!(
         pod_node_name(&store, "pending-pod").await.as_deref(),
@@ -197,7 +197,7 @@ async fn scheduler_skips_already_bound_pods() {
     // Only p2 is pending; already-bound is skipped.
     assert_eq!(report.pending_pods, 1);
     assert_eq!(report.bound.len(), 1);
-    assert_eq!(report.bound[0].pod_key.name, "p2");
+    assert_eq!(report.bound[0].pod_key().name, "p2");
 
     // already-bound's nodeName is unchanged.
     assert_eq!(
@@ -297,7 +297,7 @@ async fn scheduler_namespace_filter_works() {
     assert_eq!(report.pending_pods, 1);
     assert_eq!(report.bound.len(), 1);
     assert_eq!(
-        report.bound[0].pod_key.namespace.as_deref(),
+        report.bound[0].pod_key().namespace.as_deref(),
         Some("default")
     );
 

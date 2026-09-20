@@ -21,7 +21,8 @@
 //! ```text
 //!   StoreMesh::list("", "v1", "Pod", scope)   scope ← scheduler.namespace
 //!         ↓
-//!   filter: spec.nodeName missing OR empty
+//!   PodSchedulingState::of: Bound | Terminating | OtherScheduler
+//!                           | NoRevision | Schedulable(token)
 //!         ↓
 //!   candidates ← StoreMesh::list("", "v1", "Node", None)
 //!     each Node's Ready derived from its own Lease (ObservedNode::observe)
@@ -32,8 +33,10 @@
 //!         → TaintToleration → Resources
 //!         ↓
 //!     Feasible(set)     → SchedulingStrategy::pick(pod, &set) -> String
-//!                         StoreMesh::propose(Patch {"spec":{"nodeName":"node-X"}})
-//!     Infeasible(why)   → PodScheduled=False / Unschedulable, message = why
+//!                         bind_cas: patch {"spec":{"nodeName":"node-X"}} AT the
+//!                         revision the pod was classified at
+//!     Infeasible(why)   → mark_unschedulable_cas: PodScheduled=False /
+//!                         Unschedulable by condition TYPE, message = why
 //!     NoNodesObserved   → nothing written
 //! ```
 //!
@@ -65,5 +68,13 @@ pub use fit::{NodeResources, PodRequests, fits, node_allocatable, pod_requests};
 pub use ledger::{CapacityHold, Headroom, NodeLedger, holds_capacity};
 pub use observed::ObservedNode;
 pub use scheduler::{Scheduler, TickReport};
+
+/// A bind the store confirmed, re-exported from where it is DEFINED
+/// ([`engenho_controllers::pod_scheduling`]) rather than declared a second
+/// time here. Its fields are private and only a `Patched` answer builds
+/// one, so a [`TickReport`] cannot list a bind that did not land — which a
+/// struct owned by this crate could not promise, because this crate is
+/// where a bind is only PROPOSED.
+pub use engenho_controllers::Binding;
 pub use scope::{NamespaceScope, ScopedNamespace};
 pub use strategy::{RoundRobinStrategy, SchedulingStrategy};
