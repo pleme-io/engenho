@@ -1335,12 +1335,19 @@ pub enum PvcBacking {
 /// Resolve a `persistentVolumeClaim` volume to its bound PV's node-local
 /// source dir, producing a [`MountSource::PvcHostDir`].
 ///
-/// The resolution honors the PV/PVC binder's contract (commit 69c5415): a
+/// The resolution honors the PV/PVC binder's contract: a
 /// dynamically-provisioned local-path PV carries `spec.hostPath.path =
-/// <data_dir>/local-path/<ns>-<name>`; a statically-authored PV may carry
-/// either `spec.hostPath.path` or `spec.local.path`. We read whichever is
-/// present (preferring `hostPath`). The kubelet does NOT re-`mkdir` the dir —
-/// the binder's `HostProvisionerEnv` created it at provision time, and a
+/// <data_dir>/local-path/pvc-<uid>_<ns>_<name>`, rendered by
+/// `PvName::local_path_dir` — the claim's UID, not its name, is the PV's
+/// identity (T1.4), so two incarnations of one `<ns>/<name>` never share a
+/// directory. A statically-authored PV may carry either
+/// `spec.hostPath.path` or `spec.local.path`. We read whichever is present
+/// (preferring `hostPath`) and NEVER rebuild the directory from the claim's
+/// namespace and name — reading it is what kept this doc's own drift off
+/// the binder's shape from costing a wrong mount.
+///
+/// The kubelet does NOT re-`mkdir` the dir — the binder's
+/// `HostProvisionerEnv` created it at provision time, and a
 /// statically-authored hostPath/local PV's path is the operator's contract;
 /// re-ensuring it here would mask a genuinely-missing volume.
 ///
@@ -2474,7 +2481,10 @@ mod tests {
                 { "name": "data", "persistentVolumeClaim": { "claimName": "myclaim" } }
             ] }
         });
-        // Bound PVC → PV "pvc-xyz"; PV carries the binder's hostPath.
+        // Bound PVC → PV "pvc-xyz". The path below is a STATICALLY-authored
+        // one (an operator wrote it); the dynamic provisioner's own shape is
+        // `pvc-<uid>_<ns>_<name>` and is covered by the next test. Either way
+        // the kubelet reads `spec.hostPath.path` verbatim.
         let pvc = json!({
             "kind": "PersistentVolumeClaim",
             "metadata": { "name": "myclaim", "namespace": "default" },
@@ -2510,6 +2520,54 @@ mod tests {
         assert_eq!(mounts.len(), 1);
         assert_eq!(mounts[0].mount_path, "/var/data");
         assert!(!mounts[0].read_only); // PVC defaults read-write
+    }
+
+    /// The DYNAMIC provisioner's directory is `pvc-<uid>_<ns>_<name>`
+    /// (`PvName::local_path_dir`, T1.4) — NOT `<ns>-<name>`, which this
+    /// function's doc claimed until the binder's identity moved to the
+    /// claim's uid. Pinned here as behaviour: the kubelet must mount the
+    /// path the PV carries, byte for byte, and must never rebuild it from
+    /// the claim's namespace and name. A resolver that rebuilt it would
+    /// mount `/data/local-path/default-myclaim` and fail the `assert_eq!`
+    /// below (see the commit's red run). Asserting that inequality here
+    /// too would be vacuous — the equality already forces it.
+    #[tokio::test]
+    async fn dynamic_local_path_pv_is_mounted_at_the_path_the_pv_carries() {
+        // Spelled out rather than re-derived: a fixture that rebuilt the
+        // name the way the code does could agree with a wrong rule.
+        const UID: &str = "3f2a9c1e-0b7d-4e8a-9f10-2c3d4e5f6a7b";
+        const PV_NAME: &str = "pvc-3f2a9c1e-0b7d-4e8a-9f10-2c3d4e5f6a7b";
+        const PROVISIONED: &str =
+            "/data/local-path/pvc-3f2a9c1e-0b7d-4e8a-9f10-2c3d4e5f6a7b_default_myclaim";
+        let pod = json!({
+            "spec": { "volumes": [
+                { "name": "data", "persistentVolumeClaim": { "claimName": "myclaim" } }
+            ] }
+        });
+        let pvc = json!({
+            "kind": "PersistentVolumeClaim",
+            "metadata": { "name": "myclaim", "namespace": "default", "uid": UID },
+            "spec": { "volumeName": PV_NAME },
+            "status": { "phase": "Bound" }
+        });
+        let pv = json!({
+            "kind": "PersistentVolume",
+            "metadata": { "name": PV_NAME },
+            "spec": { "hostPath": { "path": PROVISIONED } }
+        });
+        let mat = FakeVolumeMaterializer::new();
+        let fetch = pvc_fetch(vec![
+            ("PersistentVolumeClaim", "myclaim", pvc),
+            ("PersistentVolume", PV_NAME, pv),
+        ]);
+        let map = resolve_pod_volumes(&pod, "default", "p1", fetch, &mat)
+            .await
+            .unwrap();
+        let Some(MountSource::PvcHostDir { path, read_only }) = map.get("data") else {
+            panic!("bound PVC did not resolve to a host dir: {map:?}");
+        };
+        assert_eq!(path, &PathBuf::from(PROVISIONED));
+        assert!(!read_only);
     }
 
     #[tokio::test]
