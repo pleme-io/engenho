@@ -155,6 +155,23 @@ impl Runtime {
             info!(field = not_run.field(), why = %not_run, "config read, not run");
         }
 
+        // 1b. And say once, at WARN, every key this config carries that
+        //     engenho accepts and no longer reads (I11). A deprecated key is
+        //     not a not-run field: the runtime will never honour it, so the
+        //     operator's job is to delete it, and a silent accept is how a
+        //     `teia:` section survived into files long after any NATS
+        //     connection stopped being opened. The line names the stable
+        //     `kind` to grep, the key, and what to write instead — built
+        //     from the typed `ConfigDeprecation`, not assembled here.
+        for deprecated in &boot.deprecated {
+            warn!(
+                kind = deprecated.kind(),
+                key = deprecated.key(),
+                replacement = deprecated.replacement(),
+                "deprecated config key accepted and ignored"
+            );
+        }
+
         // 2. Bring up the store spine. Durable = restart-safe
         //    start_or_resume; ephemeral = in-memory start +
         //    initialize_singleton (test path).

@@ -5,17 +5,25 @@
 //! with no `..`, and nothing else in this crate reads an `EngenhoConfig`
 //! field: every runtime path takes a [`BootConfig`]. A field added to any
 //! section therefore does not compile (E0027) until `read` gives it one of
-//! three meanings:
+//! four meanings:
 //!
 //!   * **run** — moved into [`BootConfig`], where the runtime reads it;
 //!   * **refused** — the runtime cannot do what the field asks, so
 //!     [`Runtime::start`](crate::Runtime::start) fails with [`Unhonoured`]
 //!     rather than booting something else under the operator's name;
 //!   * **read, not run** — the field asks for nothing this binary could do
-//!     differently, so it is recorded as a [`NotRun`] and logged at boot.
+//!     differently, so it is recorded as a [`NotRun`] and logged at boot;
+//!   * **deprecated** — the key was something engenho once did and no longer
+//!     does. It is accepted so the node boots, read by nothing, and carried
+//!     as a [`ConfigDeprecation`] that the boot path WARNS once (I11). A
+//!     not-run record would be the wrong shape: the operator is meant to
+//!     delete the key, not to learn that this binary happens not to use it.
 //!
-//! `scheduler` is handed on whole: [`engenho_scheduler::Scheduler::from_config`]
-//! is its one reader and destructures it the same way.
+//! Two sections are handed on whole rather than destructured here, each to
+//! exactly one named reader: `scheduler` to
+//! [`engenho_scheduler::Scheduler::from_config`], and `legacy_teia` to
+//! [`EngenhoConfig::deprecations`]. Both destructure with no `..` of their
+//! own, so the E0027 forcing holds through them.
 //!
 //! ── ★ AND IT IS READ ONLY AFTER IT IS JUDGED ─────────────────────────────
 //! `read` takes a [`Validated`], never a bare `EngenhoConfig`, so every boot
@@ -34,10 +42,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use engenho_config::{
-    ClusterConfig, ConfigError, ConsistencyConfig, ConsistencyTierKind, ControllerEnable,
-    ControllersConfig, DatapathMode, EngenhoConfig, Fabric, KubeconfigVisibility,
-    KubeletBackendKind, LegacyTeiaSection, NetworkingConfig, RevoadaConfig, RuntimeConfig,
-    SchedulerConfig, TlsConfig, TopologyConfig, TopologyStrategyKind,
+    ClusterConfig, ConfigDeprecation, ConfigError, ConsistencyConfig, ConsistencyTierKind,
+    ControllerEnable, ControllersConfig, DatapathMode, EngenhoConfig, Fabric, KubeconfigVisibility,
+    KubeletBackendKind, NetworkingConfig, RevoadaConfig, RuntimeConfig, SchedulerConfig, TlsConfig,
+    TopologyConfig, TopologyStrategyKind,
 };
 
 use crate::health::Windows;
@@ -157,6 +165,10 @@ pub(crate) struct BootConfig {
     pub(crate) datapath_mode: DatapathMode,
     /// What was read and is not run, in section order.
     pub(crate) not_run: Vec<NotRun>,
+    /// Every key the config carries that engenho accepts and no longer
+    /// reads, in section order, for the boot path to warn once (I11).
+    /// Empty for a config that uses none.
+    pub(crate) deprecated: Vec<ConfigDeprecation>,
 }
 
 impl BootConfig {
@@ -172,13 +184,22 @@ impl BootConfig {
     /// [`Unhonoured`] for a field that asks for something this runtime
     /// does not do.
     pub(crate) fn read(config: Validated<'_>) -> Result<Self, Unhonoured> {
+        // Every accepted-and-ignored key, named once by the config crate
+        // (which destructures with no `..` of its own) rather than derived a
+        // second time here, where the two derivations could drift.
+        let deprecated = config.0.deprecations();
         // ★ No `..` here or in the section readers it calls. A new field is
-        // E0027 until it is run, refused or recorded as not run.
+        // E0027 until it is run, refused, recorded as not run, or named a
+        // deprecation.
         let EngenhoConfig {
             cluster,
             revoada,
             fabric,
-            legacy_teia,
+            // The retired `teia:` section. Its one reader is
+            // `EngenhoConfig::deprecations`, above: nothing in this runtime
+            // can consult a NATS setting, and the section has no accessor to
+            // consult one with.
+            legacy_teia: _,
             scheduler,
             controllers,
             consistency,
@@ -190,7 +211,7 @@ impl BootConfig {
         let not_run = [
             (!region.is_empty()).then_some(NotRun::Region),
             Some(read_topology(revoada)?),
-            read_fabric(fabric, legacy_teia.as_ref()),
+            read_fabric(*fabric),
         ]
         .into_iter()
         .flatten()
@@ -254,6 +275,7 @@ impl BootConfig {
             service_cidr: service_cidr.clone(),
             datapath_mode: *datapath_mode,
             not_run,
+            deprecated,
         })
     }
 
@@ -351,17 +373,20 @@ fn read_topology(revoada: &RevoadaConfig) -> Result<NotRun, Unhonoured> {
     }
 }
 
-/// `fabric` + the retired `teia` section: what runs, and what is only read.
+/// `fabric`: what this runtime's parts use to reach one another.
 ///
-/// `Fabric::InBinary` IS what this runtime does — the store's raft transport
-/// is in-process (`boot_store`) — so it records nothing. A `teia:` section
-/// still in the file is accepted for one release and read by nothing (I11,
-/// T5.2); that is the not-run record.
-fn read_fabric(fabric: &Fabric, legacy_teia: Option<&LegacyTeiaSection>) -> Option<NotRun> {
+/// [`Fabric::InBinary`] IS what this runtime does — the store's raft
+/// transport is in-process (`boot_store`) — so there is nothing read-and-not-
+/// run to record. A second arm would not compile here until it is given one
+/// of the four meanings (T5.2).
+///
+/// The retired `teia:` section is NOT read here. It is a deprecation
+/// ([`ConfigDeprecation::TeiaSection`]), warned at boot, not a not-run
+/// record: an operator who still writes `teia:` is meant to delete it.
+const fn read_fabric(fabric: Fabric) -> Option<NotRun> {
     match fabric {
-        Fabric::InBinary => {}
+        Fabric::InBinary => None,
     }
-    legacy_teia.map(|_| NotRun::Teia)
 }
 
 /// `consistency`: the store's own tier is run; any other is refused.
@@ -477,10 +502,6 @@ pub(crate) enum NotRun {
         /// The formation named.
         strategy: TopologyStrategyKind,
     },
-    /// A retired `teia:` section is still in the config. It is accepted so
-    /// the node boots, and read by nothing: the store's raft transport is
-    /// in-process.
-    Teia,
 }
 
 impl NotRun {
@@ -489,7 +510,6 @@ impl NotRun {
         match self {
             Self::Region => "cluster.region",
             Self::Topology { .. } => "revoada.topology",
-            Self::Teia => "teia",
         }
     }
 }
@@ -502,7 +522,6 @@ impl fmt::Display for NotRun {
                 f,
                 "{strategy:?} is a formation one node already is; no topology strategy runs"
             ),
-            Self::Teia => f.write_str("no NATS fabric runs; the store's raft is in-process"),
         }
     }
 }
@@ -533,7 +552,9 @@ mod tests {
     use engenho_config::{ConsistencyTierKind, EngenhoConfig, TopologyStrategyKind};
     use shikumi::TieredConfig as _;
 
-    use super::{ApiserverTls, BootConfig, NotRun, PkiField, Unhonoured, Validated};
+    use super::{
+        ApiserverTls, BootConfig, ConfigDeprecation, NotRun, PkiField, Unhonoured, Validated,
+    };
 
     /// The edited config, read. Every edit here keeps the config VALID —
     /// what these tests separate is run from refused-as-unhonoured, which is
@@ -548,7 +569,8 @@ mod tests {
 
     /// The prescribed default boots, and says what it reads and does not
     /// run: the region and the formation. It carries no retired `teia:`
-    /// section, so there is nothing to record for the fabric (T5.2).
+    /// section and `fabric: in_binary` is what this runtime does, so neither
+    /// adds a record and nothing is deprecated (T5.2).
     #[test]
     fn the_prescribed_default_is_run_and_names_what_it_does_not_run() {
         let boot = BootConfig::prescribed();
@@ -561,23 +583,50 @@ mod tests {
                 },
             ]
         );
+        assert_eq!(boot.deprecated, Vec::new());
         assert!(matches!(boot.tls, ApiserverTls::SelfIssued { .. }));
     }
 
-    /// A config still carrying the retired `teia:` section boots, and the
-    /// section is recorded as read-and-not-run (T5.2 accepts it for one
-    /// release; nothing opens a NATS connection).
+    /// **A config still carrying the retired `teia:` section boots, and the
+    /// section is carried to the boot log as a deprecation — not as a
+    /// not-run record.** The two are different instructions to the operator:
+    /// a not-run field is one engenho may yet honour, and `teia:` is one it
+    /// will not, so the only thing to do with it is delete it.
+    ///
+    /// The section is accepted for one release (T5.2) and read by nothing —
+    /// it has no accessor — so `Runtime::start` must not refuse it either.
     #[test]
-    fn a_retired_teia_section_is_accepted_and_recorded() {
-        let boot = read(|c| {
-            c.legacy_teia = serde_json::from_value(serde_json::json!({
-                "servers": ["nats://127.0.0.1:4222"],
-                "cluster": "engenho",
-            }))
-            .expect("the retired section still deserializes");
-        })
-        .expect("a config with the retired section still boots");
-        assert!(boot.not_run.contains(&NotRun::Teia), "{:?}", boot.not_run);
+    fn a_retired_teia_section_is_accepted_and_reported_as_a_deprecation() {
+        let boot = read(with_legacy_teia).expect("a config with the retired section still boots");
+        assert_eq!(boot.deprecated, vec![ConfigDeprecation::TeiaSection]);
+        assert_eq!(
+            boot.not_run,
+            BootConfig::prescribed().not_run,
+            "the retired section is a deprecation, not a not-run record"
+        );
+    }
+
+    /// The warn the boot path prints is built from the typed deprecation, so
+    /// each field an operator greps for is there and names the replacement
+    /// rather than only the retired key.
+    #[test]
+    fn a_deprecation_names_the_key_its_replacement_and_a_stable_kind() {
+        let boot = read(with_legacy_teia).expect("boots");
+        let [d] = boot.deprecated[..] else {
+            panic!("exactly one deprecation: {:?}", boot.deprecated)
+        };
+        assert_eq!(d.kind(), "teia_section");
+        assert_eq!(d.key(), "teia");
+        assert_eq!(d.replacement(), "fabric: in_binary");
+    }
+
+    /// The retired section, exactly as an operator's file still carries it.
+    fn with_legacy_teia(c: &mut EngenhoConfig) {
+        c.legacy_teia = serde_json::from_value(serde_json::json!({
+            "servers": ["nats://127.0.0.1:4222"],
+            "cluster": "engenho",
+        }))
+        .expect("the retired section still deserializes");
     }
 
     #[test]
