@@ -26,6 +26,8 @@
 //! answer that cannot be mistaken for data, which is the same discipline
 //! the apiserver's typed 404s follow.
 
+use std::num::NonZeroU64;
+
 use tonic::{Request, Response, Status};
 
 use crate::pb::etcdserverpb::{
@@ -570,8 +572,9 @@ mod tests {
 // panicked it with an integer divide by zero when real etcdctl was pointed
 // at this façade (2026-08-30, recorded in engenho-runtime's
 // `etcd_facade.rs`). engenho's store has no single file to stat, so the
-// store supplies a measured size; a missing or zero one is refused with
-// `Unavailable` ([`DbSizeUnmeasured`]) instead of being sent.
+// store supplies a measured size — a [`DbSize`], which cannot BE 0 or
+// negative — and the one remaining refusal is the honest one: nothing
+// measured at all, answered `Unavailable` ([`DbSizeUnmeasured`]).
 // ─────────────────────────────────────────────────────────────────────
 
 use crate::pb::etcdserverpb::{
@@ -592,7 +595,9 @@ pub trait EtcdStatusStore: EtcdRevision {
     async fn applied_index(&self) -> Result<u64, StoreGone>;
     /// The store's size in bytes, as measured, or `None` if it cannot be.
     ///
-    /// `None`, or a size that is not positive, makes `Status` answer
+    /// The `Some` arm is a [`DbSize`], so an implementation has no way to
+    /// report a 0 or a negative size at all — the only thing left to say
+    /// is that nothing was measured, and that makes `Status` answer
     /// `Unavailable` ([`DbSizeUnmeasured`]) rather than send a 0: etcdctl
     /// divides by this field. A guess here would drive real capacity alerts
     /// off a number nobody measured.
@@ -600,7 +605,45 @@ pub trait EtcdStatusStore: EtcdRevision {
     /// # Errors
     ///
     /// [`StoreGone`] once the store has been dropped.
-    async fn db_size(&self) -> Result<Option<i64>, StoreGone>;
+    async fn db_size(&self) -> Result<Option<DbSize>, StoreGone>;
+}
+
+/// A database size that was MEASURED: a count of bytes, never zero.
+///
+/// ★ A TYPE, NOT A CHECK. `Status` used to take an `i64` from the store and
+/// drop it with a `.filter(|size| *size > 0)` — a runtime guard standing
+/// between a number any implementation could build and a client that
+/// divides by it. `etcdctl endpoint status` computes a "DB SIZE IN USE"
+/// percentage, and a 0 there panicked real etcdctl with an integer divide
+/// by zero (2026-08-30, against this very façade). A negative one prints a
+/// nonsense percentage instead of crashing, which is worse to notice. So
+/// the size a store hands over is a `NonZeroU64` it cannot have built from
+/// either: the guard has nothing left to catch, and the filter is gone.
+///
+/// What remains representable is the honest state — *nothing was measured*
+/// — carried as `None` and refused with [`DbSizeUnmeasured`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DbSize(NonZeroU64);
+
+impl DbSize {
+    /// The size of a store that measured `bytes`, or `None` when it
+    /// measured none: zero bytes is not a small size, it is the absence of
+    /// one, and it is the value that crashes the client.
+    #[must_use]
+    pub const fn measured(bytes: u64) -> Option<Self> {
+        match NonZeroU64::new(bytes) {
+            Some(bytes) => Some(Self(bytes)),
+            None => None,
+        }
+    }
+
+    /// The size as the etcd wire carries it — an `i64`, saturating at
+    /// [`i64::MAX`] so a store larger than the wire can name is reported
+    /// as the largest sayable size rather than wrapping to a negative one.
+    #[must_use]
+    pub fn get(self) -> i64 {
+        i64::try_from(self.0.get()).unwrap_or(i64::MAX)
+    }
 }
 
 /// The store gave `Status` no size it can send.
@@ -611,6 +654,9 @@ pub trait EtcdStatusStore: EtcdRevision {
 /// would be a fabricated number on a field that drives capacity alerts.
 /// `Unavailable` is the answer a client retries, and the production store
 /// always measures one, so this is reached only before it holds any object.
+///
+/// This is now the ONLY way `Status` can fail on the size: a measured one
+/// is a [`DbSize`], which no store can build out of a 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
     "the store behind this etcd facade reported no database size to send; a 0 would crash \
@@ -637,12 +683,9 @@ impl<S: EtcdStatusStore> etcdserverpb::maintenance_server::Maintenance for Maint
         // healthy, empty member — the answer a backup tool gates on.
         let rev = self.store.revision().await?;
         let applied = self.store.applied_index().await?;
-        let db_size = self
-            .store
-            .db_size()
-            .await?
-            .filter(|size| *size > 0)
-            .ok_or(DbSizeUnmeasured)?;
+        // No `> 0` filter: a `DbSize` cannot be 0 or negative, so the only
+        // thing a store can still withhold is a measurement at all.
+        let db_size = self.store.db_size().await?.ok_or(DbSizeUnmeasured)?.get();
         Ok(Response::new(StatusResponse {
             header: Some(header(self.identity, rev)),
             // The etcd API version engenho's wire types were generated
@@ -747,7 +790,7 @@ mod maintenance_tests {
     /// database size it reports.
     struct FakeStatus {
         gone: bool,
-        size: Option<i64>,
+        size: Option<DbSize>,
     }
 
     impl FakeStatus {
@@ -768,16 +811,16 @@ mod maintenance_tests {
         async fn applied_index(&self) -> Result<u64, StoreGone> {
             self.live().map(|()| 123)
         }
-        async fn db_size(&self) -> Result<Option<i64>, StoreGone> {
+        async fn db_size(&self) -> Result<Option<DbSize>, StoreGone> {
             self.live().map(|()| self.size)
         }
     }
 
     fn svc() -> MaintenanceSvc<FakeStatus> {
-        sized(Some(4096))
+        sized(DbSize::measured(4096))
     }
 
-    fn sized(size: Option<i64>) -> MaintenanceSvc<FakeStatus> {
+    fn sized(size: Option<DbSize>) -> MaintenanceSvc<FakeStatus> {
         MaintenanceSvc {
             store: FakeStatus { gone: false, size },
             identity: ServerIdentity::default(),
@@ -791,7 +834,7 @@ mod maintenance_tests {
         let s = MaintenanceSvc {
             store: FakeStatus {
                 gone: true,
-                size: Some(4096),
+                size: DbSize::measured(4096),
             },
             identity: ServerIdentity::default(),
         };
@@ -832,29 +875,54 @@ mod maintenance_tests {
     /// This used to pin the opposite: an unknown size sent as 0, on the
     /// belief that a client reads 0 as "unknown". etcdctl divides by it and
     /// panics. Neither 0 nor a guess goes out; `Status` is refused instead.
+    ///
+    /// The `Some(0)` and `Some(-1)` rows this used to loop over are gone
+    /// because they no longer EXIST: the first line below is what replaces
+    /// them, and it is the stronger claim.
     #[tokio::test]
     async fn an_unmeasured_db_size_refuses_status_and_never_sends_zero() {
-        for size in [None, Some(0), Some(-1)] {
-            let status = sized(size)
-                .status(Request::new(StatusRequest::default()))
-                .await
-                .expect_err("no size etcdctl can divide by, so no Status");
-            assert_eq!(status.code(), tonic::Code::Unavailable, "{size:?}");
-            assert_eq!(status.message(), DbSizeUnmeasured.to_string(), "{size:?}");
-        }
+        // A zero is not a size a store can hand over at all, so `Status`
+        // needs no filter to drop one.
+        assert!(
+            DbSize::measured(0).is_none(),
+            "0 bytes is the absence of a measurement, not a measurement of 0"
+        );
+        let status = sized(None)
+            .status(Request::new(StatusRequest::default()))
+            .await
+            .expect_err("no size etcdctl can divide by, so no Status");
+        assert_eq!(status.code(), tonic::Code::Unavailable);
+        assert_eq!(status.message(), DbSizeUnmeasured.to_string());
     }
 
     #[tokio::test]
     async fn a_measured_db_size_is_sent_as_measured() {
         // Capacity dashboards and the etcd db-size alert family read this;
         // it carries the store's number and nothing else.
-        let r = sized(Some(4096))
+        let r = sized(DbSize::measured(4096))
             .status(Request::new(StatusRequest::default()))
             .await
             .expect("status")
             .into_inner();
         assert_eq!(r.db_size, 4096);
         assert_eq!(r.db_size_in_use, 4096);
+    }
+
+    /// A store bigger than the wire can name saturates rather than wraps.
+    ///
+    /// The field is an `i64` and the measurement a `u64`, so the cast is
+    /// the one place a positive size could still come out negative — and a
+    /// negative one does not crash `etcdctl endpoint status`, it prints a
+    /// nonsense percentage, which is the harder failure to notice.
+    #[tokio::test]
+    async fn a_size_past_the_wire_saturates_and_is_never_sent_negative() {
+        let r = sized(DbSize::measured(u64::MAX))
+            .status(Request::new(StatusRequest::default()))
+            .await
+            .expect("status")
+            .into_inner();
+        assert_eq!(r.db_size, i64::MAX);
+        assert_eq!(r.db_size_in_use, i64::MAX);
     }
 
     #[tokio::test]
@@ -933,7 +1001,6 @@ mod maintenance_tests {
 // ─────────────────────────────────────────────────────────────────────
 
 use std::collections::HashMap;
-use std::num::NonZeroU64;
 
 use crate::pb::etcdserverpb::{WatchRequest, WatchResponse, watch_request::RequestUnion};
 

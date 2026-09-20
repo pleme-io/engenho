@@ -71,8 +71,10 @@
 //!   a prefix, an interval and `--from-key` are each one scan under the
 //!   prefix all their keys share, then filtered ([`kv::RangeShape`]).
 //! * **`Status` never sends a database size of 0**, which crashes
-//!   `etcdctl endpoint status`; an unmeasured size is `Unavailable`
-//!   ([`server::DbSizeUnmeasured`]).
+//!   `etcdctl endpoint status`. A measured size is a
+//!   [`server::DbSize`], which cannot hold 0 or a negative, so there is no
+//!   such value to send; a store that measured nothing says so, and that
+//!   is `Unavailable` ([`server::DbSizeUnmeasured`]).
 //!
 //! ## What is NOT here
 //!

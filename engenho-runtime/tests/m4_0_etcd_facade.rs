@@ -234,11 +234,14 @@ async fn maintenance_reports_the_live_revision_and_applied_index() {
     // render "DB SIZE IN USE" and panics with an integer-divide-by-zero
     // when it is 0 — measured 2026-08-30 against this very façade. The
     // trait's doc claiming clients read 0 as "unknown" is false, so the
-    // value is MEASURED: the serialized size of everything served.
+    // value is MEASURED: the serialized size of everything served. A
+    // `DbSize` cannot be 0, so what this still checks is that the façade
+    // measured at ALL over a store holding one pod.
     let size = EtcdStatusStore::db_size(&facade)
         .await
         .expect("live")
-        .expect("a measured size, because zero crashes etcdctl");
+        .expect("a measured size, because zero crashes etcdctl")
+        .get();
     assert!(size > 0, "got {size}");
 
     drop(facade);

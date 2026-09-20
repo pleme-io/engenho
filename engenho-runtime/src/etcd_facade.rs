@@ -45,8 +45,8 @@ use std::time::Duration;
 
 use engenho_etcd::pb::mvccpb::{Event, KeyValue};
 use engenho_etcd::server::{
-    EtcdReadStore, EtcdRevision, EtcdStatusStore, EtcdWatchStore, OpenedWatch, RangeAt, StoreGone,
-    WatchEnd, WatchFeed, WatchStart, WatchStep,
+    DbSize, EtcdReadStore, EtcdRevision, EtcdStatusStore, EtcdWatchStore, OpenedWatch, RangeAt,
+    StoreGone, WatchEnd, WatchFeed, WatchStart, WatchStep,
 };
 use engenho_store::resource::ResourceKey;
 use engenho_store::watch_backend::{WATCH_CHANNEL_CAPACITY, WatchGone, WatchOpts, WatchSignal};
@@ -230,7 +230,7 @@ impl EtcdStatusStore for MeshEtcdStore {
         Ok(self.live()?.last_applied_index().await)
     }
 
-    async fn db_size(&self) -> Result<Option<i64>, StoreGone> {
+    async fn db_size(&self) -> Result<Option<DbSize>, StoreGone> {
         // ★ MEASURED, NOT GUESSED — AND NOT ZERO, WHICH IS WHY THIS IS NOT
         // `None`. The trait's doc says `None` becomes 0 "which etcd clients
         // read as unknown". That is FALSE, and it was proved by pointing
@@ -273,7 +273,12 @@ impl EtcdStatusStore for MeshEtcdStore {
                 .saturating_add(*path_len)
                 .saturating_add(serialized_len(value))
         });
-        Ok(Some(i64::try_from(bytes).unwrap_or(i64::MAX)))
+        // 0 bytes means the store is serving nothing yet, which is the one
+        // honest `None`: it is not a size, and `DbSize` has no way to carry
+        // it. `Status` refuses rather than sending the value that crashes
+        // etcdctl. In production this is reachable only before the first
+        // write — every live cluster holds at least a `kubernetes` Service.
+        Ok(DbSize::measured(u64::try_from(bytes).unwrap_or(u64::MAX)))
     }
 }
 
@@ -661,8 +666,11 @@ mod tests {
         }
         let facade = MeshEtcdStore::new(&store);
         assert_eq!(
-            EtcdStatusStore::db_size(&facade).await,
-            Ok(Some(i64::try_from(expected).expect("small"))),
+            EtcdStatusStore::db_size(&facade)
+                .await
+                .expect("live")
+                .map(DbSize::get),
+            Some(i64::try_from(expected).expect("small")),
             "the paths and bodies of the three served objects, and not the Widget"
         );
         assert_eq!(
