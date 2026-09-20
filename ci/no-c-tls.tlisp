@@ -39,16 +39,21 @@
 ;;               `default-features = false` (the boolean), names each of
 ;;               tls:WORKSPACE-WANTS, and names no feature in
 ;;               tls:NATIVE-FEATURES.
+;;   inherit     every member reqwest entry inherits the workspace line
+;;               (`workspace = true`). A member line of its own is refused
+;;               even when it turns the defaults off correctly: see WHY A
+;;               MEMBER MAY NOT HAVE ITS OWN LINE below.
 ;;   members     no member manifest asks reqwest for its default or
 ;;               native-tls features. Every reqwest entry, also one renamed
 ;;               through `package = "reqwest"`, in [dependencies],
 ;;               [dev-dependencies], [build-dependencies] or a
-;;               [target.*.…] form of them: either inherits the workspace
-;;               line (`workspace = true`) without setting
-;;               `default-features = true`, or sets `default-features =
-;;               false` itself. No entry lists a tls:NATIVE-FEATURES
-;;               feature, and no [features] entry enables one through
-;;               `reqwest/…` or `reqwest?/…`.
+;;               [target.*.…] form of them: inherits the workspace line
+;;               without setting `default-features = true`, lists no
+;;               tls:NATIVE-FEATURES feature, and no [features] entry
+;;               enables one through `reqwest/…` or `reqwest?/…`. The
+;;               `default-features = false` check still runs underneath
+;;               `inherit`, so an own line is named twice: it is the wrong
+;;               shape, and separately it may leave the defaults on.
 ;;   present     (positive control) Cargo.lock resolves each of
 ;;               tls:REQUIRED. Without them the ban would pass because there
 ;;               is no rustls HTTP client at all.
@@ -66,6 +71,30 @@
 ;;   stale       an attribution row that matches no such dependent fails.
 ;;               Once no banned crate is in Cargo.lock, that is every row:
 ;;               a row left behind would excuse the next regression.
+;;
+;; WHY A MEMBER MAY NOT HAVE ITS OWN LINE (`inherit`).
+;;   The TLS backend is a workspace-wide fact, so it is chosen in exactly one
+;;   place: [workspace.dependencies] reqwest. A member line is a second place,
+;;   and the `members` rule above is not enough to make it safe, because that
+;;   rule only checks what the line turns OFF. What a member line silently
+;;   drops is what the workspace line turns ON.
+;;   Measured 2026-09-19, before this rule: engenho-diff and
+;;   engenho-kube-client each declared `{ version = "0.12",
+;;   default-features = false, features = ["json", "rustls-tls", ...] }`.
+;;   Both passed `members` — the defaults were off and no native feature was
+;;   named — and both were missing `rustls-tls-native-roots`, the OS trust
+;;   store. Cargo.gen.lock recorded it: their reqwest edges carried json and
+;;   rustls-tls where an inheriting crate's carried charset, http2, json,
+;;   rustls-tls, rustls-tls-native-roots and system-proxy. They kept the OS
+;;   trust store only because cargo unifies features across a workspace build
+;;   and their neighbours inherit the line — the same accident this file's
+;;   header records for charset/http2/system-proxy, reproduced inside our own
+;;   workspace. Build either crate where that unification does not reach it
+;;   (published alone, or in a smaller feature-resolved graph) and a private
+;;   CA stops verifying, with no manifest having changed.
+;;   `workspace = true, features = [...]` is additive, so a member that needs
+;;   more (engenho-kube-client needs `stream`) names only the extra and still
+;;   gets everything the workspace line chose.
 ;;
 ;; THE ATTRIBUTION TABLE. Each row is (package version kind why). The kind
 ;; is `asks` (the package's own manifest asks reqwest for its default
@@ -186,7 +215,7 @@
   (let ((at (string-append where " `" key "`: ")))
     (cond
       ((string? entry)
-        (list (string-append at "is the bare version \"" entry "\", which takes reqwest's default features, default-tls among them; write `{ workspace = true }` or a table with `default-features = false`")))
+        (list (string-append at "is the bare version \"" entry "\", which takes reqwest's default features, default-tls among them; inherit the workspace line with `workspace = true`")))
       ((not (list? entry))
         (list (string-append at "is neither a version nor a table")))
       (else
@@ -198,9 +227,15 @@
                 (if (tls:true? df)
                   (list (string-append at "inherits the workspace line but sets `default-features = true`, which turns reqwest's defaults, default-tls among them, back on"))
                   (list)))
-              ((tls:false? df) (list))
               (else
-                (list (string-append at "does not set `default-features = false`, so it takes reqwest's default features, default-tls among them; inherit the workspace line with `workspace = true`"))))
+                ;; `inherit`, then `members` underneath it: an own line is the
+                ;; wrong shape whatever it says, and separately it may leave
+                ;; reqwest's defaults on.
+                (append
+                  (list (string-append at "declares its own reqwest line instead of inheriting the workspace one with `workspace = true`; the TLS backend is chosen once, in " tls:MANIFEST " [workspace.dependencies] reqwest, and a second line here silently drops what that line turns ON (rustls-tls-native-roots, the OS trust store, among them) while cargo's workspace-wide feature unification hides the loss"))
+                  (if (tls:false? df)
+                    (list)
+                    (list (string-append at "does not set `default-features = false`, so it takes reqwest's default features, default-tls among them"))))))
             (map (fn (f) (string-append at "names the feature `" f "`, which turns native-tls on")) native)))))))
 
 ;; ── Rules over the manifests ─────────────────────────────────────────────

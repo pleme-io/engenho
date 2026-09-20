@@ -3,8 +3,9 @@
 ;; stdlib + unit + this file with TLISP_TEST=1, from the repository root.
 ;;
 ;; The first tests read the real Cargo.toml, every member manifest and
-;; Cargo.lock, so they fail when the repository breaks a rule; two of them
-;; mutate the real workspace line, so the gate is shown to guard the line
+;; Cargo.lock, so they fail when the repository breaks a rule; some of them
+;; mutate the real workspace line, and one mutates the real engenho-diff and
+;; engenho-kube-client reqwest lines, so each gate is shown to guard a line
 ;; that ships and not only a fixture. The rest run the check against a small
 ;; fixture workspace that keeps every rule, then against one mutation per
 ;; rule, so each rule is shown to fire on the defect it names and to stay
@@ -28,8 +29,10 @@ members = [\"a\", \"b\"]
 reqwest = { version = \"0.12\", default-features = false, features = [\"json\", \"rustls-tls\", \"rustls-tls-native-roots\", \"charset\", \"http2\", \"system-proxy\"] }
 ")
 
-;; a inherits the workspace line and adds a feature; b declares its own
-;; line with the defaults off, in a dev and a target table.
+;; a inherits the workspace line and adds a feature; b inherits in a dev and
+;; a target table. Every member entry in the fixture inherits, because
+;; `inherit` refuses an own line whatever it says; the own-line forms are
+;; reached by mutating these.
 (define t:A "
 [package]
 name = \"a\"
@@ -46,7 +49,7 @@ wire = [\"reqwest/json\"]
 name = \"b\"
 
 [dev-dependencies]
-reqwest = { version = \"0.12\", default-features = false, features = [\"rustls-tls\"] }
+reqwest = { workspace = true, features = [\"rustls-tls\"] }
 
 [target.'cfg(unix)'.dependencies]
 reqwest = { workspace = true }
@@ -186,6 +189,18 @@ dependencies = [\"reqwest\"]
     (append (tls:unread-members manifest)
       (tls:violations manifest (tls:load-members manifest) (tls:load-lock) tls:ATTRIBUTION))))
 
+;; The real repository with one member manifest's text mutated, so a rule can
+;; be shown to guard a member line that ships. t:swap asserts the substring
+;; was there, so a manifest edit fails this loudly instead of leaving the
+;; mutation test checking an unmutated file.
+(define (t:real-member-vs path from to)
+  (let* ((manifest (tls:load-manifest))
+         (members (tls:load-members manifest))
+         (mutated (map (fn (m) (if (equal? (car m) path) (list path (toml-parse (t:swap (read-file path) from to))) m)) members)))
+    (assert (any? (fn (m) (equal? (car m) path)) members) (string-append "member manifest is read by the check: " path))
+    (append (tls:unread-members manifest)
+      (tls:violations manifest mutated (tls:load-lock) tls:ATTRIBUTION))))
+
 (deftest "the real Cargo.toml, member manifests and Cargo.lock keep every rule"
   (let* ((manifest (tls:load-manifest))
          (members (tls:load-members manifest))
@@ -244,11 +259,41 @@ dependencies = [\"reqwest\"]
   (assert (t:has? (t:a-mutant "workspace = true, features" "workspace = true, default-features = true, features") "sets `default-features = true`")
     "default-features = true over the workspace line is refused"))
 
-(deftest "a member line of its own must turn the defaults off"
-  (assert (t:has? (t:b-mutant "default-features = false, " "") "does not set `default-features = false`") "unset is refused")
-  (assert (t:has? (t:b-mutant "default-features = false" "default_features = true") "does not set `default-features = false`")
-    "the underscore spelling is read too")
-  (assert (= (length (t:b-mutant "default-features = false" "default_features = false")) 0) "and its false is accepted"))
+(deftest "a member line of its own is refused even when it turns the defaults off"
+  (let ((vs (t:b-mutant "reqwest = { workspace = true, features = [\"rustls-tls\"] }"
+              "reqwest = { version = \"0.12\", default-features = false, features = [\"rustls-tls\"] }")))
+    (assert (t:has? vs "declares its own reqwest line instead of inheriting the workspace one") "the own line is refused")
+    (assert (not (t:has? vs "does not set `default-features = false`")) "and not for the defaults: this line turns them off")
+    (assert (= (length vs) 1) "exactly one violation: the shape, not the features")))
+
+(deftest "an own line that also leaves the defaults on is named twice"
+  (let ((vs (t:b-mutant "reqwest = { workspace = true, features = [\"rustls-tls\"] }"
+              "reqwest = { version = \"0.12\", features = [\"rustls-tls\"] }")))
+    (assert (t:has? vs "declares its own reqwest line instead of inheriting the workspace one") "inherit fires")
+    (assert (t:has? vs "does not set `default-features = false`") "and members fires underneath it")
+    (assert (= (length vs) 2) "both, and nothing else")))
+
+(deftest "an own line's underscore spelling of default-features is still read"
+  (let ((vs (t:b-mutant "reqwest = { workspace = true, features = [\"rustls-tls\"] }"
+              "reqwest = { version = \"0.12\", default_features = false, features = [\"rustls-tls\"] }")))
+    (assert (not (t:has? vs "does not set `default-features = false`")) "default_features = false is read as false")
+    (assert (= (length vs) 1) "only the own-line violation"))
+  (assert (t:has? (t:b-mutant "reqwest = { workspace = true, features = [\"rustls-tls\"] }"
+                    "reqwest = { version = \"0.12\", default_features = true, features = [\"rustls-tls\"] }")
+            "does not set `default-features = false`")
+    "and default_features = true is read as true"))
+
+(deftest "the real engenho-diff and engenho-kube-client inherit the workspace reqwest line"
+  (let ((vs (t:real-member-vs "engenho-diff/Cargo.toml"
+              "reqwest             = { workspace = true, features = [\"json\", \"rustls-tls\"] }"
+              "reqwest             = { version = \"0.12\", default-features = false, features = [\"json\", \"rustls-tls\"] }")))
+    (assert (t:has? vs "engenho-diff/Cargo.toml [dependencies] `reqwest`: declares its own reqwest line")
+      "engenho-diff's own line is refused though its defaults are off: it drops rustls-tls-native-roots"))
+  (let ((vs (t:real-member-vs "engenho-kube-client/Cargo.toml"
+              "reqwest       = { workspace = true, features = [\"json\", \"rustls-tls\", \"stream\"] }"
+              "reqwest       = { version = \"0.12\", default-features = false, features = [\"json\", \"rustls-tls\", \"stream\"] }")))
+    (assert (t:has? vs "engenho-kube-client/Cargo.toml [dependencies] `reqwest`: declares its own reqwest line")
+      "engenho-kube-client's own line is refused for the same reason")))
 
 (deftest "a member's bare version, in any dependency table, is refused"
   (assert (t:has? (t:a-mutant "reqwest = { workspace = true, features = [\"stream\"] }" "reqwest = \"0.12\"") "a/Cargo.toml [dependencies] `reqwest`: is the bare version")
