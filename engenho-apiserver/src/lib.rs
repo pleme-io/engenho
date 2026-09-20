@@ -77,10 +77,10 @@ pub use discovery::{
     APIGroup, APIGroupList, APIResource, APIResourceList, APIVersions, GroupVersionForDiscovery,
     ServerAddressByClientCIDR,
 };
-pub use error::{ApiError, ErrorKind, forbidden_message, status_object};
+pub use error::{ApiError, ErrorKind, MethodNotSupported, forbidden_message, status_object};
 pub use handler::{
-    ResourceHandler, RouterHandlerSink, StoreBackedHandler, handlers_from_catalog,
-    handlers_from_catalog_with_admission,
+    ALL_VERBS, ResourceHandler, RouterHandlerSink, StoreBackedHandler, Verb, handlers_from_catalog,
+    handlers_from_catalog_with_admission, verb_from_rbac,
 };
 pub use health::{ChildLiveness, DrainState, LivenessSource, VersionInfo};
 pub use metrics::{

@@ -53,11 +53,11 @@ use utoipa::OpenApi;
 
 use crate::accept::{self, Served};
 use crate::discovery;
-use crate::error::ApiError;
+use crate::error::{ApiError, MethodNotSupported};
 use crate::field_validation::{
     Directive, KindRef, PatchBytes, PatchFields, Warnings, WriteOptions, subresource_directive,
 };
-use crate::handler::ResourceHandler;
+use crate::handler::{ResourceHandler, Verb, verb_from_rbac};
 use crate::health;
 use crate::object_body::ObjectBody;
 use crate::openapi::ApiDoc;
@@ -2148,6 +2148,42 @@ async fn do_patch_scale(
     Ok((StatusCode::OK, Json(v)).into_response())
 }
 
+/// Refuse a verb the resolved kind does not serve, with the typed K8s 405
+/// [`ApiError::MethodNotSupported`].
+///
+/// `verb` is the RBAC verb the request-info layer already classified — the same
+/// value authz judged — and the predicate is [`ResourceHandler::serves`], the
+/// one discovery's verb fold reads. So this gate refuses exactly what discovery
+/// never advertised: the review kinds advertise `["create"]` and answer 405 to
+/// everything else, whether or not they also have a dedicated POST route.
+///
+/// Tier-honest: this is a GATE on the dispatch path, not a type. The bad state
+/// it closes is "advertised but not routable"; what makes it hold is that both
+/// sides now read ONE predicate, not that a wrong pairing fails to compile.
+///
+/// A verb string [`verb_from_rbac`] does not know is passed through: the only
+/// way to produce one is an HTTP method no route registered, which axum has
+/// already answered with its own 405 before dispatch.
+fn ensure_serves(h: &Arc<dyn ResourceHandler>, verb: &str) -> Result<(), ApiError> {
+    match verb_from_rbac(verb) {
+        // `deletecollection` on a kind with no CollectionDeleter keeps its OWN,
+        // older refusal: the typed 400 `resource_delete` returns for a nameless
+        // DELETE (pinned by `r7_http_k8s_api::deletecollection_on_namespaces_is_rejected`).
+        // Both refuse and neither deletes; WHICH code an unadvertised
+        // deletecollection answers with is a separate wire question from this
+        // gate's, and changing it here would be an unrelated behaviour change.
+        // A create-only kind is not carved out — for it the collection itself
+        // does not exist, so it 405s with everything else.
+        Some(Verb::DeleteCollection) if !h.create_only() => Ok(()),
+        Some(v) if !h.serves(v) => Err(ApiError::MethodNotSupported(MethodNotSupported {
+            verb: v,
+            resource: h.plural().to_string(),
+            group: h.group().to_string(),
+        })),
+        _ => Ok(()),
+    }
+}
+
 /// GET on a resource path — LIST/WATCH a collection (no `name`) or GET a
 /// single instance (with `name`). The `?watch=` flag + `coords.name` pick
 /// the branch, exactly as the legacy list-vs-get split did.
@@ -2169,6 +2205,8 @@ async fn resource_get_or_list(
     // kind's handler), then dispatch on the typed subresource resolved from
     // the catalog.
     let h = state.lookup(coords.group_key(), coords.version_key(), &coords.plural)?;
+    // get / list / watch — whichever the classification resolved.
+    ensure_serves(&h, info.verb())?;
     if let Some(SubresourceTarget { subresource, name }) = resolve_subresource(&coords, &h)? {
         // A subresource always targets an instance — the resolved target
         // carries that instance's name.
@@ -2303,15 +2341,19 @@ async fn resource_create(
 async fn resource_put(
     State(state): State<RouterState>,
     user_info: ExtractUserInfo,
-    coords: crate::coords::ResourceCoords,
+    // The whole classification rather than just the coords: the dispatch gate
+    // below judges the verb the request-info layer already resolved.
+    info: crate::coords::RequestInfo,
     Query(write): Query<WriteParams>,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Result<Response, ApiError> {
+    let coords = info.resource_coords()?;
     let name = coords.name.as_deref().ok_or_else(|| {
         ApiError::BadRequest("PUT requires a resource name (instance path)".into())
     })?;
     let h = state.lookup(coords.group_key(), coords.version_key(), &coords.plural)?;
+    ensure_serves(&h, info.verb())?;
     let raw_directive = write.field_validation.as_deref();
     let mut warnings = Warnings::default();
     // The target's name IS `name` (both read `coords.name`); only the variant
@@ -2366,7 +2408,9 @@ async fn resource_put(
 async fn resource_patch(
     State(state): State<RouterState>,
     user_info: ExtractUserInfo,
-    coords: crate::coords::ResourceCoords,
+    // The whole classification rather than just the coords — see
+    // `resource_put`.
+    info: crate::coords::RequestInfo,
     // The `?fieldManager=`/`?force=` server-side-apply query params — decoded
     // for EVERY patch but only consumed when the Content-Type resolves to
     // apply (do_patch validates fieldManager iff patch_type == Apply). axum
@@ -2375,10 +2419,12 @@ async fn resource_patch(
     headers: HeaderMap,
     raw: Bytes,
 ) -> Result<Response, ApiError> {
+    let coords = info.resource_coords()?;
     let name = coords.name.as_deref().ok_or_else(|| {
         ApiError::BadRequest("PATCH requires a resource name (instance path)".into())
     })?;
     let h = state.lookup(coords.group_key(), coords.version_key(), &coords.plural)?;
+    ensure_serves(&h, info.verb())?;
     let raw_directive = apply_params.field_validation.as_deref();
     let mut warnings = Warnings::default();
     // As in `resource_put`: the target's name is `name`, needed by every arm.
@@ -2429,7 +2475,9 @@ async fn resource_patch(
 async fn resource_delete(
     State(state): State<RouterState>,
     user_info: ExtractUserInfo,
-    coords: crate::coords::ResourceCoords,
+    // The whole classification rather than just the coords — see
+    // `resource_put`. delete-vs-deletecollection is already resolved in it.
+    info: crate::coords::RequestInfo,
     headers: HeaderMap,
     Query(p): Query<ListWatchParams>,
     Query(write): Query<WriteParams>,
@@ -2438,6 +2486,7 @@ async fn resource_delete(
     // extractor consumes the request.
     raw: Bytes,
 ) -> Result<Response, ApiError> {
+    let coords = info.resource_coords()?;
     let dry_run = DryRun::for_delete(write.dry_run.as_deref(), &raw)?;
     // DELETE on a subresource is invalid — no subresource supports delete
     // (status/scale are get/patch/update only). Typed BadRequest, never a
@@ -2448,6 +2497,9 @@ async fn resource_delete(
         )));
     }
     let h = state.lookup(coords.group_key(), coords.version_key(), &coords.plural)?;
+    // `delete` on an instance path, `deletecollection` on a collection one —
+    // the classification already chose which, and the gate judges that verb.
+    ensure_serves(&h, info.verb())?;
     // Collection path (no object name) → deletecollection when the kind
     // serves it; otherwise the name-required BadRequest is preserved (a
     // kind like Namespace has no CollectionDeleter).

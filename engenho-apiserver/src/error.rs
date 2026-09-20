@@ -100,10 +100,63 @@ pub enum ApiError {
     /// `resourceVersion`.
     #[error("Timeout: {0}")]
     TooLargeResourceVersion(crate::params::TooLargeResourceVersion),
+    /// The resolved kind does not serve the requested verb — the K8s 405
+    /// `MethodNotSupported` equivalent (reason `MethodNotAllowed`). Produced by
+    /// the router's dispatch gate from [`crate::handler::ResourceHandler::serves`],
+    /// the same predicate discovery's verb fold reads, so a verb this refuses is
+    /// a verb discovery never advertised.
+    ///
+    /// DISTINCT from axum's own framework 405 (an HTTP method no route
+    /// registered at all): this one is a typed K8s `Status` body a client can
+    /// decode, which is what `apierrors.IsMethodNotSupported` keys on.
+    #[error("{0}")]
+    MethodNotSupported(MethodNotSupported),
     #[error("internal error: {0}")]
     Internal(String),
     #[error("storage error: {0}")]
     StorageError(String),
+}
+
+/// The typed payload of [`ApiError::MethodNotSupported`]: which verb was asked
+/// of which `<resource>.<group>`.
+///
+/// It owns the ONE `Display` for that sentence, rendering upstream's
+/// `errors.NewMethodNotSupported` text (`"<verb> is not supported on resources
+/// of kind \"<resource>.<group>\""`) — so no call site assembles the prose, and
+/// the `Status.details{group,kind}` block below is built from the same fields
+/// rather than re-parsed out of the message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MethodNotSupported {
+    /// The RBAC verb that was refused (`list`, `get`, `delete`, …).
+    pub verb: crate::handler::Verb,
+    /// The plural resource name (`subjectaccessreviews`).
+    pub resource: String,
+    /// The API group (`authorization.k8s.io`); empty for the core group.
+    pub group: String,
+}
+
+impl MethodNotSupported {
+    /// `<resource>.<group>`, or bare `<resource>` in the core group — Go's
+    /// `schema.GroupResource::String()`, which is what the message quotes and
+    /// what a reader matches against a discovery row.
+    fn qualified_resource(&self) -> String {
+        if self.group.is_empty() {
+            self.resource.clone()
+        } else {
+            [self.resource.as_str(), self.group.as_str()].join(".")
+        }
+    }
+}
+
+impl std::fmt::Display for MethodNotSupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is not supported on resources of kind \"{}\"",
+            self.verb,
+            self.qualified_resource()
+        )
+    }
 }
 
 /// Stable kind tag used in error JSON for clients to dispatch on.
@@ -122,6 +175,7 @@ pub enum ErrorKind {
     Gone,
     ApplyConflict,
     TooLargeResourceVersion,
+    MethodNotSupported,
     Internal,
     StorageError,
 }
@@ -143,6 +197,7 @@ impl ApiError {
             Self::Gone(_) => ErrorKind::Gone,
             Self::ApplyConflict(_) => ErrorKind::ApplyConflict,
             Self::TooLargeResourceVersion(_) => ErrorKind::TooLargeResourceVersion,
+            Self::MethodNotSupported(_) => ErrorKind::MethodNotSupported,
             Self::Internal(_) => ErrorKind::Internal,
             Self::StorageError(_) => ErrorKind::StorageError,
         }
@@ -162,6 +217,7 @@ impl ApiError {
             Self::Forbidden(_) | Self::AuthzForbidden(_) => StatusCode::FORBIDDEN,
             Self::Gone(_) => StatusCode::GONE,
             Self::TooLargeResourceVersion(_) => StatusCode::GATEWAY_TIMEOUT,
+            Self::MethodNotSupported(_) => StatusCode::METHOD_NOT_ALLOWED,
             Self::Internal(_) | Self::StorageError(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -273,6 +329,17 @@ struct TooLargeDetails {
 struct TooLargeCause {
     reason: &'static str,
     message: &'static str,
+}
+
+/// The `metav1.StatusDetails` of upstream's `errors.NewMethodNotSupported`:
+/// the `GroupResource` the verb was refused on. Go fills `Details.Kind` with
+/// the RESOURCE (plural) name, not the Kind — mirrored here rather than
+/// corrected, because client-go reads the field positionally.
+#[derive(Serialize)]
+struct GroupKindDetails {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    group: String,
+    kind: String,
 }
 
 /// Build the typed `metav1.Status{status:"Success"}` value DELETE returns
@@ -391,6 +458,7 @@ impl ApiError {
             Self::Forbidden(_) | Self::AuthzForbidden(_) => "Forbidden",
             Self::Gone(_) => "Expired",
             Self::TooLargeResourceVersion(_) => "Timeout",
+            Self::MethodNotSupported(_) => "MethodNotAllowed",
             Self::Internal(_) => "InternalError",
             Self::StorageError(_) => "ServiceUnavailable",
         }
@@ -421,6 +489,19 @@ impl ApiError {
                 )
                 .to_value()
             }
+            // Upstream's MethodNotSupported carries `details{group,kind}`
+            // naming the GroupResource the verb was refused on, built from the
+            // typed payload's own fields (never re-parsed out of the message).
+            Self::MethodNotSupported(m) => K8sStatus::failure(
+                code,
+                self.reason(),
+                m.to_string(),
+                Some(GroupKindDetails {
+                    group: m.group.clone(),
+                    kind: m.resource.clone(),
+                }),
+            )
+            .to_value(),
             Self::TooLargeResourceVersion(_) => K8sStatus::failure(
                 code,
                 self.reason(),

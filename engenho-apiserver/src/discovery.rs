@@ -23,28 +23,26 @@ use engenho_types::generated_v1_34::Subresource;
 use serde::Serialize;
 
 use crate::error::ApiError;
-use crate::handler::ResourceHandler;
+use crate::handler::{ALL_VERBS, ResourceHandler};
 use crate::router::RouterState;
 
-/// The verbs every cataloged kind supports at M0.1. CRUD + list/watch are
-/// all wired through `StoreBackedHandler`; `update` is the PUT alias of the
-/// PATCH path (kubectl/client-go advertise both).
-const VERBS: &[&str] = &[
-    "get", "list", "watch", "create", "update", "patch", "delete",
-];
-
-/// The base-row verb list for a handler: the always-served [`VERBS`] plus
-/// `deletecollection` when the kind serves it
-/// ([`ResourceHandler::supports_delete_collection`]). Keeps discovery's
-/// advertised verb set == the router's routable verb set (a
-/// deletecollection-serving kind advertises it; `namespaces` / `bindings` /
-/// `componentstatuses` do not).
+/// The base-row verb list for a handler: [`ALL_VERBS`] filtered through the
+/// handler's own [`ResourceHandler::serves`].
+///
+/// That predicate is the SAME one the router's dispatch gate asks, so
+/// discovery's advertised verb set IS the routable set — there is no second
+/// list here to drift out of step with the router. A store-backed kind serves
+/// CRUD + list/watch (`update` is the PUT alias of the PATCH path;
+/// kubectl/client-go advertise both) and `deletecollection` unless it is one of
+/// `namespaces` / `bindings` / `componentstatuses`; a create-only review kind
+/// advertises `["create"]` alone, which is what upstream advertises for it.
 fn base_verbs(h: &dyn ResourceHandler) -> Vec<String> {
-    let mut verbs: Vec<String> = VERBS.iter().map(|v| (*v).to_string()).collect();
-    if h.supports_delete_collection() {
-        verbs.push("deletecollection".to_string());
-    }
-    verbs
+    ALL_VERBS
+        .iter()
+        .copied()
+        .filter(|v| h.serves(*v))
+        .map(|v| v.as_str().to_string())
+        .collect()
 }
 
 // ── typed meta/v1 discovery structs ────────────────────────────────────

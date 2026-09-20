@@ -54,6 +54,47 @@ const WATCH_BOOKMARK_EVERY: Duration = Duration::from_secs(5);
 /// worthwhile common case to preallocate for.
 const MAX_PAGE_PREALLOC: usize = 500;
 
+/// The K8s API verb type, re-exported from [`engenho_types::openapi_v3`].
+///
+/// NOT a second enum. `engenho-types` already closes this set for the
+/// vendored-contract differential (`openapi_v3::verbs_for` derives upstream's
+/// verbs out of the pinned `OpenAPI` document), and the serve predicate below
+/// needs the same eight arms for the same reason. One type means the verb a
+/// handler refuses, the verb discovery advertises and the verb the contract
+/// gate reads upstream are comparable values rather than three string
+/// vocabularies that happen to agree.
+pub use engenho_types::openapi_v3::Verb;
+
+/// Every verb, in the order kube-apiserver lists them in a discovery row
+/// (`deletecollection` last). Discovery renders exactly the members of this
+/// list that [`ResourceHandler::serves`] accepts.
+///
+/// A free const rather than an inherent `Verb::ALL` because [`Verb`] belongs
+/// to `engenho-types`; widening the set is still a deliberate edit to the enum
+/// there, which turns `serves`'s exhaustive match red until a decision is made.
+pub const ALL_VERBS: &[Verb] = &[
+    Verb::Get,
+    Verb::List,
+    Verb::Watch,
+    Verb::Create,
+    Verb::Update,
+    Verb::Patch,
+    Verb::Delete,
+    Verb::DeleteCollection,
+];
+
+/// Parse the RBAC spelling of a verb — the one
+/// [`crate::coords::resource_verb`] classifies a request into — back into the
+/// typed [`Verb`].
+///
+/// `None` for anything else: a resource path reached by a method the router
+/// never registered classifies as the lowercased method, which is not a
+/// resource verb and so is not the serve gate's to judge.
+#[must_use]
+pub fn verb_from_rbac(verb: &str) -> Option<Verb> {
+    ALL_VERBS.iter().copied().find(|v| v.as_str() == verb)
+}
+
 /// Typed K8s-resource CRUD trait. Each registered kind implements
 /// this; the router dispatches REST routes to the trait methods.
 ///
@@ -106,6 +147,42 @@ pub trait ResourceHandler: Send + Sync + 'static {
     /// routable. Default `true`; `StoreBackedHandler` overrides the exceptions.
     fn supports_delete_collection(&self) -> bool {
         true
+    }
+
+    /// Whether this kind is CREATE-ONLY — a review kind whose object is an
+    /// imperative question answered in the POST response and never stored, so
+    /// there is nothing to get, list, watch, update, patch or delete. Upstream
+    /// advertises `verbs: ["create"]` for exactly these
+    /// (`TokenReview`, `SelfSubjectReview`, the `SubjectAccessReview` family).
+    ///
+    /// Default `false`; [`StoreBackedHandler`] overrides the review kinds.
+    /// Read only through [`Self::serves`], which is what both discovery's
+    /// verb fold and the router's dispatch gate consult.
+    fn create_only(&self) -> bool {
+        false
+    }
+
+    /// Whether this kind serves `verb`. THE one predicate: discovery's verb
+    /// fold renders the [`ALL_VERBS`] rows that pass it, and the router refuses
+    /// a dispatch that fails it with a 405 — so the advertised verb set IS the
+    /// routable one, with no second list to drift.
+    ///
+    /// Before this existed the two sides were written separately, and the
+    /// review kinds advertised full CRUD while the router served them POST-only:
+    /// a `LIST subjectaccessreviews` answered 405 against a discovery document
+    /// that had just promised `list`.
+    fn serves(&self, verb: Verb) -> bool {
+        match verb {
+            // Create is the one verb every registered kind serves.
+            Verb::Create => true,
+            // A create-only kind serves nothing else; otherwise
+            // deletecollection is the kind's own answer and the rest are
+            // served by every store-backed kind.
+            Verb::Get | Verb::List | Verb::Watch | Verb::Update | Verb::Patch | Verb::Delete => {
+                !self.create_only()
+            }
+            Verb::DeleteCollection => !self.create_only() && self.supports_delete_collection(),
+        }
     }
 
     /// GET the parent object's `/status` view. Default: a typed `NotFound`
@@ -832,6 +909,28 @@ impl ResourceHandler for StoreBackedHandler {
         !matches!(
             self.kind.as_str(),
             "Namespace" | "Binding" | "ComponentStatus"
+        )
+    }
+
+    fn create_only(&self) -> bool {
+        // The review kinds. Their REST storage upstream is a `rest.Creater`
+        // and nothing else: the POSTed object carries a question in `spec`,
+        // the response carries the answer in `status`, and no object is ever
+        // written — so there is no collection to list and no name to get.
+        //
+        // `SelfSubjectReview` is named here for completeness of the rule even
+        // though it is served today by its own route
+        // (`/apis/authentication.k8s.io/v1/selfsubjectreviews`) rather than by
+        // a cataloged store-backed handler; the day it is cataloged it is
+        // already create-only rather than newly advertising CRUD.
+        matches!(
+            self.kind.as_str(),
+            "TokenReview"
+                | "SelfSubjectReview"
+                | "SubjectAccessReview"
+                | "SelfSubjectAccessReview"
+                | "SelfSubjectRulesReview"
+                | "LocalSubjectAccessReview"
         )
     }
 
