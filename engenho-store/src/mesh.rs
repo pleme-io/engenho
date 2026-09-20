@@ -6,11 +6,12 @@
 //! handle; reads go through `get` / `list` on the local catalog
 //! (every node has the full data via Raft replication).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use engenho_substrate::{OwnedTask, TaskStop};
+use openraft::error::{CheckIsLeaderError, RaftError};
 use openraft::raft::ClientWriteResponse;
 use openraft::{BasicNode, Config, Raft};
 use tokio::sync::mpsc;
@@ -50,6 +51,70 @@ engenho_substrate::impl_error_kind! {
         (ClientWriteFailed(_)) => "client_write_failed",
         (Fatal(_)) => "fatal",
         (Persist(_)) => "persist_failed",
+    }
+}
+
+/// Why a read could not be FENCED — [`StoreMesh::linearizable_read`]'s only
+/// failure surface.
+///
+/// Kept apart from [`StoreError`] on purpose. A `StoreError` says the store
+/// as a whole is failing: a proposal that did not commit, a core that
+/// stopped, an image that would not write. None of those is what this says.
+/// This says the store is healthy and the read was simply asked of a replica
+/// that cannot promise it is current — which is a routing fact, not a
+/// failure of the store, and is answered by asking the leader instead.
+/// Keeping it out of `StoreError` also keeps the controllers' exhaustive
+/// `store_class` / `store_scope` tables honest: every arm there is a
+/// whole-store failure that must stop a sweep, and neither of these is.
+///
+/// There is no variant that means "I could not check": a fence that cannot
+/// confirm leadership is [`Self::NoQuorum`], never a silent `Ok`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotFenced {
+    /// This replica is not the leader, so no heartbeat it sends proves
+    /// anything about the commit index. `leader` is whom to ask instead,
+    /// and is `None` while the group has no leader at all (an election is
+    /// in flight, or quorum is gone).
+    NotLeader { leader: Option<RaftNodeId> },
+    /// This replica believes it leads, and a quorum of voters did not say
+    /// so within the heartbeat interval. Its state machine may already be
+    /// behind a newer leader's, so its revision is NOT a linearization
+    /// point. `answered` is who did reply, including this node.
+    NoQuorum {
+        answered: BTreeSet<RaftNodeId>,
+        cluster: String,
+    },
+    /// The Raft core is gone — shut down, or stopped by a storage error.
+    /// Nothing about this node's state machine can be read as current.
+    Fatal(String),
+}
+
+impl std::fmt::Display for NotFenced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotLeader { leader: Some(id) } => {
+                write!(f, "not the leader; node {id} is — ask it for this read")
+            }
+            Self::NotLeader { leader: None } => {
+                f.write_str("not the leader, and this node knows of no leader to forward to")
+            }
+            Self::NoQuorum { answered, cluster } => write!(
+                f,
+                "leadership unconfirmed: {} of the voters in {cluster} answered the fence",
+                answered.len()
+            ),
+            Self::Fatal(reason) => write!(f, "raft stopped, so no read is fenced: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for NotFenced {}
+
+engenho_substrate::impl_error_kind! {
+    NotFenced {
+        { NotLeader { .. } } => "not_leader",
+        { NoQuorum { .. } } => "no_quorum",
+        (Fatal(_)) => "raft_fatal",
     }
 }
 
@@ -714,6 +779,44 @@ impl StoreMesh {
     /// The current MVCC revision, read WITHOUT cloning the catalog.
     pub async fn current_revision(&self) -> crate::revision::Revision {
         self.store.current_revision().await
+    }
+
+    /// The current MVCC revision, behind a REAL READ FENCE: openraft's
+    /// read-index. Returns the revision only after this node has confirmed,
+    /// by heartbeating a quorum of voters, that it still leads, and after
+    /// its state machine has applied everything committed at that moment.
+    ///
+    /// This is what "linearizable" has to mean and what
+    /// [`Self::current_revision`] does not: a local state-machine read on a
+    /// replica that was deposed, or on a leader that has been partitioned
+    /// away, returns a revision from before writes it never saw. Both nodes
+    /// are up and answering; both would report a stale number as a current
+    /// one. The fence is the only thing that tells those apart, so a caller
+    /// that claims a read is linearizable — `/readyz`, a scheduler deciding
+    /// on what it believes is the whole cluster — calls this.
+    ///
+    /// # Errors
+    ///
+    /// [`NotFenced`], and ONLY that: there is no fallback to
+    /// [`Self::current_revision`] on a failed fence, because a revision
+    /// returned that way is exactly the unfenced number the caller asked
+    /// not to be given.
+    pub async fn linearizable_read(&self) -> Result<crate::revision::Revision, NotFenced> {
+        match self.raft.ensure_linearizable().await {
+            Ok(_) => Ok(self.current_revision().await),
+            Err(RaftError::APIError(CheckIsLeaderError::ForwardToLeader(to))) => {
+                Err(NotFenced::NotLeader {
+                    leader: to.leader_id,
+                })
+            }
+            Err(RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(short))) => {
+                Err(NotFenced::NoQuorum {
+                    answered: short.got,
+                    cluster: short.cluster,
+                })
+            }
+            Err(RaftError::Fatal(fatal)) => Err(NotFenced::Fatal(fatal.to_string())),
+        }
     }
 
     /// The Raft log index of the last entry applied to the catalog — the

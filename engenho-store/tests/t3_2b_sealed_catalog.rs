@@ -72,6 +72,11 @@ const DECLARED: &[(&str, &str, Bound)] = &[
     ("InMemoryStore", "list_page_at_revision", Bound::Page),
     ("FjallStore", "list_at_revision", Bound::Scope),
     ("FjallStore", "list_page_at_revision", Bound::Page),
+    // store-06: the read fence returns ONE `Revision`. The scan reaches it
+    // because its error, `NotFenced::NoQuorum`, carries the voters that
+    // answered the fence's heartbeats — a set drawn from Raft membership,
+    // never from the catalog, and bounded by the voter count.
+    ("StoreMesh", "linearizable_read", Bound::NotTheCatalog),
     // Hit counts per `ImageInconsistency` kind: bounded by that enum.
     ("StoreMesh", "image_tripwire", Bound::NotTheCatalog),
     ("FjallStore", "image_tripwire", Bound::NotTheCatalog),
