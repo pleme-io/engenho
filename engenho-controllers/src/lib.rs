@@ -122,8 +122,8 @@ pub use controller::{
     Controller, ControllerType, ReconcileOutcome, ReconcileReport, ReconcileResult,
 };
 pub use crd::{
-    CrdController, CrdEntry, CrdError, CrdHandlerSpec, CrdNames, CrdScope, CrdSpec, CrdVersion,
-    DynamicHandlerSink,
+    CRD_CLEANUP_FINALIZER, CrdController, CrdEntry, CrdError, CrdHandlerSpec, CrdNames, CrdScope,
+    CrdSpec, CrdTeardown, CrdVersion, DynamicHandlerSink,
 };
 pub use crd_validator::{CrdValidationWebhook, ValidationRegistry, crd_validation_webhook};
 pub use create_stamp::{

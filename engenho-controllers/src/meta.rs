@@ -105,6 +105,15 @@ pub trait ObjectMeta {
     /// Whether `metadata.finalizers` names `finalizer`. An absent, `null`
     /// or non-list field names none.
     fn has_finalizer(&self, finalizer: &str) -> bool;
+
+    /// `metadata.finalizers`, as the names it lists. Empty when the field
+    /// is absent, `null`, not a list, or lists no strings.
+    ///
+    /// The list a controller needs to AUTHOR: an RFC 7396 merge patch
+    /// replaces a list whole, so adding or releasing one finalizer means
+    /// writing back every other one the object carries. Reading it here,
+    /// once, is why no controller has to remember that.
+    fn finalizers(&self) -> Vec<String>;
 }
 
 impl ObjectMeta for Value {
@@ -138,6 +147,18 @@ impl ObjectMeta for Value {
             .and_then(|m| m.get("finalizers"))
             .and_then(Value::as_array)
             .is_some_and(|all| all.iter().any(|f| f.as_str() == Some(finalizer)))
+    }
+
+    fn finalizers(&self) -> Vec<String> {
+        self.get("metadata")
+            .and_then(|m| m.get("finalizers"))
+            .and_then(Value::as_array)
+            .map(|all| {
+                all.iter()
+                    .filter_map(|f| f.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 

@@ -552,9 +552,10 @@ const OUT_OF_SCOPE: &[OutOfScope] = &[
     OutOfScope::kind("addDependentToOwners", NO_GRAPH),
     OutOfScope::kind(
         "integration",
-        "needs CRD deletion to cascade to its custom resources (crd.rs: orphaned CRs stay in the \
-         store) and gc to collect ConfigMap dependents, a kind it does not scan (IMPROVEMENT-PLAN §9 \
-         refuses widening the dependent scan to every served kind)",
+        "needs gc to collect ConfigMap dependents, a kind it does not scan (IMPROVEMENT-PLAN §9 \
+         refuses widening the dependent scan to every served kind). The row's other half — CRD \
+         deletion cascading to its custom resources — now holds: crd.rs gates every CRD with the \
+         customresourcecleanup finalizer and drains its CRs at every version before releasing it",
     ),
     OutOfScope::kind(
         "kube_runtime::reflector::ObjectRef::eq/hash",

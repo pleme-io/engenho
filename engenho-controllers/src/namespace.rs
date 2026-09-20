@@ -88,19 +88,6 @@ impl NamespaceController {
         Self { store, namespace }
     }
 
-    /// Read `metadata.finalizers` off a Namespace object.
-    fn finalizers_of(ns: &Value) -> Vec<String> {
-        ns.get("metadata")
-            .and_then(|m| m.get("finalizers"))
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     /// Sweep one Terminating namespace: delete every namespaced object in
     /// it, set `status.phase = Terminating`, and — when empty — clear the
     /// `kubernetes` finalizer (which removes the namespace via the store's
@@ -177,7 +164,7 @@ impl NamespaceController {
         //    the LIVE listed-this-tick `remaining` count; a non-zero count
         //    means we re-tick (WatchDriver fallback) until drained.
         if remaining == 0 {
-            let current = Self::finalizers_of(ns_obj);
+            let current = ns_obj.finalizers();
             if current.iter().any(|f| f == KUBERNETES_FINALIZER) {
                 let next: Vec<String> = current
                     .into_iter()

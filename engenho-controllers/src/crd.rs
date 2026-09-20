@@ -26,11 +26,45 @@
 //!   2. For EACH served version, `sink.register_crd(...)` under
 //!      `(group, version, plural)` + scope + names + shortNames.
 //!   3. Patch CRD `status` to `Established=True` / `NamesAccepted=True`.
+//!   4. Stamp [`CRD_CLEANUP_FINALIZER`] on it, so a later DELETE is
+//!      OBSERVABLE rather than instantaneous (see below).
 //!
 //! Removal of a CRD object → `sink.unregister_crd(...)` for every version
 //! the controller had registered (precise GC via the private
-//! [`CrdEntry`]-keyed bookkeeping set). Orphaned CR objects remain in the
-//! store unreachable (no cascade-delete — finalizers are a future brick).
+//! [`CrdEntry`]-keyed bookkeeping set).
+//!
+//! ## Deleting a CRD cascades to its custom resources
+//!
+//! A CRD's custom resources live in the SAME store as every other object
+//! and are reachable only through the handler this controller registers.
+//! Removing the CRD row outright would therefore leave them in the store
+//! with nothing that can list, read or delete them — invisible, not gone.
+//!
+//! So a CRD is gated: while it carries [`CRD_CLEANUP_FINALIZER`] the
+//! store's delete gate stamps a `deletionTimestamp` instead of removing
+//! it, and the CRD goes Terminating. This controller then drives the
+//! teardown, as upstream's `apiextensions-apiserver` finalizer controller
+//! does:
+//!
+//!   1. record `status.conditions[type=Terminating]` = `True`
+//!      (`InstanceDeletionInProgress`);
+//!   2. delete every stored object of `spec.names.kind` at EVERY version
+//!      in `spec.versions` — the store keys a custom resource by the
+//!      version it was written at, so a CR written at `v2` is not reached
+//!      by listing `v1` — across every namespace;
+//!   3. once a list across all versions comes back empty, release the
+//!      finalizer with a revision-pinned patch, which is what actually
+//!      removes the CRD. The existing unregister path then runs on the
+//!      next tick, once the CRD is absent from the list.
+//!
+//! A custom resource carrying finalizers of its own is not exempt: its
+//! delete carries a frozen timestamp, so IT goes Terminating and still
+//! counts as remaining until its own finalizers clear. The CRD waits.
+//!
+//! The teardown is driven by the CRD's own watch (its Terminating stamp
+//! and each release wake the controller) plus the `WatchDriver` fallback
+//! tick; a CR kind is registered at runtime, so it cannot be named in
+//! [`DeclaresReads`] the way `namespace.rs` names the static catalog.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -39,15 +73,20 @@ use async_trait::async_trait;
 use engenho_store::{
     StoreMesh,
     command::{Reason, ResourceCommand},
+    resource::ResourceKey,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
+use tracing::{debug, warn};
 
+use crate::condition::{ConditionStatus, DesiredCondition};
 use crate::controller::{Controller, ReconcileOutcome, ReconcileReport};
 use crate::effect::Effect;
 use crate::error::ControllerError;
+use crate::meta::ObjectMeta;
 use crate::reads::{DeclaresReads, Reads, gvk};
+use crate::status::{StoreCasEnv, resource_version_of, upsert_condition_cas};
 
 /// Resource scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,6 +356,58 @@ impl From<&CrdEntry> for CrdHandlerSpec {
 }
 
 // =================================================================
+// Teardown — the cleanup finalizer and the state it gates
+// =================================================================
+
+/// Upstream's CRD cleanup finalizer, spelled exactly as
+/// `apiextensions-apiserver/pkg/controller/finalizer` spells it.
+///
+/// While a CustomResourceDefinition carries it, the store's delete gate
+/// stamps a `deletionTimestamp` instead of removing the object, which is
+/// what gives [`CrdController`] a chance to delete the CRD's custom
+/// resources before the handler that reaches them disappears.
+pub const CRD_CLEANUP_FINALIZER: &str = "customresourcecleanup.apiextensions.k8s.io";
+
+/// Where one CustomResourceDefinition stands in its teardown.
+///
+/// DERIVED from two independent observations — whether the object is
+/// Terminating, and whether it carries [`CRD_CLEANUP_FINALIZER`] — so
+/// there are four states and every one is named. There is no catch-all
+/// arm: a CRD whose teardown this controller does not own is
+/// [`Self::Foreign`], never "nothing to do" standing in for "not mine".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrdTeardown {
+    /// Live, and not gated: a DELETE would remove the CRD outright and put
+    /// its custom resources out of reach. The finalizer is stamped.
+    Ungated,
+    /// Live and gated: the teardown is armed. Nothing to do.
+    Gated,
+    /// Terminating and gated: drain the custom resources, then release.
+    Draining,
+    /// Terminating WITHOUT this controller's finalizer — an operator
+    /// cleared it, or the CRD was deleted before it was ever gated.
+    /// Whatever still holds the object owns what happens next; this
+    /// controller does not drain what it did not gate.
+    Foreign,
+}
+
+impl CrdTeardown {
+    /// Read the teardown state off a stored CustomResourceDefinition.
+    #[must_use]
+    pub fn of(crd: &Value) -> Self {
+        match (
+            crd.is_terminating(),
+            crd.has_finalizer(CRD_CLEANUP_FINALIZER),
+        ) {
+            (false, false) => Self::Ungated,
+            (false, true) => Self::Gated,
+            (true, true) => Self::Draining,
+            (true, false) => Self::Foreign,
+        }
+    }
+}
+
+// =================================================================
 // CrdController — reconciles CRDs from the store into the router table
 // =================================================================
 
@@ -401,6 +492,159 @@ impl CrdController {
                 schema: v.schema.clone(),
             })
             .collect()
+    }
+
+    /// Stamp [`CRD_CLEANUP_FINALIZER`] on a CRD that does not carry it, so
+    /// a later DELETE leaves the object Terminating instead of removing it
+    /// out from under its custom resources.
+    ///
+    /// Only a CRD whose `spec` parses is gated. The gate is a promise to
+    /// drain the CRD later, and a spec this controller cannot read is one
+    /// whose custom resources it could not enumerate — gating it would
+    /// trade an orphaned CR for a CRD that can never finish deleting.
+    ///
+    /// Reads the object again rather than trusting the tick's listing: the
+    /// status patch above moved the CRD this same tick, so the listed
+    /// revision is already stale and a patch pinned to it would be refused
+    /// every time a CRD is first established. The patch is pinned to the
+    /// revision it is computed from.
+    async fn gate(&self, key: &ResourceKey) -> Result<Effect, ControllerError> {
+        let Some(live) = self.store.get(key).await else {
+            return Ok(Effect::Unchanged);
+        };
+        if CrdTeardown::of(&live) != CrdTeardown::Ungated || Self::parse_spec(&live).is_none() {
+            return Ok(Effect::Unchanged);
+        }
+        let Some(pinned) = resource_version_of(&live) else {
+            return Ok(Effect::Unchanged);
+        };
+        // An RFC 7396 merge replaces a list whole, so the patch carries the
+        // finalizers the CRD already has plus ours.
+        let mut finalizers = live.finalizers();
+        finalizers.push(CRD_CLEANUP_FINALIZER.to_owned());
+        let out = self
+            .store
+            .propose(ResourceCommand::patch_cas(
+                key.clone(),
+                json!({ "metadata": { "finalizers": finalizers } }),
+                Some(pinned),
+                Reason::Controller,
+            ))
+            .await?;
+        Ok(Effect::of(out.op))
+    }
+
+    /// Drain one Terminating CRD, then release it.
+    ///
+    /// Records the `Terminating` condition, deletes every stored custom
+    /// resource of `spec.names.kind` at EVERY version in `spec.versions`
+    /// (the store keys a CR by the version it was written at) in every
+    /// namespace, and — only once a list across all versions comes back
+    /// empty — releases [`CRD_CLEANUP_FINALIZER`], which is what removes
+    /// the CRD.
+    ///
+    /// A CRD whose `spec` no longer parses keeps the finalizer: the
+    /// controller cannot enumerate its custom resources, and a question
+    /// that could not be put is not an empty answer. It stays visibly
+    /// Terminating rather than releasing on an assumption.
+    async fn drain(
+        &self,
+        key: &ResourceKey,
+        crd: &Value,
+        report: &mut ReconcileReport,
+    ) -> Result<(), ControllerError> {
+        let env = StoreCasEnv::new(&self.store, Reason::Controller);
+        let terminating = DesiredCondition {
+            condition_type: "Terminating",
+            status: ConditionStatus::True,
+            reason: "InstanceDeletionInProgress",
+            message: "CustomResource deletion is in progress".to_owned(),
+        };
+        let now = engenho_types::time::now_rfc3339_utc();
+        report.record(
+            upsert_condition_cas(&env, key, &terminating, &now)
+                .await?
+                .effect(),
+        );
+
+        let Some(spec) = Self::parse_spec(crd) else {
+            warn!(
+                crd = %key.label(),
+                "terminating CRD has no parseable spec: its custom resources cannot be \
+                 enumerated, so the cleanup finalizer is held rather than released blind"
+            );
+            return Ok(());
+        };
+
+        // ONE boundary clock read for the whole sweep, frozen into every
+        // delete, so a custom resource carrying its own finalizers gets a
+        // replicated deletionTimestamp and goes Terminating (the gate's
+        // "finalizer + no timestamp ⇒ NoOp" branch would never drain).
+        let deletion_ts = engenho_types::time::now_rfc3339_utc();
+        let mut remaining = 0usize;
+        for version in &spec.versions {
+            let crs = self
+                .store
+                .list(&spec.group, &version.name, &spec.names.kind, None)
+                .await;
+            for (cr_key, cr) in crs {
+                remaining += 1;
+                // Already Terminating: its own finalizers hold it. Deleting
+                // it again is the store's NoOp, one Raft entry per tick for
+                // as long as the finalizer holds, so it is left alone — and
+                // it still counts as remaining.
+                if cr.is_terminating() {
+                    continue;
+                }
+                let out = self
+                    .store
+                    .propose(ResourceCommand::delete_at(
+                        cr_key,
+                        None,
+                        Reason::GarbageCollector,
+                        Some(deletion_ts.clone()),
+                    ))
+                    .await?;
+                report.record(Effect::of(out.op));
+            }
+        }
+
+        if remaining > 0 {
+            debug!(
+                crd = %key.label(),
+                remaining, "CRD still has custom resources; will re-tick"
+            );
+            return Ok(());
+        }
+
+        // Empty. Re-read before releasing: the condition write above moved
+        // the object, and the release patch is pinned to the revision it is
+        // computed from.
+        let Some(live) = self.store.get(key).await else {
+            return Ok(());
+        };
+        if CrdTeardown::of(&live) != CrdTeardown::Draining {
+            return Ok(());
+        }
+        let Some(pinned) = resource_version_of(&live) else {
+            return Ok(());
+        };
+        let next: Vec<String> = live
+            .finalizers()
+            .into_iter()
+            .filter(|f| f != CRD_CLEANUP_FINALIZER)
+            .collect();
+        let out = self
+            .store
+            .propose(ResourceCommand::patch_cas(
+                key.clone(),
+                json!({ "metadata": { "finalizers": next } }),
+                Some(pinned),
+                Reason::Controller,
+            ))
+            .await?;
+        report.record(Effect::of(out.op));
+        Ok(())
     }
 
     /// Snapshot of the controller's currently-registered entries (test +
@@ -541,6 +785,23 @@ impl Controller for CrdController {
                     Reason::Controller,
                 ))
                 .await?;
+        }
+
+        // Teardown: arm every live CRD with the cleanup finalizer, and
+        // drain the ones a DELETE has already left Terminating. Done from
+        // the SAME listing, after the handler table is current, so a
+        // draining CRD's handler is still registered while its custom
+        // resources are being deleted — it is unregistered on the tick
+        // AFTER the CRD leaves the store, by the GC above.
+        for (crd_key, crd_value) in &crds {
+            match CrdTeardown::of(crd_value) {
+                CrdTeardown::Ungated => {
+                    let effect = self.gate(crd_key).await?;
+                    report.record(effect);
+                }
+                CrdTeardown::Draining => self.drain(crd_key, crd_value, &mut report).await?,
+                CrdTeardown::Gated | CrdTeardown::Foreign => {}
+            }
         }
 
         Ok(report.into())
@@ -818,14 +1079,30 @@ mod tests {
             1,
             "re-tick does not re-register the unchanged CRD"
         );
-        assert_eq!(first.objects_changed, 1, "the new handler is a change");
+        assert_eq!(
+            first.objects_changed, 2,
+            "the new handler and the cleanup finalizer stamped on the CRD"
+        );
         assert_eq!(second.objects_changed, 0, "a re-tick changes nothing");
+    }
+
+    /// Tick until the CRD object has actually left the store (the drain
+    /// releases the cleanup finalizer, which is what removes it). Panics
+    /// rather than looping forever if it never settles.
+    async fn tick_until_removed(ctrl: &CrdController, store: &StoreMesh, key: &ResourceKey) {
+        for _ in 0..8 {
+            if store.get(key).await.is_none() {
+                return;
+            }
+            ctrl.tick().await.unwrap();
+        }
+        panic!("CRD {} never finished terminating", key.label());
     }
 
     /// The count after deleting a registered CRD, against a sink that
     /// either still holds the handler or has already lost it.
     async fn changed_by_unregister(sink: Arc<RecordingSink>) -> usize {
-        use engenho_store::{ResourceKey, command::ResourceCommand};
+        use engenho_store::command::ResourceCommand;
         let store = ephemeral_store().await;
         let ctrl = CrdController::new(store.clone(), sink.clone());
         let crd_key = ResourceKey::cluster_scoped(
@@ -845,9 +1122,12 @@ mod tests {
             .unwrap();
         ctrl.tick().await.unwrap();
         store
-            .propose(ResourceCommand::delete(crd_key, Reason::Operator))
+            .propose(ResourceCommand::delete(crd_key.clone(), Reason::Operator))
             .await
             .unwrap();
+        // The delete leaves the CRD Terminating; the drain removes it. The
+        // handler is unregistered on the tick that first lists it absent.
+        tick_until_removed(&ctrl, &store, &crd_key).await;
         let outcome = ctrl.tick().await.unwrap();
         assert_eq!(
             sink.unregistered.lock().unwrap().len(),
@@ -881,7 +1161,7 @@ mod tests {
 
     #[tokio::test]
     async fn tick_unregisters_on_crd_delete() {
-        use engenho_store::{ResourceKey, command::ResourceCommand};
+        use engenho_store::command::ResourceCommand;
         let store = ephemeral_store().await;
         let sink = Arc::new(RecordingSink::default());
         let ctrl = CrdController::new(store.clone(), sink.clone());
@@ -903,11 +1183,12 @@ mod tests {
         ctrl.tick().await.unwrap();
         assert_eq!(ctrl.registered_entries().len(), 1);
 
-        // Delete the CRD object, then tick → the handler is unregistered.
+        // Delete the CRD object, drain it, then tick → handler unregistered.
         store
-            .propose(ResourceCommand::delete(crd_key, Reason::Operator))
+            .propose(ResourceCommand::delete(crd_key.clone(), Reason::Operator))
             .await
             .unwrap();
+        tick_until_removed(&ctrl, &store, &crd_key).await;
         ctrl.tick().await.unwrap();
 
         let unregs = sink.unregistered.lock().unwrap();
@@ -923,6 +1204,260 @@ mod tests {
         assert!(
             ctrl.registered_entries().is_empty(),
             "bookkeeping cleared on GC"
+        );
+    }
+
+    // ── teardown: a CRD delete cascades to its custom resources ──
+
+    /// A namespaced CRD serving TWO versions. A custom resource is keyed in
+    /// the store by the version it was WRITTEN at, so a CR created at `v2`
+    /// is not reached by listing `v1` — which is why the drain walks every
+    /// version in `spec.versions`.
+    fn two_version_namespaced_crd() -> Value {
+        json!({
+            "spec": {
+                "group": "example.com",
+                "scope": "Namespaced",
+                "names": {"plural": "widgets", "kind": "Widget"},
+                "versions": [
+                    {"name": "v1", "served": true, "storage": true},
+                    {"name": "v2", "served": true, "storage": false}
+                ]
+            }
+        })
+    }
+
+    fn crd_key(name: &str) -> ResourceKey {
+        ResourceKey::cluster_scoped(
+            "apiextensions.k8s.io",
+            "v1",
+            "CustomResourceDefinition",
+            name,
+        )
+    }
+
+    async fn put(store: &StoreMesh, key: ResourceKey, value: Value) {
+        store
+            .propose(ResourceCommand::put(key, value, Reason::Operator))
+            .await
+            .expect("put");
+    }
+
+    /// Every stored Widget across both served versions.
+    async fn widgets(store: &StoreMesh) -> Vec<ResourceKey> {
+        let mut found = Vec::new();
+        for version in ["v1", "v2"] {
+            for (key, _) in store.list("example.com", version, "Widget", None).await {
+                found.push(key);
+            }
+        }
+        found
+    }
+
+    /// **Deleting a CRD deletes its custom resources, at every version and
+    /// in every namespace, and only then the CRD itself.**
+    ///
+    /// Before the cleanup finalizer, the CRD row was removed outright and
+    /// its CRs stayed in the store with no handler able to reach them:
+    /// invisible, not gone. Re-registering the same CRD brought them back.
+    #[tokio::test]
+    async fn deleting_a_crd_deletes_its_custom_resources_at_every_version() {
+        let store = ephemeral_store().await;
+        let sink = Arc::new(RecordingSink::default());
+        let ctrl = CrdController::new(store.clone(), sink.clone());
+        let key = crd_key("widgets.example.com");
+
+        put(&store, key.clone(), two_version_namespaced_crd()).await;
+        ctrl.tick().await.unwrap();
+
+        // The live CRD is gated, so its delete will be observable.
+        let gated = store.get(&key).await.expect("CRD stored");
+        assert_eq!(
+            CrdTeardown::of(&gated),
+            CrdTeardown::Gated,
+            "a registered CRD carries the cleanup finalizer"
+        );
+
+        // One CR at each served version, in different namespaces.
+        put(
+            &store,
+            ResourceKey::namespaced("example.com", "v1", "Widget", "team-a", "w1"),
+            json!({"apiVersion": "example.com/v1", "kind": "Widget", "spec": {"size": 1}}),
+        )
+        .await;
+        put(
+            &store,
+            ResourceKey::namespaced("example.com", "v2", "Widget", "team-b", "w2"),
+            json!({"apiVersion": "example.com/v2", "kind": "Widget", "spec": {"size": 2}}),
+        )
+        .await;
+        assert_eq!(widgets(&store).await.len(), 2, "both CRs stored");
+
+        // Delete the CRD: it goes Terminating rather than vanishing.
+        store
+            .propose(ResourceCommand::delete(key.clone(), Reason::Operator))
+            .await
+            .unwrap();
+        let terminating = store.get(&key).await.expect("CRD still present");
+        assert_eq!(CrdTeardown::of(&terminating), CrdTeardown::Draining);
+
+        tick_until_removed(&ctrl, &store, &key).await;
+
+        assert!(
+            widgets(&store).await.is_empty(),
+            "both custom resources are deleted, at v1 AND v2"
+        );
+        assert!(
+            store.get(&key).await.is_none(),
+            "the CRD goes only after its custom resources"
+        );
+
+        // Re-register the same CRD: nothing comes back, because nothing
+        // was left behind.
+        put(&store, key.clone(), two_version_namespaced_crd()).await;
+        ctrl.tick().await.unwrap();
+        assert!(
+            widgets(&store).await.is_empty(),
+            "re-registering the CRD resurrects no orphaned custom resource"
+        );
+    }
+
+    /// **A CRD waits for a custom resource its own finalizer holds.**
+    ///
+    /// The cascade is finalizer-aware all the way down: the CR's delete
+    /// carries a timestamp, so IT goes Terminating and still counts as
+    /// remaining. The CRD stays, reporting `Terminating=True`, until the
+    /// CR is really gone.
+    #[tokio::test]
+    async fn a_crd_waits_for_a_custom_resource_its_own_finalizer_holds() {
+        let store = ephemeral_store().await;
+        let sink = Arc::new(RecordingSink::default());
+        let ctrl = CrdController::new(store.clone(), sink.clone());
+        let key = crd_key("widgets.example.com");
+        let held = ResourceKey::namespaced("example.com", "v1", "Widget", "team-a", "w1");
+
+        put(&store, key.clone(), two_version_namespaced_crd()).await;
+        ctrl.tick().await.unwrap();
+        put(
+            &store,
+            held.clone(),
+            json!({
+                "apiVersion": "example.com/v1",
+                "kind": "Widget",
+                "metadata": {"finalizers": ["example.com/hold"]}
+            }),
+        )
+        .await;
+
+        store
+            .propose(ResourceCommand::delete(key.clone(), Reason::Operator))
+            .await
+            .unwrap();
+        ctrl.tick().await.unwrap();
+        ctrl.tick().await.unwrap();
+
+        let cr = store.get(&held).await.expect("the held CR is still there");
+        assert!(
+            cr.is_terminating(),
+            "the cascade delete reached it: it is Terminating, not untouched"
+        );
+        let crd = store.get(&key).await.expect("the CRD is still there");
+        assert_eq!(
+            CrdTeardown::of(&crd),
+            CrdTeardown::Draining,
+            "the CRD does not release while a custom resource remains"
+        );
+        let conditions = crd
+            .pointer("/status/conditions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let terminating = conditions
+            .iter()
+            .find(|c| c.get("type").and_then(Value::as_str) == Some("Terminating"))
+            .expect("a Terminating condition is recorded");
+        assert_eq!(
+            terminating.get("status").and_then(Value::as_str),
+            Some("True")
+        );
+        assert_eq!(
+            terminating.get("reason").and_then(Value::as_str),
+            Some("InstanceDeletionInProgress")
+        );
+        assert!(
+            conditions
+                .iter()
+                .any(|c| c.get("type").and_then(Value::as_str) == Some("Established")),
+            "the Terminating condition is set BY TYPE, not by replacing the list"
+        );
+
+        // Release the CR's own finalizer; the store removes it, and the
+        // next tick finds the CRD empty and releases it too.
+        store
+            .propose(ResourceCommand::patch(
+                held.clone(),
+                json!({"metadata": {"finalizers": []}}),
+                Reason::Operator,
+            ))
+            .await
+            .unwrap();
+        assert!(store.get(&held).await.is_none(), "the CR is gone");
+        tick_until_removed(&ctrl, &store, &key).await;
+        assert!(store.get(&key).await.is_none(), "and then the CRD");
+    }
+
+    /// A CRD Terminating WITHOUT the cleanup finalizer is not this
+    /// controller's to drain: whatever still holds it owns what happens
+    /// next, and `Foreign` says so rather than a catch-all arm reading as
+    /// "nothing to do".
+    #[test]
+    fn teardown_state_names_all_four_combinations() {
+        let live = json!({"metadata": {}});
+        assert_eq!(CrdTeardown::of(&live), CrdTeardown::Ungated);
+        let gated = json!({"metadata": {"finalizers": [CRD_CLEANUP_FINALIZER]}});
+        assert_eq!(CrdTeardown::of(&gated), CrdTeardown::Gated);
+        let draining = json!({"metadata": {
+            "deletionTimestamp": "2026-09-20T00:00:00Z",
+            "finalizers": [CRD_CLEANUP_FINALIZER]
+        }});
+        assert_eq!(CrdTeardown::of(&draining), CrdTeardown::Draining);
+        let foreign = json!({"metadata": {
+            "deletionTimestamp": "2026-09-20T00:00:00Z",
+            "finalizers": ["someone/else"]
+        }});
+        assert_eq!(CrdTeardown::of(&foreign), CrdTeardown::Foreign);
+    }
+
+    /// A CRD whose `spec` does not parse is never gated: gating is a
+    /// promise to drain it later, and its custom resources could not be
+    /// enumerated. It is deletable as it always was.
+    #[tokio::test]
+    async fn an_unparseable_crd_is_not_gated() {
+        let store = ephemeral_store().await;
+        let sink = Arc::new(RecordingSink::default());
+        let ctrl = CrdController::new(store.clone(), sink.clone());
+        let key = crd_key("broken.example.com");
+        put(
+            &store,
+            key.clone(),
+            json!({"spec": {"group": "example.com"}}),
+        )
+        .await;
+        ctrl.tick().await.unwrap();
+
+        let stored = store.get(&key).await.expect("CRD stored");
+        assert_eq!(
+            CrdTeardown::of(&stored),
+            CrdTeardown::Ungated,
+            "no finalizer is promised for a spec the controller cannot read"
+        );
+        store
+            .propose(ResourceCommand::delete(key.clone(), Reason::Operator))
+            .await
+            .unwrap();
+        assert!(
+            store.get(&key).await.is_none(),
+            "it is removed outright, not wedged Terminating forever"
         );
     }
 }
