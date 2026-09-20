@@ -170,140 +170,178 @@ async fn e1_e2_e3_lifecycle_events_land_in_the_store() {
 
 // ── NODE LEASE ────────────────────────────────────────────────────────
 //
-// ★ Same shape as the events gap. `node_lease` defined the key, the object,
-// the renew interval, the grace period AND the readiness derivation — and
-// nothing ever WROTE a lease, so the derivation had no input and a node's
-// Ready condition could never become Unknown. A Ready that cannot change is
-// not a health signal, it is a constant.
+// ★ THE KUBELET IS JUDGED BY THE LEASE; IT IS NOT A WRITER OF IT. Until
+// T1.3c the kubelet renewed its own node Lease at the top of its own tick,
+// which is a loop vouching for itself: the one write that attested the loop
+// was made BY the loop, so a tick that ran long renewed nothing while the
+// kubelet was working, and a wedged kubelet still read alive right up to its
+// last renewal. It was also a second writer on one key. The single writer is
+// now the runtime's node-lease child (`engenho-runtime/src/node_lease.rs`),
+// which renews from OUTSIDE against this kubelet's liveness row and withholds
+// the renewal while that row is not alive.
+//
+// These tests pin what the kubelet keeps: it READS that Lease and derives the
+// Node's `Ready` condition from it, and it writes no Lease of its own.
 //
 // Invariants:
-//   L1 a tick writes this node's lease into kube-node-lease
-//   L2 the object is a real coordination.k8s.io/v1 Lease naming this node
-//   L3 a fresh lease derives Ready, a stale one NotReady, and one that was
-//      NEVER written derives Unknown — three states, not two
+//   L1 no number of kubelet ticks produces a Lease, and a Lease written by
+//      someone else survives them byte for byte — including across the
+//      renew cadence the deleted renewal fired on
+//   L2 the kubelet still DECLARES the Lease it reads, so the lease child's
+//      renewal is an event that wakes it
+//   L3 a fresh Lease derives Ready=True/KubeletReady on the Node object and
+//      a stale one Ready=Unknown/NodeStatusUnknown — the kubelet reads the
+//      heartbeat it no longer writes
 
-#[tokio::test]
-async fn l1_l2_l3_the_kubelet_writes_a_lease_that_drives_readiness() {
-    use engenho_kubelet::node_lease::{GRACE_PERIOD, NodeReadiness, lease_key, readiness};
-    use std::time::Duration as StdDuration;
+/// Put a Lease for `node` at upstream's key, as the lease child would.
+async fn put_lease(store: &StoreMesh, node: &str, renew_time: &str) -> Value {
+    use engenho_kubelet::node_lease::{lease_key, lease_value};
 
-    let (store, _backend, kubelet) = boot("node-lease").await;
-    kubelet.tick().await.unwrap();
-
-    // L1 — the lease exists, at upstream's key.
-    let lease = store
-        .get(&lease_key("node-A"))
+    store
+        .propose(ResourceCommand::Put {
+            key: lease_key(node),
+            value: lease_value(node, renew_time, 0),
+            expected: None,
+            reason: Reason::Controller,
+        })
         .await
-        .expect("the kubelet wrote its lease");
+        .expect("the lease child's write");
+    store
+        .get(&lease_key(node))
+        .await
+        .expect("the lease is in the store")
+}
 
-    // L2 — a real Lease, not a bag of fields.
-    assert_eq!(lease["kind"], "Lease", "{lease}");
-    assert_eq!(lease["apiVersion"], "coordination.k8s.io/v1", "{lease}");
-    assert_eq!(lease["spec"]["holderIdentity"], "node-A", "{lease}");
-    assert!(
-        lease["spec"]["renewTime"]
-            .as_str()
-            .is_some_and(|t| !t.is_empty()),
-        "a heartbeat carries a time: {lease}"
+/// A renewTime far enough in the past to be past `GRACE_PERIOD` on any clock.
+const STALE_RENEW_TIME: &str = "2020-01-01T00:00:00Z";
+
+/// Boot a store and a kubelet on a test clock, with a Node to publish onto.
+async fn boot_with_node(name: &str) -> (Arc<StoreMesh>, Arc<Kubelet>, TestClock, ResourceKey) {
+    let router = InProcessRouter::new();
+    let cfg = default_config(name).unwrap();
+    let store = Arc::new(
+        StoreMesh::start(1, "in-process://1".into(), router, cfg)
+            .await
+            .unwrap(),
+    );
+    store.initialize_singleton().await.unwrap();
+    assert!(store.wait_for_leadership(Duration::from_secs(3)).await);
+    let clock = TestClock::new();
+    let kubelet = Arc::new(
+        Kubelet::new(store.clone(), Arc::new(FakeBackend::new()), "node-A")
+            .with_clock(clock.as_clock()),
     );
 
-    // L3 — the derivation this write feeds.
-    //
-    // Three states, not two. `Unknown` is never-heartbeat (mid-registration),
-    // `Stale` is heartbeat-then-stopped — collapsing them makes a booting node
-    // look like a dying one, and every autoscaler treats those differently.
-    // Both render "Unknown" on the wire (upstream has no third status) and stay
-    // distinct in the REASON, which is the field that carries the difference.
-    assert_eq!(readiness(Some(StdDuration::ZERO)), NodeReadiness::Ready);
-    assert_eq!(
-        readiness(Some(GRACE_PERIOD + StdDuration::from_secs(1))),
-        NodeReadiness::Stale,
-        "a stale heartbeat is a node that stopped reporting, not an unregistered one"
-    );
-    assert_eq!(
-        readiness(None),
-        NodeReadiness::Unknown,
-        "never heartbeat is the mid-registration state"
-    );
-
-    // ── ★ L4 — THE NODE OBJECT ITSELF. ────────────────────────────────────
-    // Everything above L3 is a PURE FUNCTION CALL. Until 2026-09-14 this test
-    // stopped there, called itself "the derivation this write finally feeds",
-    // and never once read a Node — so it passed identically against a kubelet
-    // that published nothing and a Node carrying the hardcoded
-    // `{"type":"Ready","status":"True"}` literal that `register_node` stamped
-    // at every boot before T1.3a. A test that cannot tell those two apart is
-    // measuring the test.
-    //
-    // The consumer now exists, so assert on what it wrote. The seed below is a
-    // PRE-T1.3a Node — a bare `Ready=True` with no reason and no timestamps —
-    // which is NOT what registration writes today (it creates `Ready=Unknown`,
-    // reason `NodeStatusNeverUpdated`, and never writes a condition onto an
-    // existing Node). It is seeded deliberately: an upgraded cluster still
+    // ── ★ SEEDED AS A PRE-T1.3a NODE, DELIBERATELY. A bare `Ready=True` with
+    // no reason and no timestamps is NOT what registration writes today (it
+    // creates `Ready=Unknown`, reason `NodeStatusNeverUpdated`, and never
+    // writes a condition onto an existing Node). An upgraded cluster still
     // carries Nodes of that shape, and the reason-less literal is the hardest
     // case for "was this superseded or merely left alone?". A second condition
     // this kubelet does not own rides along, so the merge is exercised rather
-    // than assumed. The post-T1.3a shape is covered by
-    // `node_readiness::tests::a_freshly_registered_node_is_moved_off_unknown`.
-    let node_key = engenho_store::ResourceKey::cluster_scoped("", "v1", "Node", "node-A");
+    // than assumed.
+    let node_key = ResourceKey::cluster_scoped("", "v1", "Node", "node-A");
     store
-        .propose(engenho_store::command::ResourceCommand::Put {
+        .propose(ResourceCommand::Put {
             key: node_key.clone(),
-            value: serde_json::json!({
+            value: json!({
                 "kind": "Node",
                 "apiVersion": "v1",
                 "metadata": { "name": "node-A" },
                 "status": { "conditions": [
-                    // The literal this whole brick replaces: no reason, no
-                    // timestamps, never updated.
                     { "type": "Ready", "status": "True" },
-                    // Owned by somebody else. It must survive.
                     { "type": "MemoryPressure", "status": "False" }
                 ]}
             }),
             expected: None,
-            reason: engenho_store::command::Reason::Operator,
+            reason: Reason::Operator,
         })
         .await
         .expect("seed the node");
-    kubelet.tick().await.unwrap();
 
-    let node = store.get(&node_key).await.expect("the node object exists");
-    assert!(
-        engenho_kubelet::node_lease::find_ready_condition(&node)
-            .and_then(|c| c.get("reason"))
-            .is_some(),
-        "the boot-time literal must be SUPERSEDED, not left in place: {node}"
-    );
-    assert!(
-        node["status"]["conditions"]
-            .as_array()
-            .is_some_and(|cs| cs.iter().any(|c| c["type"] == "MemoryPressure")),
-        "merging by type must preserve a condition this kubelet does not own: {node}"
-    );
+    (store, kubelet, clock, node_key)
+}
+
+/// The Node's `Ready` condition as the store holds it, by (status, reason).
+async fn stored_ready(store: &StoreMesh, key: &ResourceKey) -> (String, String) {
+    let node = store.get(key).await.expect("the node object exists");
     let ready = engenho_kubelet::node_lease::find_ready_condition(&node)
-        .expect("the kubelet published a Ready condition");
-    assert_eq!(ready["status"], "True", "fresh lease ⇒ Ready: {node}");
+        .unwrap_or_else(|| panic!("the kubelet published a Ready condition: {node}"));
+    let field = |name: &str| {
+        ready
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or("<missing>")
+            .to_owned()
+    };
+    (field("status"), field("reason"))
+}
+
+#[tokio::test]
+async fn l1_l2_the_kubelet_writes_no_lease_and_leaves_the_one_it_reads_alone() {
+    use engenho_controllers::DeclaresReads;
+    use engenho_kubelet::node_lease::{RENEW_INTERVAL, lease_key};
+    use std::time::Duration as StdDuration;
+
+    let (store, kubelet, clock, node_key) = boot_with_node("no-lease-writer").await;
+
+    // Six ticks spanning more than two renew intervals — the cadence the
+    // deleted renewal fired on, so it would have written at least twice.
+    for _ in 0..3 {
+        kubelet.tick().await.unwrap();
+    }
+    clock.advance(RENEW_INTERVAL * 2 + StdDuration::from_secs(1));
+    for _ in 0..3 {
+        kubelet.tick().await.unwrap();
+    }
+
+    // L1, first half — nothing at upstream's key. The kubelet is not a
+    // writer of its own node Lease.
+    assert!(
+        store.get(&lease_key("node-A")).await.is_none(),
+        "the kubelet wrote a node Lease; its only writer is the runtime's \
+         node-lease child"
+    );
+
+    // ★ POSITIVE CONTROL, and it is not optional. The assertion above passes
+    // just as well against a kubelet whose tick did nothing at all — against
+    // a panic swallowed, a store that refused every write, a tick that
+    // returned before the readiness path. The `Ready` condition is written
+    // ONLY by `publish_node_readiness`, and `NodeStatusNeverUpdated` is the
+    // projection for a node with NO lease, so this says: the tick ran, it
+    // reached the lease consumer, it read no heartbeat, and it still wrote
+    // no Lease of its own.
     assert_eq!(
-        ready["reason"], "KubeletReady",
-        "the reason must be the kubelet's own, not the lifecycle controller's: {node}"
+        stored_ready(&store, &node_key).await,
+        ("Unknown".to_owned(), "NodeStatusNeverUpdated".to_owned()),
+        "with no Lease the kubelet must derive never-heartbeat, not invent a \
+         heartbeat for itself"
     );
-    // The two stamps are DIFFERENT FIELDS with different jobs, and the
-    // published condition must carry both — the boot-time literal carries
-    // neither, which is the cheapest way to tell them apart.
-    assert!(
-        ready
-            .get("lastHeartbeatTime")
-            .and_then(|t| t.as_str())
-            .is_some(),
-        "a published condition records that we looked: {node}"
+
+    // L1, second half — the lease child's write, and the kubelet must leave
+    // it EXACTLY as it found it. Byte-for-byte, because a renewal is
+    // precisely a rewrite of `spec.renewTime`: an equality that only checked
+    // "a Lease is present" would pass against the renewer this deletes.
+    let child_wrote = put_lease(&store, "node-A", &engenho_types::time::now_rfc3339_utc()).await;
+    clock.advance(RENEW_INTERVAL * 2 + StdDuration::from_secs(1));
+    for _ in 0..3 {
+        kubelet.tick().await.unwrap();
+    }
+    assert_eq!(
+        store.get(&lease_key("node-A")).await.as_ref(),
+        Some(&child_wrote),
+        "the kubelet rewrote a Lease it does not own"
     );
+
+    // L2 — deleting the WRITE must not cost the READ. The driver's wake
+    // filter is derived from this declaration and from nothing else, so a
+    // kubelet that stopped declaring Lease would sleep through every renewal
+    // the child makes and re-derive its Ready condition only on the coarse
+    // fallback.
     assert!(
-        ready
-            .get("lastTransitionTime")
-            .and_then(|t| t.as_str())
-            .is_some(),
-        "and when the state last changed: {node}"
+        kubelet.reads().includes("Lease"),
+        "the kubelet reads the Lease it no longer writes, so it must still \
+         declare it"
     );
 
     drop(kubelet);
@@ -316,74 +354,59 @@ async fn l1_l2_l3_the_kubelet_writes_a_lease_that_drives_readiness() {
 }
 
 #[tokio::test]
-async fn l4_the_lease_renews_on_its_interval_not_on_every_tick() {
-    // ★ THIS IS A REGRESSION TEST FOR A REAL BREAK, not a hypothetical. The
-    // first version of the lease wiring wrote on every tick, so every idle
-    // reconcile became a store write and the revision advanced forever —
-    // defeating the idempotent-skip hot-loop defense the rest of this
-    // controller is built on. `deployment_status_converges_then_reconcile_
-    // is_bounded` caught it, which is exactly what that tripwire is for.
-    //
-    // Upstream renews on RENEW_INTERVAL rather than per sync loop for the
-    // same reason. The cadence is the fix; the write is not the problem.
-    use engenho_kubelet::node_lease::{RENEW_INTERVAL, lease_key};
-    use std::time::Duration as StdDuration;
+async fn l3_the_node_condition_follows_the_lease_the_kubelet_did_not_write() {
+    let (store, kubelet, _clock, node_key) = boot_with_node("lease-drives-readiness").await;
 
-    let router = InProcessRouter::new();
-    let cfg = default_config("lease-cadence").unwrap();
-    let store = Arc::new(
-        StoreMesh::start(1, "in-process://1".into(), router, cfg)
-            .await
-            .unwrap(),
-    );
-    store.initialize_singleton().await.unwrap();
-    assert!(store.wait_for_leadership(Duration::from_secs(3)).await);
-    let backend = Arc::new(FakeBackend::new());
-    let clock = TestClock::new();
-    let sink = Arc::new(StoreEventSink::new(Arc::new(MeshEventStore {
-        store: store.clone(),
-    })));
-    let kubelet = Arc::new(
-        Kubelet::new(store.clone(), backend, "node-A")
-            .with_event_sink(sink)
-            .with_clock(clock.as_clock()),
-    );
-
+    // A fresh heartbeat, written by somebody else.
+    put_lease(&store, "node-A", &engenho_types::time::now_rfc3339_utc()).await;
     kubelet.tick().await.unwrap();
-    let first = store
-        .get(&lease_key("node-A"))
-        .await
-        .expect("the first tick always renews");
-    let rev_after_first = store.current_revision().await;
 
-    // Five more ticks INSIDE the interval must write nothing at all.
-    for _ in 0..5 {
-        kubelet.tick().await.unwrap();
-    }
     assert_eq!(
-        store.current_revision().await,
-        rev_after_first,
-        "ticks inside RENEW_INTERVAL advance no revision — this is the \
-         idempotent-skip invariant the first version broke"
+        stored_ready(&store, &node_key).await,
+        ("True".to_owned(), "KubeletReady".to_owned()),
+        "a fresh Lease must supersede the boot-time literal, and the reason \
+         must be the kubelet's own, not the lifecycle controller's"
     );
 
-    // Past the interval, it renews again.
-    //
-    // Judged by the REVISION, not by renewTime: that field is wall-clock
-    // (an Instant has no calendar meaning, so an operator-facing timestamp
-    // cannot come from the test clock), and both writes land inside the
-    // same real second — so comparing timestamps would report "no write"
-    // for a write that definitely happened. The revision is the honest
-    // observable for "did the store change".
-    clock.advance(RENEW_INTERVAL + StdDuration::from_secs(1));
-    kubelet.tick().await.unwrap();
+    let node = store.get(&node_key).await.expect("the node object exists");
     assert!(
-        store.current_revision().await > rev_after_first,
-        "past the interval the heartbeat actually beats"
+        node["status"]["conditions"]
+            .as_array()
+            .is_some_and(|cs| cs.iter().any(|c| c["type"] == "MemoryPressure")),
+        "merging by type must preserve a condition this kubelet does not own: {node}"
+    );
+    // The two stamps are DIFFERENT FIELDS with different jobs, and the
+    // published condition must carry both — the boot-time literal carries
+    // neither, which is the cheapest way to tell them apart.
+    let ready = engenho_kubelet::node_lease::find_ready_condition(&node)
+        .expect("the kubelet published a Ready condition");
+    assert!(
+        ready
+            .get("lastHeartbeatTime")
+            .and_then(Value::as_str)
+            .is_some(),
+        "a published condition records that we looked: {node}"
     );
     assert!(
-        store.get(&lease_key("node-A")).await.is_some(),
-        "and the lease is still there: {first}"
+        ready
+            .get("lastTransitionTime")
+            .and_then(Value::as_str)
+            .is_some(),
+        "and when the state last changed: {node}"
+    );
+
+    // The child stops renewing — a wedged kubelet, or a dead one. The Lease
+    // ages out, and the Node must follow it DOWN. This is the direction that
+    // self-renewal could never report: a kubelet renewing its own lease at
+    // tick start is alive by construction whenever the write happens.
+    put_lease(&store, "node-A", STALE_RENEW_TIME).await;
+    kubelet.tick().await.unwrap();
+
+    assert_eq!(
+        stored_ready(&store, &node_key).await,
+        ("Unknown".to_owned(), "NodeStatusUnknown".to_owned()),
+        "a stale heartbeat is a node that stopped reporting — Unknown, not \
+         False, and distinct in REASON from one that never reported"
     );
 
     drop(kubelet);

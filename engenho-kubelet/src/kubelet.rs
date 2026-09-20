@@ -750,20 +750,18 @@ pub struct Kubelet {
     /// that pod (see [`Kubelet::reconcile_pod`]). Announces through the same
     /// sink as `events`.
     sweep: Sweep,
-    /// When this kubelet last wrote its node lease.
+    /// When this kubelet last rewrote its pods' projected `ServiceAccount`
+    /// tokens.
     ///
-    /// ★ THE CADENCE IS LOAD-BEARING, not a nicety. A heartbeat written on
-    /// every tick makes every idle reconcile a STORE WRITE, which advances
-    /// the revision forever and defeats the idempotent-skip defense the
-    /// rest of this controller is built around — caught by
+    /// ★ THE CADENCE IS LOAD-BEARING, not a nicety. Periodic work repeated on
+    /// every tick makes every idle reconcile DO something — re-minting here is
+    /// a filesystem write, and the node lease this kubelet used to renew (now
+    /// the runtime's node-lease child, T1.3c) was a STORE write, which
+    /// advances the revision forever and defeats the idempotent-skip defense
+    /// the rest of this controller is built around — caught by
     /// `deployment_status_converges_then_reconcile_is_bounded`, which is
-    /// exactly the hot-loop tripwire it exists to be. Upstream renews on
-    /// `RENEW_INTERVAL`, not per sync loop, for the same reason.
-    last_lease_renewal: Mutex<Option<Instant>>,
-    /// When this kubelet last rewrote its pods' projected ServiceAccount
-    /// tokens. Same cadence discipline as `last_lease_renewal` and for the
-    /// same reason — re-minting on every tick would make every idle reconcile
-    /// a filesystem write.
+    /// exactly the hot-loop tripwire it exists to be. Upstream paces its own
+    /// periodic work on an interval, not per sync loop, for the same reason.
     last_sa_refresh: Mutex<Option<Instant>>,
     node_name: String,
     /// Bookkeeping for every Pod we started, keyed by its typed
@@ -801,7 +799,6 @@ impl Kubelet {
                 engenho_controllers::event_recorder::Reason::Failed,
             ),
             sa_projector: Arc::new(crate::pod_volume::NoServiceAccountProjection),
-            last_lease_renewal: Mutex::new(None),
             last_sa_refresh: Mutex::new(None),
             node_name: node_name.into(),
             local: Mutex::new(BTreeMap::new()),
@@ -957,7 +954,7 @@ impl Kubelet {
         let interval = Self::sa_refresh_interval(lifetime);
 
         // Due yet? Read against the injected clock so the cadence is testable
-        // without sleeping — the same discipline `renew_node_lease` uses.
+        // without sleeping.
         {
             let now = self.now();
             let mut last = self.last_sa_refresh.lock().await;
@@ -1012,69 +1009,12 @@ impl Kubelet {
         report
     }
 
-    /// Write this node's heartbeat into `kube-node-lease`.
-    ///
-    /// ★ THIS IS THE PRODUCER `node_lease` WAS MISSING. The module defined
-    /// the key, the object shape, the renew interval, the grace period and
-    /// the readiness derivation — and nothing ever wrote a lease, so the
-    /// derivation had no input and every node's readiness stayed whatever
-    /// it was first set to. A `Ready` condition that cannot become
-    /// `Unknown` is not a health signal, it is a constant.
-    ///
-    /// `transitions` is left at 0: it counts LEADER transitions, which is
-    /// meaningful for a lock-style Lease and not for a heartbeat one. A
-    /// number incremented for its own sake is worse than a stable zero.
-    async fn renew_node_lease(&self) {
-        // Due yet? First call always is; after that, only every
-        // RENEW_INTERVAL. Read against this kubelet's injected clock so the
-        // cadence is testable without sleeping.
-        {
-            let now = self.now();
-            let mut last = self.last_lease_renewal.lock().await;
-            if let Some(prev) = *last {
-                if now.saturating_duration_since(prev) < crate::node_lease::RENEW_INTERVAL {
-                    return;
-                }
-            }
-            *last = Some(now);
-        }
-
-        let key = crate::node_lease::lease_key(&self.node_name);
-        let value = crate::node_lease::lease_value(
-            &self.node_name,
-            // MicroTime, as upstream: a renewal is a distinct write even
-            // when two land inside one second.
-            &engenho_types::time::now_micro_time_utc(),
-            0,
-        );
-        if let Err(e) = self
-            .store
-            .propose(engenho_store::command::ResourceCommand::Put {
-                key,
-                value,
-                // No precondition: a heartbeat is last-writer-wins by
-                // definition. A CAS would make a lost race look like a dead
-                // node, which is the exact misreading this lease exists to
-                // prevent.
-                expected: None,
-                reason: engenho_store::command::Reason::Controller,
-            })
-            .await
-        {
-            warn!(
-                node = %self.node_name,
-                error = %e,
-                "node lease renewal failed; the node may be reported NotReady"
-            );
-        }
-    }
-
     /// Derive this node's `Ready` condition from its Lease and publish it.
     ///
     /// ── ★ THE CONSUMER `node_lease` WAS MISSING ───────────────────────────
     /// `readiness()` and `ready_condition()` were written, documented and
-    /// tested, and had **zero non-test callers**. The producer above writes a
-    /// heartbeat every 10s and nothing ever read it, so the Node's condition
+    /// tested, and had **zero non-test callers**. A heartbeat was written
+    /// every 10s and nothing ever read it, so the Node's condition
     /// stayed the literal `{"type":"Ready","status":"True"}` that
     /// `register_node` USED TO stamp at every boot — for the life of the
     /// process, on every node. The scheduler consumed that value, so it was a
@@ -1090,13 +1030,15 @@ impl Kubelet {
     /// current cluster, and the `True` literal only on a Node registered
     /// before that fix and never re-created since.
     ///
-    /// ── ★ WHY IT DERIVES FROM THE LEASE AS READ BACK, NOT FROM `now()` ────
+    /// ── ★ WHY IT DERIVES FROM THE LEASE, NOT FROM `now()` ─────────────────
     /// Judging our own liveness from our own clock is circular: this code only
     /// runs when the kubelet is alive, so it could only ever conclude "alive".
-    /// Reading the Lease back out of the store makes one real failure
-    /// observable — **the store being unreachable**. If `propose` above failed,
-    /// or the mesh is partitioned, the lease we read is stale (or absent) and
-    /// the condition honestly degrades, even though this process is running.
+    /// Reading the Lease out of the store makes real failures observable —
+    /// **the store being unreachable**, and, since T1.3c, **this kubelet being
+    /// wedged**: the Lease's single writer is the runtime's node-lease child,
+    /// which withholds a renewal while this kubelet's liveness row is not
+    /// alive. Either way the lease we read is stale (or absent) and the
+    /// condition honestly degrades, even though this process is running.
     ///
     /// ── ★ WHAT IT STILL CANNOT DO, NAMED RATHER THAN IMPLIED ──────────────
     /// A node whose engenho process is DEAD writes neither the lease nor the
@@ -2538,21 +2480,19 @@ impl Controller for Kubelet {
     }
 
     async fn tick(&self) -> Result<ReconcileOutcome, ControllerError> {
-        // ── NODE LEASE. Renewed FIRST, before any pod work, and this
-        // ordering is the point: the lease says "this kubelet is alive",
-        // and a kubelet that renews only after a slow reconcile reports
-        // itself unhealthy precisely when it is busiest. Upstream renews on
-        // its own cadence for the same reason.
+        // ── NODE READINESS. The kubelet does NOT renew its own Lease: that
+        // is the runtime's node-lease child, the single writer (T1.3c). A
+        // renewal made from inside this tick could only ever say "a tick
+        // began", so a kubelet wedged mid-tick kept vouching for itself, and
+        // the one write that judged this loop was made by the loop. The
+        // child renews from OUTSIDE, against this kubelet's liveness row, and
+        // withholds the renewal when that row is not alive.
         //
-        // Renewal failure is logged, never fatal — a kubelet that stops
-        // managing containers because it could not write a heartbeat has
-        // turned an observability problem into an outage.
-        self.renew_node_lease().await;
-        // Read that heartbeat back and turn it into the Node's Ready
-        // condition. Deliberately AFTER the renew and on EVERY tick, not on
-        // the renew's 10s cadence: the interesting case is the one where the
-        // renew above FAILED, and a consumer that only runs when the producer
-        // succeeded can never observe that.
+        // What runs here is the CONSUMER: read the heartbeat as the store has
+        // it and turn it into the Node's Ready condition, on EVERY tick, not
+        // on the renewal's cadence. The interesting case is the one where no
+        // renewal landed, and a consumer that only ran when the producer
+        // succeeded could never observe that.
         self.publish_node_readiness().await;
 
         let pods = self.store.list("", "v1", "Pod", None).await;
@@ -2598,7 +2538,7 @@ impl Controller for Kubelet {
         // ── PROJECTED-TOKEN REFRESH. After cleanup so a pod on its way out
         // is not re-minted, and before the start/status work so a long-lived
         // pod's credential is renewed on the same tick that keeps it running.
-        // Its own cadence gate, like the lease above; failures are logged
+        // Its own cadence gate — see `last_sa_refresh`; failures are logged
         // there and never reach this outcome.
         let sa = self.refresh_service_account_projections(&bound).await;
         if sa.refreshed > 0 || sa.failed > 0 {
@@ -2705,10 +2645,13 @@ impl Controller for Kubelet {
 /// environment and host aliases, and the `ConfigMaps`, Secrets,
 /// `ServiceAccounts`, claims and volumes a pod's volumes and env name.
 ///
-/// The Lease and Node are also what it writes, once per renewal and on a
-/// readiness change: its own write wakes it once more, bounded, never in a
-/// loop. The filter is by kind, so a Lease renewed by any other holder wakes
-/// it too; a filter narrowed to its own objects is not built yet.
+/// The Node is the only one of those it also WRITES, on a readiness change:
+/// its own write wakes it once more, bounded, never in a loop. The Lease it
+/// reads and never writes — since T1.3c its single writer is the runtime's
+/// node-lease child, so a renewal is an event from outside that wakes this
+/// kubelet to re-derive the condition. The filter is by kind, so a Lease
+/// renewed for any other node wakes it too; a filter narrowed to its own
+/// objects is not built yet.
 ///
 /// The Node read goes through `node_readiness::publish_ready`, which takes
 /// the key as an argument, so the runtime's read census counts it as computed
