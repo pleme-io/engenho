@@ -94,6 +94,16 @@
 //! threshold a driver logs BLOCKED at and the one liveness judges against
 //! are one value ([`Windows`]).
 //!
+//! ## The would-reject ledger's Events (T0.11)
+//!
+//! Every gate in `Rollout::Shadow` records what `Enforce` would have
+//! refused into the daemon's ONE [`engenho_substrate::WouldRejectLedger`].
+//! [`WouldRejectEvents`] is the catalog child that turns those recordings
+//! into `v1.Event`s on this node's Node, one per tick that saw a series
+//! grow, so the refusals a Shadow gate is allowing are legible to kubectl
+//! and not only to `/metrics` and the daemon's own log. It reports the
+//! DELTA since its last Event, never the running total.
+//!
 //! ## Dormant controllers (T5.11)
 //!
 //! Every type that implements [`engenho_controllers::Controller`] is either
@@ -156,6 +166,7 @@ mod runtime;
 mod runtime_health;
 #[cfg(test)]
 mod testing;
+mod would_reject_events;
 
 pub use boot_config::{PkiField, Unhonoured};
 pub use child::{
@@ -174,3 +185,4 @@ pub use runtime_health::{
     RELIST_PERIOD, RELIST_THRESHOLD, Relist, RelistFault, RelistLedger, Relisted, Relister,
     RuntimeHealth, RuntimeHealthSource, RuntimeSight, Staleness,
 };
+pub use would_reject_events::WouldRejectEvents;

@@ -116,6 +116,7 @@ engenho_controllers::closed_enum! {
         NetworkPolicy,
         CsiRegistrar,
         CniStatus,
+        WouldRejectEvents,
         Kubelet,
     }
 }
@@ -171,6 +172,7 @@ impl Driver {
             Self::NetworkPolicy => "network-policy",
             Self::CsiRegistrar => "csi-registrar",
             Self::CniStatus => "cni-status",
+            Self::WouldRejectEvents => "would-reject-events",
             Self::Kubelet => "kubelet",
         }
     }
@@ -193,7 +195,14 @@ impl Driver {
             | Self::VolumeSnapshot
             | Self::PvcProtection
             | Self::ServedCapability
-            | Self::CniStatus => TickState::Stateless,
+            | Self::CniStatus
+            // It holds the series totals it last reported — a dedup memory,
+            // not working state. It is written in one step AFTER the Event
+            // is recorded, and read through `PoisonError::into_inner`, so a
+            // tick that panics leaves it exactly as it found it and the next
+            // tick re-derives the whole delta from the ledger. Same shape as
+            // the node lease's `last` (`NODE_LEASE_TICK_STATE`).
+            | Self::WouldRejectEvents => TickState::Stateless,
             // The `local` pod map lives across ticks.
             Self::Kubelet
             // The registered-handler map (a std Mutex) drives
@@ -256,6 +265,10 @@ impl Driver {
             | Self::NetworkPolicy
             | Self::CsiRegistrar
             | Self::CniStatus
+            // A switch here would be a switch on whether the cluster can
+            // say that a Shadow gate is allowing refusals — the one
+            // in-cluster warning before a gate is flipped to Enforce.
+            | Self::WouldRejectEvents
             | Self::Kubelet => true,
         }
     }

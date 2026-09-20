@@ -14,6 +14,17 @@
 //! records into the ledger the runtime exposes is on the running daemon's
 //! `/metrics`, and the scrape follows the ledger live rather than a copy.
 //!
+//! ## The in-cluster half
+//!
+//! `/metrics` and the daemon's log are both OUTSIDE the cluster. The second
+//! test here pins the other reader: the same refusal becomes a `v1.Event`
+//! an operator holding only kubectl can list, emitted by the runtime's
+//! `would-reject-events` driver off the same one ledger. It is an
+//! end-to-end assertion on purpose — the unit tests beside the emitter say
+//! it computes the right Event, and say nothing about whether the runtime
+//! handed it the DAEMON's ledger and the store-backed sink rather than
+//! fresh ones of its own, which is the way this wiring fails silently.
+//!
 //! Tier: only-mitigated. `RouterState::new` still builds a private default,
 //! so a second ledger is representable; this test is what catches the
 //! runtime forgetting to replace it.
@@ -46,6 +57,11 @@ fn probe_sample(count: u64) -> String {
         PROBE_GATE.name()
     )
 }
+
+/// A gate for the Event half, distinct from [`PROBE_GATE`] so the two
+/// tests cannot read each other's series. Its name is not a substring of
+/// the other's: the assertions below match on the message text.
+const EVENT_GATE: Gate = Gate::new("i23_event_probe", Rollout::Shadow);
 
 /// Ephemeral store, fake kubelet backend, plaintext, every listener on an
 /// ephemeral loopback port so this binary runs beside the others.
@@ -134,6 +150,112 @@ async fn a_shadow_refusal_counted_in_the_runtime_ledger_is_on_the_daemons_scrape
     assert!(
         after_two.contains(&probe_sample(2)),
         "the second refusal is on the next scrape; got:\n{after_two}"
+    );
+
+    rt.shutdown().await.expect("clean shutdown");
+}
+
+// ── the in-cluster half: the same refusal as an Event ──────────────────
+
+/// Every Event in `default` whose message names `gate`, newest read last.
+///
+/// Listed over HTTP, the way `kubectl get events` reads them: a store read
+/// would pass even if `Event` had fallen out of the served catalog.
+async fn events_naming(
+    client: &reqwest::Client,
+    rt: &Runtime,
+    gate: &str,
+) -> Vec<serde_json::Value> {
+    let resp = client
+        .get(format!(
+            "http://{}/api/v1/namespaces/default/events",
+            rt.local_addr()
+        ))
+        .send()
+        .await
+        .expect("LIST events reaches the daemon");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK, "LIST events");
+    let body: serde_json::Value = resp.json().await.expect("the list body is JSON");
+    body["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| {
+            e["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(gate))
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shadow_refusal_becomes_an_event_an_operator_can_list_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut cfg = config(dir.path());
+    // The emitter reads nothing from the store, so only the fallback tick
+    // drives it; 30 s (the prescribed default) would make this test a
+    // half-minute wait.
+    cfg.controllers.fallback_interval_seconds = 1;
+    let rt = Runtime::start(cfg).await.expect("the runtime boots");
+    let client = admin_client(dir.path());
+
+    // Two refusals of one gate, judged against the ledger the runtime hands
+    // every gate-owning component — exactly as the apiserver's typed-decode
+    // gate does in production.
+    for subject in ["default/event-a", "default/event-b"] {
+        assert_eq!(
+            EVENT_GATE.judge(Err(ProbeFailed), rt.would_reject(), &subject),
+            Ok(Proceed::Shadowed(ProbeFailed))
+        );
+    }
+
+    // The driver ticks on its fallback; wait for the Event rather than for
+    // a fixed number of seconds.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let found = loop {
+        let events = events_naming(&client, &rt, EVENT_GATE.name()).await;
+        if !events.is_empty() {
+            break events;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no Event named the gate within 30 s: a Shadow refusal is visible only to /metrics \
+             and the daemon log, which an operator holding kubectl cannot read"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+
+    assert_eq!(
+        found.len(),
+        1,
+        "one Event for the burst, not one per refusal"
+    );
+    let event = &found[0];
+    assert_eq!(event["reason"], "WouldReject");
+    assert_eq!(event["type"], "Warning");
+    assert_eq!(event["involvedObject"]["kind"], "Node");
+    assert_eq!(event["involvedObject"]["name"], "node-A");
+    let message = event["message"]
+        .as_str()
+        .expect("the Event carries a message");
+    assert!(
+        message.contains("refuse 2 "),
+        "the Event says how many were refused: {message}"
+    );
+    assert!(
+        message.contains("probe_failed"),
+        "the Event names the reason: {message}"
+    );
+
+    // And the ledger being cumulative does not become an Event per tick:
+    // several more fallbacks pass with nothing new refused.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let again = events_naming(&client, &rt, EVENT_GATE.name()).await;
+    assert_eq!(
+        again.len(),
+        1,
+        "a ledger that has not grown must not put a fresh Event on the Node every tick"
     );
 
     rt.shutdown().await.expect("clean shutdown");

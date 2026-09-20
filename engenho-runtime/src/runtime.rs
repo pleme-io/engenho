@@ -54,6 +54,7 @@ use crate::node_registration::{HostOwned, register_node};
 use crate::panics::PanicCounter;
 use crate::rebind::serve_rebinding;
 use crate::runtime_health::RuntimeHealthSource;
+use crate::would_reject_events::WouldRejectEvents;
 
 /// The assembled single-node runtime. Owns the store spine, the
 /// apiserver, every child task (drivers + listeners, one owned set), and the
@@ -432,8 +433,15 @@ impl Runtime {
         //    handler_sink) and the :10250 kubelet + :2379 etcd-façade
         //    listeners, into ONE owned set that `main` watches. Returns the
         //    Arc<Kubelet> so the Pod `/log` reader can be wired in.
-        let (children, kubelet) =
-            spawn_children(&boot, &store, &backend, scheduler, &handler_sink, windows);
+        let (children, kubelet) = spawn_children(
+            &boot,
+            &store,
+            &backend,
+            scheduler,
+            &handler_sink,
+            windows,
+            &would_reject,
+        );
         info!(count = children.len(), "children spawned");
         // From here the health endpoints report every spawned child, each
         // Unknown until its first beat.
@@ -2632,8 +2640,17 @@ fn spawn_children(
     scheduler: ConfiguredScheduler,
     handler_sink: &Arc<dyn DynamicHandlerSink>,
     windows: Windows,
+    would_reject: &Arc<WouldRejectLedger>,
 ) -> (Children, Arc<Kubelet>) {
-    let parts = Parts::assemble(boot, store, backend, scheduler, handler_sink, windows);
+    let parts = Parts::assemble(
+        boot,
+        store,
+        backend,
+        scheduler,
+        handler_sink,
+        windows,
+        would_reject,
+    );
     let children = Children::spawn_catalog(boot, |child, before| parts.task(child, before));
     (children, parts.kubelet)
 }
@@ -2775,6 +2792,11 @@ struct Parts<'a> {
     /// announce a parent they cannot reconcile (a template of the wrong
     /// shape) on that parent, and carry on with the rest.
     events: Arc<dyn EventSink>,
+    /// The daemon's ONE would-reject ledger, the same `Arc` the apiserver
+    /// renders `engenho_would_reject_total` from. The Event emitter reads
+    /// it here rather than building its own: a second ledger would be a set
+    /// of refusals whose Events and whose metric disagree.
+    would_reject: &'a Arc<WouldRejectLedger>,
     scheduler: Arc<ConfiguredSchedulerLoop>,
     kubelet: Arc<Kubelet>,
 }
@@ -2787,6 +2809,7 @@ impl<'a> Parts<'a> {
         scheduler: ConfiguredScheduler,
         handler_sink: &'a Arc<dyn DynamicHandlerSink>,
         windows: Windows,
+        would_reject: &'a Arc<WouldRejectLedger>,
     ) -> Self {
         let ns = boot.controllers_namespace.clone();
         let csi_drivers = engenho_kubelet::DriverTable::new();
@@ -2809,6 +2832,7 @@ impl<'a> Parts<'a> {
             windows,
             csi_drivers,
             events,
+            would_reject,
             scheduler,
             kubelet,
         }
@@ -3066,6 +3090,22 @@ impl<'a> Parts<'a> {
                     self.boot.node_name.clone(),
                     std::path::PathBuf::from(CNI_CONFIG_DIR),
                     CNI_INSTALL,
+                ),
+            ),
+            // Would-reject Events: the daemon's would-reject ledger, made
+            // legible to kubectl. A gate in Shadow lets through what Enforce
+            // would refuse and records it in the ledger; until this driver
+            // that recording reached only the daemon's log and /metrics, so
+            // an operator with kubectl and no shell on the node could not
+            // tell whether flipping the gate to Enforce would start
+            // rejecting real objects. It reads nothing from the store, so
+            // the fallback tick drives it.
+            Driver::WouldRejectEvents => self.watch(
+                driver,
+                WouldRejectEvents::new(
+                    Arc::clone(self.would_reject),
+                    events(),
+                    self.boot.node_name.clone(),
                 ),
             ),
             // Kubelet: bound Pod → container via the backend.
@@ -3865,11 +3905,12 @@ mod tests {
         // converging that kind), so the arithmetic here is the tripwire.
         // Moving it is correct ONLY alongside an intentional change to the
         // driver set — which is what added served_capability, then
-        // volume_snapshot (19 → 20), and now pvc_protection (20 → 21, W9).
+        // volume_snapshot (19 → 20), pvc_protection (20 → 21, W9) and now
+        // would_reject_events (21 → 22, T0.11).
         // Every driver in the catalog is on in this config, so it is also the
         // catalog's size.
-        assert_eq!(running_drivers(&rt), 21);
-        assert_eq!(Driver::ALL.len(), 21);
+        assert_eq!(running_drivers(&rt), 22);
+        assert_eq!(Driver::ALL.len(), 22);
         rt.shutdown().await.unwrap();
     }
 
@@ -4170,11 +4211,11 @@ mod tests {
     #[tokio::test]
     async fn disabling_service_routing_drops_one_driver() {
         // Gating works: turning off enable.service_routing removes exactly
-        // one spawned driver (21 → 20).
+        // one spawned driver (22 → 21).
         let mut cfg = ephemeral_test_config();
         cfg.controllers.enable.service_routing = false;
         let rt = Runtime::start(cfg).await.unwrap();
-        assert_eq!(running_drivers(&rt), 20);
+        assert_eq!(running_drivers(&rt), 21);
         assert!(
             rt.children()
                 .get(Child::Driver(Driver::ServiceRouting))
@@ -4251,6 +4292,9 @@ mod tests {
                 None
             )],
             Driver::CniStatus => vec![file!("engenho-controllers/src/cni_status.rs")],
+            Driver::WouldRejectEvents => {
+                vec![file!("engenho-runtime/src/would_reject_events.rs")]
+            }
             Driver::Kubelet => vec![file!("engenho-kubelet/src/kubelet.rs")],
         }
     }
