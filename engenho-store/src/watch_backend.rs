@@ -337,12 +337,6 @@ struct WatcherHandle {
     /// When this watcher last received a bookmark (or was registered).
     /// Gates per-watcher cadence against the store-level ticker.
     last_bookmark_at: tokio::time::Instant,
-    /// The revision of the last bookmark actually delivered to this
-    /// watcher (`None` = none yet). Suppresses repeated same-revision
-    /// bookmarks while still emitting the FIRST heartbeat at the
-    /// current revision (even on a quiescent store) + a fresh one each
-    /// time the revision advances.
-    last_bookmarked_rev: Option<Revision>,
     /// Terminal-Gone slot shared with the [`WatchStream`].
     gone: Arc<GoneSlot>,
     /// `true` once overflow has been armed — the handle is dead + will
@@ -581,7 +575,6 @@ impl WatcherRegistry {
             capacity,
             bookmark_every: opts.bookmark_every,
             last_bookmark_at: tokio::time::Instant::now(),
-            last_bookmarked_rev: None,
             gone: gone.clone(),
             overflowed: false,
         };
@@ -647,19 +640,28 @@ impl WatcherRegistry {
         });
     }
 
-    /// Tick bookmarks: for every live watcher that is DUE (cadence
-    /// non-zero AND `now - last_bookmark_at >= bookmark_every`) AND not
-    /// already bookmarked at `current` (`last_bookmarked_rev !=
-    /// Some(current)`), enqueue a `Bookmark(current)`. Called UNDER THE
-    /// CATALOG LOCK by the store-level ticker, which passes
-    /// `now = tokio::time::Instant::now()`.
+    /// Tick bookmarks: every live watcher that is DUE (cadence non-zero
+    /// AND `now - last_bookmark_at >= bookmark_every`) gets a
+    /// `Bookmark(current)`. Called UNDER THE CATALOG LOCK by the
+    /// store-level ticker, which passes `now = tokio::time::Instant::now()`.
     ///
-    /// The `last_bookmarked_rev` gate (rather than `last_seen <
-    /// current`) means: a quiescent store STILL emits the first
-    /// heartbeat bookmark at the current revision (even when the
-    /// watcher subscribed at that revision), but repeated same-revision
-    /// bookmarks are suppressed; a fresh bookmark fires each time the
-    /// revision advances. Consecutive bookmarks are non-decreasing.
+    /// A bookmark is a KEEPALIVE, so the only gate is the cadence: a
+    /// store parked at one revision sends that revision once per period
+    /// for as long as the watch is open. Repeating a revision is not a
+    /// redundancy to suppress — it is the signal that the watch is alive
+    /// and nothing has happened. Since `current` is the store's
+    /// revision, which only moves forward, consecutive bookmarks are
+    /// non-decreasing by construction.
+    ///
+    /// This is what the `bookmark.multiple_bookmarks_monotonic` oracle
+    /// row counts over HTTP: a watch open across several periods must
+    /// see more than one bookmark, each at or above the last.
+    ///
+    /// Whether a bookmark at or below the watch's own start revision
+    /// reaches the CLIENT is the HTTP layer's rule, not this one
+    /// (`WatchProgress::forwards_bookmark` drops `rev <= start`, matching
+    /// upstream's plain-watch behaviour); the store's own consumers take
+    /// the first heartbeat at the revision they subscribed at.
     ///
     /// Bookmarks are best-effort: a Full channel SKIPS the bookmark
     /// (it's redundant with the pending events) and is NOT counted as
@@ -671,7 +673,7 @@ impl WatcherRegistry {
             }
             let due = !h.bookmark_every.is_zero()
                 && now.duration_since(h.last_bookmark_at) >= h.bookmark_every;
-            if !due || h.last_bookmarked_rev == Some(current) {
+            if !due {
                 return true;
             }
             match h.tx.try_send(ChangeSignal::Bookmark(current)) {
@@ -679,7 +681,6 @@ impl WatcherRegistry {
                     if current > h.last_seen {
                         h.last_seen = current;
                     }
-                    h.last_bookmarked_rev = Some(current);
                     h.last_bookmark_at = now;
                     true
                 }
@@ -1392,7 +1393,7 @@ mod tests {
         assert_eq!(reg.len(), 0);
     }
 
-    // ── Bookmark tick advances last_seen + skips when redundant ────
+    // ── Bookmark tick: one per period, advancing last_seen ────────
 
     #[tokio::test]
     async fn bookmark_tick_delivers_then_advances() {
@@ -1415,13 +1416,62 @@ mod tests {
             Some(Ok(WatchSignal::Bookmark(rev))) => assert_eq!(rev, Revision(5)),
             other => panic!("expected bookmark, got {other:?}"),
         }
-        // last_seen now 5 → ticking at 5 again delivers nothing.
+        // A second period at the SAME revision is a keepalive, not a
+        // redundancy: it is delivered again.
         reg.tick_bookmarks(Revision(5), base + Duration::from_secs(2));
-        // Tick at 7 (well past cadence) delivers a new bookmark.
+        match stream.next().await {
+            Some(Ok(WatchSignal::Bookmark(rev))) => assert_eq!(rev, Revision(5)),
+            other => panic!("expected a repeat bookmark 5, got {other:?}"),
+        }
+        // Tick at 7 (well past cadence) delivers the advanced revision.
         reg.tick_bookmarks(Revision(7), base + Duration::from_secs(3));
         match stream.next().await {
             Some(Ok(WatchSignal::Bookmark(rev))) => assert_eq!(rev, Revision(7)),
             other => panic!("expected bookmark 7, got {other:?}"),
+        }
+    }
+
+    /// A watch on a store that never moves still gets a heartbeat every
+    /// period. This is the store-level half of the
+    /// `bookmark.multiple_bookmarks_monotonic` oracle row (a watch
+    /// opened at 100, one write to 101, then repeated bookmarks at 101
+    /// while nothing else happens). Before this, a repeat at an
+    /// unchanged revision was suppressed, so the quiet watch heard
+    /// nothing at all until its `timeoutSeconds` closed it.
+    #[tokio::test]
+    async fn quiet_watcher_is_bookmarked_once_per_period() {
+        let mut reg = WatcherRegistry::new();
+        // Registered at 5 while the store stands at 6, with no replay:
+        // the store then stays parked at 6.
+        let opts = WatchOpts {
+            from: Revision(5),
+            buffer: 8,
+            bookmark_every: Duration::from_millis(100),
+        };
+        let mut stream = reg.register_captured(Vec::new(), Revision(6), &opts);
+        let base = tokio::time::Instant::now();
+        // 350 ms of a parked store: three whole periods elapse.
+        for ms in [100_u64, 200, 300] {
+            reg.tick_bookmarks(Revision(6), base + Duration::from_millis(ms));
+        }
+        // Every wait is BOUNDED: a heartbeat that never arrives has to
+        // FAIL this test, not hang it. The three signals are already
+        // queued by the ticks above, so the timeout arm is reachable
+        // only on the missing-bookmark path it names.
+        for nth in 1..=3 {
+            match tokio::time::timeout(Duration::from_secs(1), stream.next()).await {
+                Ok(Some(Ok(WatchSignal::Bookmark(rev)))) => {
+                    assert_eq!(rev, Revision(6), "bookmark {nth} marks the parked revision");
+                }
+                Ok(other) => {
+                    panic!("expected bookmark {nth} of 3 at the parked revision, got {other:?}")
+                }
+                Err(_) => panic!(
+                    "a store parked at revision 6 delivered only {} of 3 heartbeat bookmarks \
+                     across 3 whole periods: a quiet watch gets no keepalive",
+                    nth - 1
+                ),
+            }
         }
     }
 
