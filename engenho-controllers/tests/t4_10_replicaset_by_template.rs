@@ -13,7 +13,9 @@
 //! * **M2** an equivalent but byte-different template creates no
 //!   `ReplicaSet` (red on the hash matcher) — including a `ReplicaSet`
 //!   stored before T4.4, whose `labels: {"a": null}` the border now stores
-//!   as `{"a": ""}`.
+//!   as `{"a": ""}`, and one stored before the border defaulted `apps/v1`
+//!   templates at all, which holds no `restartPolicy` where the re-PUT
+//!   Deployment now holds `Always`.
 //! * **M3** the hash only names: an owned `ReplicaSet` running the template
 //!   is current whatever hash its label carries (red on the hash matcher),
 //!   and its status is the Deployment's.
@@ -305,6 +307,96 @@ async fn a_pre_t4_4_null_label_matches_the_same_label_stored_as_empty() {
         owned_rs(&store, &d).await,
         vec![(existing, 3)],
         "no ReplicaSet created, none rescaled"
+    );
+
+    drop(dc);
+    shutdown(store).await;
+}
+
+/// The same template as the apiserver stores it once it defaults an
+/// `apps/v1` PodTemplateSpec — upstream's `SetDefaults_PodSpec` and
+/// `SetDefaults_Container` values, written out by hand.
+fn defaulted_template(image: &str) -> Value {
+    let mut t = template(image);
+    t["spec"]["restartPolicy"] = json!("Always");
+    t["spec"]["dnsPolicy"] = json!("ClusterFirst");
+    t["spec"]["schedulerName"] = json!("default-scheduler");
+    t["spec"]["terminationGracePeriodSeconds"] = json!(30);
+    t["spec"]["securityContext"] = json!({});
+    let c = &mut t["spec"]["containers"][0];
+    c["imagePullPolicy"] = json!("IfNotPresent");
+    c["terminationMessagePath"] = json!("/dev/termination-log");
+    c["terminationMessagePolicy"] = json!("File");
+    t
+}
+
+/// M2, the defaulting border crossing — the cluster-wide rollout this item
+/// exists to prevent. The `ReplicaSet` was stored before the border
+/// defaulted `apps/v1` templates, so it holds no `restartPolicy`; the
+/// Deployment has since been re-PUT and holds `Always`, `ClusterFirst` and
+/// the rest. The two decode to the same `PodSpec` upstream, so the stored RS
+/// is the current one: no second RS, nothing rescaled. Read as an edit, this
+/// single pair is every Deployment in the cluster on the day defaulting
+/// lands.
+#[tokio::test]
+async fn an_undefaulted_stored_replicaset_matches_the_defaulted_deployment() {
+    let store = boot("t410-defaults").await;
+    let stored_before = template("web:1");
+    let put_after = defaulted_template("web:1");
+
+    let d = put_deployment(&store, 3, put_after.clone()).await;
+    let existing = put_owned_rs(&store, &d, &retired_hash(&stored_before), 3, &stored_before).await;
+
+    // The resolution the controller makes, asserted directly.
+    let t = NormalizedTemplate::of(&put_after);
+    let owned: Vec<(ResourceKey, Value)> = store
+        .list("apps", "v1", "ReplicaSet", Some("default"))
+        .await
+        .into_iter()
+        .collect();
+    assert_eq!(
+        current_replicaset(&t, &owned).map(|(k, _)| k.name.as_str()),
+        Some(existing.as_str()),
+        "the undefaulted stored RS runs the defaulted template"
+    );
+
+    let dc = controller(&store);
+    dc.tick().await.unwrap();
+    dc.tick().await.unwrap();
+
+    assert_eq!(
+        owned_rs(&store, &d).await,
+        vec![(existing, 3)],
+        "no ReplicaSet created, none rescaled"
+    );
+
+    drop(dc);
+    shutdown(store).await;
+}
+
+/// The other half of the same border: a `restartPolicy` the AUTHOR chose is
+/// not a default, so it still rolls out. Defaulting fills an absent field
+/// and never overwrites — a matcher that erased the difference would be a
+/// worse defect than the one above, because a missed rollout is silent.
+#[tokio::test]
+async fn an_author_set_restart_policy_still_rolls_out() {
+    let store = boot("t410-restart-policy").await;
+    let d = put_deployment(&store, 2, template("web:1")).await;
+    let dc = controller(&store);
+    dc.tick().await.unwrap();
+    assert_eq!(owned_rs(&store, &d).await.len(), 1);
+
+    let mut on_failure = template("web:1");
+    on_failure["spec"]["restartPolicy"] = json!("OnFailure");
+    put_deployment(&store, 2, on_failure).await;
+    dc.tick().await.unwrap();
+
+    let mut counts: Vec<i64> = owned_rs(&store, &d).await.iter().map(|(_, r)| *r).collect();
+    counts.sort_unstable();
+    assert_eq!(
+        counts,
+        vec![0, 2],
+        "a chosen restartPolicy is a new revision"
     );
 
     drop(dc);

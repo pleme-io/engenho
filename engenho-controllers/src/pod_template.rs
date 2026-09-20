@@ -52,15 +52,35 @@
 //! are different values upstream — `emptyDir: {}` is the volume's whole
 //! source.
 //!
+//! ★ DEFAULTS ARE FILLED IN, NOT ASSUMED. An omitted `restartPolicy` and an
+//! explicit `restartPolicy: Always` are the same `PodSpec` upstream, because
+//! the apiserver defaults one into the other before storing it. Which of
+//! the two a template carries therefore depends only on WHEN it was written
+//! — before or after defaulting reached its kind — and a stored
+//! `ReplicaSet`'s template is never re-defaulted in place. So
+//! [`NormalizedTemplate::of`] runs the shared pod-spec defaulter
+//! ([`engenho_types::defaulting`], the same rules the apiserver's write path
+//! applies) on the clone before normalizing it. `of` is the only
+//! constructor, so BOTH sides of every comparison are defaulted, and the
+//! first defaulted Deployment write can no longer look like an edit to every
+//! Deployment at once.
+//!
+//! The naming hash moves with the template it is computed from, so a
+//! template that lacked defaults hashes differently than it used to. That
+//! renames nothing: an existing `ReplicaSet` is found by template EQUALITY,
+//! never by its name or its `pod-template-hash` label, and only a newly
+//! created one takes the new name.
+//!
 //! Tier, stated plainly: SOUND but INCOMPLETE, and the soundness rests on
 //! one list. Some pairs upstream calls equal still compare unequal here —
-//! `hostNetwork: false` vs absent, a `Quantity` of `"1"` vs `"1000m"`, a
-//! defaulted vs an undefaulted template. Such a pair rolls out, exactly as
-//! it did under the hash, so nothing regresses. The defaulted-vs-undefaulted
-//! case is the one that matters: it is closed only when the `apps/v1`
-//! template-defaulting arm lands AND the same pod-spec defaulter runs inside
-//! [`NormalizedTemplate::of`] on both sides, because a stored `ReplicaSet`
-//! template is never re-defaulted. A map field missing from [`MAP_FIELDS`]
+//! `hostNetwork: false` vs absent, a `Quantity` of `"1"` vs `"1000m"`. Such
+//! a pair rolls out, exactly as it did under the hash, so nothing
+//! regresses. The defaulted-vs-undefaulted case is closed on THIS side, and
+//! only on this side: what the apiserver STORES for an `apps/v1` template
+//! is still undefaulted until its template-defaulting arm lands (T4.4), and
+//! this crate defaults only the fields [`engenho_types::defaulting`] knows —
+//! a rule upstream has and that module does not is still a template pair
+//! that rolls out. A map field missing from [`MAP_FIELDS`]
 //! would be normalized as a STRUCT: its `null` ENTRIES would be DROPPED, so
 //! `{"a": null}` — upstream's `{"a": ""}` — would compare equal to `{}`.
 //! Nothing upstream of here prevents that: T4.4 normalizes `labels` and
@@ -70,6 +90,7 @@
 use std::fmt;
 use std::io;
 
+use engenho_types::defaulting::default_pod_template_spec;
 use serde_json::{Map, Value};
 
 /// The label a `ReplicaSet` carries naming the hash of the template it was
@@ -89,6 +110,12 @@ impl NormalizedTemplate {
     /// Deployment or a `ReplicaSet`). Total: every JSON value has a
     /// normalized form, and a template that is not an object is compared
     /// as it stands.
+    ///
+    /// The clone is DEFAULTED before it is normalized, with the same rules
+    /// the apiserver's write path applies, so a template stored without
+    /// defaults and the same template stored with them compare equal. Since
+    /// this is the only constructor, that holds for both sides of every
+    /// comparison — see the module docs.
     #[must_use]
     pub fn of(template: &Value) -> Self {
         let mut t = template.clone();
@@ -99,6 +126,7 @@ impl NormalizedTemplate {
         {
             labels.remove(POD_TEMPLATE_HASH_LABEL);
         }
+        default_pod_template_spec(&mut t);
         normalize(None, &mut t);
         Self(t)
     }
@@ -398,6 +426,58 @@ mod tests {
         );
     }
 
+    /// The template a client sends, and the same template as the apiserver
+    /// stores it once defaulting reaches its kind — upstream's values,
+    /// written out by hand rather than read back from the defaulter, so
+    /// this test fails if the two ever stop agreeing.
+    fn upstream_defaulted() -> Value {
+        let mut t = web();
+        t["spec"]["restartPolicy"] = json!("Always");
+        t["spec"]["dnsPolicy"] = json!("ClusterFirst");
+        t["spec"]["schedulerName"] = json!("default-scheduler");
+        t["spec"]["terminationGracePeriodSeconds"] = json!(30);
+        t["spec"]["securityContext"] = json!({});
+        let c = &mut t["spec"]["containers"][0];
+        c["imagePullPolicy"] = json!("IfNotPresent");
+        c["terminationMessagePath"] = json!("/dev/termination-log");
+        c["terminationMessagePolicy"] = json!("File");
+        t
+    }
+
+    #[test]
+    fn a_template_without_defaults_equals_the_same_template_defaulted() {
+        // The defect this closes. A `ReplicaSet` stored before the apiserver
+        // defaulted `apps/v1` templates holds the bare form; the Deployment
+        // is re-PUT and now holds the defaulted one. Read as an edit, EVERY
+        // Deployment gets a new ReplicaSet the first time a defaulted
+        // template is written, and every running one is scaled to zero —
+        // one cluster-wide rollout of identical pods.
+        assert!(same(&web(), &upstream_defaulted()));
+        // …and so they are named alike: the hash is taken over the same
+        // normalized form.
+        assert_eq!(
+            NormalizedTemplate::of(&web()).naming_hash(),
+            NormalizedTemplate::of(&upstream_defaulted()).naming_hash()
+        );
+    }
+
+    #[test]
+    fn a_value_the_client_set_is_still_a_different_template() {
+        // Defaulting fills an ABSENT field and never overwrites, so a
+        // `restartPolicy` the author chose stays the edit it is. A defaulter
+        // that overwrote would call this pair equal and swallow the rollout
+        // the edit asked for — the failure mode that is worse than the one
+        // being fixed.
+        let mut on_failure = web();
+        on_failure["spec"]["restartPolicy"] = json!("OnFailure");
+        assert!(!same(&web(), &on_failure));
+        assert!(!same(&upstream_defaulted(), &on_failure));
+
+        let mut never_pull = web();
+        never_pull["spec"]["containers"][0]["imagePullPolicy"] = json!("Never");
+        assert!(!same(&web(), &never_pull));
+    }
+
     #[test]
     fn a_changed_image_is_a_different_template() {
         let mut v2 = web();
@@ -431,9 +511,13 @@ mod tests {
         without_source["spec"]["volumes"] = json!([{"name": "scratch"}]);
         assert!(!same(&with_source, &without_source));
 
-        let mut sc = web();
-        sc["spec"]["securityContext"] = json!({});
-        assert!(!same(&web(), &sc));
+        // A `{}` a DEFAULT writes is a different case and is covered by
+        // `a_template_without_defaults_equals_the_same_template_defaulted`:
+        // `securityContext: {}` is what upstream fills an absent one with,
+        // so the two templates are the same PodSpec, not a hidden edit.
+        let mut probe = web();
+        probe["spec"]["containers"][0]["livenessProbe"] = json!({});
+        assert!(!same(&web(), &probe));
     }
 
     #[test]
@@ -500,8 +584,10 @@ mod tests {
     fn the_naming_hash_keeps_the_names_it_always_gave() {
         // FNV-1a over the compact JSON, top 10 of 16 hex digits — the
         // rendering the ReplicaSet names have always had, so a template the
-        // normalization leaves untouched keeps its old name.
-        let t = json!({"spec": {}});
+        // normalization AND the defaulting leave untouched keeps its old
+        // name. A template with no `spec` is exactly such a template: there
+        // is no PodSpec to default.
+        let t = json!({"metadata": {"labels": {"app": "web"}}});
         let bytes = serde_json::to_vec(&t).expect("serializable");
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for b in &bytes {
