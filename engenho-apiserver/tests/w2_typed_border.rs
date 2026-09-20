@@ -268,70 +268,51 @@ fn an_unknown_key_planted_in_every_struct_is_dropped_and_nowhere_else() {
 
 /// Bodies upstream accepts that a generated struct refuses today, as
 /// `(kind, case, why)`. See the module docs.
-const TYPED_DECODE_DEVIATIONS: &[(&str, &str, &str)] = &[
-    (
-        "Pod",
-        "fixture",
-        "engenho-types decodes `status.phase` into a closed enum \
-         (Pending|Running|Succeeded|Failed|Unknown); upstream's PodPhase is a Go \
-         string and decodes `phaseValue`",
-    ),
-    (
-        "PodDisruptionBudget",
-        "fixture",
-        "engenho-types decodes a `metav1.Time` map value as a non-null string; \
-         upstream's zero Time is JSON null (`status.disruptedPods.<pod>: null`)",
-    ),
-];
-
-/// Refused in EVERY row's fixture, so pinned once rather than per row:
-/// engenho-types' `ManagedFieldsOperation` is a closed enum `{Apply,
-/// Update}`, while upstream's `ManagedFieldsOperationType` is a Go string
-/// that decodes any value (the fixture carries `operationValue`). The
-/// fixtures are also decoded with that one field set to `Update`, so the
-/// defect cannot hide any other.
-const MANAGED_FIELDS_OPERATION: &str = "unknown variant `operationValue`";
+const TYPED_DECODE_DEVIATIONS: &[(&str, &str, &str)] = &[(
+    "PodDisruptionBudget",
+    "fixture",
+    "engenho-types decodes a `metav1.Time` map value as a non-null string; \
+     upstream's zero Time is JSON null (`status.disruptedPods.<pod>: null`)",
+)];
 
 /// The accept-set: bodies upstream decodes, beyond the fixtures.
 fn accept_set() -> Vec<(&'static str, &'static str, Value)> {
-    vec![(
-        "Pod",
-        "numeric quantity",
-        json!({
-            "apiVersion": "v1", "kind": "Pod", "metadata": {"name": "p"},
-            "spec": {"containers": [{"name": "c", "image": "i",
-                "resources": {"limits": {"cpu": 1, "memory": "1Gi"}}}]}
-        }),
-    )]
-}
-
-/// `value` with every `managedFields[].operation` set to `Update`.
-fn with_known_operations(value: &Value) -> Value {
-    match value {
-        Value::Object(object) => Value::Object(
-            object
-                .iter()
-                .map(|(key, child)| {
-                    let child = match (key.as_str(), child) {
-                        ("managedFields", Value::Array(entries)) => Value::Array(
-                            entries
-                                .iter()
-                                .map(|entry| {
-                                    let mut entry = with_known_operations(entry);
-                                    entry["operation"] = json!("Update");
-                                    entry
-                                })
-                                .collect(),
-                        ),
-                        _ => with_known_operations(child),
-                    };
-                    (key.clone(), child)
-                })
-                .collect(),
+    vec![
+        (
+            "Pod",
+            "numeric quantity",
+            json!({
+                "apiVersion": "v1", "kind": "Pod", "metadata": {"name": "p"},
+                "spec": {"containers": [{"name": "c", "image": "i",
+                    "resources": {"limits": {"cpu": 1, "memory": "1Gi"}}}]}
+            }),
         ),
-        Value::Array(items) => Value::Array(items.iter().map(with_known_operations).collect()),
-        other => other.clone(),
-    }
+        // Upstream's `core/v1.PodPhase` is a Go string: a phase engenho does
+        // not recognize is carried, not refused. A closed enum here refuses
+        // the whole Pod, which is what the deleted ("Pod", "fixture")
+        // deviation recorded.
+        (
+            "Pod",
+            "unrecognized phase",
+            json!({
+                "apiVersion": "v1", "kind": "Pod", "metadata": {"name": "p"},
+                "spec": {"containers": [{"name": "c", "image": "i"}]},
+                "status": {"phase": "phaseValue"}
+            }),
+        ),
+        // Likewise `meta/v1.ManagedFieldsOperationType`, which sits in
+        // `ObjectMeta` — so its refusal was every kind's, not just Pod's.
+        (
+            "Pod",
+            "unrecognized managedFields operation",
+            json!({
+                "apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": "p", "managedFields": [
+                    {"manager": "m", "operation": "operationValue"}]},
+                "spec": {"containers": [{"name": "c", "image": "i"}]}
+            }),
+        ),
+    ]
 }
 
 #[test]
@@ -340,15 +321,7 @@ fn every_rows_generated_struct_decodes_its_upstream_fixture_and_the_accept_set()
     for fixture in fixtures() {
         let row = typed_row(fixture.row.group, fixture.row.version, fixture.row.kind)
             .unwrap_or_else(|| panic!("{}: no typed row", fixture.row.kind));
-        let as_is = row
-            .decode(&fixture.value)
-            .expect_err("pinned: the fixture's managedFields operation is refused");
-        assert!(
-            as_is.to_string().contains(MANAGED_FIELDS_OPERATION),
-            "{}: {as_is}",
-            fixture.row.kind
-        );
-        if let Err(e) = row.decode(&with_known_operations(&fixture.value)) {
+        if let Err(e) = row.decode(&fixture.value) {
             eprintln!("{} fixture: {e}", fixture.row.kind);
             refused.insert((fixture.row.kind, "fixture"));
         }

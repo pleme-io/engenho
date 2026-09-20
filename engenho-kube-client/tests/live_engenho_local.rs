@@ -89,10 +89,10 @@ async fn list_pods_from_engenho_local() {
         .status
         .as_ref()
         .expect("typed PodStatus must be present on Running pod");
-    use engenho_types::curated_enums::PodPhase;
+    use engenho_types::curated_enums::{PodPhase, PodPhaseWire};
     assert_eq!(
         status.phase,
-        Some(PodPhase::Running),
+        Some(PodPhaseWire::Known(PodPhase::Running)),
         "podinfo should be Running; got phase={:?}",
         status.phase
     );

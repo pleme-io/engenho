@@ -24,7 +24,7 @@ use crate::reader::ListSpec;
 use crate::redaction::redact_secret;
 use engenho_kube_client::{client::ReqwestKubeClient, config::Kubeconfig};
 use engenho_types::client::{KubeClient, ListOptions};
-use engenho_types::curated_enums::PodPhase;
+use engenho_types::curated_enums::PodPhaseWire;
 use engenho_types::generated_v1_34::apps_v1::{Deployment, ReplicaSet};
 use engenho_types::generated_v1_34::core_v1::{
     ConfigMap, Endpoints, Namespace, Node, PersistentVolumeClaim, Pod, Secret, Service,
@@ -609,9 +609,8 @@ fn pod_summary_from_typed(p: &Pod) -> PodSummary {
     let phase_str = p
         .status
         .as_ref()
-        .and_then(|s| s.phase)
-        .map(phase_as_str)
-        .unwrap_or("Unknown")
+        .and_then(|s| s.phase.as_ref())
+        .map_or("Unknown", PodPhaseWire::as_str)
         .to_string();
     let (pod_ip, host_ip) = p
         .status
@@ -648,16 +647,6 @@ fn pod_summary_from_typed(p: &Pod) -> PodSummary {
         host_ip,
         containers,
         conditions,
-    }
-}
-
-fn phase_as_str(p: PodPhase) -> &'static str {
-    match p {
-        PodPhase::Pending => "Pending",
-        PodPhase::Running => "Running",
-        PodPhase::Succeeded => "Succeeded",
-        PodPhase::Failed => "Failed",
-        PodPhase::Unknown => "Unknown",
     }
 }
 

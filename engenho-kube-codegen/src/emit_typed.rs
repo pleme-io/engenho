@@ -31,7 +31,11 @@ const FIELD_OVERRIDES: &[(&str, &str, &str)] = &[
     (
         "io.k8s.api.core.v1.PodStatus",
         "phase",
-        "Option<crate::curated_enums::PodPhase>",
+        // The OPEN wire type, not `PodPhase`: upstream's `core/v1.PodPhase`
+        // is a Go string and decodes any value, so a closed enum here refuses
+        // the whole Pod on a phase the cluster we mirror accepts. `PodPhase`
+        // stays closed for the phases engenho's kubelet produces.
+        "Option<crate::curated_enums::PodPhaseWire>",
     ),
     (
         "io.k8s.api.core.v1.Secret",

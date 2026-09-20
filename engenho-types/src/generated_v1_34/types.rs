@@ -4469,7 +4469,7 @@ pub struct PodStatus {
     pub observed_generation: Option<i64>,
     /// The phase of a Pod is a simple, high-level summary of where the Pod is in its lifecycle. The conditions array, the reason and message fields, and the individual container status arrays contain more detail about the pod's status. There are five possible phase values:
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phase: Option<crate::curated_enums::PodPhase>,
+    pub phase: Option<crate::curated_enums::PodPhaseWire>,
     /// podIP address allocated to the pod. Routable at least within the cluster. Empty if not yet allocated.
     #[serde(default, rename = "podIP", skip_serializing_if = "Option::is_none")]
     pub pod_ip: Option<String>,
