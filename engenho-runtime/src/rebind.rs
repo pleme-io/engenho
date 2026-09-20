@@ -114,6 +114,10 @@ where
 /// `pending-dedup: contained` — this is
 /// `engenho_controllers::contain::contained`, line for line, which is
 /// `pub(crate)` in its crate. Export it there and this copy is deleted.
+/// `a_serve_that_panics_after_it_has_yielded_is_contained_too` is the
+/// oracle for that swap: it fails unless the replacement contains a panic
+/// raised on a poll after the first, which is the whole reason this is a
+/// `poll_fn` and not one `catch_unwind` around the future.
 async fn contained<F: Future>(fut: F) -> Result<F::Output, PanicMessage> {
     let mut fut = std::pin::pin!(fut);
     std::future::poll_fn(move |cx| {
@@ -299,6 +303,52 @@ mod tests {
             attempts.gaps(),
             [REBIND.base(), REBIND.base() * 2],
             "a panicking attempt is retried on the rebind curve"
+        );
+        assert_eq!(waiting.panics, 3, "every panic is counted: {waiting:?}");
+        assert_eq!(waiting.ticks_started, 3, "{waiting:?}");
+        assert!(!waiting.in_flight(), "{waiting:?}");
+        assert_eq!(waiting.last_class, Some(TickClass::Panicked), "{waiting:?}");
+    }
+
+    /// The panic lands on a LATER poll, after the attempt has already
+    /// returned `Pending` once — a listener that dies mid-serve, not one
+    /// that dies before it ever yields. Containment covers every poll, so
+    /// this listener is caught, counted and rebound exactly like the one
+    /// above; if it were not, the panic would leave the contained future
+    /// and end the listener's task for the life of the process.
+    #[tokio::test(start_paused = true)]
+    async fn a_serve_that_panics_after_it_has_yielded_is_contained_too() {
+        let beat = Arc::new(Heartbeat::new());
+        let attempts = Attempts::new(|_| Duration::ZERO);
+        let task = tokio::spawn(serve_rebinding(Listener::EtcdFacade, beat.clone(), {
+            let attempts = attempts.clone();
+            move || {
+                let attempts = attempts.clone();
+                async move {
+                    attempts.attempt().await;
+                    // A real `Pending`, so the panic below is raised on a
+                    // poll the first `catch_unwind` did not cover.
+                    tokio::task::yield_now().await;
+                    panic!("the serve attempt tripped over something mid-serve");
+                }
+            }
+        }));
+
+        // Attempts at 0 s, 1 s and 3 s; at 3.5 s it waits for the one at 7 s.
+        tokio::time::sleep(Duration::from_millis(3_500)).await;
+        let waiting = beat.snapshot();
+        let ended = task.is_finished();
+        task.abort();
+        let _ = task.await;
+
+        assert!(
+            !ended,
+            "a panic raised after the attempt yielded ended the listener's task"
+        );
+        assert_eq!(
+            attempts.gaps(),
+            [REBIND.base(), REBIND.base() * 2],
+            "an attempt that panicked mid-serve is retried on the rebind curve"
         );
         assert_eq!(waiting.panics, 3, "every panic is counted: {waiting:?}");
         assert_eq!(waiting.ticks_started, 3, "{waiting:?}");
