@@ -1231,12 +1231,27 @@ mod maintenance_tests {
 // ★ EVERY END IS SAID. A watch ends for a reason — compaction, a slow
 // client overflowing its buffer, the store going away, the client
 // cancelling — and every one of them reaches the client as a `canceled`
-// response carrying that reason. A stream that simply stops is a client
-// that believes it is still tracking the cluster. `WatchFeed::next` has no
-// "nothing" answer, so an end without a reason does not type-check. Two
-// ends are not a per-watch `canceled`: a client that hangs up has nobody
-// left to tell, and a progress request that finds the store gone ends the
-// whole stream, and every watch on it, with gRPC `Unavailable`.
+// response. A stream that simply stops is a client that believes it is
+// still tracking the cluster. `WatchFeed::next` has no "nothing" answer,
+// so an end without a reason does not type-check. Two ends are not a
+// per-watch `canceled`: a client that hangs up has nobody left to tell,
+// and a progress request that finds the store gone ends the whole stream,
+// and every watch on it, with gRPC `Unavailable`.
+//
+// ★ SAID IS NOT EXPLAINED, AND THE CLIENT'S OWN CANCEL IS WHERE THEY PART.
+// Upstream answers a cancel the client asked for with `canceled: true` and
+// an EMPTY `cancel_reason` — the client is being told its watch is over,
+// not why, because it already knows — and answers a cancel naming an id it
+// never opened with NOTHING AT ALL. Inventing a reason there is worse than
+// cosmetic: `clientv3` matches on `cancel_reason` to classify an end, so a
+// server-authored string on the client's own cancel is a reason the client
+// never asked to be given, and a reply to an unknown id arrives for a
+// watch the client has no record of. Source: `etcd-io/etcd@release-3.5`,
+// `server/etcdserver/api/v3rpc/watch.go` (blob `1725ce6`),
+// `serverWatchStream.recvLoop`, the `case *pb.WatchRequest_CancelRequest:`
+// arm — `err := sws.watchStream.Cancel(...)`, then, only under
+// `if err == nil`, a `&pb.WatchResponse{Header, WatchId, Canceled: true}`
+// whose `CancelReason` is never set.
 //
 // ★ `created` IS NOT COSMETIC. etcd sends a response with `created: true`
 // and no events to acknowledge a watch before any data flows. A client
@@ -1278,8 +1293,10 @@ impl WatchStart {
 }
 
 /// Why a watch ended. Every end has exactly one of these, and each reaches
-/// the client as a `canceled` response whose `cancel_reason` is its
-/// `Display`.
+/// the client as a `canceled` response. What that response says is
+/// [`WatchEnd::cancel_reason`], which is the `Display` text for every end
+/// the SERVER decided and the empty string for the one the CLIENT asked
+/// for.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WatchEnd {
     /// The requested start has been compacted away. `compact_revision` is
@@ -1321,6 +1338,28 @@ impl WatchEnd {
             Self::Compacted { compact_revision } => *compact_revision,
             Self::Overflow { last_seen } => *last_seen,
             Self::StoreGone(_) | Self::CancelledByClient => 0,
+        }
+    }
+
+    /// The `cancel_reason` this end puts on the wire.
+    ///
+    /// ★ THE CLIENT'S OWN CANCEL HAS ITS OWN ARM, AND IT IS EMPTY. Every
+    /// end the server decided must explain itself — the client cannot see
+    /// a compaction, an overflow or a shutdown — but a cancel the client
+    /// asked for needs no explanation, and upstream gives none (see the
+    /// `WatchRequest_CancelRequest` citation at the head of this section).
+    /// [`Display`] stays the human sentence for logs; this is the wire.
+    ///
+    /// The match is exhaustive over named variants on purpose: a new
+    /// [`WatchEnd`] cannot be added without deciding, at compile time,
+    /// which side of that line it falls on.
+    ///
+    /// [`Display`]: std::fmt::Display
+    #[must_use]
+    pub fn cancel_reason(&self) -> String {
+        match self {
+            Self::CancelledByClient => String::new(),
+            Self::Compacted { .. } | Self::Overflow { .. } | Self::StoreGone(_) => self.to_string(),
         }
     }
 }
@@ -1434,8 +1473,10 @@ pub fn created_response(id: ServerIdentity, watch_id: i64, revision: i64) -> Wat
 
 /// Build the `canceled` response that ends a watch, naming why.
 ///
-/// The ONE builder for every end, so a cancel cannot go out without a
-/// reason, and a compaction cannot go out without its watermark.
+/// The ONE builder for every end, so a cancel cannot go out without the
+/// reason that end prescribes ([`WatchEnd::cancel_reason`] — empty for the
+/// client's own cancel, the `Display` text for every end the server
+/// decided), and a compaction cannot go out without its watermark.
 #[must_use]
 pub fn canceled_response(id: ServerIdentity, watch_id: i64, end: &WatchEnd) -> WatchResponse {
     WatchResponse {
@@ -1444,7 +1485,7 @@ pub fn canceled_response(id: ServerIdentity, watch_id: i64, end: &WatchEnd) -> W
         created: false,
         canceled: true,
         compact_revision: end.compact_revision(),
-        cancel_reason: end.to_string(),
+        cancel_reason: end.cancel_reason(),
         fragment: false,
         events: Vec::new(),
     }
@@ -1654,6 +1695,17 @@ pub async fn run_watch_loop<S, R>(
                 }
             }
             Some(RequestUnion::CancelRequest(cancel)) => {
+                // ★ ONLY A WATCH THAT WAS OPEN IS ANSWERED. The
+                // acknowledgement is built INSIDE the branch that removed
+                // the task, so there is no path on which a cancel naming
+                // an id this stream never opened produces a reply —
+                // upstream sends nothing there, and a `canceled` for an
+                // unknown id is a message about a watch the client has no
+                // record of. `retain` above has already freed the ids of
+                // watches whose feeds ended, so those are unknown too:
+                // they were told once, by their own end, and are not told
+                // again.
+                //
                 // Stop the watch BEFORE acknowledging: once the client has
                 // the cancel it may reuse the id, and an event forwarded
                 // after it would land on the wrong watch. Awaiting the
@@ -1661,12 +1713,12 @@ pub async fn run_watch_loop<S, R>(
                 if let Some(task) = open.remove(&cancel.watch_id) {
                     task.abort();
                     let _ = task.await;
+                    replies.push(Ok(canceled_response(
+                        identity,
+                        cancel.watch_id,
+                        &WatchEnd::CancelledByClient,
+                    )));
                 }
-                replies.push(Ok(canceled_response(
-                    identity,
-                    cancel.watch_id,
-                    &WatchEnd::CancelledByClient,
-                )));
             }
             // A progress request asks for a bookmark-shaped reply so an
             // idle client can checkpoint without waiting for traffic. From
@@ -1931,6 +1983,14 @@ mod watch_tests {
         }
     }
 
+    fn progress_req() -> WatchRequest {
+        WatchRequest {
+            request_union: Some(RequestUnion::ProgressRequest(
+                crate::pb::etcdserverpb::WatchProgressRequest {},
+            )),
+        }
+    }
+
     #[tokio::test]
     async fn a_watch_delivers_its_events_after_the_acknowledgement() {
         let st = FakeWatch {
@@ -2068,9 +2128,14 @@ mod watch_tests {
 
     /// A client cancel stops the watch — its feed is dropped before the
     /// acknowledgement goes out, so nothing more is forwarded on an id the
-    /// client may now reuse.
+    /// client may now reuse — and the acknowledgement carries NO reason.
+    ///
+    /// ★ THE EMPTY `cancel_reason` IS THE ASSERTION, not an omission.
+    /// Upstream sends `{Header, WatchId, Canceled: true}` and never sets
+    /// `CancelReason` for a cancel the client asked for; a server-authored
+    /// sentence there is a reason `clientv3` will classify the end by.
     #[tokio::test]
-    async fn a_client_cancel_stops_the_watch_before_it_is_acknowledged() {
+    async fn a_client_cancel_stops_the_watch_and_is_acknowledged_without_a_reason() {
         let st = FakeWatch::default();
         let dropped = Arc::clone(&st.feed_dropped);
         let out = drive(st, vec![create_req("/registry/pods/", 0), cancel_req(1)], 2).await;
@@ -2078,8 +2143,8 @@ mod watch_tests {
         assert!(out[1].canceled);
         assert_eq!(out[1].watch_id, 1);
         assert_eq!(
-            out[1].cancel_reason,
-            WatchEnd::CancelledByClient.to_string()
+            out[1].cancel_reason, "",
+            "a cancel the client asked for explains nothing: {out:?}"
         );
         assert!(
             dropped.load(Ordering::SeqCst),
@@ -2087,15 +2152,39 @@ mod watch_tests {
         );
     }
 
+    /// ★ A CANCEL FOR AN ID THIS STREAM NEVER OPENED IS NOT ANSWERED.
+    /// Upstream cancels first and replies only when the cancel succeeded,
+    /// so an unknown id draws nothing at all. Answering it would send a
+    /// `canceled` response about a watch the client has no record of —
+    /// and, on a client that recycles ids, about whichever watch happens
+    /// to hold that id next.
+    ///
+    /// The proof is positional and behavioural: a progress request follows
+    /// the cancel, and the FIRST reply on the stream is that progress
+    /// answer. Had the cancel been answered, it would be first instead.
+    #[tokio::test]
+    async fn a_cancel_for_an_id_that_was_never_open_draws_no_reply() {
+        let out = drive(FakeWatch::default(), vec![cancel_req(7), progress_req()], 2).await;
+        assert_eq!(
+            out.len(),
+            1,
+            "only the progress request may be answered: {out:?}"
+        );
+        assert!(
+            !out[0].canceled && !out[0].created,
+            "the one reply is the progress answer, not a cancel: {out:?}"
+        );
+        assert_eq!(
+            out[0].header.as_ref().expect("header").revision,
+            100,
+            "the progress answer carries the store's revision: {out:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_progress_request_answers_with_the_current_revision() {
         // Lets an idle client checkpoint without waiting for traffic.
-        let progress = WatchRequest {
-            request_union: Some(RequestUnion::ProgressRequest(
-                crate::pb::etcdserverpb::WatchProgressRequest {},
-            )),
-        };
-        let out = drive(FakeWatch::default(), vec![progress], 1).await;
+        let out = drive(FakeWatch::default(), vec![progress_req()], 1).await;
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].header.as_ref().expect("header").revision, 100);
     }
@@ -2103,16 +2192,11 @@ mod watch_tests {
     #[tokio::test]
     async fn a_progress_request_on_a_gone_store_ends_the_stream_unavailable() {
         // Revision 0 would be a checkpoint at a revision nobody holds.
-        let progress = WatchRequest {
-            request_union: Some(RequestUnion::ProgressRequest(
-                crate::pb::etcdserverpb::WatchProgressRequest {},
-            )),
-        };
         let st = Arc::new(FakeWatch {
             gone: true,
             ..FakeWatch::default()
         });
-        let out = drive_raw(st, vec![progress], 1).await;
+        let out = drive_raw(st, vec![progress_req()], 1).await;
         let status = out
             .into_iter()
             .next()
