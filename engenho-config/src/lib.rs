@@ -51,6 +51,8 @@
 //!     endpoints: true
 //!     gc: true
 //!   fallback_interval_seconds: 30
+//!   debounce_milliseconds: 50
+//!   stuck_tick_after_seconds: 120
 //!
 //! consistency:
 //!   default_tier: strong
@@ -116,7 +118,7 @@ mod tls;
 
 pub use cluster::ClusterConfig;
 pub use consistency::{ConsistencyConfig, ConsistencyTierKind};
-pub use controllers::{ControllerEnable, ControllersConfig};
+pub use controllers::{ControllerEnable, ControllersConfig, RESUBSCRIBE_CAP_SECONDS};
 pub use discovery::{HostnameLayer, NODE_NAME_FALLBACK};
 pub use error::ConfigError;
 pub use fabric::{ConfigDeprecation, Fabric, LegacyTeiaSection};

@@ -43,10 +43,13 @@ impl From<&engenho_config::ControllersConfig> for RuntimeConfig {
         let engenho_config::ControllersConfig {
             // Not read: this runtime has no per-controller gate, no
             // namespace scope and no event debounce. It ticks whatever is
-            // registered, on an interval.
+            // registered, on an interval. It also does not judge its own
+            // liveness, so the stuck-tick window is not its to read: that
+            // belongs to engenho-runtime's `Windows`.
             enable: _,
             namespace: _,
             debounce_milliseconds: _,
+            stuck_tick_after_seconds: _,
             fallback_interval_seconds,
         } = top;
         Self {
@@ -257,6 +260,9 @@ mod tests {
             namespace: String::new(),
             fallback_interval_seconds: 45,
             debounce_milliseconds: 100,
+            // Past the idle window a 45 s fallback implies (2*45 + 30 + 1),
+            // so the literal is one `ControllersConfig::validate` accepts.
+            stuck_tick_after_seconds: 180,
         };
         let runtime: RuntimeConfig = (&top).into();
         assert_eq!(runtime.default_interval, Duration::from_secs(45));

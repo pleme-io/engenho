@@ -151,6 +151,13 @@ async fn the_scheduler_falls_back_on_its_own_tick_not_the_controllers() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut cfg = config(dir.path());
     cfg.controllers.fallback_interval_seconds = 3600;
+    // An hour of fallback puts the controllers' idle window at about two
+    // hours, and `ControllersConfig::validate` refuses a stuck-tick window
+    // inside it — an operator who tolerates two hours of idleness cannot
+    // also demand a tick finish in two minutes. Neither window is what this
+    // test measures; raise it so the deliberately-absurd fallback is still a
+    // config the runtime will boot.
+    cfg.controllers.stuck_tick_after_seconds = 7_300;
     cfg.scheduler.tick_interval_seconds = 1;
     let rt = Runtime::start(cfg).await.expect("the runtime boots");
     let ticks = || {

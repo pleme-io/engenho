@@ -447,6 +447,15 @@ in
         "Resync period when no watch event arrives.";
       debounceMilliseconds = optional types.ints.unsigned
         "Watch-event debounce window.";
+      stuckTickAfterSeconds = optional types.ints.positive ''
+        How long one tick may be in flight before liveness reads that loop
+        as stalled, and the threshold below which the kubelet's pod-sync age
+        keeps the node lease renewed. Must exceed the idle window the two
+        settings above imply (2 * fallbackIntervalSeconds + 30 s + the
+        debounce): engenho refuses the pair otherwise, since a shorter stuck
+        window would call a loop mid-tick stalled before it called an idle
+        one stalled. Default 120.
+      '';
     };
 
     consistency.defaultTier = optional
@@ -587,6 +596,7 @@ in
         namespace = cfg.controllers.namespace;
         fallback_interval_seconds = cfg.controllers.fallbackIntervalSeconds;
         debounce_milliseconds = cfg.controllers.debounceMilliseconds;
+        stuck_tick_after_seconds = cfg.controllers.stuckTickAfterSeconds;
       };
       consistency.default_tier = cfg.consistency.defaultTier;
       networking = {

@@ -242,6 +242,10 @@ pub(crate) struct BootConfig {
     fallback: Duration,
     /// `controllers.debounce_milliseconds`.
     debounce: Duration,
+    /// `controllers.stuck_tick_after_seconds`. Longer than the idle window
+    /// the two above imply — `ControllersConfig::validate` refuses the pair
+    /// otherwise, and `read` only runs on a [`Validated`] config.
+    stuck: Duration,
     /// `networking.service_cidr`.
     pub(crate) service_cidr: String,
     /// `networking.datapath_mode`.
@@ -306,6 +310,7 @@ impl BootConfig {
             namespace,
             fallback_interval_seconds,
             debounce_milliseconds,
+            stuck_tick_after_seconds,
         } = controllers;
 
         let NetworkingConfig {
@@ -360,6 +365,7 @@ impl BootConfig {
             controllers_namespace: Some(namespace).filter(|n| !n.is_empty()).cloned(),
             fallback: Duration::from_secs(u64::from(*fallback_interval_seconds)),
             debounce: Duration::from_millis(u64::from(*debounce_milliseconds)),
+            stuck: Duration::from_secs(u64::from(*stuck_tick_after_seconds)),
             service_cidr: service_cidr.clone(),
             datapath_mode: *datapath_mode,
             not_run,
@@ -371,7 +377,7 @@ impl BootConfig {
     /// scheduler's own fallback: the one `Scheduler::from_config` resolved
     /// from `scheduler.tick_interval_seconds`.
     pub(crate) fn windows(&self, scheduler_fallback: Duration) -> Windows {
-        Windows::new(self.fallback, self.debounce, scheduler_fallback)
+        Windows::new(self.fallback, self.debounce, scheduler_fallback, self.stuck)
     }
 }
 
@@ -637,6 +643,8 @@ impl BootConfig {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use engenho_config::{ConsistencyTierKind, EngenhoConfig, TopologyStrategyKind};
     use shikumi::TieredConfig as _;
 
@@ -653,6 +661,40 @@ mod tests {
         edit(&mut config);
         let validated = Validated::check(&config).expect("the edit leaves the config valid");
         BootConfig::read(validated)
+    }
+
+    /// **The stuck-tick window a node runs on is the one its operator
+    /// wrote.** It used to be a `STUCK_TICK_AFTER` const in `health.rs`, so
+    /// an operator whose image pulls ran past two minutes had no key to say
+    /// so: the kubelet's tick read as hung, lease renewal stopped and the
+    /// node went `NotReady` while it was working.
+    ///
+    /// Asserted through `BootConfig::read` → `windows()` rather than on the
+    /// field, because what matters is that the value reaches the judge, and
+    /// asserted at a value that is neither the old const nor the prescribed
+    /// default, so a `Windows::new` that ignored its argument and a config
+    /// whose key was dropped both show up here.
+    #[test]
+    fn the_stuck_window_is_the_configured_one_not_a_compiled_in_two_minutes() {
+        let boot = read(|c| c.controllers.stuck_tick_after_seconds = 300)
+            .expect("a longer stuck window is run, not refused");
+        let windows = boot.windows(Duration::from_secs(5));
+        assert_eq!(windows.stuck_tick_after(), Duration::from_secs(300));
+        // And the two siblings still reach it, so this did not become the
+        // only window `windows()` carries.
+        assert_eq!(windows.fallback(), Duration::from_secs(30));
+        assert_eq!(windows.debounce(), Duration::from_millis(50));
+    }
+
+    /// The prescribed default's own stuck window reaches the judge as 120 s
+    /// — the value the deleted const held, now arrived at through the config
+    /// rather than around it.
+    #[test]
+    fn the_prescribed_stuck_window_is_two_minutes_by_way_of_the_config() {
+        assert_eq!(
+            BootConfig::prescribed_windows().stuck_tick_after(),
+            Duration::from_secs(120)
+        );
     }
 
     /// The prescribed default boots, and says what it reads and does not

@@ -108,24 +108,6 @@ use tracing::{error, info, warn};
 use crate::child::{Child, Driver};
 use crate::panics::PanicCounter;
 
-/// How long a tick may be in flight before the driver logs it BLOCKED and
-/// liveness reports its driver stalled. The tick is never cancelled; see
-/// `watch_driver::tick_observed`, which copies the kubelet's
-/// `syncLoopHealthCheck` posture.
-///
-/// It is also T1.3c's pod-sync threshold: the node lease is renewed only
-/// while the kubelet's row is alive, so a kubelet tick in flight longer than
-/// this stops the renewals, and the node reads `NotReady` one
-/// [`engenho_controllers::node_lease::GRACE_PERIOD`] after the last one.
-/// Upstream's PLEG health check allows three minutes; this plus the grace
-/// period is about 160 s. An image pull longer than this is read as a hung
-/// tick.
-///
-/// `pending-config: controllers.stuck_tick_after_seconds` — the field
-/// belongs in engenho-config. Until it lands, this is the value
-/// [`Windows::new`] reads, and the only place it is written.
-pub(crate) const STUCK_TICK_AFTER: Duration = Duration::from_secs(120);
-
 /// How many recent seconds the propose-rate detector looks at.
 pub const SPAN: u32 = 60;
 
@@ -157,14 +139,29 @@ pub struct Windows {
 }
 
 impl Windows {
-    /// The windows for loops that fall back every `fallback` and coalesce
-    /// events for `debounce`, with the scheduler falling back every
+    /// The windows for loops that fall back every `fallback`, coalesce
+    /// events for `debounce` and are read as stalled after one tick has been
+    /// in flight for `stuck`, with the scheduler falling back every
     /// `scheduler_fallback`. The runtime builds them from its config
-    /// (`BootConfig::windows`).
+    /// (`BootConfig::windows`), where `stuck` is
+    /// `controllers.stuck_tick_after_seconds`.
+    ///
+    /// `stuck` is a parameter, not a constant: it used to be a
+    /// `STUCK_TICK_AFTER` const written here, which meant an operator whose
+    /// image pulls ran past two minutes had no key to say so and read
+    /// `NotReady` on a node that was working. `EngenhoConfig::validate`
+    /// refuses a `stuck` inside [`Self::idle_after`], so the pair that would
+    /// judge a busy loop harder than an idle one never reaches this
+    /// constructor.
     #[must_use]
-    pub const fn new(fallback: Duration, debounce: Duration, scheduler_fallback: Duration) -> Self {
+    pub const fn new(
+        fallback: Duration,
+        debounce: Duration,
+        scheduler_fallback: Duration,
+        stuck: Duration,
+    ) -> Self {
         Self {
-            stuck: STUCK_TICK_AFTER,
+            stuck,
             fallback,
             debounce,
             scheduler_fallback,
@@ -193,8 +190,10 @@ impl Windows {
     }
 
     /// The same windows with a stuck-tick threshold of `stuck`, so a test
-    /// can watch a hung tick go stalled in a second rather than two minutes.
-    /// Test-only until `controllers.stuck_tick_after_seconds` lands.
+    /// can watch a hung tick go stalled in a second rather than in whatever
+    /// `controllers.stuck_tick_after_seconds` says. `#[cfg(test)]`: a
+    /// shipped path reaches the threshold through the config, not by
+    /// overriding one the config chose.
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn with_stuck_tick_after(self, stuck: Duration) -> Self {
@@ -795,12 +794,16 @@ mod tests {
     const FALLBACK_S: u64 = 30;
     /// The scheduler's fallback, distinct from every other loop's.
     const SCHEDULER_FALLBACK_S: u64 = 7;
+    /// The stuck window these tests are built on — the prescribed default of
+    /// `controllers.stuck_tick_after_seconds`, distinct from both fallbacks.
+    const STUCK_S: u64 = 120;
 
     fn windows() -> Windows {
         Windows::new(
             secs(FALLBACK_S),
             Duration::from_millis(50),
             secs(SCHEDULER_FALLBACK_S),
+            secs(STUCK_S),
         )
     }
 
@@ -854,10 +857,36 @@ mod tests {
 
     // ── the judge ────────────────────────────────────────────────────
 
+    /// **The re-subscribe cap engenho-config cross-checks against is the one
+    /// the driver actually waits.** `ControllersConfig::validate` refuses a
+    /// `stuck_tick_after_seconds` inside the idle window, and computing that
+    /// window needs `RESUBSCRIBE`'s cap — which engenho-config cannot read,
+    /// because engenho-controllers depends on it and not the other way
+    /// round. So the number is written in both crates, and this is the one
+    /// place that sees both: raise the driver's cap without raising the
+    /// config's and the bound silently gets looser than the behaviour it
+    /// guards.
+    ///
+    /// Tier-honest: CI-caught, not unrepresentable. The two constants remain
+    /// two declarations; nothing stops them differing, only this test
+    /// noticing.
+    #[test]
+    fn the_resubscribe_cap_this_crate_cross_checks_is_the_one_the_driver_waits() {
+        assert_eq!(
+            u64::from(engenho_config::RESUBSCRIBE_CAP_SECONDS),
+            RESUBSCRIBE.cap().as_secs(),
+            "engenho_config::RESUBSCRIBE_CAP_SECONDS drifted from the driver's backoff cap"
+        );
+        // Sub-second precision would be lost by the seconds-typed config
+        // field, so the cap has to BE whole seconds for the two to mean the
+        // same thing.
+        assert_eq!(RESUBSCRIBE.cap().subsec_nanos(), 0);
+    }
+
     #[test]
     fn the_idle_window_is_twice_the_fallback_plus_a_resubscribe_and_the_debounce() {
         let w = windows();
-        assert_eq!(w.stuck_tick_after(), STUCK_TICK_AFTER);
+        assert_eq!(w.stuck_tick_after(), secs(STUCK_S));
         assert_eq!(
             w.idle_after(),
             secs(2 * FALLBACK_S) + RESUBSCRIBE.cap() + Duration::from_millis(50)

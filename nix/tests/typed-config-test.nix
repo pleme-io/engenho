@@ -221,6 +221,35 @@ let
       ok = populated.controllers.enable == { gc = false; };
       got = builtins.toJSON (populated.controllers or { }); }
 
+    # ── The stuck-tick window is an operator key, not a compiled-in 120 ──
+    # It used to be a `STUCK_TICK_AFTER` const in engenho-runtime, so a node
+    # whose image pulls ran past two minutes had no way to say so: its
+    # kubelet tick read as hung, the lease stopped renewing and the node went
+    # NotReady while it was working. Reaching its wire key here is what makes
+    # it sayable from a rebuild.
+    { name = "stuck-tick-after-seconds-reaches-its-wire-key";
+      ok = (evalWith {
+             services.engenho.config.controllers.stuckTickAfterSeconds = 300;
+           }).controllers.stuck_tick_after_seconds or null == 300;
+      got = builtins.toJSON (evalWith {
+              services.engenho.config.controllers.stuckTickAfterSeconds = 300;
+            }).controllers or { }; }
+
+    # Unset stays ABSENT, so engenho's own fold supplies 120 rather than this
+    # module writing a key that suppresses it.
+    { name = "unset-stuck-tick-after-seconds-stays-absent";
+      ok = !(((evalWith { }).controllers or { }) ? stuck_tick_after_seconds);
+      got = builtins.toJSON (evalWith { }); }
+
+    # 0 is the daemon's "inherit" marker, never a window: `validate` refuses
+    # it. `types.ints.positive` moves that refusal to the rebuild, so a node
+    # is never handed a config its daemon declines.
+    { name = "zero-stuck-tick-after-seconds-is-rejected-at-eval";
+      ok = !(builtins.tryEval (builtins.deepSeq (evalWith {
+             services.engenho.config.controllers.stuckTickAfterSeconds = 0;
+           }) true)).success;
+      got = "expected eval failure for controllers.stuckTickAfterSeconds=0"; }
+
     # ── 3. A bad enum must FAIL EVAL ────────────────────────────────────
     # The whole point: `kubelet_backend = "docker"` in a freeform attrset
     # evaluates fine, renders fine, and dies on the node at boot. Typed, it
