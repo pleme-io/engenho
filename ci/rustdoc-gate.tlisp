@@ -1,0 +1,256 @@
+;; rustdoc-gate — a crate that DENIES a rustdoc lint has its documentation
+;; BUILT by a pull-request gate, with the lint still in force when it runs.
+;;
+;; WHY (improvement plan T5.10 — claims are bound or deleted — integration
+;; item I20). engenho-types and engenho-controllers each carry
+;;
+;;     #![deny(rustdoc::broken_intra_doc_links)]
+;;
+;; at the crate root, so a doc comment naming an item that is not there — a
+;; comment describing code that does not exist, plan class D — is an error
+;; rather than prose. rustc never reads that attribute: `cargo build`,
+;; `cargo test` and `cargo clippy` do not resolve intra-doc links, only
+;; rustdoc does. Nothing in .github/workflows ran `cargo doc`, so for as long
+;; as the two attributes have existed the gate they declare has run on
+;; developer machines and nowhere else. A deny nothing executes is a comment
+;; about a rule, not the rule.
+;;
+;; The near miss is test.yml's `cargo test --doc` leg: it COMPILES AND RUNS
+;; the code inside ``` fences and never resolves a [`link`] in the prose
+;; around them. It does not stand in for this one, which is why this check
+;; matches `cargo doc`, not the substring "doc".
+;;
+;; RULES:
+;;   covered   every workspace member whose crate root (src/lib.rs or
+;;             src/main.rs) carries an inner `#![deny(…)]` naming
+;;             rustdoc::broken_intra_doc_links or rustdoc::all is built by at
+;;             least one EFFECTIVE `cargo doc` step — one naming the crate
+;;             with `-p`/`--package`, or `--workspace`/`--all`.
+;;   gating    an effective step runs in a workflow triggered by
+;;             `pull_request`, and neither it nor its job is
+;;             continue-on-error. Both are how a step reports a refusal it
+;;             cannot act on: test.yml's clippy job already carries
+;;             `continue-on-error: true`, so a doc step added to THAT job
+;;             would print rustdoc's error and leave the job green.
+;;   features  an effective step passes `--all-features`. engenho gates real
+;;             modules behind with-tameshi / with-sui-eval / with-shikumi /
+;;             with-revoada / with-engenho-kube-client / openapi-roundtrip /
+;;             bit-repro / mock; rustdoc does not resolve links in a module
+;;             it never compiles, so a default-feature run is a partial gate
+;;             that reads as a whole one.
+;;   unmuted   no workflow, job or step env sets RUSTDOCFLAGS that allows the
+;;             lint (`-A`/`--allow`) or caps lints (`--cap-lints`). Either
+;;             leaves every step above passing over a broken link in silence.
+;; A step gets at most one finding, checked in that order; a crate gets one.
+;;
+;; TIER: a CI gate, not a type. The attribute is the type-side half and it is
+;; real — rustdoc refuses the crate — but nothing makes rustdoc RUN, so this
+;; check is what stands between the attribute and a merge. It reads the YAML
+;; the runner reads and the Rust the compiler reads, as text: a doc build
+;; hidden behind a script, or a deny reached through a macro or a
+;; [lints.rustdoc] table in Cargo.toml, is invisible to it. It proves a step
+;; exists and can fail the job; it does not prove the step passed.
+;;
+;; Exit codes: 0 clean · 1 a rule is broken · 3 the scan examined nothing (no
+;; workflow, or no crate denies a rustdoc lint): the check proved nothing,
+;; which is not the same as finding nothing wrong.
+;;
+;; Tests: ci/rustdoc-gate.test.tlisp (tlisp-test sets TLISP_TEST=1, which
+;; loads these definitions and skips the main at the bottom). CI runs this
+;; check only through that suite, in test.yml's ci-contract-tests: its first
+;; test applies every rule to the real repository, so a job running the main
+;; as well would be a second copy of the same check. Run the main locally:
+;;   tatara-script ci/rustdoc-gate.tlisp
+
+(define rd:MANIFEST "Cargo.toml")
+(define rd:LINT "rustdoc::broken_intra_doc_links")
+
+;; An INNER attribute (`#!`), so a module-scoped `#[allow(rustdoc::…)]` — the
+;; one engenho-types puts on its generated_v1_34 module — is not one of these.
+;; `rustdoc::all` is the group broken_intra_doc_links belongs to.
+(define rd:DENY-ATTR "#!\\[deny\\([^\\]]*rustdoc::(broken_intra_doc_links|all)")
+
+;; Each pattern is searched in a step's `run` text with a space appended, so
+;; a flag at the very end still ends in whitespace. `cargo test --doc` runs
+;; the doctests and resolves no intra-doc link, so `doc` is matched as the
+;; SUBCOMMAND, directly after cargo and an optional +toolchain.
+(define rd:RUNS-CARGO-DOC "(^|\\s)cargo\\s+(\\+[^\\s]+\\s+)?doc\\s")
+(define rd:WHOLE-WORKSPACE "\\s(--workspace|--all)\\s")
+(define rd:PACKAGE-FLAG "(^|\\s)(-p|--package)(\\s+|=)[A-Za-z0-9_.-]+")
+(define rd:ALL-FEATURES "\\s--all-features\\s")
+
+;; RUSTDOCFLAGS that switches the deny back off, or caps it to a warning.
+(define rd:MUTES "(^|\\s)(-A|--allow)(\\s+|=)rustdoc::(broken_intra_doc_links|all)|--cap-lints")
+
+;; ── Reading parsed TOML and YAML ─────────────────────────────────────────
+
+(define (rd:get al key) (if (list? al) (alist-get al key "") ""))
+(define (rd:table al key) (let ((v (rd:get al key))) (if (list? v) v (list))))
+(define (rd:as-list v) (if (list? v) v (list)))
+(define (rd:n x) (string-format "{}" x))
+(define (rd:padded run) (string-append " " run " "))
+
+;; A YAML flag is off only when it is absent or explicitly false. Anything
+;; else — true, "true", a ${{ }} expression — is treated as on, because this
+;; check cannot evaluate an expression and must not round it down to off.
+(define (rd:flag-on? v)
+  (not (or (equal? v "") (equal? v false) (equal? v "false"))))
+
+;; ── The crates that declare the deny ─────────────────────────────────────
+
+(define (rd:members manifest)
+  (filter string? (rd:as-list (rd:get (rd:table manifest "workspace") "members"))))
+
+(define (rd:crate-name dir)
+  (let ((m (string-append dir "/Cargo.toml")))
+    (if (path-exists? m)
+      (let ((name (rd:get (rd:table (toml-parse (read-file m)) "package") "name")))
+        (if (equal? name "") dir name))
+      dir)))
+
+(define (rd:denies? text) (re-match? rd:DENY-ATTR text))
+
+;; (crate-name root-path) for every member whose crate root denies the lint.
+(define (rd:denying-crates manifest)
+  (reduce
+    (fn (acc dir)
+      (append acc
+        (map (fn (p) (list (rd:crate-name dir) p))
+          (filter (fn (p) (and (path-exists? p) (rd:denies? (read-file p))))
+            (list (string-append dir "/src/lib.rs") (string-append dir "/src/main.rs"))))))
+    (list)
+    (rd:members manifest)))
+
+;; ── Reading a cargo doc step ─────────────────────────────────────────────
+
+(define (rd:runs-cargo-doc? run) (and (string? run) (re-match? rd:RUNS-CARGO-DOC (rd:padded run))))
+(define (rd:whole-workspace? run) (re-match? rd:WHOLE-WORKSPACE (rd:padded run)))
+(define (rd:all-features? run) (re-match? rd:ALL-FEATURES (rd:padded run)))
+
+;; The packages a command names with -p/--package, in either spelling.
+(define (rd:package-names run)
+  (map
+    (fn (m)
+      (car (reverse (filter (fn (s) (not (equal? s ""))) (string-split (string-replace m "=" " ") " ")))))
+    (re-find-all rd:PACKAGE-FLAG (rd:padded run))))
+
+(define (rd:step-label st)
+  (let ((name (rd:get st "name")))
+    (if (equal? name "") (string-append "step `" (rd:get st "run") "`") (string-append "step `" name "`"))))
+
+;; ── RUSTDOCFLAGS at any scope ────────────────────────────────────────────
+
+(define (rd:mutes? v) (and (string? v) (re-match? rd:MUTES (string-append " " v " "))))
+
+(define (rd:env-findings where env)
+  (map
+    (fn (e) (string-append where " sets RUSTDOCFLAGS to `" (rd:n (car (cdr e)))
+              "`, which switches the crate-level deny of " rd:LINT " back off"))
+    (filter
+      (fn (e) (and (list? e) (equal? (car e) "RUSTDOCFLAGS") (rd:mutes? (car (cdr e)))))
+      (rd:as-list env))))
+
+;; ── The scan ─────────────────────────────────────────────────────────────
+;; (findings covered doc-steps): findings, the packages effective steps
+;; cover ("*" for a whole-workspace build), and how many cargo doc steps were
+;; seen at all — a step with a finding is examined, it just covers nothing.
+
+(define (rd:scan-step wf-name pr? job-name job-off? st)
+  (let* ((run (rd:get st "run"))
+         (at (string-append wf-name " job `" job-name "` " (rd:step-label st)))
+         (envs (rd:env-findings at (rd:get st "env"))))
+    (if (not (rd:runs-cargo-doc? run))
+      (list envs (list) 0)
+      (let ((problem
+              (cond
+                ((not pr?)
+                  (string-append "runs in a workflow with no `pull_request` trigger, so it gates no merge"))
+                ((or job-off? (rd:flag-on? (rd:get st "continue-on-error")))
+                  (string-append "is continue-on-error, so rustdoc's refusal leaves the job green"))
+                ((not (rd:all-features? run))
+                  (string-append "does not pass `--all-features`, so rustdoc never compiles the feature-gated modules and cannot resolve the links in them"))
+                (else ""))))
+        (if (equal? problem "")
+          (list envs (if (rd:whole-workspace? run) (list "*") (rd:package-names run)) 1)
+          (list (append envs (list (string-append at " builds documentation but " problem))) (list) 1))))))
+
+(define (rd:scan-job wf-name pr? entry)
+  (let* ((job-name (car entry))
+         (job (car (cdr entry)))
+         (job-off? (rd:flag-on? (rd:get job "continue-on-error")))
+         (at (string-append wf-name " job `" job-name "`")))
+    (reduce
+      (fn (acc st)
+        (let ((r (rd:scan-step wf-name pr? job-name job-off? st)))
+          (list (append (car acc) (car r))
+                (append (nth 1 acc) (nth 1 r))
+                (+ (nth 2 acc) (nth 2 r)))))
+      (list (rd:env-findings at (rd:get job "env")) (list) 0)
+      (rd:as-list (rd:get job "steps")))))
+
+(define (rd:scan-workflow wf-name wf)
+  (let ((pr? (any? (fn (e) (and (list? e) (equal? (car e) "pull_request"))) (rd:as-list (rd:get wf "on")))))
+    (reduce
+      (fn (acc entry)
+        (let ((r (rd:scan-job wf-name pr? entry)))
+          (list (append (car acc) (car r))
+                (append (nth 1 acc) (nth 1 r))
+                (+ (nth 2 acc) (nth 2 r)))))
+      (list (rd:env-findings (string-append wf-name " (workflow env)") (rd:get wf "env")) (list) 0)
+      (rd:as-list (rd:get wf "jobs")))))
+
+(define (rd:scan named-workflows)
+  (reduce
+    (fn (acc pair)
+      (let ((r (rd:scan-workflow (car pair) (car (cdr pair)))))
+        (list (append (car acc) (car r))
+              (append (nth 1 acc) (nth 1 r))
+              (+ (nth 2 acc) (nth 2 r)))))
+    (list (list) (list) 0)
+    named-workflows))
+
+(define (rd:covered? covered crate)
+  (any? (fn (c) (or (equal? c "*") (equal? c crate))) covered))
+
+;; (findings doc-steps) for a list of (crate path) and a list of
+;; (name parsed-workflow).
+(define (rd:check-all denying named-workflows)
+  (let* ((scan (rd:scan named-workflows))
+         (covered (nth 1 scan)))
+    (list
+      (append
+        (car scan)
+        (map
+          (fn (c)
+            (string-append (car c) " (" (car (cdr c)) ") denies " rd:LINT
+              ", and no pull-request gate builds its documentation; `cargo doc` never runs over it, so the deny holds only on a developer's machine"))
+          (filter (fn (c) (not (rd:covered? covered (car c)))) denying)))
+      (nth 2 scan))))
+
+;; ── Loading the real files ───────────────────────────────────────────────
+
+(define (rd:manifest)
+  (if (path-exists? rd:MANIFEST) (toml-parse (read-file rd:MANIFEST)) (list)))
+
+(define (rd:workflows)
+  (map (fn (p) (list p (yaml-parse (read-file p))))
+    (append (glob ".github/workflows/*.yml") (glob ".github/workflows/*.yaml"))))
+
+(define (rd:main)
+  (let* ((denying (rd:denying-crates (rd:manifest)))
+         (workflows (rd:workflows))
+         (r (rd:check-all denying workflows))
+         (found (car r)))
+    (when (or (= (length workflows) 0) (= (length denying) 0))
+      (print-line (string-append "FATAL: no workflow, or no crate denies a rustdoc lint; the check proved nothing"))
+      (exit 3))
+    (for-each (fn (f) (print-line (string-append "FAIL " f))) found)
+    (print-line
+      (string-append "rustdoc gate: " (rd:n (length denying)) " crates deny a rustdoc lint · "
+        (rd:n (length workflows)) " workflows · " (rd:n (car (cdr r))) " cargo doc steps · violations: "
+        (rd:n (length found))))
+    (exit (if (> (length found) 0) 1 0))))
+
+(cond
+  ((equal? (env-get "TLISP_TEST" "") "1") (print-line "TLISP_TEST=1: rustdoc-gate loaded; main skipped"))
+  (else (rd:main)))

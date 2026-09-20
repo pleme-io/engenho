@@ -227,6 +227,46 @@ jobs:
         continue-on-error: true
 
   # ───────────────────────────────────────────────────────────────────────────
+  # rustdoc, the third compiler in this repo (improvement plan T5.10 — claims
+  # are bound or deleted — integration item I20). engenho-types and
+  # engenho-controllers each carry
+  # `#![deny(rustdoc::broken_intra_doc_links)]`, so a doc comment
+  # naming an item that is not there fails the crate. NOTHING RAN IT: rustc
+  # does not resolve intra-doc links, so the two jobs above and the test leg
+  # all compile those crates green over a broken link, and the deny held on a
+  # developer's machine alone. `cargo test --doc` is not the same gate — it
+  # runs the code inside ``` fences and never looks at a [`link`] in the
+  # prose around them.
+  #
+  # ITS OWN JOB, on purpose. The clippy job is `continue-on-error: true`, so
+  # a doc step added there would print rustdoc's error and leave the job
+  # green — the shape ci/rustdoc-gate.tlisp's `gating` rule refuses.
+  # --all-features is load-bearing for the same reason it is on the test leg:
+  # rustdoc resolves no link in a module it never compiles.
+  # RUSTDOCFLAGS is deliberately unset, so the crate-level deny is what
+  # decides; the same check refuses a RUSTDOCFLAGS that allows the lint or
+  # caps lints, at any scope.
+  # --no-deps keeps the run to this workspace: a dependency's docs are not
+  # ours to gate, and rustdoc caps a dependency's lints anyway.
+  # When a third crate adopts the deny, add it to the `-p` list here — or
+  # switch this to --workspace once every member is clean. Either satisfies
+  # the check; leaving the crate out of both is what fails it.
+  # ───────────────────────────────────────────────────────────────────────────
+  doc:
+    name: rustdoc (intra-doc links resolve)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: doc-ubuntu
+      - name: cargo doc (crates that deny broken intra-doc links)
+        run: >-
+          cargo doc --no-deps --all-features --locked
+          -p engenho-types -p engenho-controllers
+
+  # ───────────────────────────────────────────────────────────────────────────
   # Nix on the runner, as a checked contract (improvement plan T0.1). Three
   # tests realise closures with a real `nix build`, and nextest is fetched
   # with nix, so every job that runs tests or calls nix must install Nix
@@ -314,10 +354,10 @@ jobs:
   # Second step: pleme-io/actions/tlisp-test runs each ci/<name>.test.tlisp
   # against ci/<name>.tlisp. min-files is the number of suites that exist
   # (release-contract, mutation-gate, cargo-profiles, doc-sources, no-c-tls,
-  # nix-on-runner, replay-backward, flux-fabric), so losing one is red, not a
-  # smaller green; mutation-gate's
-  # suite fails if the floor and the count disagree. The first step pins the
-  # tatara-script tlisp-test reuses from PATH.
+  # nix-on-runner, replay-backward, flux-fabric, rustdoc-gate), so losing one
+  # is red, not a smaller green; mutation-gate's suite fails if the floor and
+  # the count disagree. The first step pins the tatara-script tlisp-test
+  # reuses from PATH.
   # cargo-profiles has no job of its own: its suite's first test runs the
   # whole check against the real Cargo.toml, .cargo/config.toml and every
   # workflow (improvement plan T0.9). It fails if [profile.release] leaves
@@ -353,6 +393,15 @@ jobs:
   # source remains:
   # sui-store 0.1.153 asks reqwest for its defaults (fixed in sui 66a289f,
   # unreleased).
+  # rustdoc-gate has no job of its own either: its suite's first tests run the
+  # check against the real Cargo.toml, the real crate roots and every workflow
+  # (improvement plan T5.10). They fail if a workspace member denies
+  # rustdoc::broken_intra_doc_links (or rustdoc::all) at its crate root and no
+  # `cargo doc` step names it; if the step that does runs in a workflow with
+  # no pull_request trigger, or under continue-on-error, or without
+  # --all-features — three ways a doc build reports rustdoc's refusal without
+  # acting on it; or if a workflow, job or step sets RUSTDOCFLAGS that allows
+  # the lint or caps lints. The `doc` job above is what satisfies it.
   # ───────────────────────────────────────────────────────────────────────────
   ci-contract-tests:
     name: ci/*.test.tlisp + mutation-gate lists
@@ -367,7 +416,7 @@ jobs:
           MUTATION_GATE_MODE: lint
       - uses: pleme-io/actions/tlisp-test@main
         with:
-          min-files: 8
+          min-files: 9
 
   # ───────────────────────────────────────────────────────────────────────────
   # Backward replay (improvement plan T3.1 case 5, integration item I28). A

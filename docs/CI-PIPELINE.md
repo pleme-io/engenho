@@ -227,6 +227,27 @@ push + helm chart push would fail with `unauthorized`.
     published sui release has it as of 0.1.219. Once one does, move the
     lock to it and delete the attribution rows; the check then fails
     until every row is gone, and from then on it is a plain ban.
+  * `test.yml`'s `doc` job runs `cargo doc --no-deps --all-features
+    --locked -p engenho-types -p engenho-controllers`. Those two crates
+    deny `rustdoc::broken_intra_doc_links` at the crate root, and rustc
+    never reads that attribute: `cargo build`, `cargo test` and `cargo
+    clippy` resolve no intra-doc link, so until this job existed the
+    deny held on a developer's machine alone. `cargo test --doc` is a
+    different gate — it runs the code inside ``` fences and never looks
+    at a `[`link`]` in the prose around them.
+  * `ci/rustdoc-gate.test.tlisp` (test.yml, job `ci-contract-tests`)
+    runs `ci/rustdoc-gate.tlisp` against the real `Cargo.toml`, the real
+    crate roots and every workflow (improvement plan T5.10): every
+    workspace member whose crate root denies `rustdoc::broken_intra_doc_links`
+    or `rustdoc::all` is named by a `cargo doc` step, and that step runs
+    on `pull_request`, outside `continue-on-error`, with
+    `--all-features` — the three ways a doc build reports rustdoc's
+    refusal without acting on it. The clippy job is `continue-on-error:
+    true` today, which is why the doc step is a job of its own rather
+    than a fourth step there. The check also refuses a RUSTDOCFLAGS that
+    allows the lint or caps lints, at workflow, job or step scope. It
+    proves the step exists and can fail the job; it does not prove the
+    step passed.
   * `ci/release-contract.tlisp` (test.yml, job `release-contract`)
     checks that release.yml creates the GitHub Release only in
     `publish-release` and moves `:latest` only in `promote-latest`,
