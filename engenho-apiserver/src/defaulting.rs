@@ -58,6 +58,14 @@ pub fn apply(group: &str, version: &str, kind: &str, body: &mut Value) {
         "Pod" => {
             if let Some(spec) = body.get_mut("spec").and_then(Value::as_object_mut) {
                 default_pod_spec(spec);
+                // Upstream splits these deliberately and so do we: the rules
+                // in `default_pod_spec` are `SetDefaults_PodSpec` and hold for
+                // any embedded PodTemplateSpec, while the ones below are
+                // `SetDefaults_Pod` and hold for a Pod ONLY. Calling them from
+                // here rather than from inside `default_pod_spec` is what
+                // keeps a future `apps/v1` arm from inheriting them by
+                // accident — see `default_pod_resources`.
+                default_pod_resources(spec);
             }
         }
         "Secret" => default_secret(body),
@@ -126,6 +134,73 @@ fn default_pod_spec(spec: &mut Map<String, Value>) {
                 default_container(c);
             }
         }
+    }
+}
+
+/// `SetDefaults_Pod` — a limit with no matching request IS that request.
+///
+/// ★ WHY THIS IS NOT COSMETIC. The scheduler charges a node for what a pod
+/// REQUESTS, never for what it limits. A pod written the common way —
+/// `resources.limits` only, no `requests` — therefore arrives at the
+/// `NodeLedger` costing zero, so a node already full of limits-only pods
+/// still reports its whole allocatable as free and keeps accepting more.
+/// Nothing errors at any point: the pods bind, the ledger's arithmetic is
+/// correct on the numbers it was given, and the numbers are wrong. Upstream
+/// never has this problem because it fills the requests here, at defaulting
+/// time, before the scheduler or anything else ever reads the object.
+///
+/// ★ WHY IT LIVES ON THE POD, NOT ON THE POD SPEC. Upstream puts this in
+/// `SetDefaults_Pod` rather than in `SetDefaults_PodSpec`/`_Container`
+/// precisely so it does NOT reach a `PodTemplateSpec`: a Deployment's template
+/// is meant to keep its requests absent until the Pod itself is created, and
+/// defaulting them into the template would make the template's stored bytes
+/// disagree with what the user wrote. Keeping this out of `default_pod_spec`
+/// preserves that distinction for the `apps/v1` arm that does not exist yet.
+fn default_pod_resources(spec: &mut Map<String, Value>) {
+    for field in ["containers", "initContainers"] {
+        if let Some(list) = spec.get_mut(field).and_then(Value::as_array_mut) {
+            for c in list.iter_mut().filter_map(Value::as_object_mut) {
+                if let Some(r) = c.get_mut("resources").and_then(Value::as_object_mut) {
+                    requests_default_to_limits(r);
+                }
+            }
+        }
+    }
+    // Pod-level resources (`spec.resources`, the PodLevelResources surface)
+    // carry the identical rule upstream, and are charged by the same ledger.
+    if let Some(r) = spec.get_mut("resources").and_then(Value::as_object_mut) {
+        requests_default_to_limits(r);
+    }
+}
+
+/// One `ResourceRequirements`: each limit with no request of the same name
+/// becomes that request, VERBATIM.
+///
+/// Verbatim matters — a quantity is legally a string (`"500m"`) or a number
+/// (`1`), and re-rendering it would change bytes the client can read back.
+/// A request the client set wins, per resource name and not per map: a pod
+/// that requests only `cpu` while limiting `cpu` and `memory` keeps its cpu
+/// request and gains the memory one.
+fn requests_default_to_limits(resources: &mut Map<String, Value>) {
+    let Some(limits) = resources.get("limits").and_then(Value::as_object).cloned() else {
+        return;
+    };
+    // An empty `limits` is not "no limits" to serde, but upstream's omitempty
+    // never renders the `requests: {}` it would produce — so inventing one
+    // here would be a visible divergence, not a faithful default.
+    if limits.is_empty() {
+        return;
+    }
+    let requests = resources
+        .entry("requests")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(requests) = requests.as_object_mut() else {
+        // A non-object `requests` is validation's to reject, not ours to
+        // rewrite. Defaulting never destroys what the client sent.
+        return;
+    };
+    for (name, value) in limits {
+        requests.entry(name).or_insert(value);
     }
 }
 
@@ -271,6 +346,96 @@ mod tests {
         assert_eq!(
             b["spec"]["initContainers"][0]["terminationMessagePolicy"],
             "File"
+        );
+    }
+
+    /// The live defect this rule exists for: a limits-only pod is charged
+    /// ZERO by anything that reads `requests` — the scheduler's node ledger
+    /// first among them — so a node keeps advertising its whole allocatable
+    /// as free while filling up. Upstream fills the requests here.
+    #[test]
+    fn a_limits_only_container_requests_exactly_its_limits() {
+        let b = defaulted(json!({"containers":[{"name":"c","image":"nginx:1.27",
+            "resources":{"limits":{"cpu":"500m","memory":"1Gi"}}}]}));
+        let r = &b["spec"]["containers"][0]["resources"];
+        assert_eq!(r["requests"], json!({"cpu":"500m","memory":"1Gi"}));
+        // The limits themselves are untouched.
+        assert_eq!(r["limits"], json!({"cpu":"500m","memory":"1Gi"}));
+    }
+
+    /// The rule is per RESOURCE NAME, not per map: a partially-specified
+    /// `requests` keeps every value the client wrote and gains only the
+    /// names it left out.
+    #[test]
+    fn a_set_request_wins_and_only_the_missing_names_are_filled() {
+        let b = defaulted(json!({"containers":[{"name":"c","image":"nginx:1.27",
+            "resources":{"requests":{"cpu":"100m"},
+                         "limits":{"cpu":"500m","memory":"1Gi"}}}]}));
+        let req = &b["spec"]["containers"][0]["resources"]["requests"];
+        assert_eq!(
+            req["cpu"], "100m",
+            "a request the client set is never raised"
+        );
+        assert_eq!(req["memory"], "1Gi");
+    }
+
+    #[test]
+    fn an_init_containers_requests_are_defaulted_too() {
+        let b = defaulted(json!({
+            "initContainers":[{"name":"i","image":"busybox:1.36",
+                "resources":{"limits":{"cpu":"250m"}}}],
+            "containers":[{"name":"c","image":"busybox:1.36"}]
+        }));
+        assert_eq!(
+            b["spec"]["initContainers"][0]["resources"]["requests"],
+            json!({"cpu":"250m"})
+        );
+    }
+
+    /// Pod-level `spec.resources` is charged by the same ledger and carries
+    /// the identical rule upstream.
+    #[test]
+    fn pod_level_resources_default_their_requests_as_well() {
+        let b = defaulted(json!({
+            "resources":{"limits":{"cpu":"2","memory":"4Gi"}},
+            "containers":[{"name":"c","image":"busybox:1.36"}]
+        }));
+        assert_eq!(
+            b["spec"]["resources"]["requests"],
+            json!({"cpu":"2","memory":"4Gi"})
+        );
+    }
+
+    /// A quantity is legally a JSON number as well as a string. Copying it
+    /// verbatim keeps the bytes the client can read back identical; a
+    /// re-rendered `1` -> `"1"` would be a silent rewrite of their object.
+    #[test]
+    fn a_numeric_quantity_is_copied_verbatim_not_restringified() {
+        let b = defaulted(json!({"containers":[{"name":"c","image":"nginx:1.27",
+            "resources":{"limits":{"cpu":1}}}]}));
+        assert_eq!(
+            b["spec"]["containers"][0]["resources"]["requests"]["cpu"],
+            json!(1)
+        );
+    }
+
+    /// Negative control: with no limits there is nothing to copy, and
+    /// defaulting must not invent an empty `requests` upstream would omit.
+    #[test]
+    fn no_limits_means_no_requests_are_invented() {
+        let b = defaulted(json!({"containers":[{"name":"c","image":"nginx:1.27"}]}));
+        assert!(
+            b["spec"]["containers"][0].get("resources").is_none(),
+            "got: {b}"
+        );
+
+        let b = defaulted(json!({"containers":[{"name":"c","image":"nginx:1.27",
+            "resources":{"limits":{}}}]}));
+        assert!(
+            b["spec"]["containers"][0]["resources"]
+                .get("requests")
+                .is_none(),
+            "an empty limits map renders no requests upstream; got: {b}"
         );
     }
 
