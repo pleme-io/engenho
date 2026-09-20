@@ -37,8 +37,16 @@
 //! what an external client would need them for is running upstream's
 //! kube-apiserver against us, which is the Tier-B payoff and a separate
 //! piece of work. Serving reads today is what makes `etcdctl get`,
-//! `snapshot save` and every backup tool work — and a write path that
-//! silently dropped writes would be far worse than one that is absent.
+//! `etcdctl watch` and `etcdctl endpoint status` work — and a write path
+//! that silently dropped writes would be far worse than one that is
+//! absent.
+//!
+//! ★ BACKUP IS NOT AMONG THEM. `etcdctl snapshot save` is REFUSED:
+//! `engenho-etcd`'s `Maintenance.Snapshot` answers `Unimplemented`.
+//! etcdctl writes whatever bytes it receives to a file and reports
+//! success, so streaming anything that is not a genuine restorable etcd
+//! image would hand an operator a backup discovered to be worthless only
+//! during a disaster. Back engenho up through its own store snapshot.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -232,9 +240,9 @@ impl EtcdStatusStore for MeshEtcdStore {
 
     async fn db_size(&self) -> Result<Option<DbSize>, StoreGone> {
         // ★ MEASURED, NOT GUESSED — AND NOT ZERO, WHICH IS WHY THIS IS NOT
-        // `None`. The trait's doc says `None` becomes 0 "which etcd clients
-        // read as unknown". That is FALSE, and it was proved by pointing
-        // real etcdctl at this façade on 2026-08-30:
+        // `None`. The trait's doc used to say `None` becomes 0 "which etcd
+        // clients read as unknown"; that was false, and pointing real
+        // etcdctl at this façade on 2026-08-30 proved it:
         //
         //   panic: runtime error: integer divide by zero
         //     printer.go:234 makeEndpointStatusTable
@@ -243,7 +251,10 @@ impl EtcdStatusStore for MeshEtcdStore {
         // and the one backup tools gate on — computes a "DB SIZE IN USE"
         // percentage and divides by this field. Zero crashes the client
         // outright. An honest-looking zero was therefore worse than no
-        // façade at all for that command.
+        // façade at all for that command — and it is no longer a value any
+        // store can hand over: `DbSize` wraps a `NonZeroU64`, and `Status`
+        // refuses an unmeasured size with `DbSizeUnmeasured`
+        // (`Unavailable`) rather than sending 0 (etcd-03).
         //
         // So it is measured: the serialized size of every object the façade
         // would serve. That is a real number about real bytes, not an

@@ -10,7 +10,7 @@ homepage.workspace     = true
 readme.workspace       = true
 categories.workspace   = true
 keywords.workspace     = true
-description = "etcd v3 wire façade for engenho. engenho does not run etcd and does not intend to — but the etcd INTERFACE is load-bearing even where the technology is not: etcdctl, backup/DR, Velero and every --etcd-servers consumer address a keyspace, not a database. This crate owns the /registry keyspace mapping and the vendored etcdserverpb wire definitions, so engenho's own journalled store can answer for etcd."
+description = "etcd v3 wire facade for engenho (read-only). engenho does not run etcd, but the etcd INTERFACE is load-bearing: etcdctl and anything that reads the /registry keyspace address keys, not a database. This crate owns the /registry keyspace mapping and the vendored etcdserverpb wire definitions, and serves KV reads, Watch and Maintenance.Status over engenho's own store."
 
 [lib]
 path = "src/lib.rs"
