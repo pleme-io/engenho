@@ -1058,11 +1058,19 @@ impl Kubelet {
     /// tested, and had **zero non-test callers**. The producer above writes a
     /// heartbeat every 10s and nothing ever read it, so the Node's condition
     /// stayed the literal `{"type":"Ready","status":"True"}` that
-    /// `register_node` stamps once at boot — for the life of the process, on
-    /// every node. The scheduler consumed that value, so it was a constant
-    /// standing in for a health signal, not an unused field. (The scheduler's
-    /// `FilterPlugin::NodeReady`, `engenho-scheduler/src/filter.rs`, now
-    /// derives `Ready` from the Lease itself.)
+    /// `register_node` USED TO stamp at every boot — for the life of the
+    /// process, on every node. The scheduler consumed that value, so it was a
+    /// constant standing in for a health signal, not an unused field. (The
+    /// scheduler's `FilterPlugin::NodeReady`, `engenho-scheduler/src/filter.rs`,
+    /// now derives `Ready` from the Lease itself.)
+    ///
+    /// Registration no longer stamps anything of the sort: since T1.3a
+    /// (`2c9d589`) it CREATES an absent Node carrying `Ready=Unknown`, reason
+    /// `NodeStatusNeverUpdated` — the projection for a node with no lease —
+    /// and on an existing Node it merges only the host-owned fields, never a
+    /// condition. So the value this publish supersedes is `Unknown` on a
+    /// current cluster, and the `True` literal only on a Node registered
+    /// before that fix and never re-created since.
     ///
     /// ── ★ WHY IT DERIVES FROM THE LEASE AS READ BACK, NOT FROM `now()` ────
     /// Judging our own liveness from our own clock is circular: this code only

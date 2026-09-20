@@ -231,13 +231,20 @@ async fn l1_l2_l3_the_kubelet_writes_a_lease_that_drives_readiness() {
     // stopped there, called itself "the derivation this write finally feeds",
     // and never once read a Node — so it passed identically against a kubelet
     // that published nothing and a Node carrying the hardcoded
-    // `{"type":"Ready","status":"True"}` literal that `register_node` stamps at
-    // boot. A test that cannot tell those two apart is measuring the test.
+    // `{"type":"Ready","status":"True"}` literal that `register_node` stamped
+    // at every boot before T1.3a. A test that cannot tell those two apart is
+    // measuring the test.
     //
-    // The consumer now exists, so assert on what it wrote. Seed the Node the
-    // way `register_node` does — INCLUDING the boot-time literal condition —
-    // and also a second condition this kubelet does not own, so the merge is
-    // exercised rather than assumed.
+    // The consumer now exists, so assert on what it wrote. The seed below is a
+    // PRE-T1.3a Node — a bare `Ready=True` with no reason and no timestamps —
+    // which is NOT what registration writes today (it creates `Ready=Unknown`,
+    // reason `NodeStatusNeverUpdated`, and never writes a condition onto an
+    // existing Node). It is seeded deliberately: an upgraded cluster still
+    // carries Nodes of that shape, and the reason-less literal is the hardest
+    // case for "was this superseded or merely left alone?". A second condition
+    // this kubelet does not own rides along, so the merge is exercised rather
+    // than assumed. The post-T1.3a shape is covered by
+    // `node_readiness::tests::a_freshly_registered_node_is_moved_off_unknown`.
     let node_key = engenho_store::ResourceKey::cluster_scoped("", "v1", "Node", "node-A");
     store
         .propose(engenho_store::command::ResourceCommand::Put {

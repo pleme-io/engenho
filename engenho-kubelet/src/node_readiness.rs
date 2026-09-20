@@ -286,8 +286,16 @@ mod tests {
         lease_value("node-A", &engenho_types::time::now_rfc3339_utc(), 0)
     }
 
-    /// Seed the Node the way `register_node` stamps it at boot, plus a
-    /// condition this kubelet does not own.
+    /// A PRE-T1.3a Node — the bare `Ready=True` registration used to stamp at
+    /// every boot, with no reason and no timestamps — plus a condition this
+    /// kubelet does not own.
+    ///
+    /// This is deliberately NOT what `register_node` writes today (it creates
+    /// `Ready=Unknown`, reason `NodeStatusNeverUpdated`, and never writes a
+    /// condition onto an existing Node). An upgraded cluster still carries
+    /// Nodes of this shape, and a reason-less literal is the hardest base for
+    /// the race tests below. The shape a current registration produces is
+    /// covered by [`a_freshly_registered_node_is_moved_off_unknown`].
     async fn seed_node(store: &StoreMesh) {
         store
             .propose(ResourceCommand::Put {
@@ -447,6 +455,87 @@ mod tests {
         .await;
         assert!(matches!(second, ReadinessPublish::Unchanged), "{second:?}");
         assert_eq!(store.current_revision().await, before);
+
+        shutdown(store).await;
+    }
+
+    /// A Node as T1.3a registration CREATES it — `Ready=Unknown`, reason
+    /// `NodeStatusNeverUpdated` — must be moved to `Ready` by the first
+    /// publish that sees a live lease.
+    ///
+    /// Every other seed in this file is the pre-T1.3a literal: `Ready=True`
+    /// with NO reason. That makes the whole suite blind to any rule keyed on
+    /// the condition already being owned — "it has a reason, so leave it
+    /// alone" reads as correct against a reason-less seed and silently pins a
+    /// freshly registered node at `Unknown` forever, which is a node the
+    /// scheduler will not place onto. So the shape registration actually
+    /// writes gets its own test.
+    ///
+    /// The seed is DERIVED by the same projection registration uses, given
+    /// registration's input (no lease — the node has not heartbeat yet),
+    /// rather than copied as a literal, so it cannot drift from what
+    /// `register_node` creates.
+    #[tokio::test]
+    async fn a_freshly_registered_node_is_moved_off_unknown() {
+        let store = boot("readiness-fresh-registration").await;
+
+        let mut registered = json!({
+            "kind": "Node",
+            "apiVersion": "v1",
+            "metadata": { "name": "node-A" },
+            "status": { "conditions": [ { "type": "MemoryPressure", "status": "False" } ] }
+        });
+        project_ready_condition(
+            &mut registered,
+            None,
+            &engenho_types::time::now_rfc3339_utc(),
+        );
+        let seeded = find_ready_condition(&registered).expect("the projection wrote one");
+        assert_eq!(
+            seeded["status"], "Unknown",
+            "the seed must be what registration writes, not a hand-typed guess: {registered}"
+        );
+        assert_eq!(seeded["reason"], "NodeStatusNeverUpdated", "{registered}");
+        store
+            .propose(ResourceCommand::Put {
+                key: node_key(),
+                value: registered,
+                expected: None,
+                reason: Reason::Controller,
+            })
+            .await
+            .unwrap();
+
+        // The first heartbeat lands, and the kubelet publishes what it derives.
+        let lease = fresh_lease();
+        let outcome = publish_ready(
+            &store,
+            &node_key(),
+            Some(&lease),
+            &engenho_types::time::now_rfc3339_utc(),
+        )
+        .await;
+        assert!(
+            matches!(outcome, ReadinessPublish::Published { retried: false, .. }),
+            "a registered node's Unknown is superseded, not treated as settled: {outcome:?}"
+        );
+
+        let node = store.get(&node_key()).await.unwrap();
+        let ready = find_ready_condition(&node).expect("Ready was published");
+        assert_eq!(
+            ready["status"], "True",
+            "a live lease moves the node off Unknown: {node}"
+        );
+        assert_eq!(
+            ready["reason"], "KubeletReady",
+            "and carries the kubelet's own reason, not registration's: {node}"
+        );
+        assert!(
+            node["status"]["conditions"]
+                .as_array()
+                .is_some_and(|cs| cs.iter().any(|c| c["type"] == "MemoryPressure")),
+            "a condition this kubelet does not own survives the merge: {node}"
+        );
 
         shutdown(store).await;
     }
