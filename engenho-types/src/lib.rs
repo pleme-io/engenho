@@ -78,6 +78,7 @@ pub mod openapi_v3;
 pub mod patch;
 pub mod primitives;
 pub mod spec_int;
+pub mod subresource;
 pub mod time;
 pub mod translator;
 pub mod watch;
