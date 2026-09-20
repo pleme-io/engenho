@@ -81,7 +81,8 @@ pub use backend::{
     PullPolicy, Readoption, TcpProbeTarget, TerminationGrace, TokioNetProber,
 };
 pub use config_bridge::{
-    BackendRefused, make_container_runtime, make_container_runtime_with_apiserver,
+    BackendRefused, KubeletBackendKind, construction_refusal, make_container_runtime,
+    make_container_runtime_with_apiserver,
 };
 pub use csi_materializer::{
     CsiRegistrarController, CsiVolumeMaterializer, DriverCsiProvisioner, DriverTable,

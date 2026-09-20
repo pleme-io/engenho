@@ -86,11 +86,29 @@ impl std::fmt::Display for CriGap {
 
 /// The gaps this backend has at this commit.
 ///
-/// Closing one is: implement it, delete its entry here, and once the list is
-/// empty the construction refusal lifts with no other change. The
+/// Closing one is: implement it and delete its entry here. The
 /// `*_gap_is_declared_iff_*` tests hold this list to the code in both
 /// directions — an entry cannot outlive its gap, nor go before the gap
 /// closes. That is a CI-caught gate, not a type.
+///
+/// ★ EMPTYING THIS LIST IS STEP ONE OF THREE, NOT THE WHOLE LIFT. The
+/// refusal is decided in three places and only this one reads the list, so
+/// a node still cannot select `cri` until all three move:
+///
+/// 1. This list is empty, which lifts
+///    [`crate::config_bridge::construction_refusal`] — the refusal from
+///    EVIDENCE, since [`CriGaps::outstanding`] then returns `None`.
+/// 2. The `Cri` arm of `engenho_config::KubeletBackendKind::selection_refusal`
+///    is lifted — the refusal by POLICY, which `engenho-config` decides from
+///    the kind alone because it cannot see this list. Until it is lifted
+///    `config_bridge`'s `the_config_refuses_exactly_the_backends_the_kubelet_refuses`
+///    is RED, so step 1 alone does not merge.
+/// 3. `"cri"` returns to the `kubeletBackend` enum in
+///    `nix/typed-config.nix`. It was removed so a green nix eval cannot
+///    render a config the daemon refuses at start; while it is absent, a
+///    lifted refusal is unreachable from a nix-declared node. Nothing in
+///    Rust holds this step — it is prose and review, the weakest of the
+///    three.
 ///
 /// Not claimed exhaustive: these are the drops that change what a Pod
 /// declared. `network_aliases` and `host_add` are podman-network concepts
