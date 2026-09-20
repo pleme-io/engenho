@@ -25,7 +25,10 @@
 //! one catalog change + one vendored file + one [`SERVED`] row, never a
 //! hand-wired route.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+
+use serde_json::Value;
 
 /// The vendored core (`""`/v1) OpenAPI v3 document.
 pub const CORE_V1: &str = include_str!("../vendor/openapi/v1.34.0/api__v1_openapi.json");
@@ -262,6 +265,246 @@ mod tests {
                 d.group, d.version, d.blake3
             );
         }
+    }
+}
+
+// ── The lowered schema index — parsed once, owned by neither consumer ─────
+
+/// Why one vendored document contributed nothing to [`SchemaIndex`].
+///
+/// A fault is DATA, not a panic and not a silent skip: the documents are
+/// `include_str!`-embedded and BLAKE3-attested, so a fault here means the
+/// binary carries something the attestation did not cover. The kinds that
+/// document would have declared then resolve to `None` — ignorance, never
+/// an empty-but-confident answer.
+#[derive(Debug, thiserror::Error)]
+pub enum IndexFault {
+    /// The embedded body is not JSON.
+    #[error("the vendored body is not JSON: {0}")]
+    NotJson(#[from] serde_json::Error),
+    /// The body parsed but carries no `components/schemas` object.
+    #[error("the vendored body carries no components/schemas object")]
+    NoComponents,
+}
+
+/// One document that did not make it into the index, and why.
+#[derive(Debug, thiserror::Error)]
+#[error("openapi v3 document for group `{group}` version `{version}`: {fault}")]
+pub struct DocFault {
+    /// API group of the document that faulted (`""` for core).
+    pub group: &'static str,
+    /// API version of the document that faulted.
+    pub version: &'static str,
+    /// What went wrong.
+    pub fault: IndexFault,
+}
+
+/// How many `$ref` / `allOf` / `items` hops [`SchemaIndex::deref`] will take
+/// before it reports ignorance.
+///
+/// The vendored documents resolve a reference in one or two hops, so this is
+/// slack, not a tuning knob. It exists because the alternative to a bound is
+/// a stack overflow: a `$ref` cycle (`A → B → A`) has no terminating
+/// `properties` node, and an unbounded walk aborts the process rather than
+/// returning an answer. A bound turns that into `None`.
+const DEREF_HOPS: usize = 32;
+
+/// Every vendored OpenAPI v3 document, parsed once and indexed by what
+/// callers actually ask for: the root schema of a `(group, version, kind)`,
+/// and the concrete node behind a `$ref`.
+///
+/// ## Why this lives here
+///
+/// Resolving an OpenAPI component is not a store concern or an apiserver
+/// concern — both need it, and each had grown its own copy: `engenho-store`
+/// re-parsed a whole group document on every strategic-merge cache miss to
+/// find a schema name, and `engenho-apiserver` parsed the same bytes again
+/// to lower its field-validation shapes. Two parses of one attested byte
+/// string, each with its own idea of what `$ref` means. The index is the
+/// one lowering, owned by neither.
+///
+/// ## What it does not do
+///
+/// It does not interpret. `root` and `component` hand back the schema
+/// `Value` as vendored, and `deref` only resolves indirection — the
+/// `x-kubernetes-*` extensions on a field stay for the caller to read,
+/// because the store reads them as patch strategies and the apiserver reads
+/// them as shapes, and folding either reading in here would make the index
+/// answer a question it was not asked.
+#[derive(Debug)]
+pub struct SchemaIndex {
+    /// Component name (`io.k8s.api.apps.v1.Deployment`) → its schema node.
+    ///
+    /// Merged across documents. That is sound because every vendored
+    /// document is cut from the same release, so a component two documents
+    /// both carry (`…meta.v1.ObjectMeta`) is the same bytes in each — and
+    /// it is not assumed: `tests/openapi_schema_index.rs` asserts that no
+    /// name is defined twice with different content.
+    components: BTreeMap<String, Value>,
+    /// `(group, version, kind)` → the component name of its root schema,
+    /// read from `x-kubernetes-group-version-kind`.
+    roots: BTreeMap<(String, String, String), String>,
+    /// Documents that contributed nothing, and why. Empty in a sound build.
+    faults: Vec<DocFault>,
+}
+
+/// The index over [`SERVED`], built on first use.
+///
+/// One per process, however many `PatchSchemaEnv`s or validators exist: the
+/// documents are static bytes, so a second parse would produce the same map
+/// at the cost of parsing megabytes of JSON again.
+pub static INDEX: LazyLock<SchemaIndex> = LazyLock::new(|| SchemaIndex::from_documents(SERVED));
+
+impl SchemaIndex {
+    /// Index `docs`. A document that does not parse is recorded in
+    /// [`Self::faults`] and skipped; it never panics, and the kinds it would
+    /// have declared resolve to `None`.
+    #[must_use]
+    pub fn from_documents(docs: &[ServedDoc]) -> Self {
+        let mut components: BTreeMap<String, Value> = BTreeMap::new();
+        let mut roots: BTreeMap<(String, String, String), String> = BTreeMap::new();
+        let mut faults = Vec::new();
+
+        for doc in docs {
+            let parsed: Value = match serde_json::from_str(doc.body) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    faults.push(DocFault {
+                        group: doc.group,
+                        version: doc.version,
+                        fault: IndexFault::NotJson(error),
+                    });
+                    continue;
+                }
+            };
+            let Some(schemas) = parsed
+                .pointer("/components/schemas")
+                .and_then(Value::as_object)
+            else {
+                faults.push(DocFault {
+                    group: doc.group,
+                    version: doc.version,
+                    fault: IndexFault::NoComponents,
+                });
+                continue;
+            };
+
+            for (name, schema) in schemas {
+                if let Some(gvks) = schema
+                    .get("x-kubernetes-group-version-kind")
+                    .and_then(Value::as_array)
+                {
+                    for gvk in gvks {
+                        let field =
+                            |key: &str| gvk.get(key).and_then(Value::as_str).unwrap_or_default();
+                        roots
+                            .entry((
+                                field("group").to_owned(),
+                                field("version").to_owned(),
+                                field("kind").to_owned(),
+                            ))
+                            .or_insert_with(|| name.clone());
+                    }
+                }
+                components
+                    .entry(name.clone())
+                    .or_insert_with(|| schema.clone());
+            }
+        }
+
+        Self {
+            components,
+            roots,
+            faults,
+        }
+    }
+
+    /// The root schema node for `(group, version, kind)`, or `None` when no
+    /// vendored document declares it.
+    ///
+    /// `None` is a statement of ignorance — the eight opaque groups and
+    /// every custom resource land here — never "this kind has no schema".
+    #[must_use]
+    pub fn root(&self, group: &str, version: &str, kind: &str) -> Option<&Value> {
+        let name = self
+            .roots
+            .get(&(group.to_owned(), version.to_owned(), kind.to_owned()))?;
+        self.components.get(name)
+    }
+
+    /// The schema node of the component `name`
+    /// (`io.k8s.api.core.v1.Container`), as vendored.
+    #[must_use]
+    pub fn component(&self, name: &str) -> Option<&Value> {
+        self.components.get(name)
+    }
+
+    /// Resolve `allOf` / `$ref` / `items` indirection and return the concrete
+    /// schema node — the one that carries `properties`.
+    ///
+    /// Handles the `{"allOf":[{"$ref":…}]}` shape the vendored documents use
+    /// for an object-valued field, a bare `{"$ref":…}`, an already-concrete
+    /// node (returned unchanged), and an array node (descends into `items`).
+    ///
+    /// `None` when the chain does not reach a node with `properties` — a
+    /// dangling `$ref`, a scalar, or a cycle, which is bounded by
+    /// [`DEREF_HOPS`] rather than followed until the stack runs out.
+    #[must_use]
+    pub fn deref<'a>(&'a self, node: &'a Value) -> Option<&'a Value> {
+        self.deref_within(node, DEREF_HOPS)
+    }
+
+    fn deref_within<'a>(&'a self, node: &'a Value, hops: usize) -> Option<&'a Value> {
+        if node.get("properties").is_some() {
+            return Some(node);
+        }
+        // A cycle has no `properties` node to stop at, so the hop budget is
+        // what turns "would never terminate" into "cannot answer".
+        let hops = hops.checked_sub(1)?;
+
+        if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
+            let name = reference.rsplit('/').next()?;
+            return self.deref_within(self.components.get(name)?, hops);
+        }
+        if let Some(all_of) = node.get("allOf").and_then(Value::as_array) {
+            for sub in all_of {
+                if let Some(reference) = sub.get("$ref").and_then(Value::as_str) {
+                    let name = reference.rsplit('/').next()?;
+                    if let Some(target) = self.components.get(name) {
+                        return self.deref_within(target, hops);
+                    }
+                } else if sub.get("properties").is_some() {
+                    return Some(sub);
+                }
+            }
+        }
+        if let Some(items) = node.get("items") {
+            return self.deref_within(items, hops);
+        }
+        None
+    }
+
+    /// The documents that contributed nothing to this index, and why.
+    ///
+    /// A consumer with a logger reports these once at startup; the index
+    /// itself records rather than logs, so that it owes nothing to a
+    /// tracing subscriber being installed.
+    #[must_use]
+    pub fn faults(&self) -> &[DocFault] {
+        &self.faults
+    }
+
+    /// How many `(group, version, kind)` triples resolve to a root schema.
+    /// The denominator for any claim made about this index.
+    #[must_use]
+    pub fn kind_count(&self) -> usize {
+        self.roots.len()
+    }
+
+    /// How many distinct components the index holds.
+    #[must_use]
+    pub fn component_count(&self) -> usize {
+        self.components.len()
     }
 }
 
