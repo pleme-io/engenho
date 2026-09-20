@@ -688,6 +688,11 @@ fn flush_of_an_in_memory_mesh_is_ephemeral() {
 // 64 (openraft's replay chunk) while it was recorded one entry per apply, so
 // the check also pins that batching does not change the outcome.
 //
+// `results.json` is read as JSON values and compared field by field, with
+// `op` as its serialized string ([`Outcome`]) — never decoded into this
+// tree's `ApplyResult`. That is what lets the OLDER binary in the backward
+// half replay a fixture naming a `ResourceOp` variant it does not have.
+//
 // Recording (at a release tag, from that tag's own tree):
 //   ENGENHO_RECORD_REPLAY_FIXTURE=v0.53.118 CARGO_PROFILE_DEV_DEBUG=0 \
 //     cargo test -p engenho-store --test restart_is_a_kill -- --ignored record_replay_fixture
@@ -722,17 +727,70 @@ fn fixtures_root() -> PathBuf {
     )
 }
 
-/// The fields of an [`ApplyResult`] a replay must reproduce. `patch_error`'s
-/// TEXT is a diagnostic for the caller, not replicated state, so only its
-/// presence is compared.
-fn replay_outcome(r: &ApplyResult) -> (u64, u64, engenho_store::ResourceOp, u64, bool) {
-    (
-        r.applied_index,
-        r.applied_term,
-        r.op,
-        r.revision,
-        r.patch_error.is_some(),
-    )
+/// The fields of an [`ApplyResult`] a replay must reproduce, read out of the
+/// JSON that both sides — the fixture on disk and this tree's own result —
+/// are written as.
+///
+/// `op` stays the STRING serde wrote and is never decoded back into a
+/// `ResourceOp`. The backward direction is why: the replaying tree is the
+/// OLDER one, so a fixture recorded by a newer tree can name a variant it
+/// has never heard of, and decoding the file into `ApplyResult` fails on the
+/// whole file — before a single entry is compared — with `unknown variant`,
+/// which cannot say which entry diverged or that the rest agreed. As a
+/// string it is one entry's divergence, reported with both names.
+///
+/// `patch_error`'s TEXT is a diagnostic for the caller, not replicated
+/// state, so only its presence is compared. A field that is absent, or not
+/// the JSON type it should be, reads as `None`, which never equals a value
+/// that is there: a malformed entry diverges rather than defaulting into
+/// agreement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Outcome {
+    applied_index: Option<u64>,
+    applied_term: Option<u64>,
+    op: Option<String>,
+    revision: Option<u64>,
+    rejected: bool,
+}
+
+impl Outcome {
+    /// One serialized [`ApplyResult`]'s outcome.
+    fn of(v: &Value) -> Self {
+        let num = |field: &str| v.get(field).and_then(Value::as_u64);
+        Self {
+            applied_index: num("applied_index"),
+            applied_term: num("applied_term"),
+            op: v.get("op").map(|op| match op {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            }),
+            revision: num("revision"),
+            rejected: v.get("patch_error").is_some_and(|e| !e.is_null()),
+        }
+    }
+
+    /// The op as a message names it — including when there was no `op` field
+    /// at all, which is not the same as one that is there and differs.
+    fn op_str(&self) -> &str {
+        self.op.as_deref().unwrap_or("<no op field>")
+    }
+}
+
+/// Every entry whose replayed outcome differs from the recorded one, as
+/// `(entry, now, recorded)`.
+///
+/// Compares only as far as both sides go; the caller asserts the two lengths
+/// first, so a short side is a different failure carrying its own message.
+fn divergences(now: &[ApplyResult], recorded: &[Value]) -> Vec<(usize, Outcome, Outcome)> {
+    now.iter()
+        .zip(recorded)
+        .enumerate()
+        .filter_map(|(n, (now, then))| {
+            let now = Outcome::of(&serde_json::to_value(now).expect("an ApplyResult is JSON"));
+            let then = Outcome::of(then);
+            (now != then).then_some((n, now, then))
+        })
+        .collect()
 }
 
 /// The catalog bytes a snapshot of `store` carries.
@@ -773,11 +831,16 @@ fn replay_forward(release: &Path) {
             })
         })
         .collect();
-    let recorded: Vec<ApplyResult> = serde_json::from_slice(
+    // As values, not as this tree's `ApplyResult`: see [`Outcome`].
+    let recorded: Vec<Value> = serde_json::from_slice(
         &std::fs::read(release.join(FIXTURE_RESULTS)).expect("fixture results"),
     )
     .expect("fixture results decode");
     let recorded_catalog = std::fs::read(release.join(FIXTURE_CATALOG)).expect("fixture catalog");
+    assert!(
+        !recorded.is_empty(),
+        "{label}: the fixture recorded no results — this release would be checked against nothing"
+    );
     assert_eq!(
         entries.len(),
         recorded.len(),
@@ -800,16 +863,16 @@ fn replay_forward(release: &Path) {
         "{label}: the replay returned a different number of results than it applied entries"
     );
 
-    for (n, (now, then)) in results.iter().zip(&recorded).enumerate() {
-        assert_eq!(
-            replay_outcome(now),
-            replay_outcome(then),
-            "{label}: entry {n} replays differently in this tree.\n  entry: {}\n  \
-             recorded (index, term, op, revision, rejected): {:?}\n  \
-             now: {:?}",
-            serde_json::to_string(&entries[n]).unwrap_or_default(),
-            replay_outcome(then),
-            replay_outcome(now),
+    let diverged = divergences(&results, &recorded);
+    if let Some((n, now, then)) = diverged.first() {
+        panic!(
+            "{label}: {} of {} entries replay differently in this tree; the first is entry {n}.\n  \
+             entry: {}\n  op recorded {} · now {}\n  recorded: {then:?}\n  now: {now:?}",
+            diverged.len(),
+            recorded.len(),
+            serde_json::to_string(&entries[*n]).unwrap_or_default(),
+            then.op_str(),
+            now.op_str(),
         );
     }
     if catalog != recorded_catalog {
@@ -822,6 +885,48 @@ fn replay_forward(release: &Path) {
             recorded_catalog.len()
         );
     }
+}
+
+/// A results file recorded by a NEWER tree — one whose `ResourceOp` has a
+/// variant this tree has never heard of — is still compared entry by entry,
+/// and the unknown variant is reported as the one divergence it is.
+///
+/// This is the backward direction's floor (`ci/replay-backward.tlisp`): the
+/// replaying binary is the PREVIOUS release, and if it decodes the whole
+/// results file into its own `ApplyResult` it fails on the first unknown
+/// variant, before replaying a single entry — a `diverged` verdict that says
+/// `unknown variant` and nothing about whether the log itself replays.
+#[test]
+fn a_recorded_op_this_tree_cannot_decode_diverges_at_its_own_entry() {
+    let now: Vec<ApplyResult> = (0..5)
+        .map(|n| ApplyResult {
+            applied_index: n,
+            applied_term: 1,
+            op: engenho_store::ResourceOp::Created,
+            revision: n + 1,
+            patch_error: None,
+        })
+        .collect();
+    let mut recorded: Vec<Value> = now
+        .iter()
+        .map(|r| serde_json::to_value(r).expect("an ApplyResult is JSON"))
+        .collect();
+    recorded[3]["op"] = json!("FutureVariant");
+    assert!(
+        serde_json::from_value::<ApplyResult>(recorded[3].clone()).is_err(),
+        "the premise: this tree cannot decode that op into an ApplyResult"
+    );
+
+    let diverged = divergences(&now, &recorded);
+    assert_eq!(
+        diverged.len(),
+        1,
+        "one entry carries the unknown op and the other four agree: {diverged:?}"
+    );
+    let (n, now, then) = &diverged[0];
+    assert_eq!(*n, 3, "the divergence is reported at the entry it is on");
+    assert_eq!(now.op_str(), "Created");
+    assert_eq!(then.op_str(), "FutureVariant");
 }
 
 /// The recorder. Not a check: it writes a release's fixture from the tree it
