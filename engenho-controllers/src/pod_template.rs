@@ -35,11 +35,22 @@
 //!   a `metadata` that is `{}`: both `ObjectMeta`s a pod template can carry
 //!   are embedded by value, never by pointer.
 //!
-//! The ENTRIES of a map are kept verbatim: `labels: {"a": null}` decodes to
-//! `{"a": ""}` upstream, which is NOT `{}`. An empty object anywhere else is
-//! kept too: most of those are pointers to a struct (`emptyDir: {}`,
-//! `securityContext: {}`), where `{}` and absent are different values
-//! upstream — `emptyDir: {}` is the volume's whole source.
+//! A map's KEYS are never dropped: `labels: {"a": null}` decodes to
+//! `{"a": ""}` upstream — a label that EXISTS — which is NOT `{}`. Its
+//! VALUES follow the map's Go type. A `null` entry of a STRING map
+//! ([`STRING_MAP_FIELDS`], Go `map[string]string`) becomes `""`, because
+//! that is the zero value `encoding/json` leaves the element at, and it is
+//! what T4.4 (32a74d6) stores on POST/PUT — so a template stored before
+//! that landed still matches the same template stored after it. A `null`
+//! entry of a QUANTITY map ([`QUANTITY_MAP_FIELDS`],
+//! `map[ResourceName]Quantity`) is kept verbatim: it too decodes to a zero
+//! upstream, but leaving `null` unequal to `"0"` costs at most a spurious
+//! rollout, which is the side of the subset rule above this module errs on.
+//!
+//! An empty object anywhere else is kept: most of those are pointers to a
+//! struct (`emptyDir: {}`, `securityContext: {}`), where `{}` and absent
+//! are different values upstream — `emptyDir: {}` is the volume's whole
+//! source.
 //!
 //! Tier, stated plainly: SOUND but INCOMPLETE, and the soundness rests on
 //! one list. Some pairs upstream calls equal still compare unequal here —
@@ -50,8 +61,11 @@
 //! template-defaulting arm lands AND the same pod-spec defaulter runs inside
 //! [`NormalizedTemplate::of`] on both sides, because a stored `ReplicaSet`
 //! template is never re-defaulted. A map field missing from [`MAP_FIELDS`]
-//! would have its `null` ENTRIES dropped — a false "equal" only for a map
-//! value that is `null`, which T4.4 rejects at the border (422).
+//! would be normalized as a STRUCT: its `null` ENTRIES would be DROPPED, so
+//! `{"a": null}` — upstream's `{"a": ""}` — would compare equal to `{}`.
+//! Nothing upstream of here prevents that: T4.4 normalizes `labels` and
+//! `annotations` only, and there it STORES a null value as `""` rather than
+//! refusing it (a mis-shaped `metadata` is answered with 400, not 422).
 
 use std::fmt;
 use std::io;
@@ -157,38 +171,85 @@ impl io::Write for Fnv1a {
     }
 }
 
-/// The fields of a `PodTemplateSpec` that are Go MAPS rather than structs,
-/// by name — every name that holds a map anywhere in the tree, and no name
-/// that holds a struct object anywhere in it: `ObjectMeta` (the template's
-/// and an ephemeral volume claim template's) `labels`/`annotations`;
-/// `PodSpec.nodeSelector` and `overhead`; `ResourceRequirements` (a
-/// container's, the pod's, a claim template's) `limits`/`requests`;
+/// The fields of a `PodTemplateSpec` that are Go `map[string]string`, by
+/// name: `ObjectMeta` (the template's and an ephemeral volume claim
+/// template's) `labels`/`annotations`; `PodSpec.nodeSelector`;
 /// `LabelSelector.matchLabels` (affinity terms, spread constraints, claim
 /// selectors); `CSIVolumeSource.volumeAttributes`; `FlexVolumeSource.options`
 /// (`PodDNSConfig.options` is an array, never an object).
-pub const MAP_FIELDS: &[&str] = &[
+///
+/// A `null` ENTRY of one of these decodes to `""` upstream, so it is stored
+/// as `""` here too.
+pub const STRING_MAP_FIELDS: &[&str] = &[
     "labels",
     "annotations",
     "nodeSelector",
-    "overhead",
-    "limits",
-    "requests",
     "matchLabels",
     "volumeAttributes",
     "options",
 ];
 
+/// The fields of a `PodTemplateSpec` that are a `ResourceList`
+/// (`map[ResourceName]Quantity`), by name: `PodSpec.overhead`, and
+/// `ResourceRequirements` (a container's, the pod's, a claim template's)
+/// `limits`/`requests`.
+///
+/// Their entries are kept VERBATIM. A `null` Quantity decodes to a zero
+/// upstream, as `"0"` does, but a `Quantity` has no canonical JSON form
+/// here (`"1"` and `"1000m"` are already left unequal), and calling two
+/// templates different that upstream calls equal only ever costs a spurious
+/// rollout.
+pub const QUANTITY_MAP_FIELDS: &[&str] = &["overhead", "limits", "requests"];
+
+const MAP_FIELD_COUNT: usize = STRING_MAP_FIELDS.len() + QUANTITY_MAP_FIELDS.len();
+
+/// The two lists above, joined — every name that holds a map anywhere in
+/// the tree, and no name that holds a struct object anywhere in it.
+/// Derived, so a name added to either list is a map field here with no
+/// second edit.
+const fn map_fields() -> [&'static str; MAP_FIELD_COUNT] {
+    let mut all = [""; MAP_FIELD_COUNT];
+    let mut i = 0;
+    while i < STRING_MAP_FIELDS.len() {
+        all[i] = STRING_MAP_FIELDS[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < QUANTITY_MAP_FIELDS.len() {
+        all[i + j] = QUANTITY_MAP_FIELDS[j];
+        j += 1;
+    }
+    all
+}
+
+/// Every map field of a `PodTemplateSpec`: [`STRING_MAP_FIELDS`] and
+/// [`QUANTITY_MAP_FIELDS`] together. A field NOT named here is normalized
+/// as a struct, which drops its `null` entries — see the module docs.
+pub const MAP_FIELDS: &[&str] = &map_fields();
+
 fn is_map_field(field: &str) -> bool {
     MAP_FIELDS.contains(&field)
 }
 
+fn is_string_map_field(field: &str) -> bool {
+    STRING_MAP_FIELDS.contains(&field)
+}
+
 /// Normalize `v`, the value of `field` (`None` for the template root and
-/// for array elements, which are structs or scalars). A map's entries are
-/// kept verbatim; a struct loses every field [`is_absent_field`] names, at
-/// every depth. Array elements are normalized but never removed: a slice's
-/// length and order are part of its value.
+/// for array elements, which are structs or scalars). A map keeps every
+/// entry it has, with a `null` value of a STRING map read as the `""` it
+/// decodes to upstream; a struct loses every field [`is_absent_field`]
+/// names, at every depth. Array elements are normalized but never removed:
+/// a slice's length and order are part of its value.
 fn normalize(field: Option<&str>, v: &mut Value) {
     match v {
+        Value::Object(entries) if field.is_some_and(is_string_map_field) => {
+            for (_, entry) in entries.iter_mut() {
+                if entry.is_null() {
+                    *entry = Value::String(String::new());
+                }
+            }
+        }
         Value::Object(_) if field.is_some_and(is_map_field) => {}
         Value::Object(fields) => fields.retain(|name, member| {
             normalize(Some(name.as_str()), member);
@@ -286,15 +347,55 @@ mod tests {
     #[test]
     fn a_null_map_entry_is_an_empty_string_not_an_absent_key() {
         // `map[string]string` decodes `{"tier": null}` to `{"tier": ""}` —
-        // a label that exists, with an empty value. Dropping it would
-        // call a relabel "no change".
+        // a label that exists, with an empty value. Dropping it would call
+        // a relabel "no change"; reading it as anything but `""` rolls a
+        // pre-T4.4 stored template out against its own re-PUT.
         let mut null_entry = web();
         null_entry["metadata"]["labels"]["tier"] = Value::Null;
+        let mut empty_entry = web();
+        empty_entry["metadata"]["labels"]["tier"] = json!("");
+        assert!(same(&null_entry, &empty_entry));
         assert!(!same(&web(), &null_entry));
+        assert!(!same(&web(), &empty_entry));
 
         let mut null_selector = web();
         null_selector["spec"]["nodeSelector"] = json!({"disk": null});
+        let mut empty_selector = web();
+        empty_selector["spec"]["nodeSelector"] = json!({"disk": ""});
+        assert!(same(&null_selector, &empty_selector));
         assert!(!same(&web(), &null_selector));
+        assert!(!same(&web(), &empty_selector));
+    }
+
+    #[test]
+    fn a_null_quantity_entry_is_kept_verbatim() {
+        // A `ResourceList` is `map[ResourceName]Quantity`, not
+        // `map[string]string`: `null` decodes to a zero Quantity, which is
+        // also what `"0"` decodes to — but this module has no Quantity
+        // parser, so it leaves them unequal. That errs toward a spurious
+        // rollout, never toward a missed one.
+        let mut null_limit = web();
+        null_limit["spec"]["containers"][0]["resources"] = json!({"limits": {"cpu": null}});
+        let mut zero_limit = web();
+        zero_limit["spec"]["containers"][0]["resources"] = json!({"limits": {"cpu": "0"}});
+        assert!(!same(&null_limit, &zero_limit));
+        assert!(!same(&web(), &null_limit));
+    }
+
+    #[test]
+    fn every_map_field_is_a_string_map_or_a_quantity_map() {
+        // The two lists partition [`MAP_FIELDS`]: a name in neither would
+        // silently normalize as a struct and drop its null entries.
+        for field in MAP_FIELDS {
+            assert!(
+                STRING_MAP_FIELDS.contains(field) ^ QUANTITY_MAP_FIELDS.contains(field),
+                "{field} is in neither list, or in both"
+            );
+        }
+        assert_eq!(
+            MAP_FIELDS.len(),
+            STRING_MAP_FIELDS.len() + QUANTITY_MAP_FIELDS.len()
+        );
     }
 
     #[test]
@@ -347,7 +448,7 @@ mod tests {
     #[test]
     fn normalizing_twice_changes_nothing() {
         let messy = json!({
-            "metadata": {"labels": {"pod-template-hash": "x"}, "annotations": null},
+            "metadata": {"labels": {"pod-template-hash": "x", "tier": null}, "annotations": null},
             "spec": {"containers": [{"name": "c", "env": [], "resources": null}]}
         });
         let once = NormalizedTemplate::of(&messy);

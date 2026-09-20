@@ -11,7 +11,9 @@
 //! * **M1** switching matchers creates no `ReplicaSet` and moves no pod: the
 //!   state the hash matcher left behind is already converged.
 //! * **M2** an equivalent but byte-different template creates no
-//!   `ReplicaSet` (red on the hash matcher).
+//!   `ReplicaSet` (red on the hash matcher) — including a `ReplicaSet`
+//!   stored before T4.4, whose `labels: {"a": null}` the border now stores
+//!   as `{"a": ""}`.
 //! * **M3** the hash only names: an owned `ReplicaSet` running the template
 //!   is current whatever hash its label carries (red on the hash matcher),
 //!   and its status is the Deployment's.
@@ -28,7 +30,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use engenho_controllers::owner::{owner_ref_for, set_owner_reference};
-use engenho_controllers::{Controller, DeploymentController, is_owned_by};
+use engenho_controllers::{
+    Controller, DeploymentController, NormalizedTemplate, current_replicaset, is_owned_by,
+};
 use engenho_store::command::{Reason, ResourceCommand};
 use engenho_store::{InProcessRouter, ResourceKey, StoreMesh, default_config};
 
@@ -258,6 +262,50 @@ async fn an_equivalent_but_byte_different_template_creates_no_replicaset() {
             "an equivalent template ({what}) created or rescaled a ReplicaSet"
         );
     }
+
+    drop(dc);
+    shutdown(store).await;
+}
+
+/// M2, the T4.4 border crossing. A `ReplicaSet` stored BEFORE T4.4 holds
+/// `labels: {"a": null}` verbatim; the Deployment is now re-PUT through the
+/// normalizing border, which stores that same label as `{"a": ""}`. The two
+/// templates decode to the same thing upstream (`map[string]string` leaves
+/// a null element at its zero value), so the stored RS is the current one:
+/// no second RS, and nothing rescaled. Reading `null` as anything but `""`
+/// rolls every such Deployment out once, for a label nobody edited.
+#[tokio::test]
+async fn a_pre_t4_4_null_label_matches_the_same_label_stored_as_empty() {
+    let store = boot("t410-null-label").await;
+    let mut stored_before = template("web:1");
+    stored_before["metadata"]["labels"]["a"] = Value::Null;
+    let mut put_after = template("web:1");
+    put_after["metadata"]["labels"]["a"] = json!("");
+
+    let d = put_deployment(&store, 3, put_after.clone()).await;
+    let existing = put_owned_rs(&store, &d, &retired_hash(&stored_before), 3, &stored_before).await;
+
+    // The resolution the controller makes, asserted directly.
+    let t = NormalizedTemplate::of(&put_after);
+    let owned: Vec<(ResourceKey, Value)> = store
+        .list("apps", "v1", "ReplicaSet", Some("default"))
+        .await
+        .into_iter()
+        .collect();
+    assert_eq!(
+        current_replicaset(&t, &owned).map(|(k, _)| k.name.as_str()),
+        Some(existing.as_str()),
+        "the stored RS runs the re-PUT template"
+    );
+
+    let dc = controller(&store);
+    dc.tick().await.unwrap();
+
+    assert_eq!(
+        owned_rs(&store, &d).await,
+        vec![(existing, 3)],
+        "no ReplicaSet created, none rescaled"
+    );
 
     drop(dc);
     shutdown(store).await;
