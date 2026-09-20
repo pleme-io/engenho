@@ -1031,10 +1031,25 @@ impl ResourceCatalog {
     /// proceeds with its normal store-and-emit).
     ///
     /// Only fires for an UPDATE (`prior.is_some()`): a fresh create can't
-    /// be Terminating, and we never want a first-create Put to vanish. The
-    /// Deleted change carries `post` as the tombstone (the last-known
-    /// object, finalizers already cleared) so watch consumers see the real
-    /// final object, never Null.
+    /// be Terminating, and we never want a first-create Put to vanish.
+    ///
+    /// ★ THE TOMBSTONE IS THE STORED OBJECT, NOT `post`. `post` is the
+    /// finalizer-cleared image the trigger COMPUTED, and that write is
+    /// never committed — the rule converts it into a removal instead. So
+    /// the object that actually leaves the catalog is the stored
+    /// Terminating one, still carrying its `metadata.finalizers` and its
+    /// `metadata.deletionTimestamp`, and that is what the `Delete` change
+    /// records as both its `value` and its `prior`, exactly as
+    /// [`Self::apply_delete`]'s no-finalizer removal does. Three consumers
+    /// read that image and every one of them wants the stored object:
+    /// the historical read rewinds a key by putting `prior` back, so the
+    /// pre-removal revision must be readable as it was stored; a selector
+    /// judges the DELETED event on `prior` ([`crate::watch::project`]), so
+    /// a watch filtered on something the finalizer-clearing write removed
+    /// must still see the object leave; and upstream's DELETED carries
+    /// etcd's `prevKV`, the stored object with its finalizers, because the
+    /// apiserver abandons the emptied-finalizers update and issues a
+    /// delete against what is in etcd.
     fn finalizer_release_removal(
         &mut self,
         key: &ResourceKey,
@@ -1042,26 +1057,29 @@ impl ResourceCatalog {
         prior: Option<&ResourceValue>,
         rev: Revision,
     ) -> Option<ApplyOutcome> {
-        if prior.is_none() || !finalizers_released(post) {
+        let prior = prior?;
+        if !finalizers_released(post) {
             return None;
         }
-        // Terminating + finalizers cleared ⇒ remove now. The version_meta
-        // on the tombstone is the live key's metadata (it is being removed,
-        // so its mod_revision is whatever it last was — we surface `rev` as
-        // the change revision, matching apply_delete's removal shape).
-        let removed_meta = self
-            .resources
-            .remove(key)
-            .map(|(_, m)| m)
-            .unwrap_or_else(|| VersionMeta::created_at(rev));
+        // Terminating + finalizers cleared ⇒ remove now. Value and
+        // version_meta come from the SAME removed entry (apply_delete's
+        // shape), so the tombstone and its metadata can never disagree; we
+        // surface `rev` as the change revision. `prior` is that same stored
+        // image — every caller reads it from this map before mutating — so
+        // it is the fallback for a key the map no longer holds, never a
+        // second source of truth.
+        let (tombstone, removed_meta) = self.resources.remove(key).map_or_else(
+            || (prior.clone(), VersionMeta::created_at(rev)),
+            |(value, meta)| (value, meta),
+        );
         Some(ApplyOutcome::with_change(
             ResourceOp::Deleted,
             Change {
                 revision: rev,
                 key: key.clone(),
                 kind: ChangeKind::Delete,
-                value: post.clone(),
-                prior: Some(post.clone()),
+                value: tombstone.clone(),
+                prior: Some(tombstone),
                 version_meta: removed_meta,
             },
         ))
@@ -2950,6 +2968,82 @@ mod tests {
         assert!(
             cat.get(&k).is_none(),
             "object removed once finalizers cleared"
+        );
+    }
+
+    /// ★ THE TOMBSTONE OF A FINALIZER RELEASE IS THE OBJECT THAT WAS
+    /// STORED, not the finalizer-cleared image the releasing write
+    /// computed. That write is never committed — the rule turns it into a
+    /// removal — so the object leaving the catalog still carries its
+    /// finalizers and its deletionTimestamp, as upstream's DELETED does
+    /// (etcd's `prevKV`: the apiserver abandons the emptied-finalizers
+    /// update and deletes what is in etcd).
+    ///
+    /// Asserted through the three consumers that read that image rather
+    /// than through the field itself: the historical read, the selector
+    /// verdict on the DELETED event, and the object on the wire.
+    #[test]
+    fn finalizer_release_tombstone_is_the_stored_terminating_object() {
+        let mut cat = ResourceCatalog::default();
+        let k = pod_key("release-tombstone");
+        put_with_finalizer(&mut cat, &k, 1); // rev 1
+        delete_at(&mut cat, &k, "2026-06-08T12:00:00Z", 2); // rev 2 → Terminating
+        let stored_at_r2 = cat.get(&k).expect("Terminating object kept").clone();
+        assert!(
+            has_finalizers(&stored_at_r2) && deletion_timestamp_of(&stored_at_r2).is_some(),
+            "fixture guard: r2 holds a Terminating object that still has its finalizer"
+        );
+
+        // `kubectl patch …finalizers:null` — the release trigger.
+        let out = patch(
+            &mut cat,
+            &k,
+            serde_json::json!({"metadata": {"finalizers": null}}),
+            3,
+        );
+        assert_eq!(out.op, ResourceOp::Deleted, "finalizer-release → Deleted");
+        let change = out.change.expect("a change committed");
+        assert_eq!(change.revision, Revision(3));
+        assert_eq!(change.kind, ChangeKind::Delete);
+        assert!(cat.get(&k).is_none(), "the object is gone");
+
+        // (1) Both images of the removal are the stored object.
+        assert_eq!(
+            change.prior.as_ref(),
+            Some(&stored_at_r2),
+            "prior is the stored Terminating object, finalizers and all"
+        );
+        assert_eq!(
+            change.value, stored_at_r2,
+            "the tombstone is that same object"
+        );
+
+        // (2) The historical read rewinds a key by putting `prior` back, so
+        // r2 must read back exactly as it was stored.
+        assert_eq!(
+            cat.read_one(&k, ReadConsistency::Exact(Revision(2)))
+                .expect("r2 is still retained"),
+            Some(stored_at_r2),
+            "Exact(r2) reads the Terminating object, not a finalizer-less one"
+        );
+
+        // (3) A watch whose selector admits only objects carrying the
+        // finalizer is judged on that same prior, so it sees the object
+        // LEAVE its view instead of never hearing about it.
+        let event = crate::watch::project(&change, has_finalizers)
+            .expect("the selector admits the prior, so the watch sends an event");
+        assert_eq!(
+            event.kind,
+            crate::watch::WatchEventKind::Deleted,
+            "the object left the view"
+        );
+        assert!(
+            has_finalizers(&event.object),
+            "the DELETED carries the stored object on the wire"
+        );
+        assert_eq!(
+            event.resource_version, 3,
+            "stamped with the removal's revision"
         );
     }
 
