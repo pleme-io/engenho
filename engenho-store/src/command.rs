@@ -187,18 +187,42 @@ pub enum ResourceCommand {
     },
 }
 
-impl ResourceCommand {
-    /// The ONE object this command writes, when it writes exactly one.
+/// HOW MANY objects a command writes — the classification anything
+/// counting writes per object must start from.
+///
+/// Two arms and no wildcard, so a future multi-key command is a compile
+/// error at every place that counts rather than a quiet miss. That matters
+/// because the two arms are accounted for DIFFERENTLY and neither may be
+/// dropped: a counter that silently ignores [`Self::Many`] reports an empty
+/// result from a cluster that is writing hard, which reads as silence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteTarget {
+    /// Exactly one object, named.
+    One(ResourceKey),
+    /// MORE THAN ONE object by construction — today only
+    /// [`ResourceCommand::Txn`], whose branch may touch any number of keys.
     ///
-    /// `None` for [`Self::Txn`], which is multi-key BY CONSTRUCTION — its
-    /// branch may touch any number of keys, so there is no single key to
-    /// name and inventing one (the first op's, say) would attribute a
-    /// transaction's whole weight to an arbitrary member of it.
+    /// Deliberately carries no key. A transaction has no single object to
+    /// name, and inventing one (the first op's, say) would land its whole
+    /// weight on an arbitrary member of it; the honest shape is to say the
+    /// write happened and that no object can be named for it.
+    Many,
+}
+
+impl ResourceCommand {
+    /// What this command writes, as [`WriteTarget`] classifies it.
+    ///
+    /// Clones the key, because the only caller needs it AFTER the command
+    /// has moved into the Raft log entry — see
+    /// [`crate::StoreMesh::propose`], where the outcome that decides
+    /// whether the key is counted is not known until the write returns.
     #[must_use]
-    pub const fn single_key(&self) -> Option<&ResourceKey> {
+    pub fn write_target(&self) -> WriteTarget {
         match self {
-            Self::Put { key, .. } | Self::Patch { key, .. } | Self::Delete { key, .. } => Some(key),
-            Self::Txn { .. } => None,
+            Self::Put { key, .. } | Self::Patch { key, .. } | Self::Delete { key, .. } => {
+                WriteTarget::One(key.clone())
+            }
+            Self::Txn { .. } => WriteTarget::Many,
         }
     }
 

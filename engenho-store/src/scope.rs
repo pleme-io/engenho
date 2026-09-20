@@ -30,7 +30,7 @@
 //! A store call made outside any scope is attributed to [`UNSCOPED`] — a
 //! real name that appears in the telemetry as itself. It is never folded
 //! into whichever controller ran last, and never silently dropped: a
-//! [`crate::ProposeRate`] row reading `unscoped` says the writes are real
+//! [`crate::ObjectChurn`] row reading `unscoped` says the writes are real
 //! and the writer is unknown, which is a different finding from no writes
 //! at all.
 //!

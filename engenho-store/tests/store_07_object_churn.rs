@@ -19,9 +19,10 @@
 
 use std::time::Duration;
 
+use engenho_store::command::TxnOp;
 use engenho_store::{
-    InProcessRouter, Reason, ResourceCommand, ResourceKey, ResourceOp, StoreMesh, UNSCOPED,
-    WINDOW_BUDGET, default_config, scoped,
+    CHURN_BUDGET, InProcessRouter, Reason, ResourceCommand, ResourceKey, ResourceOp, StoreMesh,
+    UNSCOPED, default_config, scoped,
 };
 
 fn pod_key(name: &str) -> ResourceKey {
@@ -62,7 +63,7 @@ async fn a_controller_that_rewrites_one_object_every_tick_is_named() {
     let mesh = leading_mesh("engenho-store-store07-changed").await;
 
     scoped("ping", async {
-        for generation in 0..=u64::from(WINDOW_BUDGET) {
+        for generation in 0..=u64::from(CHURN_BUDGET) {
             let applied = mesh.propose(put("churner", generation)).await.expect("put");
             assert!(
                 applied.op.is_landed_change(),
@@ -72,17 +73,17 @@ async fn a_controller_that_rewrites_one_object_every_tick_is_named() {
     })
     .await;
 
-    let rates = mesh.propose_rates();
-    assert_eq!(rates.rows.len(), 1, "one object, one controller, one row");
+    let report = mesh.object_churn();
+    assert_eq!(report.rows.len(), 1, "one object, one controller, one row");
     assert_eq!(
-        rates.rows[0].key,
+        report.rows[0].key,
         pod_key("churner"),
         "the row must name the OBJECT — a rate without one is a suspect with no evidence"
     );
-    assert_eq!(rates.rows[0].controller, "ping");
-    assert_eq!(rates.rows[0].landed_writes, WINDOW_BUDGET + 1);
+    assert_eq!(report.rows[0].controller, "ping");
+    assert_eq!(report.rows[0].landed_writes, CHURN_BUDGET + 1);
     assert_eq!(
-        rates.untracked_writes, 0,
+        report.untracked_writes, 0,
         "the table had room, so the rows are the whole truth"
     );
 
@@ -102,7 +103,7 @@ async fn a_controller_that_rewrites_identical_bytes_is_not_named() {
         // identical, so the state machine answers `Unchanged`.
         let created = mesh.propose(put("settled", 0)).await.expect("put");
         assert_eq!(created.op, ResourceOp::Created);
-        for _ in 0..=u64::from(WINDOW_BUDGET) {
+        for _ in 0..=u64::from(CHURN_BUDGET) {
             let applied = mesh.propose(put("settled", 0)).await.expect("put");
             assert_eq!(
                 applied.op,
@@ -113,15 +114,17 @@ async fn a_controller_that_rewrites_identical_bytes_is_not_named() {
     })
     .await;
 
-    let rates = mesh.propose_rates();
+    let report = mesh.object_churn();
     assert!(
-        rates.rows.is_empty(),
+        report.rows.is_empty(),
         "a reconciler that changes nothing must not be reported as churning: {:?}",
-        rates.rows
+        report.rows
     );
     assert_eq!(
-        rates.untracked_writes, 0,
-        "and the silence must be a real silence, not a full table"
+        (report.untracked_writes, report.multi_key_writes),
+        (0, 0),
+        "and the silence must be a REAL silence — neither a full table nor \
+         a write the detector could not key"
     );
 
     mesh.terminate().await.expect("terminate");
@@ -133,16 +136,16 @@ async fn a_controller_that_rewrites_identical_bytes_is_not_named() {
 async fn a_write_outside_a_scope_is_attributed_to_unscoped() {
     let mesh = leading_mesh("engenho-store-store07-unscoped").await;
 
-    for generation in 0..=u64::from(WINDOW_BUDGET) {
+    for generation in 0..=u64::from(CHURN_BUDGET) {
         mesh.propose(put("anonymous", generation))
             .await
             .expect("put");
     }
 
-    let rates = mesh.propose_rates();
-    assert_eq!(rates.rows.len(), 1);
-    assert_eq!(rates.rows[0].controller, UNSCOPED);
-    assert_eq!(rates.rows[0].key, pod_key("anonymous"));
+    let report = mesh.object_churn();
+    assert_eq!(report.rows.len(), 1);
+    assert_eq!(report.rows[0].controller, UNSCOPED);
+    assert_eq!(report.rows[0].key, pod_key("anonymous"));
 
     mesh.terminate().await.expect("terminate");
 }
@@ -158,19 +161,19 @@ async fn two_controllers_on_one_object_are_two_rows() {
     for name in ["alpha", "beta"] {
         let start = generation;
         scoped(name, async {
-            for g in start..=start + u64::from(WINDOW_BUDGET) {
+            for g in start..=start + u64::from(CHURN_BUDGET) {
                 mesh.propose(put("shared", g)).await.expect("put");
             }
         })
         .await;
-        generation += u64::from(WINDOW_BUDGET) + 1;
+        generation += u64::from(CHURN_BUDGET) + 1;
     }
 
-    let rates = mesh.propose_rates();
-    let mut named: Vec<&str> = rates.rows.iter().map(|row| row.controller).collect();
+    let report = mesh.object_churn();
+    let mut named: Vec<&str> = report.rows.iter().map(|row| row.controller).collect();
     named.sort_unstable();
     assert_eq!(named, ["alpha", "beta"]);
-    assert!(rates.rows.iter().all(|row| row.key == pod_key("shared")));
+    assert!(report.rows.iter().all(|row| row.key == pod_key("shared")));
 
     mesh.terminate().await.expect("terminate");
 }
@@ -183,19 +186,77 @@ async fn a_reconciler_inside_its_budget_is_quiet() {
     let mesh = leading_mesh("engenho-store-store07-budget").await;
 
     scoped("ping", async {
-        for generation in 0..u64::from(WINDOW_BUDGET) {
+        for generation in 0..u64::from(CHURN_BUDGET) {
             mesh.propose(put("busy", generation)).await.expect("put");
         }
     })
     .await;
 
-    let rates = mesh.propose_rates();
+    let report = mesh.object_churn();
     assert!(
-        rates.rows.is_empty(),
+        report.rows.is_empty(),
         "exactly the budget is the last quiet value: {:?}",
-        rates.rows
+        report.rows
     );
-    assert_eq!(rates.tracked, 1, "it is counted, just not reported");
+    assert_eq!(report.tracked, 1, "it is counted, just not reported");
+
+    mesh.terminate().await.expect("terminate");
+}
+
+/// A real transaction through a real mesh lands a write that NO row can
+/// carry — it touches two objects, so there is no single one to key a row
+/// by. It must still be counted, in its own field.
+///
+/// Without this the store would answer a cluster whose writes are all
+/// transactional with empty rows and zero misses, which reads as a quiet
+/// cluster. That is absence rendered as a verdict, and it is the failure
+/// mode this whole report shape exists to refuse.
+#[tokio::test]
+async fn a_transaction_is_counted_where_no_row_can_carry_it() {
+    let mesh = leading_mesh("engenho-store-store07-txn").await;
+
+    scoped("txn-writer", async {
+        for generation in 0..=u64::from(CHURN_BUDGET) {
+            let txn = ResourceCommand::Txn {
+                compares: Vec::new(),
+                success: vec![
+                    TxnOp::Put {
+                        key: pod_key("left"),
+                        value: serde_json::json!({"spec": {"generation": generation}}),
+                    },
+                    TxnOp::Put {
+                        key: pod_key("right"),
+                        value: serde_json::json!({"spec": {"generation": generation}}),
+                    },
+                ],
+                failure: Vec::new(),
+                reason: Reason::Controller,
+            };
+            let applied = mesh.propose(txn).await.expect("txn");
+            assert!(
+                applied.op.is_landed_change(),
+                "an unconditional Txn whose branch writes must land"
+            );
+        }
+    })
+    .await;
+
+    let report = mesh.object_churn();
+    assert!(
+        report.rows.is_empty(),
+        "a transaction names no single object, so it can never be a row: {:?}",
+        report.rows
+    );
+    assert_eq!(
+        report.multi_key_writes,
+        u64::from(CHURN_BUDGET) + 1,
+        "but the writes are counted, so empty rows are not read as silence"
+    );
+    assert_eq!(
+        report.untracked_writes, 0,
+        "and an unkeyable write is not a full table — the two silences \
+         have different fixes"
+    );
 
     mesh.terminate().await.expect("terminate");
 }

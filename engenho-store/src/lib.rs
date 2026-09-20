@@ -105,9 +105,9 @@ pub mod nats_listener;
 #[cfg(feature = "teia-nats")]
 pub mod nats_network;
 pub mod network;
+pub mod object_churn;
 pub mod pagination;
 pub mod patch_apply;
-pub mod propose_rate;
 pub mod read;
 pub mod resource;
 pub mod revision;
@@ -129,7 +129,9 @@ mod watch_history;
 #[cfg(test)]
 mod catalog_tests;
 
-pub use command::{ApplySemantics, LoggedCommand, Reason, ResourceCommand, ResourceOp};
+pub use command::{
+    ApplySemantics, LoggedCommand, Reason, ResourceCommand, ResourceOp, WriteTarget,
+};
 pub use drv_committal::{
     DRV_GROUP, DRV_KIND, DRV_VERSION, delete_drv_command, drv_resource_key, put_drv_command,
     render_drv_resource,
@@ -148,13 +150,14 @@ pub use nats_listener::NatsListener;
 #[cfg(feature = "teia-nats")]
 pub use nats_network::{NatsRaftNetwork, NatsRaftNetworkFactory, NatsRpcEnvelope};
 pub use network::InProcessRouter;
+pub use object_churn::{
+    CHURN_BUDGET, CHURN_TRACKED_PAIRS, CHURN_WINDOW, ObjectChurn, ObjectChurnDetector,
+    ObjectChurnReport,
+};
 pub use pagination::{ContinueInvalid, ContinueToken, ListPage, PageAtRevision};
 pub use patch_apply::{
     Gvk, JsonPath, ListMergeStrategy, MockPatchEnv, OpenApiPatchEnv, PatchBody, PatchDirective,
     PatchError, PatchSchemaEnv, apply as apply_patch_algorithm,
-};
-pub use propose_rate::{
-    ProposeRate, ProposeRateDetector, ProposeRates, TRACKED_PAIRS, WINDOW, WINDOW_BUDGET,
 };
 pub use read::{ReadConsistency, ReadRefused};
 pub use resource::{ListScope, ResourceKey, ResourceValue};

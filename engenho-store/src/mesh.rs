@@ -19,8 +19,8 @@ use tokio::sync::mpsc;
 use crate::command::{LoggedCommand, ResourceCommand};
 use crate::fjall_store::{FjallStore, Flushed, ImageTripwire};
 use crate::network::{InProcessRouter, RpcRequest};
+use crate::object_churn::{ObjectChurnDetector, ObjectChurnReport};
 use crate::pagination::PageAtRevision;
-use crate::propose_rate::{ProposeRateDetector, ProposeRates};
 use crate::read::{ReadConsistency, ReadRefused};
 use crate::resource::{ListScope, ResourceKey, ResourceValue};
 use crate::state::ResourceCatalog;
@@ -291,8 +291,8 @@ pub struct StoreMesh {
     rpc_pump: OwnedTask,
     /// Counts the writes that LANDED, per (object, [`crate::scope`]). The
     /// outside view of a controller's claim to have changed nothing — see
-    /// [`Self::propose_rates`].
-    propose_rate: ProposeRateDetector,
+    /// [`Self::object_churn`].
+    churn: ObjectChurnDetector,
 }
 
 impl StoreMesh {
@@ -500,7 +500,7 @@ impl StoreMesh {
             listen_addr,
             router,
             rpc_pump,
-            propose_rate: ProposeRateDetector::new(),
+            churn: ObjectChurnDetector::new(),
         })
     }
 
@@ -563,9 +563,16 @@ impl StoreMesh {
     /// an identical `Put` or `Patch` comes back
     /// [`crate::ResourceOp::Unchanged`] with the revision untouched.
     pub async fn propose(&self, cmd: ResourceCommand) -> Result<ApplyResult, StoreError> {
-        // Taken BEFORE the command moves into the log entry, and kept as the
-        // key alone: the detector counts objects, never their contents.
-        let written = cmd.single_key().cloned();
+        // Classified BEFORE the command moves into the log entry, and kept
+        // as the key alone: the detector counts objects, never their
+        // contents. This is the ONE clone on the path, and it is forced —
+        // the command is consumed by the Raft write, and the outcome that
+        // decides whether the key is counted is not known until that write
+        // returns, so the key has to be owned across the await. A write
+        // that comes back `Unchanged` pays for a clone it does not use;
+        // knowing that in advance would mean knowing the outcome in
+        // advance.
+        let written = cmd.write_target();
         let resp: ClientWriteResponse<TypeConfig> = self
             .raft
             .client_write(LoggedCommand::proposed(cmd))
@@ -574,14 +581,12 @@ impl StoreMesh {
         // AFTER the write returns, so what is counted is what the state
         // machine DID rather than what the caller asked for — an identical
         // Put comes back `Unchanged` and does not count.
-        if let Some(key) = written {
-            self.propose_rate.observe(
-                &key,
-                crate::scope::current_controller(),
-                resp.data.op,
-                Instant::now(),
-            );
-        }
+        self.churn.observe(
+            &written,
+            crate::scope::current_controller(),
+            resp.data.op,
+            Instant::now(),
+        );
         Ok(resp.data)
     }
 
@@ -598,12 +603,19 @@ impl StoreMesh {
     /// in — see [`crate::scoped`] — so a caller that enters no scope is
     /// named [`crate::UNSCOPED`] rather than guessed at.
     ///
-    /// Returns [`ProposeRates`], not a bare `Vec`: the table is bounded, and
-    /// an empty row list from a table that ran out of room must not read as
-    /// a quiet cluster.
+    /// Returns [`ObjectChurnReport`], not a bare `Vec`: rows are not the
+    /// whole story. The table is bounded, and a multi-key `Txn` has no
+    /// single object to key a row by at all, so the report carries a
+    /// counter for each — an empty row list is only a quiet cluster when
+    /// both are zero.
+    ///
+    /// Named apart from `engenho_runtime::ProposeRate`, which answers the
+    /// neighbouring question (is a controller ticking without ever
+    /// settling) from the runtime's vantage rather than the store's — see
+    /// [`crate::object_churn`].
     #[must_use]
-    pub fn propose_rates(&self) -> ProposeRates {
-        self.propose_rate.rates(Instant::now())
+    pub fn object_churn(&self) -> ObjectChurnReport {
+        self.churn.report(Instant::now())
     }
 
     /// Read a single resource by typed key — synchronous catalog
@@ -1102,7 +1114,7 @@ impl StoreMesh {
             // Left intact on purpose — a quiesced mesh's last minute of
             // write attribution is exactly what a shutdown investigation
             // wants, and clearing it here would erase it.
-            propose_rate: _,
+            churn: _,
         } = self;
         let rpc_pump = rpc_pump.stop().await;
         let bookmark_ticker = store.quiesce_bookmarks().await;
