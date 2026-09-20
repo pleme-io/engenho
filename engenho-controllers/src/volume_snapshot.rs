@@ -20,10 +20,35 @@
 //!
 //!   1. Resolve `spec.source.persistentVolumeClaimName` → the PVC in the same
 //!      namespace → its bound PV → that PV's `hostPath.path`.
-//!   2. Copy that directory to `<snapshot_root>/<ns>-<name>`.
-//!   3. Create the `VolumeSnapshotContent` describing it.
+//!   2. Copy that directory to `<snapshot_root>/snap-<uid>`.
+//!   3. Create the `VolumeSnapshotContent` `snapcontent-<uid>` describing it.
 //!   4. Stamp `status` — `readyToUse`, `boundVolumeSnapshotContentName`,
 //!      `creationTime`, `restoreSize`.
+//!
+//! ## Identity is the uid, never the name
+//!
+//! ★ THE DEFECT. The data directory was `<snapshot_root>/<ns>-<name>` and
+//! the content was `snapcontent-<ns>-<name>`. A name is reusable; an
+//! object's uid is not. Delete a `VolumeSnapshot` and create another under
+//! the same namespace and name, and the new one was handed the deleted
+//! one's directory and re-Put its content over itself — so a restore from
+//! the new snapshot could serve the old snapshot's bytes. Worse, the join
+//! was ambiguous: `a-b/c` and `a/b-c` both rendered `a-b-c`, so two LIVE
+//! snapshots in different namespaces shared one directory, second copy
+//! winning.
+//!
+//! ★ THE SHAPE. [`SnapshotId`] is the only thing either name is derived
+//! from, [`SnapshotId::of`] is its only constructor, and it holds an
+//! [`ObjectUid`] — so a directory or a content name derived from a
+//! snapshot's namespace and name does not compile. A snapshot whose
+//! `metadata.uid` cannot be read is a Declarative, per-object failure: it
+//! is skipped with the uid's own note and NOTHING is copied, rather than
+//! falling back to a name.
+//!
+//! Snapshots already ready keep working with no migration: they are
+//! skipped by [`is_ready`](VolumeSnapshotController::is_ready), and a
+//! restore reads its path from the content's `status.snapshotHandle`
+//! (`crate::pv_binder`), never by re-deriving it.
 //!
 //! ## What it deliberately does NOT do
 //!
@@ -57,6 +82,7 @@ use serde_json::{Value, json};
 use crate::controller::{Controller, ReconcileOutcome, ReconcileReport};
 use crate::effect::Effect;
 use crate::error::ControllerError;
+use crate::meta::{NoObjectUid, ObjectUid};
 use crate::reads::{DeclaresReads, Reads, gvk};
 
 /// The snapshot API group.
@@ -147,11 +173,61 @@ fn dir_size(path: &std::path::Path) -> std::io::Result<u64> {
     Ok(total)
 }
 
+/// The prefix of a snapshot's data directory under the snapshot root.
+const SNAPSHOT_DIR_PREFIX: &str = "/snap-";
+/// Upstream's prefix for the `VolumeSnapshotContent` backing a snapshot.
+const CONTENT_PREFIX: &str = "snapcontent-";
+
+/// One `VolumeSnapshot`'s identity: its `metadata.uid`.
+///
+/// The ONLY thing the data directory and the `VolumeSnapshotContent` name
+/// are derived from, and [`SnapshotId::of`] is its only constructor — so
+/// neither can be derived from a reusable namespace/name pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotId(ObjectUid);
+
+impl SnapshotId {
+    /// Read a snapshot's identity off the object.
+    ///
+    /// # Errors
+    ///
+    /// [`NoObjectUid`] when `metadata.uid` is absent, not a string, or not
+    /// a lowercase DNS label — the uid becomes part of a filesystem path,
+    /// so `../..` is not a uid.
+    pub fn of(snapshot: &Value) -> Result<Self, NoObjectUid> {
+        ObjectUid::of(snapshot).map(Self)
+    }
+
+    /// The directory this snapshot's data lives in under `root`:
+    /// `<root>/snap-<uid>`.
+    #[must_use]
+    pub fn dir_in(&self, root: &str) -> String {
+        [
+            root.trim_end_matches('/'),
+            SNAPSHOT_DIR_PREFIX,
+            self.0.as_str(),
+        ]
+        .concat()
+    }
+
+    /// The `VolumeSnapshotContent` name for this snapshot,
+    /// `snapcontent-<uid>` — upstream's spelling.
+    #[must_use]
+    pub fn content_name(&self) -> String {
+        [CONTENT_PREFIX, self.0.as_str()].concat()
+    }
+
+    /// The uid, for the content's `volumeSnapshotRef`.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
 /// The snapshot controller.
 pub struct VolumeSnapshotController {
     store: Arc<StoreMesh>,
-    /// Root under which snapshot copies live:
-    /// `<snapshot_root>/<snapshot-ns>-<snapshot-name>`.
+    /// Root under which snapshot copies live: `<snapshot_root>/snap-<uid>`.
     snapshot_root: String,
     env: Arc<dyn SnapshotEnv>,
 }
@@ -167,20 +243,13 @@ impl VolumeSnapshotController {
         }
     }
 
-    /// The directory a given snapshot's data lives in, derived from a root.
-    ///
-    /// Free of `self` so it is testable without standing up a store — the
-    /// path derivation is the part with a rule in it (namespacing), and a
-    /// helper that needs a whole cluster to test is a helper nobody tests.
-    #[must_use]
-    pub fn snapshot_path_in(root: &str, namespace: &str, name: &str) -> String {
-        [root.trim_end_matches('/'), "/", namespace, "-", name].concat()
-    }
-
     /// The directory this controller stores a given snapshot's data in.
+    ///
+    /// Takes a [`SnapshotId`], so the namespace and name a caller has to
+    /// hand are not enough to name a directory.
     #[must_use]
-    pub fn snapshot_path(&self, namespace: &str, name: &str) -> String {
-        Self::snapshot_path_in(&self.snapshot_root, namespace, name)
+    pub fn snapshot_path(&self, id: &SnapshotId) -> String {
+        id.dir_in(&self.snapshot_root)
     }
 
     /// Is this snapshot already done? Idempotence: a ready snapshot is never
@@ -232,6 +301,19 @@ impl Controller for VolumeSnapshotController {
             }
             let ns = key.namespace.as_deref().unwrap_or("default");
             let name = &key.name;
+
+            // ── Identity ─────────────────────────────────────────────────
+            // Read BEFORE anything is copied: a snapshot with no readable
+            // uid has no directory and no content name, and falling back to
+            // its namespace and name is the defect this controller had.
+            let id = match SnapshotId::of(snap) {
+                Ok(id) => id,
+                Err(why) => {
+                    report.objects_skipped += 1;
+                    report.note = Some(why.note().to_string());
+                    continue;
+                }
+            };
 
             // ── Resolve source PVC → PV → hostPath ───────────────────────
             let Some(pvc_name) = snap
@@ -291,14 +373,14 @@ impl Controller for VolumeSnapshotController {
             }
 
             // ── Copy ─────────────────────────────────────────────────────
-            let dst = self.snapshot_path(ns, name);
+            let dst = self.snapshot_path(&id);
             self.env
                 .copy_tree(src, &dst)
                 .map_err(|e| ControllerError::Internal(["snapshot copy failed: ", &e].concat()))?;
             let size = self.env.size_bytes(&dst).unwrap_or(0);
 
             // ── The VolumeSnapshotContent ────────────────────────────────
-            let content_name = ["snapcontent-", ns, "-", name].concat();
+            let content_name = id.content_name();
             let api_version = [SNAPSHOT_GROUP, "/", SNAPSHOT_VERSION].concat();
             let content = json!({
                 "apiVersion": api_version,
@@ -311,6 +393,7 @@ impl Controller for VolumeSnapshotController {
                     "volumeSnapshotRef": {
                         "name": name,
                         "namespace": ns,
+                        "uid": id.as_str(),
                     },
                 },
                 "status": {
@@ -411,21 +494,56 @@ mod snapshot_paths {
 
     const ROOT: &str = "/data/snapshots";
 
+    /// A snapshot object with the given namespace, name and uid.
+    fn snapshot(namespace: &str, name: &str, uid: &str) -> Value {
+        json!({
+            "apiVersion": "snapshot.storage.k8s.io/v1",
+            "kind": "VolumeSnapshot",
+            "metadata": { "namespace": namespace, "name": name, "uid": uid },
+        })
+    }
+
+    fn id(namespace: &str, name: &str, uid: &str) -> SnapshotId {
+        SnapshotId::of(&snapshot(namespace, name, uid)).unwrap()
+    }
+
+    /// ★ THE COLLISION THE OLD DERIVATION ALLOWED. `<ns>-<name>` is not
+    /// injective: namespace `team-a` / name `nightly` and namespace `team`
+    /// / name `a-nightly` both joined to `team-a-nightly`, so two LIVE
+    /// snapshots shared one directory and the second copy overwrote the
+    /// first. Two uids are two directories, whatever the names join to.
     #[test]
-    fn a_snapshot_path_is_namespaced_so_two_namespaces_cannot_collide() {
-        // Without the namespace in the path, `a/snap` and `b/snap` would share
-        // one directory and the second snapshot would silently overwrite the
-        // first — two clusters' worth of data behind one name.
-        assert_ne!(
-            VolumeSnapshotController::snapshot_path_in(ROOT, "team-a", "nightly"),
-            VolumeSnapshotController::snapshot_path_in(ROOT, "team-b", "nightly")
+    fn two_snapshots_whose_names_join_alike_get_two_directories() {
+        let joined = id("team-a", "nightly", "uid-one");
+        let also_joined = id("team", "a-nightly", "uid-two");
+        assert_ne!(joined.dir_in(ROOT), also_joined.dir_in(ROOT));
+        assert_ne!(joined.content_name(), also_joined.content_name());
+    }
+
+    /// A snapshot deleted and recreated under the same namespace and name
+    /// is a DIFFERENT snapshot: new uid, new directory, new content.
+    #[test]
+    fn a_recreated_snapshot_does_not_reuse_the_deleted_ones_directory() {
+        let first = id("app", "nightly", "uid-first");
+        let second = id("app", "nightly", "uid-second");
+        assert_ne!(first.dir_in(ROOT), second.dir_in(ROOT));
+        assert_ne!(first.content_name(), second.content_name());
+    }
+
+    /// Upstream names a snapshot's content `snapcontent-<snapshot uid>`.
+    #[test]
+    fn the_content_is_named_for_the_uid_the_way_upstream_names_it() {
+        assert_eq!(
+            id("app", "nightly", "uid-first").content_name(),
+            "snapcontent-uid-first"
         );
     }
 
     #[test]
     fn the_path_is_rooted_where_configured() {
         assert!(
-            VolumeSnapshotController::snapshot_path_in(ROOT, "default", "s")
+            id("default", "s", "u-1")
+                .dir_in(ROOT)
                 .starts_with("/data/snapshots/")
         );
     }
@@ -433,8 +551,28 @@ mod snapshot_paths {
     #[test]
     fn a_trailing_slash_on_the_root_does_not_double_up() {
         assert!(
-            !VolumeSnapshotController::snapshot_path_in("/data/snapshots/", "default", "s")
+            !id("default", "s", "u-1")
+                .dir_in("/data/snapshots/")
                 .contains("//")
+        );
+    }
+
+    /// ★ NEGATIVE CONTROL. The uid becomes a path component, so a uid that
+    /// is not a DNS label has no identity at all — a traversal first among
+    /// them. An absent uid is likewise refused, never defaulted to a name.
+    #[test]
+    fn a_snapshot_with_no_usable_uid_has_no_identity() {
+        assert_eq!(
+            SnapshotId::of(&json!({"metadata": {"namespace": "app", "name": "n"}})),
+            Err(NoObjectUid::Absent)
+        );
+        assert_eq!(
+            SnapshotId::of(&snapshot("app", "n", "../../etc")),
+            Err(NoObjectUid::Malformed)
+        );
+        assert_eq!(
+            SnapshotId::of(&snapshot("app", "n", "a/b")),
+            Err(NoObjectUid::Malformed)
         );
     }
 

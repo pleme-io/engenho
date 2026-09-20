@@ -31,12 +31,10 @@ use std::fmt;
 
 use serde_json::Value;
 
+use crate::meta::{NoObjectUid, ObjectUid};
+
 /// Upstream's prefix for a dynamically provisioned PV.
 const PV_PREFIX: &str = "pvc-";
-
-/// The longest uid accepted: a DNS label, so `pvc-<uid>` is a valid object
-/// name. An upstream uid is a 36-character UUID.
-const MAX_UID_LEN: usize = 63;
 
 /// Why a claim cannot be given a volume yet. The claim stays Pending, and
 /// [`note`](Self::note) is the sweep's report note.
@@ -81,8 +79,24 @@ impl fmt::Display for NoVolumeIdentity {
 
 /// A claim's `metadata.uid`, checked to be safe as part of an object name
 /// and a directory name.
+///
+/// A thin newtype over [`ObjectUid`], which is the fleet-wide form of this
+/// rule: the snapshot controller derives its data directory the same way,
+/// and the reading and the DNS-label check live once, in
+/// [`crate::meta`]. The newtype survives so a claim's uid and some other
+/// object's uid are not interchangeable, and so this module keeps its own
+/// error vocabulary ([`NoVolumeIdentity`], whose notes name a PVC).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaimUid(String);
+pub struct ClaimUid(ObjectUid);
+
+impl From<NoObjectUid> for NoVolumeIdentity {
+    fn from(why: NoObjectUid) -> Self {
+        match why {
+            NoObjectUid::Absent => Self::UidAbsent,
+            NoObjectUid::Malformed => Self::UidMalformed,
+        }
+    }
+}
 
 impl ClaimUid {
     /// Read `metadata.uid` off a claim.
@@ -94,11 +108,9 @@ impl ClaimUid {
     /// lowercase DNS label (1-63 of `a-z`, `0-9`, `-`, alphanumeric at both
     /// ends).
     pub fn of(claim: &Value) -> Result<Self, NoVolumeIdentity> {
-        match claim.get("metadata").and_then(|m| m.get("uid")) {
-            None | Some(Value::Null) => Err(NoVolumeIdentity::UidAbsent),
-            Some(Value::String(uid)) => Self::recorded(uid),
-            Some(_) => Err(NoVolumeIdentity::UidMalformed),
-        }
+        ObjectUid::of(claim)
+            .map(Self)
+            .map_err(NoVolumeIdentity::from)
     }
 
     /// The uid a PV's `claimRef` recorded for its claim, held to the same
@@ -111,30 +123,28 @@ impl ClaimUid {
     /// [`NoVolumeIdentity::UidMalformed`] when `uid` is not a lowercase DNS
     /// label.
     pub fn recorded(uid: &str) -> Result<Self, NoVolumeIdentity> {
-        if is_dns_label(uid) {
-            Ok(Self(uid.to_owned()))
-        } else {
-            Err(NoVolumeIdentity::UidMalformed)
-        }
+        ObjectUid::recorded(uid)
+            .map(Self)
+            .map_err(NoVolumeIdentity::from)
     }
 
     /// The uid.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.as_str()
     }
 
     /// Does a `claimRef.uid` name this claim? Only a string equal to it
     /// does; a number or an object is not a uid that can be checked.
     #[must_use]
     pub fn is(&self, claim_ref_uid: &Value) -> bool {
-        claim_ref_uid.as_str() == Some(self.as_str())
+        self.0.is(claim_ref_uid)
     }
 }
 
 impl fmt::Display for ClaimUid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        fmt::Display::fmt(&self.0, f)
     }
 }
 
@@ -207,21 +217,6 @@ impl fmt::Display for LocalPathDir<'_> {
             "{}/{}_{}_{}",
             self.root, self.pv, self.namespace, self.name
         )
-    }
-}
-
-/// A lowercase DNS label: 1-63 of `a-z0-9-`, alphanumeric at both ends.
-fn is_dns_label(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    let alnum = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    match (bytes.first(), bytes.last()) {
-        (Some(first), Some(last)) => {
-            bytes.len() <= MAX_UID_LEN
-                && alnum(first)
-                && alnum(last)
-                && bytes.iter().all(|b| alnum(b) || *b == b'-')
-        }
-        _ => false,
     }
 }
 
@@ -301,7 +296,7 @@ mod tests {
             json!("-leading"),
             json!("trailing-"),
             json!("has_underscore"),
-            json!("x".repeat(MAX_UID_LEN + 1)),
+            json!("x".repeat(ObjectUid::MAX_LEN + 1)),
             json!(42),
             json!({"uid": "x"}),
         ] {
@@ -311,7 +306,7 @@ mod tests {
                 "{bad}"
             );
         }
-        assert!(ClaimUid::of(&claim(&json!("x".repeat(MAX_UID_LEN)))).is_ok());
+        assert!(ClaimUid::of(&claim(&json!("x".repeat(ObjectUid::MAX_LEN)))).is_ok());
         assert!(ClaimUid::of(&claim(&json!("u-1"))).is_ok());
     }
 

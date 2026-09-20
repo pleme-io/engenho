@@ -62,6 +62,23 @@
 //!
 //! [`JsonKind`] has no `Null` arm, because null is never reported: it is the
 //! empty case.
+//!
+//! ## Identity: [`ObjectUid`]
+//!
+//! A name is reusable; an object's uid is not. Anything a controller
+//! derives per object and then stores — a PV's name, a local-path
+//! directory, a snapshot's data directory, a `VolumeSnapshotContent` —
+//! must be derived from the uid, or a deleted object's leftovers are
+//! handed to whatever is created next under the same namespace and name.
+//! The pv-binder found this first ([`crate::pv_binder::ClaimUid`], which is
+//! now this type); the snapshot controller had the same defect.
+//!
+//! [`ObjectUid`] is the one place that reads `metadata.uid` and holds it to
+//! the rule a derived name and a path component both need: a lowercase DNS
+//! label, so `../..` is not a uid. Its only constructors are
+//! [`ObjectUid::of`] and [`ObjectUid::recorded`], so a derivation taking an
+//! `&ObjectUid` cannot be handed a name. An unreadable uid is a
+//! [`NoObjectUid`] — a Declarative, per-object failure, not a default.
 
 use std::fmt;
 
@@ -435,6 +452,124 @@ fn array_slot<'v>(
         Value::Object(_) => JsonKind::Object,
     };
     Err(ShapeError::wrong(path, Container::Array, found))
+}
+
+/// Why an object cannot be identified by its `metadata.uid`.
+///
+/// Two arms, because there are exactly two ways to fail: the field is not
+/// there, or it is there and cannot be trusted as part of a name or a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoObjectUid {
+    /// `metadata.uid` is absent or null — a freshly minted object the
+    /// apiserver has not stamped yet.
+    Absent,
+    /// `metadata.uid` is present but is not a lowercase DNS label, so it
+    /// cannot safely name a derived object or a directory.
+    Malformed,
+}
+
+impl NoObjectUid {
+    /// A fixed description, used as a controller's per-object skip note.
+    #[must_use]
+    pub const fn note(self) -> &'static str {
+        match self {
+            Self::Absent => {
+                "object has no metadata.uid; anything derived from it is named by that uid, so \
+                 nothing is derived until the object has one"
+            }
+            Self::Malformed => {
+                "object metadata.uid is not a lowercase DNS label, so it cannot name a derived \
+                 object or a directory; nothing is derived from it"
+            }
+        }
+    }
+}
+
+impl fmt::Display for NoObjectUid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.note())
+    }
+}
+
+/// An object's `metadata.uid`, checked to be safe as part of a derived
+/// object's name and as a path component.
+///
+/// [`ObjectUid::of`] and [`ObjectUid::recorded`] are its only constructors,
+/// so a derivation that takes an `&ObjectUid` cannot be handed a name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ObjectUid(String);
+
+impl ObjectUid {
+    /// The longest uid accepted: a DNS label, so a `<prefix>-<uid>` object
+    /// name stays within a DNS subdomain. An upstream uid is a 36-character
+    /// UUID.
+    pub const MAX_LEN: usize = 63;
+
+    /// Read `metadata.uid` off an object.
+    ///
+    /// # Errors
+    ///
+    /// [`NoObjectUid::Absent`] when the field is absent or null;
+    /// [`NoObjectUid::Malformed`] when it is not a string, or not a
+    /// lowercase DNS label (1-63 of `a-z`, `0-9`, `-`, alphanumeric at both
+    /// ends).
+    pub fn of(object: &Value) -> Result<Self, NoObjectUid> {
+        match object.get("metadata").and_then(|m| m.get("uid")) {
+            None | Some(Value::Null) => Err(NoObjectUid::Absent),
+            Some(Value::String(uid)) => Self::recorded(uid),
+            Some(_) => Err(NoObjectUid::Malformed),
+        }
+    }
+
+    /// The uid another object recorded for this one, held to the same rule
+    /// as the object's own: a derivation made from it reaches the same name
+    /// and the same directory, and a directory about to be removed is
+    /// exactly where `../..` must not reach.
+    ///
+    /// # Errors
+    ///
+    /// [`NoObjectUid::Malformed`] when `uid` is not a lowercase DNS label.
+    pub fn recorded(uid: &str) -> Result<Self, NoObjectUid> {
+        if is_dns_label(uid) {
+            Ok(Self(uid.to_owned()))
+        } else {
+            Err(NoObjectUid::Malformed)
+        }
+    }
+
+    /// The uid.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Does a recorded reference name this object? Only a string equal to
+    /// it does; a number or an object is not a uid that can be checked.
+    #[must_use]
+    pub fn is(&self, recorded: &Value) -> bool {
+        recorded.as_str() == Some(self.as_str())
+    }
+}
+
+impl fmt::Display for ObjectUid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A lowercase DNS label: 1-63 of `a-z0-9-`, alphanumeric at both ends.
+fn is_dns_label(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let alnum = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    match (bytes.first(), bytes.last()) {
+        (Some(first), Some(last)) => {
+            bytes.len() <= ObjectUid::MAX_LEN
+                && alnum(first)
+                && alnum(last)
+                && bytes.iter().all(|b| alnum(b) || *b == b'-')
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

@@ -166,8 +166,8 @@ pub type FixedClock = engenho_substrate::FrozenClock;
 pub use condition::{ConditionStatus, ConditionUpsert, DesiredCondition, upsert_condition};
 pub use curve::{Curve, Streak};
 pub use meta::{
-    Container, DefaultedInt, FieldPath, JsonKind, ObjectMeta, REPLICAS, ShapeError, array_mut,
-    int_at, object_mut,
+    Container, DefaultedInt, FieldPath, JsonKind, NoObjectUid, ObjectMeta, ObjectUid, REPLICAS,
+    ShapeError, array_mut, int_at, object_mut,
 };
 pub use namespace::{NamespaceController, namespaced_kinds};
 pub use network_policy::{
