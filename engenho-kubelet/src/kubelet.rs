@@ -728,7 +728,19 @@ pub struct Kubelet {
     /// back for a pod whose volumes did not resolve. Cleared when they
     /// resolve; a pod no longer bound here is dropped at the top of every
     /// tick, beside the start ledger.
-    volume_pending: Mutex<crate::backoff::VolumePendingLedger>,
+    volume_pending: Mutex<crate::backoff::PodRetryLedger>,
+    /// Per pod, the run of FAILED CONTAINER STATUS POLLS on
+    /// [`crate::backoff::STATUS_UNSEEN`]: how soon the kubelet asks to come
+    /// back for a pod whose status it could not read, and therefore did not
+    /// write (see [`Unseen`]).
+    ///
+    /// ★ ONE CURVE FOR ALL THREE WITHHOLDING SITES. Before this, the poll
+    /// that could not be made requeued at a flat 1 s on the init-status
+    /// re-read and not at all on the other two, so the same failure paced the
+    /// loop three different ways. Cleared on the first tick whose polls all
+    /// answered; a pod no longer bound here is dropped at the top of every
+    /// tick, beside the start ledger.
+    status_unseen: Mutex<crate::backoff::PodRetryLedger>,
     /// Where lifecycle events go. Defaults to the null sink so emission is
     /// safe to add to a code path before the plumbing exists — the
     /// alternative being an `Option` check at every call site.
@@ -776,7 +788,12 @@ impl Kubelet {
             host_path_policy: crate::pod_volume::HostPathPolicy::deny_all(),
             clock: Arc::new(Instant::now),
             start_ledger: Mutex::new(crate::backoff::StartLedger::default()),
-            volume_pending: Mutex::new(crate::backoff::VolumePendingLedger::default()),
+            volume_pending: Mutex::new(crate::backoff::PodRetryLedger::new(
+                crate::backoff::VOLUME_PENDING,
+            )),
+            status_unseen: Mutex::new(crate::backoff::PodRetryLedger::new(
+                crate::backoff::STATUS_UNSEEN,
+            )),
             events: Arc::new(engenho_controllers::event_recorder::NullEventSink),
             sweep: Sweep::new(
                 KUBELET_COMPONENT,
@@ -2548,10 +2565,11 @@ impl Controller for Kubelet {
             .collect();
         report.objects_examined = bound.len();
 
-        // A pod no longer bound here takes its start penalties and its
-        // volume-pending streak with it — the one place they are dropped, and
-        // it covers a pod that never started (no local record, so the cleanup
-        // below never visits it) as well as one that did.
+        // A pod no longer bound here takes its start penalties, its
+        // volume-pending streak and its status-poll streak with it — the one
+        // place they are dropped, and it covers a pod that never started (no
+        // local record, so the cleanup below never visits it) as well as one
+        // that did.
         {
             let live: BTreeSet<String> = bound.keys().map(ResourceKey::label).collect();
             self.start_ledger
@@ -2559,6 +2577,10 @@ impl Controller for Kubelet {
                 .await
                 .retain_pods(|pod| live.contains(pod));
             self.volume_pending
+                .lock()
+                .await
+                .retain_pods(|pod| live.contains(pod));
+            self.status_unseen
                 .lock()
                 .await
                 .retain_pods(|pod| live.contains(pod));
@@ -3254,7 +3276,7 @@ impl Kubelet {
             // Logged AND announced at the curve's cadence, not the loop's:
             // every Event is a store write, and a pod waiting on a source
             // that never appears would otherwise write one per tick.
-            crate::backoff::VolumeRetry::Missed {
+            crate::backoff::PodRetry::Missed {
                 consecutive,
                 next_attempt_in,
             } => {
@@ -3273,7 +3295,7 @@ impl Kubelet {
                 )
                 .await;
             }
-            crate::backoff::VolumeRetry::Early {
+            crate::backoff::PodRetry::Early {
                 consecutive,
                 remaining,
             } => debug!(
@@ -3941,6 +3963,32 @@ impl Kubelet {
             Some(cur) => cur.min(delay),
             None => delay,
         });
+    }
+
+    /// A poll of `key`'s containers could not be made, so this tick writes no
+    /// status ([`Unseen`]): count the miss on the pod's own
+    /// [`crate::backoff::STATUS_UNSEEN`] streak and arm the requeue it owes.
+    ///
+    /// ★ EVERY WITHHOLDING SITE COMES THROUGH HERE, and there are three: the
+    /// running-pod fold, the init sequencer's poll, and the init-status
+    /// re-read. Before this they disagreed — one armed a flat 1 s, the other
+    /// two armed nothing — which is both failure modes of a missing curve at
+    /// once. Nothing else brings the kubelet back to a pod whose write was
+    /// withheld (the cluster still reads the LAST published status, so no
+    /// store event follows), so an unarmed site waits for the coarse
+    /// fallback, and a flat one polls a downed runtime once a second for as
+    /// long as the outage lasts.
+    ///
+    /// This is NOT the init-advance requeue: that one is an observation
+    /// cadence for a running init container's exit, and it stays at
+    /// [`MIN_PROBE_REQUEUE`].
+    async fn withheld_status(&self, key: &ResourceKey, soonest_requeue: &mut Option<Duration>) {
+        let retry = self
+            .status_unseen
+            .lock()
+            .await
+            .unresolved(&key.label(), self.now());
+        Self::accumulate_requeue(soonest_requeue, retry.next_attempt_in());
     }
 
     /// Leave from `cname`'s start curve to attempt a start now.
@@ -4658,6 +4706,9 @@ impl Kubelet {
         if let Some(unseen) = unseen {
             warn!(pod = %key.label(), %unseen, "pod status withheld");
             report.objects_skipped += 1;
+            // Nothing else will bring the tick back here: the withheld write
+            // leaves the store exactly as it was, so no watch event follows.
+            self.withheld_status(key, soonest_requeue).await;
             return Ok(());
         }
 
@@ -4934,6 +4985,7 @@ impl Kubelet {
                         };
                         warn!(pod = %key.label(), %unseen, "init sequence held");
                         report.objects_skipped += 1;
+                        self.withheld_status(key, soonest_requeue).await;
                         return Ok(());
                     }
                 },
@@ -5037,9 +5089,7 @@ impl Kubelet {
                     Err(unseen) => {
                         warn!(pod = %key.label(), %unseen, "pod status withheld");
                         report.objects_skipped += 1;
-                        let next =
-                            soonest_requeue.map_or(MIN_PROBE_REQUEUE, |d| d.min(MIN_PROBE_REQUEUE));
-                        *soonest_requeue = Some(next);
+                        self.withheld_status(key, soonest_requeue).await;
                         return Ok(());
                     }
                 };
@@ -5054,8 +5104,17 @@ impl Kubelet {
                 );
                 self.write_pod_status(key, value, &desired, report).await?;
 
-                // Arm a near requeue so the next tick advances the sequence
-                // (the probe-cadence requeue floor).
+                // ── ★ AN OBSERVATION CADENCE, NOT A RETRY ──────────────────
+                // This tick SUCCEEDED: every init container answered and the
+                // Pending status was written. The requeue is how often the
+                // kubelet looks again for a running init container's exit,
+                // which nothing else announces — the exit is a fact about the
+                // runtime, not a store write, so no watch event brings the
+                // tick back. A cadence that backed off would make a container
+                // that exits at t+9s be noticed at t+16s, which is why this
+                // stays flat at the probe-cadence floor while the three
+                // WITHHELD paths go on [`crate::backoff::STATUS_UNSEEN`]
+                // (see [`Kubelet::withheld_status`]).
                 let next = soonest_requeue.map_or(MIN_PROBE_REQUEUE, |d| d.min(MIN_PROBE_REQUEUE));
                 *soonest_requeue = Some(next);
                 Ok(())
@@ -5414,6 +5473,12 @@ impl Kubelet {
     /// minted, not re-listed), `write_status_cas` skips the CAS write
     /// rather than issuing an unconditional one — that NoChange is a
     /// genuine no-op here too (the next watch-wake re-reads fresh state).
+    ///
+    /// ★ THE ONE PLACE A POD'S STATUS-POLL STREAK IS CLEARED. Reaching here
+    /// IS the successful full poll: [`Unseen`] withholds the write, so every
+    /// caller of this has a status it could only compute because every poll
+    /// behind it answered. Clearing anywhere else would either miss a path or
+    /// forgive a streak on a tick that saw nothing.
     async fn write_pod_status(
         &self,
         key: &ResourceKey,
@@ -5421,6 +5486,7 @@ impl Kubelet {
         desired: &Value,
         report: &mut ReconcileReport,
     ) -> Result<(), ControllerError> {
+        self.status_unseen.lock().await.resolved(&key.label());
         // Defensive symmetry with the rest of the controller suite: if the
         // parent carries no resourceVersion this tick, write_status_cas
         // already skips — but logging here keeps the gap observable.

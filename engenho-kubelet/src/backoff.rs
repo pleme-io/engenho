@@ -31,11 +31,13 @@
 //! error, so `cargo check` alone may not see it), so [`CRASH`] cannot be
 //! edited into a flat retry that ships.
 //!
-//! ★ TWO CURVES LIVE HERE. [`CRASH`] paces container starts and restarts;
+//! ★ THREE CURVES LIVE HERE. [`CRASH`] paces container starts and restarts;
 //! [`VOLUME_PENDING`] paces how soon the kubelet asks to come back for a pod
-//! whose volumes did not resolve. That retry used to be a flat second,
-//! forever: a pod naming a `ConfigMap` that never appears kept an otherwise
-//! idle kubelet ticking once a second for as long as the pod existed.
+//! whose volumes did not resolve; [`STATUS_UNSEEN`] paces how soon it asks to
+//! come back for a pod whose container status poll could not be made. Both of
+//! the latter two used to be a flat second, forever — or, on two of the three
+//! status-poll sites, no requeue at all — and both are read through the one
+//! [`PodRetryLedger`], constructed with the curve it paces.
 //!
 //! ★ PURE, AND CLOCK-INJECTED. Every decision is a function of the
 //! container's [`CrashBackoff`] entry, when it exited and `now`, so the whole
@@ -377,7 +379,7 @@ impl StartLedger {
     }
 }
 
-// ── THE VOLUME-PENDING LEDGER: how soon to come back for an unresolved pod ──
+// ── THE PER-POD RETRY LEDGER: how soon to come back for a pod that missed ──
 
 /// Upstream's volume-operation retry curve: 500 ms after the first failure,
 /// doubling to 2m2s (`initialDurationBeforeRetry`,
@@ -390,35 +392,64 @@ impl StartLedger {
 /// constants so the cap, the part an operator waits on, is the one they know.
 pub const VOLUME_PENDING: Curve = Curve::from_millis::<500, 122_000>();
 
-/// Per pod, the run of volume-resolution misses and when the pod is next due.
+/// The curve a pod whose CONTAINER STATUS POLL FAILED comes back on: 1 s,
+/// doubling to 10 s.
+///
+/// ★ WHY IT IS ITS OWN CURVE, AND WHY THE CAP IS 10 s. A poll that could not
+/// be made says nothing about the container, so the pod's status write is
+/// withheld and the tick has to come back. It used to come back at a flat
+/// 1 s on one init path and NOT AT ALL on the others, which is the two
+/// failure modes of a missing curve in one place: a runtime that is down
+/// keeps an otherwise idle kubelet polling once a second for as long as the
+/// outage lasts, and a pod whose poll failed on a quiet node waits for the
+/// coarse fallback with nothing armed.
+///
+/// The cap is upstream's pod-worker `backOffPeriod` (10 s,
+/// `pkg/kubelet/kubelet.go`, v1.34) — the longest upstream lets a pod whose
+/// sync errored go unvisited. A status poll is an OBSERVATION of a live
+/// container, so it may not drift to the 2m2s a missing `ConfigMap` is
+/// allowed: the pod is running and the cluster is being told nothing about
+/// it.
+pub const STATUS_UNSEEN: Curve = Curve::from_millis::<1_000, 10_000>();
+
+/// Per pod, the run of misses on ONE [`Curve`] and when the pod is next due.
+///
+/// ★ ONE LEDGER, ONE CURVE, N CONCERNS. The kubelet keeps one of these per
+/// thing that can miss — volumes that would not resolve ([`VOLUME_PENDING`]),
+/// a container status poll that could not be made ([`STATUS_UNSEEN`]) — and
+/// they never share a streak, because a pod waiting on a `ConfigMap` and a
+/// pod whose runtime hiccupped are not the same pod-state. The curve is
+/// supplied at construction and there is no `Default`, so a ledger with no
+/// curve (hence a flat retry) cannot be built.
 ///
 /// ★ WHAT THIS PACES, AND WHAT IT DOES NOT. It paces the kubelet's OWN timer:
-/// the requeue it asks for when a pod's volumes did not resolve, which was a
-/// flat 1 s forever. It never refuses an attempt. The kubelet is also woken
-/// by writes to the kinds a pod's volumes read (`ConfigMap`, `Secret`,
-/// `PersistentVolumeClaim`, `PersistentVolume`), and a pod woken that way
-/// re-resolves at once: holding it until the curve allowed would make a pod
-/// whose `ConfigMap` was just created wait up to 2m2s for nothing. That is the
-/// one place this departs from upstream, which refuses every retry before
-/// its `durationBeforeRetry`.
+/// the requeue it asks for when something about a pod did not resolve, which
+/// was a flat 1 s forever (or nothing at all). It never refuses an attempt.
+/// The kubelet is also woken by writes to the kinds a pod's volumes read
+/// (`ConfigMap`, `Secret`, `PersistentVolumeClaim`, `PersistentVolume`), and
+/// a pod woken that way re-resolves at once: holding it until the curve
+/// allowed would make a pod whose `ConfigMap` was just created wait up to
+/// 2m2s for nothing. That is the one place this departs from upstream, which
+/// refuses every retry before its `durationBeforeRetry`.
 ///
 /// So only an attempt made when the pod was DUE counts as a miss on the
 /// curve; an earlier one (a write woke the kubelet, or another pod's timer
-/// did) is [`VolumeRetry::Early`] and leaves the curve where it was. The gap
+/// did) is [`PodRetry::Early`] and leaves the curve where it was. The gap
 /// between counted misses therefore grows with wall time, not with how busy
 /// the kubelet happens to be.
 ///
 /// Keyed by pod. A resolution that succeeds clears the pod's entry, and a pod
-/// no longer bound here is dropped by [`VolumePendingLedger::retain_pods`].
-#[derive(Debug, Default)]
-pub struct VolumePendingLedger {
-    pods: HashMap<String, PendingPod>,
+/// no longer bound here is dropped by [`PodRetryLedger::retain_pods`].
+#[derive(Debug)]
+pub struct PodRetryLedger {
+    curve: Curve,
+    pods: HashMap<String, RetryingPod>,
 }
 
-/// One pod's misses on [`VOLUME_PENDING`]: when the last counted miss was,
+/// One pod's misses on its ledger's curve: when the last counted miss was,
 /// and the wait it owed.
 #[derive(Clone, Copy, Debug)]
-struct PendingPod {
+struct RetryingPod {
     streak: Streak,
     missed_at: Instant,
     owed: Duration,
@@ -426,7 +457,7 @@ struct PendingPod {
 
 /// What an unresolved attempt cost, and when the pod should be tried again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VolumeRetry {
+pub enum PodRetry {
     /// The pod was due: one more miss on the curve.
     Missed {
         /// Consecutive counted misses, this one included.
@@ -444,7 +475,7 @@ pub enum VolumeRetry {
     },
 }
 
-impl VolumeRetry {
+impl PodRetry {
     /// How long the kubelet should wait before trying this pod again.
     #[must_use]
     pub const fn next_attempt_in(self) -> Duration {
@@ -457,34 +488,44 @@ impl VolumeRetry {
     }
 }
 
-impl VolumePendingLedger {
-    /// `pod`'s volumes did not resolve at `now`.
+impl PodRetryLedger {
+    /// An empty ledger whose pods are paced by `curve`.
+    #[must_use]
+    pub fn new(curve: Curve) -> Self {
+        Self {
+            curve,
+            pods: HashMap::new(),
+        }
+    }
+
+    /// `pod` did not resolve at `now`.
     ///
     /// Counts a miss when the pod was due (or has no entry), and otherwise
     /// reports how long until it is.
-    pub fn unresolved(&mut self, pod: &str, now: Instant) -> VolumeRetry {
+    pub fn unresolved(&mut self, pod: &str, now: Instant) -> PodRetry {
         // A pod with no entry owes nothing yet, so its first miss counts.
-        let entry = self.pods.entry(pod.to_string()).or_insert(PendingPod {
-            streak: Streak::new(VOLUME_PENDING),
+        let curve = self.curve;
+        let entry = self.pods.entry(pod.to_string()).or_insert(RetryingPod {
+            streak: Streak::new(curve),
             missed_at: now,
             owed: Duration::ZERO,
         });
         let elapsed = now.saturating_duration_since(entry.missed_at);
         if let Some(remaining) = still_owed(entry.owed, elapsed) {
-            return VolumeRetry::Early {
+            return PodRetry::Early {
                 consecutive: entry.streak.misses(),
                 remaining,
             };
         }
         entry.owed = entry.streak.miss();
         entry.missed_at = now;
-        VolumeRetry::Missed {
+        PodRetry::Missed {
             consecutive: entry.streak.misses(),
             next_attempt_in: entry.owed,
         }
     }
 
-    /// `pod`'s volumes resolved: its next miss, if any, starts from the base.
+    /// `pod` resolved: its next miss, if any, starts from the base.
     pub fn resolved(&mut self, pod: &str) {
         self.pods.remove(pod);
     }
@@ -883,7 +924,7 @@ mod tests {
         assert!(ledger.permit("default/kept", "app", t0).is_err());
     }
 
-    // ── VolumePendingLedger: how soon to come back for an unresolved pod ──
+    // ── PodRetryLedger: how soon to come back for a pod that missed ──
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
 
@@ -891,12 +932,12 @@ mod tests {
     /// returning the virtual second of every attempt that counted.
     fn counted_misses_over(seconds: u64) -> Vec<u64> {
         let t0 = Instant::now();
-        let mut ledger = VolumePendingLedger::default();
+        let mut ledger = PodRetryLedger::new(VOLUME_PENDING);
         (0..seconds)
             .filter(|second| {
                 matches!(
                     ledger.unresolved("default/p", t0 + S(*second)),
-                    VolumeRetry::Missed { .. }
+                    PodRetry::Missed { .. }
                 )
             })
             .collect()
@@ -905,7 +946,7 @@ mod tests {
     #[test]
     fn the_volume_curve_is_upstreams_half_second_doubling_to_two_minutes_two() {
         let t0 = Instant::now();
-        let mut ledger = VolumePendingLedger::default();
+        let mut ledger = PodRetryLedger::new(VOLUME_PENDING);
         let mut at = t0;
         let mut owed = Vec::new();
         for _ in 0..10 {
@@ -966,12 +1007,12 @@ mod tests {
         // A write, or another pod's timer, can wake the kubelet before this
         // pod is due. That attempt still happens; it just does not count.
         let t0 = Instant::now();
-        let mut ledger = VolumePendingLedger::default();
+        let mut ledger = PodRetryLedger::new(VOLUME_PENDING);
         let _ = ledger.unresolved("default/p", t0);
         let _ = ledger.unresolved("default/p", t0 + MS(500));
         assert_eq!(
             ledger.unresolved("default/p", t0 + MS(500) + MS(300)),
-            VolumeRetry::Early {
+            PodRetry::Early {
                 consecutive: 2,
                 remaining: MS(700),
             }
@@ -980,7 +1021,7 @@ mod tests {
         // was, not from where the early attempts would have pushed it.
         assert_eq!(
             ledger.unresolved("default/p", t0 + MS(1_500)),
-            VolumeRetry::Missed {
+            PodRetry::Missed {
                 consecutive: 3,
                 next_attempt_in: S(2),
             }
@@ -990,7 +1031,7 @@ mod tests {
     #[test]
     fn a_pod_whose_volumes_resolve_starts_its_next_streak_from_the_base() {
         let t0 = Instant::now();
-        let mut ledger = VolumePendingLedger::default();
+        let mut ledger = PodRetryLedger::new(VOLUME_PENDING);
         let mut at = t0;
         for _ in 0..6 {
             at += ledger.unresolved("default/p", at).next_attempt_in();
@@ -998,7 +1039,7 @@ mod tests {
         ledger.resolved("default/p");
         assert_eq!(
             ledger.unresolved("default/p", at),
-            VolumeRetry::Missed {
+            PodRetry::Missed {
                 consecutive: 1,
                 next_attempt_in: MS(500),
             },
@@ -1009,7 +1050,7 @@ mod tests {
     #[test]
     fn one_pods_streak_does_not_slow_another_and_a_gone_pod_takes_its_streak() {
         let t0 = Instant::now();
-        let mut ledger = VolumePendingLedger::default();
+        let mut ledger = PodRetryLedger::new(VOLUME_PENDING);
         let mut at = t0;
         for _ in 0..5 {
             at += ledger.unresolved("default/slow", at).next_attempt_in();
@@ -1021,11 +1062,62 @@ mod tests {
         ledger.retain_pods(|pod| pod == "default/fresh");
         assert_eq!(
             ledger.unresolved("default/slow", at),
-            VolumeRetry::Missed {
+            PodRetry::Missed {
                 consecutive: 1,
                 next_attempt_in: MS(500),
             },
             "a recreated pod of the same name starts clean"
+        );
+    }
+
+    /// ★ node-23. The status-poll curve is NOT the volume curve: a pod whose
+    /// container status could not be read is running, and the cluster is
+    /// being told nothing about it, so the wait is capped at upstream's
+    /// pod-worker `backOffPeriod` (10 s) rather than allowed to drift to
+    /// 2m2s. Two ledgers built from the same type, one constant apart.
+    #[test]
+    fn the_status_curve_is_a_second_doubling_to_upstreams_ten_second_cap() {
+        let t0 = Instant::now();
+        let mut ledger = PodRetryLedger::new(STATUS_UNSEEN);
+        let mut at = t0;
+        let mut owed = Vec::new();
+        for _ in 0..7 {
+            let retry = ledger.unresolved("default/p", at);
+            owed.push(retry.next_attempt_in());
+            at += retry.next_attempt_in();
+        }
+        assert_eq!(owed, [S(1), S(2), S(4), S(8), S(10), S(10), S(10)]);
+        assert!(
+            owed.windows(2).all(|w| w[1] >= w[0]),
+            "a status-poll retry never shrinks back towards a hot loop: {owed:?}"
+        );
+    }
+
+    /// Two ledgers on two curves keep two streaks for the SAME pod: a pod
+    /// waiting on a `ConfigMap` and a pod whose runtime hiccupped are not the
+    /// same pod-state, and neither one's streak may pace the other.
+    #[test]
+    fn a_pods_status_streak_is_not_its_volume_streak() {
+        let t0 = Instant::now();
+        let mut volumes = PodRetryLedger::new(VOLUME_PENDING);
+        let mut status = PodRetryLedger::new(STATUS_UNSEEN);
+        let mut at = t0;
+        for _ in 0..6 {
+            at += volumes.unresolved("default/p", at).next_attempt_in();
+        }
+        assert_eq!(
+            status.unresolved("default/p", at),
+            PodRetry::Missed {
+                consecutive: 1,
+                next_attempt_in: S(1),
+            },
+            "the deep volume streak does not pace the first failed poll"
+        );
+        status.resolved("default/p");
+        assert_eq!(
+            volumes.unresolved("default/p", at).next_attempt_in(),
+            S(32),
+            "and clearing the status streak does not forgive the volume one"
         );
     }
 }
