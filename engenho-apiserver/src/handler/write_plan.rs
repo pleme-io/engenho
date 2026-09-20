@@ -840,7 +840,11 @@ impl StoreBackedHandler {
         inject_type_meta(object, self.api_version(), &self.kind)
     }
 
-    fn object_ref(&self, name: &str) -> ObjectRef {
+    /// This handler's kind paired with one object name — the `<Kind>/<name>`
+    /// every refusal about a single object is built from. `pub(super)` so
+    /// the read paths in `handler.rs` name a missing object the same way the
+    /// write paths here do.
+    pub(super) fn object_ref(&self, name: &str) -> ObjectRef {
         ObjectRef {
             kind: self.kind.clone(),
             name: name.to_string(),

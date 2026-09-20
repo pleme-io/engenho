@@ -28,7 +28,7 @@ use crate::watch_start::{WatchRefusal, WatchStart};
 
 mod write_plan;
 
-use write_plan::WriteRequest;
+use write_plan::{WriteRefusal, WriteRequest};
 
 /// Bookmark cadence handed to `watch_from` when the client opted into
 /// bookmarks (`allowWatchBookmarks=true`). Mirrors the store default.
@@ -779,6 +779,19 @@ impl StoreBackedHandler {
             None => ResourceKey::cluster_scoped(&self.group, &self.version, &self.kind, name),
         })
     }
+
+    /// The 404 this handler answers when `name` is not in the store.
+    ///
+    /// ONE place decides how a missing object is named, for the read paths
+    /// here and the write paths in [`write_plan`] alike: both route through
+    /// [`WriteRefusal::NotFound`] over [`Self::object_ref`], so the status
+    /// code and the `<Kind>/<name>` message come from the refusal's typed
+    /// `Display` rather than from a `format!()` re-spelled at each call site.
+    /// Six read paths had spelled it themselves, which is six chances for a
+    /// GET and a PUT of the same missing object to name it differently.
+    fn not_found(&self, name: &str) -> ApiError {
+        WriteRefusal::NotFound(self.object_ref(name)).into()
+    }
 }
 
 #[async_trait]
@@ -852,7 +865,7 @@ impl ResourceHandler for StoreBackedHandler {
             .store
             .get(&key)
             .await
-            .ok_or_else(|| ApiError::NotFound(format!("{}/{}", self.kind, name)))?;
+            .ok_or_else(|| self.not_found(name))?;
         // CAS precondition: from the incoming object's
         // metadata.resourceVersion (kubectl PUT /status round-trips the live
         // rv); absent → fall back to the live rv so a no-rv PUT still
@@ -877,7 +890,7 @@ impl ResourceHandler for StoreBackedHandler {
     ) -> Result<Value, ApiError> {
         let key = self.key(namespace, name)?;
         if self.store.get(&key).await.is_none() {
-            return Err(ApiError::NotFound(format!("{}/{}", self.kind, name)));
+            return Err(self.not_found(name));
         }
         // Scope the patch to `.status` per K8s /status semantics:
         //   * merge/strategic: a /status patch that names `spec` is IGNORED —
@@ -896,7 +909,7 @@ impl ResourceHandler for StoreBackedHandler {
             .store
             .get(&key)
             .await
-            .ok_or_else(|| ApiError::NotFound(format!("{}/{}", self.kind, name)))?;
+            .ok_or_else(|| self.not_found(name))?;
         // Project the parent into its autoscaling/v1 Scale view. Serde →
         // Value (typed emission; no format! of the wire). A count the parent
         // declares but that is not an integer is a 500, never the default.
@@ -916,7 +929,7 @@ impl ResourceHandler for StoreBackedHandler {
             .store
             .get(&key)
             .await
-            .ok_or_else(|| ApiError::NotFound(format!("{}/{}", self.kind, name)))?;
+            .ok_or_else(|| self.not_found(name))?;
         // The parent must be projectable BEFORE anything is written, as
         // upstream converts the old object to a Scale first: otherwise the
         // write lands and the re-projection below answers 500 for it.
@@ -955,7 +968,7 @@ impl ResourceHandler for StoreBackedHandler {
             .store
             .get(&key)
             .await
-            .ok_or_else(|| ApiError::NotFound(format!("{}/{}", self.kind, name)))?;
+            .ok_or_else(|| self.not_found(name))?;
         // Projectable before anything is written (see `put_scale`).
         project_scale(&live)?;
         // Translate the Scale-shaped patch's spec.replicas into a scoped
@@ -1003,7 +1016,7 @@ impl ResourceHandler for StoreBackedHandler {
             .store
             .get(&key)
             .await
-            .ok_or_else(|| ApiError::NotFound(format!("{}/{}", self.kind, name)))?;
+            .ok_or_else(|| self.not_found(name))?;
         self.project_node_readiness(&mut v, name).await;
         Ok(inject_type_meta(&v, self.api_version(), &self.kind))
     }
@@ -2194,5 +2207,68 @@ mod tests {
             .unwrap()
             .clone();
         assert_eq!(first, second, "creationTimestamp must not be bumped");
+    }
+}
+
+/// api-23 — every read path names a missing object the one way: the 404's
+/// body is `<Kind>/<name>`, built by [`StoreBackedHandler::not_found`] from
+/// the same [`write_plan::WriteRefusal::NotFound`] the write paths raise.
+///
+/// Pins the CLIENT-VISIBLE result (the rendered K8s `Status`: its `code` and
+/// its `message`), not the helper's body — so the six call sites this
+/// replaced stay free to be re-shaped while the wire answer is held.
+#[cfg(test)]
+mod not_found_naming {
+    use super::*;
+
+    /// A cataloged Deployment handler. `not_found` reads only `self.kind`,
+    /// so the store is never touched — it exists because a handler cannot be
+    /// built without one (same reason as `router::subresource_target`).
+    async fn deployment_handler() -> StoreBackedHandler {
+        let cfg = engenho_store::default_config("handler-not-found").expect("store config");
+        let store = engenho_store::StoreMesh::start(
+            1,
+            "in-process://1".into(),
+            engenho_store::InProcessRouter::new(),
+            cfg,
+        )
+        .await
+        .expect("store starts");
+        StoreBackedHandler::for_kind(Arc::new(store), "Deployment")
+            .expect("Deployment is cataloged")
+    }
+
+    #[tokio::test]
+    async fn a_missing_object_is_a_404_named_kind_slash_name() {
+        let h = deployment_handler().await;
+        let status = h.not_found("web").to_status_object();
+        assert_eq!(
+            status.get("code"),
+            Some(&serde_json::json!(404)),
+            "a missing object is a 404, not a 409/500: {status}"
+        );
+        assert_eq!(
+            status.get("message"),
+            Some(&serde_json::json!("resource not found: Deployment/web")),
+            "the 404 names the object <Kind>/<name>: {status}"
+        );
+    }
+
+    /// The helper is not asserted against itself: a real GET of an object
+    /// that is not stored must answer those same bytes. `get` is one of the
+    /// six call sites that used to spell the name itself, so this is the
+    /// end-to-end statement the helper exists to keep true.
+    #[tokio::test]
+    async fn a_get_of_a_missing_object_answers_that_same_404() {
+        let h = deployment_handler().await;
+        let err = h
+            .get(Some("default"), "web")
+            .await
+            .expect_err("nothing was stored, so the GET must refuse");
+        assert_eq!(
+            err.to_status_object(),
+            h.not_found("web").to_status_object(),
+            "a GET of a missing object answers the one NotFound rendering"
+        );
     }
 }
