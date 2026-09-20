@@ -739,3 +739,72 @@ async fn deletecollection_on_namespaces_is_rejected() {
 
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_two_handler_probe_is_refused_at_admission_not_on_the_node() {
+    // A probe with two handlers is one the kubelet can never run: it would
+    // have to choose. Before probe validation reached the apiserver this POST
+    // returned 201, the object was stored and replicated, and the only
+    // refusal was the kubelet's own — on the node, after scheduling, as a
+    // runtime error far from the client who typed it.
+    //
+    // The assertion is on BEHAVIOUR at the wire: the status a client's
+    // `IsInvalid` keys on, and a message that names the field to fix.
+    let (_store, server) = boot_store_and_server().await;
+    let addr = server.local_addr();
+    let client = reqwest::Client::new();
+
+    let body = serde_json::json!({
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": { "name": "twohandler" },
+        "spec": { "containers": [{
+            "name": "app",
+            "image": "podinfo:6",
+            "livenessProbe": {
+                "exec": { "command": ["true"] },
+                "httpGet": { "path": "/healthz", "port": 8080 }
+            }
+        }] }
+    });
+    let resp = client
+        .post(format!("http://{addr}/api/v1/namespaces/default/pods"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+    let status: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(status.get("reason").unwrap(), "Invalid");
+    let message = status.get("message").unwrap().as_str().unwrap();
+    assert!(
+        message.contains("spec.containers[0].livenessProbe"),
+        "the client cannot fix what the error does not name: {message}"
+    );
+
+    // ...and nothing reached the store, so no controller ever sees it.
+    let resp = client
+        .get(format!(
+            "http://{addr}/api/v1/namespaces/default/pods/twohandler"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
+
+    // The anti-vacuity half: the same pod with ONE handler is still created,
+    // so the rule refuses two handlers rather than probes.
+    let mut good = body.clone();
+    good["metadata"]["name"] = serde_json::json!("onehandler");
+    good["spec"]["containers"][0]["livenessProbe"] =
+        serde_json::json!({ "httpGet": { "path": "/healthz", "port": 8080 } });
+    let resp = client
+        .post(format!("http://{addr}/api/v1/namespaces/default/pods"))
+        .json(&good)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
+
+    server.shutdown().await.unwrap();
+}

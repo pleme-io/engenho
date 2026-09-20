@@ -241,7 +241,8 @@ impl FieldPath {
         )
     }
 
-    fn field(mut self, name: &'static str) -> Self {
+    /// Descend into a field the border names in source.
+    pub(crate) fn field(mut self, name: &'static str) -> Self {
         self.0.push(Segment::Field(Cow::Borrowed(name)));
         self
     }
