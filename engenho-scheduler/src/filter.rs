@@ -13,9 +13,11 @@
 //!
 //! [`FilterPlugin`] names every check the Filter stage runs, and
 //! [`FilterPlugin::ALL`] is the order [`filter`] runs them in. Both come from
-//! one list (`filter_plugins!`), so a declared plugin is a run plugin. Adding
-//! a variant is a compile error in [`FilterPlugin::check`] until the check is
-//! written, and in [`Rejection::plugin`] until its rejection is attributed.
+//! one list (`engenho_controllers::closed_enum!`), so a declared plugin is a
+//! run plugin. Adding a variant is a compile error in
+//! [`FilterPlugin::name`] until it is named, in [`FilterPlugin::check`] until
+//! the check is written, and in [`Rejection::plugin`] until its rejection is
+//! attributed.
 //!
 //! ## Why `Feasible`
 //!
@@ -46,58 +48,58 @@ use crate::ledger::NodeLedger;
 use crate::observed::ObservedNode;
 use crate::predicates;
 
-/// Declare the plugin enum, its run order and its names from ONE list.
-///
-/// [`FilterPlugin::ALL`] is what [`filter`] iterates. Were it a hand-written
-/// array beside the enum, a new variant would get its `check` arm (the match
-/// is exhaustive) and still never run: the "predicate with tests and no
-/// caller" failure T5.7 fixes, one level up. Generated from the same list, a
-/// variant cannot be declared without being run.
-macro_rules! filter_plugins {
-    ($( $(#[$doc:meta])* $variant:ident ),+ $(,)?) => {
-        /// Every check the Filter stage runs, declared in the order it runs
-        /// them.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum FilterPlugin {
-            $( $(#[$doc])* $variant, )+
-        }
-
-        impl FilterPlugin {
-            /// Every plugin, in the order [`filter`] runs them.
-            pub const ALL: &'static [Self] = &[ $( Self::$variant, )+ ];
-
-            /// Stable identifier, for logs and the T0.10 census.
-            #[must_use]
-            pub const fn name(self) -> &'static str {
-                match self {
-                    $( Self::$variant => stringify!($variant), )+
-                }
-            }
-        }
-    };
-}
-
 // Cheapest first, and most specific first, so the reason a node is reported
 // under is the one an operator can act on: a cordoned node says "cordoned",
 // not "taint", and a node that is not ready says so before anything is
 // judged against its labels or capacity.
-filter_plugins! {
-    /// The node's Lease-derived `Ready` condition is `True`.
-    NodeReady,
-    /// The node is not cordoned (`spec.unschedulable`).
-    Cordon,
-    /// The node has a name a pod can be bound to, and it is the one the pod
-    /// is pinned to, if it is pinned.
-    NodeName,
-    /// The node's labels satisfy the pod's `spec.nodeSelector`.
-    NodeSelector,
-    /// The pod tolerates every `NoSchedule` / `NoExecute` taint on the node.
-    TaintToleration,
-    /// The pod's requests fit the node's remaining capacity in the ledger.
-    Resources,
+//
+// The enum and [`FilterPlugin::ALL`] come from one list, so a declared plugin
+// is a run plugin: were `ALL` a hand-written array beside the enum, a new
+// variant would get its `check` arm (that match is exhaustive) and still
+// never run — the "predicate with tests and no caller" failure T5.7 fixes,
+// one level up. That generator is `closed_enum!`, shared with the runtime's
+// child catalogs and the heartbeat's tick classes, not a private copy here.
+engenho_controllers::closed_enum! {
+    /// Every check the Filter stage runs, declared in the order it runs
+    /// them.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum FilterPlugin {
+        /// The node's Lease-derived `Ready` condition is `True`.
+        NodeReady,
+        /// The node is not cordoned (`spec.unschedulable`).
+        Cordon,
+        /// The node has a name a pod can be bound to, and it is the one the
+        /// pod is pinned to, if it is pinned.
+        NodeName,
+        /// The node's labels satisfy the pod's `spec.nodeSelector`.
+        NodeSelector,
+        /// The pod tolerates every `NoSchedule` / `NoExecute` taint on the
+        /// node.
+        TaintToleration,
+        /// The pod's requests fit the node's remaining capacity in the
+        /// ledger.
+        Resources,
+    }
 }
 
 impl FilterPlugin {
+    /// Stable identifier, for logs and the T0.10 census.
+    ///
+    /// An exhaustive match with no wildcard arm: a plugin added to the
+    /// catalog above has no name until one is written here (E0004), rather
+    /// than silently reporting under a neighbour's name or a placeholder.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::NodeReady => "NodeReady",
+            Self::Cordon => "Cordon",
+            Self::NodeName => "NodeName",
+            Self::NodeSelector => "NodeSelector",
+            Self::TaintToleration => "TaintToleration",
+            Self::Resources => "Resources",
+        }
+    }
+
     /// Run this one plugin for `pod` against `node`.
     ///
     /// `req` is the pod's effective requests ([`crate::pod_requests`]) and
@@ -406,6 +408,8 @@ pub fn filter<'n>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
     use crate::fit::pod_requests;
     use engenho_controllers::node_lease::lease_value;
     use serde_json::json;
@@ -502,6 +506,30 @@ mod tests {
                 "Resources"
             ]
         );
+    }
+
+    #[test]
+    fn all_is_the_whole_catalog_once_each_under_a_distinct_name() {
+        // `ALL` and the enum come from one `closed_enum!` list, so this
+        // cannot be a partial catalog; what is pinned here is that six
+        // plugins are declared (a silently dropped one would be five), that
+        // `ALL` is in discriminant order, and that `name` is injective — two
+        // plugins sharing a name would make the census and the logs credit
+        // the wrong filter, which no exhaustive match catches.
+        assert_eq!(FilterPlugin::ALL.len(), 6);
+        for (i, plugin) in FilterPlugin::ALL.iter().enumerate() {
+            assert_eq!(
+                *plugin as usize, i,
+                "ALL[{i}] is not the variant with discriminant {i}"
+            );
+        }
+        let names: BTreeSet<&str> = FilterPlugin::ALL.iter().map(|p| p.name()).collect();
+        assert_eq!(names.len(), FilterPlugin::ALL.len(), "{names:?}");
+        assert!(names.iter().all(|n| !n.is_empty()));
+        // `Display` is `name`, so a log line and the census agree.
+        for plugin in FilterPlugin::ALL {
+            assert_eq!(plugin.to_string(), plugin.name());
+        }
     }
 
     #[test]
