@@ -1308,15 +1308,22 @@ impl ResourceHandler for StoreBackedHandler {
         // MostRecent ("0"/absent) means "from now, no replay" and starts
         // there; an explicit `At(rev)` must not be past it.
         //
-        // ★ `current_revision()`, NOT `current_catalog().revision()`. The
-        // latter reads this one `u64` by deep-cloning the entire catalog —
-        // every resource plus the 8192-entry watch-replay ring, whose entries
-        // each hold a full post-image AND a full pre-image. Because a watch is
-        // registered under the same lock `apply` needs, that clone stalled
-        // every concurrent WRITE. Measured on rio while FluxCD (dozens of
-        // watches) was reconciling: writes went from ~40ms to 27-51s with the
-        // daemon burning ~2 cores in memcpy. MostRecent is the COMMON case —
-        // every "watch from now" takes this branch.
+        // ★ `current_revision()` is the only read of this `u64` there is:
+        // T3.2b sealed the catalog and removed `current_catalog()`, and the
+        // store crate holds that removal with a `compile_fail,E0599`
+        // doctest. This paragraph is the history behind the scalar read, not
+        // a live choice between two calls.
+        //
+        // Reading the revision through the removed
+        // `current_catalog().revision()` deep-cloned the entire catalog
+        // first — every resource plus the 8192-entry watch-replay ring,
+        // whose entries each held a full post-image AND a full pre-image.
+        // Because a watch registers under the same lock `apply` needs, that
+        // clone stalled every concurrent WRITE. Measured on rio while FluxCD
+        // (dozens of watches) was reconciling: writes went from ~40ms to
+        // 27-51s with the daemon burning ~2 cores in memcpy. MostRecent is
+        // the COMMON case — every "watch from now" takes this branch — so
+        // the cost landed on very nearly every watch established.
         let current = self.store.current_revision().await;
         // A resume point the store has not reached is refused, never served
         // from `current`: that answer would leave the client's cache silently
