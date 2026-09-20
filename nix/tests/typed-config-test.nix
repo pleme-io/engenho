@@ -8,6 +8,8 @@
 #   2. a set leaf lands at its snake_case wire key
 #   3. a bad enum value FAILS EVAL rather than reaching the node
 #   4. the deprecated `teia` options render nothing and warn (§5.1)
+#   5. a node-local listener address that is not a loopback `IP:port`
+#      literal FAILS EVAL, on both listeners (T4.9)
 { pkgs ? import <nixpkgs> { } }:
 let
   inherit (pkgs) lib;
@@ -96,6 +98,73 @@ let
     };
   };
   teiaDeprecated = w: lib.any (lib.hasInfix "services.engenho.config.teia is deprecated") w;
+
+  # ── T4.9: ONE rule, BOTH node-local listeners ───────────────────────────
+  # engenho governs the kubelet HTTP surface (:10250) and the etcd v3 façade
+  # (:2379) with a single rule — `NodeLocalListener::ALL` over
+  # `LoopbackAddr` — because neither can authenticate its callers yet. So
+  # they are tested by a single table: an address is fed to BOTH options and
+  # both must agree with engenho about it.
+  nodeLocalFields = [ "kubeletListenAddr" "etcdListenAddr" ];
+  addrEvals = field: raw:
+    (builtins.tryEval
+      (evalWith { services.engenho.config.runtime.${field} = raw; })).success;
+
+  # The spellings `LoopbackAddr` ACCEPTS, including 127.0.0.0/8's far end, an
+  # OS-assigned port, and the IPv4-mapped v6 form.
+  #
+  # ★ THIS IS THE POSITIVE CONTROL. Without it the refusal table below is
+  # vacuously satisfiable: a type that refused every address — or an option
+  # that stopped existing and made every `evalWith` throw — would pass it
+  # while the surface was useless.
+  acceptedAddrs = [
+    "127.0.0.1:10250"
+    "127.0.0.1:10251"
+    "127.0.0.1:0"
+    "127.255.255.254:10250"
+    "[::1]:10250"
+    "[::ffff:127.0.0.1]:10250"
+  ];
+
+  # The spellings it REFUSES: off-loopback literals (the widening the rule
+  # exists to stop), a hostname, a port-less address, and the two RANGE cases
+  # — `127.300.0.1:10250`, `127.0.0.1:99999` — that Rust's `SocketAddr` parse
+  # also rejects, so under a loose `[0-9]{1,3}` / `[0-9]{1,5}` they would
+  # have evaluated green and died at daemon start.
+  #
+  # `""` is refused deliberately, and it is the one value engenho itself is
+  # ambiguous about: `from_yaml_with_defaults` lets an empty string disable a
+  # listener, while `resolve_progressively` — the fold the daemon actually
+  # boots on — reads it as "defer to the tier below" and hands back the
+  # prescribed `127.0.0.1:2379`. An operator writing `""` to turn the etcd
+  # façade off would get it bound and believe otherwise, so this surface
+  # never renders one.
+  refusedAddrs = [
+    "0.0.0.0:10250"
+    "[::]:2379"
+    "10.0.0.5:10250"
+    "100.64.0.1:10250"
+    "[fe80::1]:10250"
+    "[::ffff:10.0.0.5]:10250"
+    "localhost:10250"
+    "127.0.0.1"
+    "127.0.0.1:99999"
+    "127.300.0.1:10250"
+    ""
+  ];
+
+  wronglyRefused =
+    lib.filter (raw: !(lib.all (f: addrEvals f raw) nodeLocalFields)) acceptedAddrs;
+  wronglyAccepted =
+    lib.filter (raw: lib.any (f: addrEvals f raw) nodeLocalFields) refusedAddrs;
+
+  # Both listeners moved within loopback, as a node colliding with k3s would.
+  nodeLocal = evalWith {
+    services.engenho.config.runtime = {
+      kubeletListenAddr = "127.0.0.1:10251";
+      etcdListenAddr = "[::1]:12379";
+    };
+  };
 
   checks = [
     # An empty config renders EXACTLY ONE key, and that exception is
@@ -204,6 +273,32 @@ let
         (evalWith { services.engenho.config.scheduler.strategy = "random"; })
       ).success;
       got = "expected eval failure for scheduler.strategy=random"; }
+
+    # ── 5. Node-local listeners are loopback-only, AT EVAL (T4.9) ───────
+    # The defect this pins: both fields were `types.str`, so `0.0.0.0:10250`
+    # evaluated, rendered, and reached the node — where engenho refused it
+    # with `ConfigError::NodeLocalListener` at daemon START, under a unit
+    # that restarts forever. The value is now refused by `nixos-rebuild`,
+    # and the node never sees it.
+    #
+    # Asserted as behaviour — WHICH addresses eval accepts and refuses —
+    # rather than by matching the regex, so tightening the pattern later
+    # does not need this test rewritten.
+    { name = "loopback-listen-addrs-are-accepted-at-eval";
+      ok = wronglyRefused == [ ];
+      got = builtins.toJSON { refusedButValid = wronglyRefused; }; }
+
+    { name = "non-loopback-listen-addrs-are-rejected-at-eval";
+      ok = wronglyAccepted == [ ];
+      got = builtins.toJSON { acceptedButRefusedByEngenho = wronglyAccepted; }; }
+
+    # And an accepted address still REACHES the YAML, at engenho's own wire
+    # keys. A gate that rejects correctly while rendering nothing would pass
+    # both tables above.
+    { name = "loopback-listen-addrs-render-at-their-wire-keys";
+      ok = nodeLocal.runtime.kubelet_listen_addr or null == "127.0.0.1:10251"
+        && nodeLocal.runtime.etcd_listen_addr or null == "[::1]:12379";
+      got = builtins.toJSON (nodeLocal.runtime or { }); }
 
     # ── 4. data_dir is user-appropriate ON THE HM ARM ONLY ──────────────
     # The defect this pins: `/var/lib/engenho` is engenho's own prescribed

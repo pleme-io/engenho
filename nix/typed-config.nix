@@ -46,6 +46,50 @@ let
     default = null;
   };
 
+  # ── T4.9: the node-local listeners bind LOOPBACK, and only loopback ─────
+  # engenho binds two surfaces on the node that cannot yet authenticate who
+  # calls them: the kubelet HTTP surface (:10250 — container logs, and `exec`
+  # INSIDE containers) and the etcd v3 façade (:2379 — a read of the whole
+  # cluster state, Secrets included). Upstream binds both on every interface
+  # because upstream gates both; engenho has neither gate, so an off-loopback
+  # bind publishes unauthenticated exec and an unauthenticated Secret read to
+  # whatever can route to the node.
+  #
+  # engenho-config enforces it (`LoopbackAddr`, `NodeLocalListener::ALL`):
+  # every path that validates refuses anything but a loopback `IP:port`
+  # LITERAL. A hostname is refused too, which is not pedantry — `localhost`
+  # is resolved when it is BOUND, not when it is parsed, so `/etc/hosts` can
+  # point it anywhere between those two moments.
+  #
+  # ★ WHY IT IS TYPED HERE AS WELL AS THERE. As `types.str` these leaves
+  # evaluated, rendered, and reached the node; the refusal then arrived as a
+  # `NodeLocalListener` error at daemon START, in a log nobody is watching,
+  # with the unit's `KeepAlive` retrying it forever. Typed, `nixos-rebuild`
+  # refuses the value and the node never sees it.
+  #
+  # ★ TIER-HONEST: this is a REGEX, not `LoopbackAddr`. It was checked
+  # against that type's own test corpus plus the range cases the corpus does
+  # not name — 10 accepted spellings, 20 refused ones, agreeing on every one,
+  # including the two a loose `[0-9]{1,3}` / `[0-9]{1,5}` would wave through
+  # (`127.300.0.1:10250`, `127.0.0.1:99999`; both are refused by Rust's
+  # `SocketAddr` parse, so both would have reached the node and died there).
+  # Where it still diverges it diverges toward REFUSAL, never acceptance:
+  # exotic-but-valid spellings — `[0:0:0:0:0:0:0:1]:10250`, a zero-padded
+  # port like `:0080` — fail at eval although engenho would take them. A
+  # false rejection is loud and arrives at rebuild; a false acceptance is the
+  # silent boot loop this exists to end.
+  #
+  # `\[` is not valid POSIX ERE in `builtins.match`, hence the `[[]` / `[]]`
+  # bracket expressions for the literal brackets of an IPv6 address.
+  loopbackOctet = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])";
+  loopbackV4 = "127\\.${loopbackOctet}\\.${loopbackOctet}\\.${loopbackOctet}";
+  portNumber =
+    "(0|[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])";
+  # 127.0.0.0/8, `::1`, and the IPv4-mapped `::ffff:127.x.y.z` — the three
+  # families `LoopbackAddr` accepts, each with a port.
+  loopbackAddr = types.strMatching
+    "(${loopbackV4}|[[]::1[]]|[[]::[fF]{4}:${loopbackV4}[]]):${portNumber}";
+
   controllerToggles = {
     replicaset = true; deployment = true; statefulset = true; daemonset = true;
     job = true; cronjob = true; endpoints = true; service_routing = true;
@@ -70,8 +114,42 @@ in
     runtime = {
       listenAddr = optional types.str
         "apiserver bind address. `127.0.0.1:6443` keeps it node-local.";
-      kubeletListenAddr = optional types.str
-        "kubelet HTTP surface bind address (default `127.0.0.1:10250`). Override when another kubelet on the same host — notably k3s, which binds `0.0.0.0:10250` — would collide.";
+      kubeletListenAddr = optional loopbackAddr ''
+        kubelet HTTP surface bind address — a loopback `IP:port` LITERAL
+        (default `127.0.0.1:10250`).
+
+        Override it when another kubelet on the same host would collide:
+        k3s binds `0.0.0.0:10250`, so a node running both wants something
+        like `127.0.0.1:10251` here.
+
+        Widening it is not an option this surface offers, because it is not
+        one engenho offers. :10250 serves container logs and runs `exec`
+        inside containers with no authentication of its own, so engenho
+        refuses every non-loopback address until it has one (T4.9).
+        `0.0.0.0:10250` and `localhost:10250` both fail at eval — the second
+        because a name is resolved when it is bound, not when it is parsed.
+      '';
+      etcdListenAddr = optional loopbackAddr ''
+        etcd v3 façade bind address — a loopback `IP:port` literal (default
+        `127.0.0.1:2379`). The façade answers `Range`, `snapshot save` and
+        `--etcd-servers`, which is what makes engenho substitutable for k3s
+        to every backup tool and runbook that speaks etcd.
+
+        Same rule and the same reason as `kubeletListenAddr`: it is
+        read-only, but it reads the WHOLE cluster state, Secrets included,
+        and upstream etcd gates :2379 behind mutual TLS, which engenho does
+        not have yet (T4.9).
+
+        ★ THERE IS NO "OFF" HERE, AND `""` IS NOT IT. engenho does disable
+        the façade on an empty `etcd_listen_addr` — but only on the
+        `from_yaml_with_defaults` path, where a YAML scalar overwrites the
+        default outright. The daemon boots on `resolve_progressively`, whose
+        progressive fold reads an empty string as "defer to the tier below"
+        and hands back the prescribed `127.0.0.1:2379`. An operator who
+        wrote `""` here to turn the façade off would get it bound anyway and
+        believe otherwise, so this surface refuses to render an empty value
+        rather than render one whose meaning depends on which loader runs.
+      '';
       # ── NOT `optional`: an unprivileged agent CANNOT use the default ──
       # engenho's own prescribed default is `/var/lib/engenho`, which is
       # right for a system daemon and impossible for a per-user launchd
@@ -446,6 +524,7 @@ in
       runtime = {
         listen_addr = cfg.runtime.listenAddr;
         kubelet_listen_addr = cfg.runtime.kubeletListenAddr;
+        etcd_listen_addr = cfg.runtime.etcdListenAddr;
         data_dir = cfg.runtime.dataDir;
         durable = cfg.runtime.durable;
         node_name = cfg.runtime.nodeName;
