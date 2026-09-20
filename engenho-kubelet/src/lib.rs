@@ -77,8 +77,9 @@ pub mod volume;
 
 pub use backend::{
     ContainerRuntime, ContainerStatus, ExecOutcome, FakeBackend, FakeExecFault, FakeNetProber,
-    HttpProbeTarget, LogOptions, NetProber, PodmanBackend, ProbeIoError, ProbeSetupStage, ProbeUrl,
-    PullPolicy, Readoption, TcpProbeTarget, TerminationGrace, TokioNetProber,
+    HttpProbeTarget, LogOptions, NetProber, PodNetwork, PodmanBackend, ProbeIoError,
+    ProbeSetupStage, ProbeUrl, PullPolicy, Readoption, TcpProbeTarget, TerminationGrace,
+    TokioNetProber,
 };
 pub use config_bridge::{
     BackendRefused, KubeletBackendKind, construction_refusal, make_container_runtime,

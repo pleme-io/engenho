@@ -38,6 +38,24 @@ pub enum KubeletError {
         source: ProbeParseError,
     },
 
+    /// The pod asks for `spec.hostNetwork: true` and the configured runtime
+    /// gives every pod a network of its own
+    /// ([`PodNetwork::Isolated`](crate::backend::PodNetwork::Isolated)). The
+    /// pod is refused rather than started, because a pod running isolated
+    /// under a manifest that says otherwise looks healthy and cannot reach
+    /// the one thing it asked for (T4.9).
+    #[error(
+        "invalid pod {pod}: spec.hostNetwork is true, and the `{runtime}` runtime gives every \
+         pod a network of its own"
+    )]
+    HostNetworkUnsupported {
+        /// Pod's namespace/name label.
+        pod: String,
+        /// [`ContainerRuntime::name`](crate::backend::ContainerRuntime::name)
+        /// of the runtime that cannot grant it.
+        runtime: &'static str,
+    },
+
     /// The runtime refused to drop a container's record because the
     /// container's process has not been reaped yet — it is still inside its
     /// SIGTERM → SIGKILL window, or was never stopped.
@@ -63,6 +81,7 @@ engenho_substrate::impl_error_kind! {
         (Backend(_)) => "backend",
         { InvalidPod { .. } } => "invalid_pod",
         { InvalidProbe { .. } } => "invalid_pod",
+        { HostNetworkUnsupported { .. } } => "invalid_pod",
         { NotReaped { .. } } => "not_reaped",
         (VolumeTeardown(_)) => "volume_teardown",
     }
@@ -94,11 +113,32 @@ mod tests {
             "invalid_pod"
         );
         assert_eq!(
+            KubeletError::HostNetworkUnsupported {
+                pod: "x/y".into(),
+                runtime: "podman-api",
+            }
+            .kind(),
+            "invalid_pod"
+        );
+        assert_eq!(
             KubeletError::NotReaped {
                 container_id: "c".into()
             }
             .kind(),
             "not_reaped"
+        );
+    }
+
+    #[test]
+    fn a_refused_host_network_pod_names_the_pod_and_the_runtime() {
+        let e = KubeletError::HostNetworkUnsupported {
+            pod: "default/web".into(),
+            runtime: "podman-api",
+        };
+        assert_eq!(
+            e.to_string(),
+            "invalid pod default/web: spec.hostNetwork is true, and the `podman-api` runtime \
+             gives every pod a network of its own"
         );
     }
 

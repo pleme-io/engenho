@@ -617,6 +617,14 @@ impl ContainerRuntime for NativeBackend {
         Readoption::Cannot
     }
 
+    /// A native workload is an ordinary child process in the node's own
+    /// network namespace: its ports ARE the host's ports, which is why
+    /// [`HOST_NETWORK_POD_IP`] is the address it reports. Every pod here is
+    /// already a `hostNetwork` pod, so one that asks for it is granted.
+    fn network(&self) -> crate::backend::PodNetwork {
+        crate::backend::PodNetwork::Host
+    }
+
     async fn start(&self, spec: &ContainerSpec) -> Result<ContainerStatus, KubeletError> {
         let closure = Self::closure_of(spec)?;
         let program = Self::resolve_program(&closure, &spec.command)?;

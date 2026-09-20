@@ -47,14 +47,16 @@ use engenho_controllers::{
     dns::DEFAULT_CLUSTER_DOMAIN,
     gvk,
     selector::{matches_labels, service_selector},
-    status::{resource_version_of, write_status_cas},
+    status::{generation_of, resource_version_of, write_status_cas},
 };
 use engenho_store::{StoreMesh, resource::ResourceKey};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
-use crate::backend::{ContainerRuntime, ContainerSpec, LogOptions, NetProber, TokioNetProber};
+use crate::backend::{
+    ContainerRuntime, ContainerSpec, LogOptions, NetProber, PodNetwork, TokioNetProber,
+};
 use crate::error::KubeletError;
 use crate::lifecycle::{
     ContainerObservation, ContainerState, ContainerStatusOut, LostPod, RestartPolicy, StartedAs,
@@ -108,6 +110,11 @@ const MIN_PROBE_REQUEUE: Duration = Duration::from_secs(1);
 /// `source.component`), shared by [`Kubelet::emit`] and the per-pod
 /// [`Sweep`] so a pod's events never come from two spellings of one source.
 const KUBELET_COMPONENT: &str = "kubelet";
+
+/// `containerStatuses[].state.waiting.reason` on a pod the configured runtime
+/// cannot give the host network to. See
+/// [`KubeletError::HostNetworkUnsupported`].
+const HOST_NETWORK_UNSUPPORTED: &str = "HostNetworkUnsupported";
 
 /// One status poll of a container the kubelet started, split the only two
 /// ways the kubelet acts on it.
@@ -768,6 +775,31 @@ pub struct Kubelet {
     /// answered; a pod no longer bound here is dropped at the top of every
     /// tick, beside the start ledger.
     status_unseen: Mutex<crate::backoff::PodRetryLedger>,
+    /// Per pod refused for `spec.hostNetwork`, the `metadata.generation` its
+    /// Warning was announced at. `None` is a generation that could not be
+    /// read — announced once and not again, rather than guessed at.
+    ///
+    /// ★ THE REFUSAL IS PERMANENT, SO ITS ANNOUNCE CANNOT BE PER-TICK. Unlike
+    /// a volume that has not appeared yet, a runtime that gives every pod a
+    /// network of its own will not change its mind: the pod is refused on
+    /// every tick for as long as it is bound here. Announcing on each of them
+    /// would write one Event per tick, forever, for a pod that will never
+    /// start — so the generation the announce was made at is recorded and the
+    /// next announce waits for a different one. An EDITED pod carries a new
+    /// generation and is announced again, which is what makes the Event track
+    /// the manifest rather than the loop.
+    ///
+    /// ★ GENERATION, NOT `resourceVersion`, AND THE DIFFERENCE IS THE BUG.
+    /// The refusal WRITES a status, and a status write bumps
+    /// `metadata.resourceVersion` — so keying on it meant the kubelet's own
+    /// write looked like an operator edit and every refusal announced twice.
+    /// `generation` is the spec-intent revision: the store bumps it only when
+    /// `spec` differs, which is exactly when the question "does this pod ask
+    /// for the host network" can have a new answer.
+    ///
+    /// Keyed by [`ResourceKey::label`]; a pod no longer bound here is dropped
+    /// at the top of every tick beside the other three ledgers.
+    host_network_refused: Mutex<BTreeMap<String, Option<i64>>>,
     /// Where lifecycle events go. Defaults to the null sink so emission is
     /// safe to add to a code path before the plumbing exists — the
     /// alternative being an `Option` check at every call site.
@@ -819,6 +851,7 @@ impl Kubelet {
             status_unseen: Mutex::new(crate::backoff::PodRetryLedger::new(
                 crate::backoff::STATUS_UNSEEN,
             )),
+            host_network_refused: Mutex::new(BTreeMap::new()),
             events: Arc::new(engenho_controllers::event_recorder::NullEventSink),
             sweep: Sweep::new(
                 KUBELET_COMPONENT,
@@ -2533,10 +2566,10 @@ impl Controller for Kubelet {
         report.objects_examined = bound.len();
 
         // A pod no longer bound here takes its start penalties, its
-        // volume-pending streak and its status-poll streak with it — the one
-        // place they are dropped, and it covers a pod that never started (no
-        // local record, so the cleanup below never visits it) as well as one
-        // that did.
+        // volume-pending streak, its status-poll streak and its hostNetwork
+        // refusal with it — the one place they are dropped, and it covers a
+        // pod that never started (no local record, so the cleanup below never
+        // visits it) as well as one that did.
         {
             let live: BTreeSet<String> = bound.keys().map(ResourceKey::label).collect();
             self.start_ledger
@@ -2551,6 +2584,10 @@ impl Controller for Kubelet {
                 .lock()
                 .await
                 .retain_pods(|pod| live.contains(pod));
+            self.host_network_refused
+                .lock()
+                .await
+                .retain(|pod, _| live.contains(pod));
         }
 
         // ── (A) Delete-cleanup: local entries no longer in the bound set ──
@@ -3158,12 +3195,18 @@ impl Kubelet {
     }
 
     /// Build + write a Pod `status` with EVERY container `Waiting{reason}` —
-    /// the no-silent-wrong-answer path for a volume-resolution failure. The
-    /// pod stays `Pending` with `containerStatuses[].state.waiting.reason`
-    /// set to the typed [`VolumeResolveError::pending_reason`] (e.g.
-    /// `ConfigMapNotFound`); NO container is started. The caller arms a
-    /// requeue so a later-created source converges the pod to Running.
-    async fn write_pod_volume_pending(
+    /// the no-silent-wrong-answer path for a pod the kubelet will not start.
+    /// The pod stays `Pending` with `containerStatuses[].state.waiting.reason`
+    /// set to a typed reason; NO container is started.
+    ///
+    /// Two callers, and the difference is whether the hold can END: a volume
+    /// that has not resolved yet is a typed
+    /// [`VolumeResolveError::pending_reason`] (e.g. `ConfigMapNotFound`) and
+    /// the caller arms a requeue so a later-created source converges the pod
+    /// to Running; `HostNetworkUnsupported` never resolves on this runtime
+    /// and arms nothing. The rendered status is the same shape either way,
+    /// which is the point of one helper.
+    async fn write_pod_pending_waiting(
         &self,
         key: &ResourceKey,
         value: &Value,
@@ -3320,7 +3363,7 @@ impl Kubelet {
                 "pod volumes still cannot be set up; pod stays Pending"
             ),
         }
-        self.write_pod_volume_pending(key, value, container_names, reason, report)
+        self.write_pod_pending_waiting(key, value, container_names, reason, report)
             .await?;
         // Come back when the pod's streak says, so a source that appears
         // without a write this kubelet sees is still found.
@@ -3374,6 +3417,101 @@ impl Kubelet {
         }))
     }
 
+    /// Whether the pod asks to share the NODE's network namespace
+    /// (`spec.hostNetwork: true`). Absent or `false` is no — the K8s default,
+    /// and the only reading a missing field can honestly carry.
+    fn wants_host_network(pod: &Value) -> bool {
+        pod.pointer("/spec/hostNetwork")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// The names of the pod's declared app containers, read off the manifest
+    /// rather than off built specs.
+    ///
+    /// Read from the JSON because the refusal above happens BEFORE the specs
+    /// are built: a status has to name the containers the manifest declares
+    /// even when the manifest is one this kubelet would go on to reject for
+    /// some other reason. Same naming as everywhere else in the kubelet
+    /// ([`logical_container_name`]), so an unnamed container is `main` here
+    /// too.
+    fn declared_container_names(pod: &Value) -> Vec<String> {
+        pod.pointer("/spec/containers")
+            .and_then(Value::as_array)
+            .map(|cs| {
+                cs.iter()
+                    .enumerate()
+                    .map(|(i, c)| logical_container_name(i, c))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Hold a pod asking for `hostNetwork` on a runtime that gives every pod
+    /// a network of its own: `Pending`, every container
+    /// `Waiting{HostNetworkUnsupported}`, nothing started, one Warning.
+    ///
+    /// ── ★ THE ANNOUNCE IS PER GENERATION, NOT PER TICK ──────────────────
+    /// Unlike a volume that has not appeared yet, this refusal is not waiting
+    /// for the world to change: the runtime will not grow a host network, so
+    /// the pod is refused on every tick for as long as it stays bound here.
+    /// Announcing on each would write one Event per tick, forever, for a pod
+    /// that will never start. The `metadata.generation` the Warning was sent
+    /// at is recorded instead ([`Kubelet::host_network_refused`], which says
+    /// why it is generation and not `resourceVersion`), and the next Warning
+    /// waits for a different one — so a pod whose SPEC is edited is announced
+    /// again and the Events track the manifest rather than the loop.
+    ///
+    /// No requeue is armed, deliberately: there is nothing to come back for.
+    /// A pod edited to drop `hostNetwork` is a store write, which wakes the
+    /// kubelet on its own.
+    ///
+    /// The status is written on EVERY refused tick, announce or not: the
+    /// Event is the notification and is rate-limited, the status is the
+    /// pod's current answer and must be there for a reader who arrives
+    /// late.
+    async fn refuse_host_network(
+        &self,
+        key: &ResourceKey,
+        value: &Value,
+        report: &mut ReconcileReport,
+    ) -> Result<(), ControllerError> {
+        let refusal = KubeletError::HostNetworkUnsupported {
+            pod: key.label(),
+            runtime: self.backend.name(),
+        };
+        let generation = generation_of(value).ok();
+        let announce = {
+            let mut refused = self.host_network_refused.lock().await;
+            match refused.get(&key.label()) {
+                Some(announced) if *announced == generation => false,
+                _ => {
+                    refused.insert(key.label(), generation);
+                    true
+                }
+            }
+        };
+        if announce {
+            warn!(
+                pod = %key.label(),
+                error = %refusal,
+                reason = HOST_NETWORK_UNSUPPORTED,
+                "pod asks for the host network; runtime cannot grant it (no container started)"
+            );
+            self.emit(
+                key,
+                engenho_controllers::event_recorder::Reason::Failed,
+                refusal.to_string(),
+            )
+            .await;
+        }
+        let cnames = Self::declared_container_names(value);
+        self.write_pod_pending_waiting(key, value, &cnames, HOST_NETWORK_UNSUPPORTED, report)
+            .await?;
+        report.objects_skipped += 1;
+        Ok(())
+    }
+
     /// (B) Start a bound Pod's containers (one per `spec.containers[i]`) +
     /// write its initial status via CAS, inserting the local bookkeeping on
     /// success.
@@ -3392,6 +3530,20 @@ impl Kubelet {
         soonest_requeue: &mut Option<Duration>,
     ) -> Result<(), ControllerError> {
         let namespace = key.namespace.as_deref().unwrap_or("default");
+
+        // ── ★ `hostNetwork: true` IS REFUSED BEFORE ANYTHING IS PREPARED ──
+        // Asked first — before the init sequence, before the specs are built,
+        // before a volume is materialized — because the answer does not
+        // depend on any of them and a pod that cannot be granted its network
+        // must not have a container started on the way to finding out. The
+        // cost of NOT refusing is the expensive kind: the container starts,
+        // the pod reports Running and Ready, and the host service it was
+        // deployed to reach (:10250, :2379 — loopback-only, T4.9) is the one
+        // thing it cannot see. Refusing is the only honest answer a runtime
+        // that gives every pod a network of its own can give.
+        if Self::wants_host_network(value) && self.backend.network() == PodNetwork::Isolated {
+            return self.refuse_host_network(key, value, report).await;
+        }
 
         // Pre-fetch env valueFrom sources (Secret/ConfigMap) once for the
         // pod, keeping the spec extraction pure.

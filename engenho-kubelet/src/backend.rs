@@ -687,6 +687,43 @@ pub enum Readoption {
     Cannot,
 }
 
+/// Which network namespace this runtime puts a pod's containers in.
+///
+/// ── ★ `hostNetwork: true` IS A REQUEST ONLY SOME RUNTIMES CAN GRANT ─────
+/// A pod setting `spec.hostNetwork` asks to share the NODE's network
+/// namespace: its listening ports ARE the host's ports, and it reaches
+/// whatever answers on the host's loopback. A runtime that gives every pod a
+/// network of its own cannot grant that — and running the pod anyway is the
+/// expensive failure, because nothing looks broken: the container starts,
+/// the pod reports Running and Ready, and the one thing it was deployed to
+/// reach is the one thing it cannot see. On rio and plo the host loopback is
+/// where :10250 and :2379 listen (T4.9), so a pod asking for it is asking
+/// for the only route there is.
+///
+/// Required on [`ContainerRuntime`], not defaulted, for the same reason
+/// [`Readoption`] is: the answer is a property of the RUNTIME, never of the
+/// pod, and a new backend has to say which it is rather than inherit an
+/// answer that happens to be wrong for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PodNetwork {
+    /// Containers get a network namespace of their own and an address on it,
+    /// so the host's loopback is NOT theirs. A `hostNetwork: true` pod is
+    /// refused here rather than started under a promise the runtime cannot
+    /// keep.
+    ///
+    /// The conservative arm, hence the `Default` — it can only make the
+    /// kubelet refuse a pod, never run one whose network is not what its
+    /// manifest asked for.
+    #[default]
+    Isolated,
+    /// Containers run in the node's own network namespace, so EVERY pod is
+    /// effectively a `hostNetwork` pod. The native backend's answer: its
+    /// workloads are ordinary child processes of the kubelet and answer on
+    /// [`HOST_NETWORK_POD_IP`](crate::native_backend), which is why it
+    /// reports the host loopback as the pod IP.
+    Host,
+}
+
 /// The pluggable container runtime trait. Pure runtime —
 /// host-effecting; no I/O in trait shape, but every method
 /// performs side-effecting work on the host.
@@ -699,6 +736,12 @@ pub trait ContainerRuntime: Send + Sync {
     /// process started. See [`Readoption`]. Required, not defaulted: a new
     /// backend must say which it is.
     fn readoption(&self) -> Readoption;
+
+    /// Which network namespace this runtime puts a pod's containers in. See
+    /// [`PodNetwork`]. Required, not defaulted: a new backend must say which
+    /// it is, because the kubelet refuses a `hostNetwork: true` pod on an
+    /// [`PodNetwork::Isolated`] runtime rather than run it isolated.
+    fn network(&self) -> PodNetwork;
 
     /// Run `argv` inside a previously-started container (`podman exec <id>
     /// <argv...>`). The SOLE runtime capability the exec-probe path needs —
@@ -795,6 +838,12 @@ pub struct FakeBackend {
     /// otherwise — the native backend's answer, and the case the kubelet has
     /// to be careful about.
     readoption: Readoption,
+    /// What this fake says about the network its containers get.
+    /// [`PodNetwork::Isolated`] — every real container runtime the kubelet
+    /// can be configured with except the native one — unless
+    /// [`FakeBackend::with_network`] says otherwise, which is how a test
+    /// exercises the runtime that CAN grant `hostNetwork`.
+    network: PodNetwork,
     /// Mint a container's id from its spec name, the way the native backend
     /// derives `namespace/pod/container` — so a fresh start after a kubelet
     /// restart carries the same id as the run the old kubelet lost. Set by
@@ -914,6 +963,15 @@ impl FakeBackend {
     #[must_use]
     pub fn with_readoption(mut self, readoption: Readoption) -> Self {
         self.readoption = readoption;
+        self
+    }
+
+    /// This backend, answering [`ContainerRuntime::network`] with `network`.
+    /// Under [`PodNetwork::Host`] it stands in for the native backend, the
+    /// one runtime a `hostNetwork: true` pod may start on.
+    #[must_use]
+    pub fn with_network(mut self, network: PodNetwork) -> Self {
+        self.network = network;
         self
     }
 
@@ -1149,6 +1207,10 @@ impl ContainerRuntime for FakeBackend {
 
     fn readoption(&self) -> Readoption {
         self.readoption
+    }
+
+    fn network(&self) -> PodNetwork {
+        self.network
     }
 
     async fn exec(
@@ -2088,6 +2150,12 @@ impl ContainerRuntime for PodmanBackend {
     /// (`pending-adopt-parity`, below).
     fn readoption(&self) -> Readoption {
         Readoption::Cannot
+    }
+
+    /// `podman run` without `--network host`, which this backend never
+    /// passes: every container gets a network of its own.
+    fn network(&self) -> PodNetwork {
+        PodNetwork::Isolated
     }
 
     async fn exec(&self, container_id: &str, argv: &[String]) -> Result<ExecOutcome, KubeletError> {

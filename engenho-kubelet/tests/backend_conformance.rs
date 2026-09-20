@@ -51,7 +51,8 @@ use std::time::{Duration, Instant};
 
 use engenho_kubelet::KubeletError;
 use engenho_kubelet::backend::{
-    ContainerRuntime, ContainerSpec, ContainerStatus, PodIdentity, PullPolicy, Readoption,
+    ContainerRuntime, ContainerSpec, ContainerStatus, PodIdentity, PodNetwork, PullPolicy,
+    Readoption,
 };
 use engenho_kubelet::config_bridge::{
     BackendRefused, KubeletBackendKind, make_container_runtime,
@@ -98,6 +99,7 @@ conformance_matrix! {
         runtime: "podman-api",
         needs: Needs::PodmanSocket,
         readoption: Readoption::AdoptsRunning,
+        network: PodNetwork::Isolated,
         pod_ip: PodIp::PodNetwork,
         mounts: Mounts::Honoured,
     }),
@@ -106,6 +108,7 @@ conformance_matrix! {
         runtime: "podman",
         needs: Needs::PodmanCli,
         readoption: Readoption::Cannot,
+        network: PodNetwork::Isolated,
         pod_ip: PodIp::PodNetwork,
         mounts: Mounts::Honoured,
     }),
@@ -113,6 +116,7 @@ conformance_matrix! {
         runtime: "fake",
         needs: Needs::Nothing,
         readoption: Readoption::Cannot,
+        network: PodNetwork::Isolated,
         pod_ip: PodIp::PodNetwork,
         mounts: Mounts::NotObservable(
             "the fake runs no process, so nothing writes through a mount; it keeps the \
@@ -124,6 +128,7 @@ conformance_matrix! {
         runtime: "native",
         needs: Needs::NixClosure,
         readoption: Readoption::Cannot,
+        network: PodNetwork::Host,
         pod_ip: PodIp::HostNetwork,
         mounts: Mounts::Honoured,
     }),
@@ -150,6 +155,17 @@ struct Contract {
     /// What `readoption()` must declare. `AdoptsRunning` is also observed: a
     /// fresh instance must hand the running container back.
     readoption: Readoption,
+    /// What `network()` must declare — whether this runtime can grant a pod
+    /// `spec.hostNetwork: true`, or gives every pod a network of its own and
+    /// so has the kubelet refuse one that asks.
+    ///
+    /// Declared and NOT probed, deliberately: observing it would mean binding
+    /// a port in a container and looking for it on the host, which is a
+    /// destructive act on a shared machine. `pod_ip` observes the visible
+    /// consequence on the rows that run, and the two are read together — a
+    /// runtime declaring `Host` while reporting a `PodNetwork` address is a
+    /// contradiction this table shows side by side.
+    network: PodNetwork,
     /// Where a running container is reached.
     pod_ip: PodIp,
     /// Whether a workload writing through a mount is observable on the host.
@@ -196,6 +212,8 @@ enum Clause {
     Construction,
     /// `readoption()` declares what the row says.
     DeclaredReadoption,
+    /// `network()` declares what the row says.
+    DeclaredNetwork,
     /// An id the runtime never had: `status` is `None`, `stop` and `remove`
     /// succeed.
     UnknownIsAbsent,
@@ -223,6 +241,7 @@ impl fmt::Display for Clause {
             Self::Refusal => "refusal",
             Self::Construction => "construction",
             Self::DeclaredReadoption => "declared readoption",
+            Self::DeclaredNetwork => "declared network",
             Self::UnknownIsAbsent => "unknown id is absent",
             Self::Start => "start",
             Self::Status => "status",
@@ -755,6 +774,7 @@ struct Run {
 impl Run {
     async fn clauses(&mut self) -> Result<(), Violation> {
         self.declared_readoption()?;
+        self.declared_network()?;
         self.unknown_is_absent().await?;
         let long = self.spec("long", &["sleep", "300"], Vec::new());
         let id = self.start_and_status(&long).await?;
@@ -797,6 +817,32 @@ impl Run {
             ));
         }
         self.held.push((Clause::DeclaredReadoption, Outcome::Held));
+        Ok(())
+    }
+
+    /// `network()` declares what the row says — the answer the kubelet reads
+    /// to decide whether a `hostNetwork: true` pod may start here at all.
+    ///
+    /// Recorded as [`Outcome::NotProbed`], not `Held`: nothing here observes
+    /// a container's network namespace, so the clause pins the DECLARATION
+    /// and says so rather than letting a reader take it for a measurement.
+    fn declared_network(&mut self) -> Result<(), Violation> {
+        let declared = self.rt.network();
+        if declared != self.contract.network {
+            return Err(Violation::new(
+                Clause::DeclaredNetwork,
+                format!(
+                    "declares {declared:?}, the row says {:?}",
+                    self.contract.network
+                ),
+            ));
+        }
+        self.held.push((
+            Clause::DeclaredNetwork,
+            Outcome::NotProbed(
+                "the declaration is what the kubelet reads; observing it would mean binding a host port on a shared machine",
+            ),
+        ));
         Ok(())
     }
 

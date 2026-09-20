@@ -1301,6 +1301,14 @@ impl crate::backend::ContainerRuntime for PodmanApiBackend {
         crate::backend::Readoption::AdoptsRunning
     }
 
+    /// Every container is created attached to engenho's own podman network
+    /// (see [`create_request`]) and takes an address on it, so the node's
+    /// loopback is not the pod's. A `hostNetwork: true` pod is refused here
+    /// rather than started on a network that is not the one it asked for.
+    fn network(&self) -> crate::backend::PodNetwork {
+        crate::backend::PodNetwork::Isolated
+    }
+
     async fn start(
         &self,
         spec: &ContainerSpec,

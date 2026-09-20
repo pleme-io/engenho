@@ -561,6 +561,14 @@ impl ContainerRuntime for CriBackend {
         crate::backend::Readoption::Cannot
     }
 
+    /// The sandbox this backend creates carries no `NamespaceOption`, so the
+    /// runtime gives the pod a network namespace of its own. A
+    /// `hostNetwork: true` pod would need `NamespaceMode::Node` on the
+    /// sandbox config, which is not set here (`pending-cri-host-network`).
+    fn network(&self) -> crate::backend::PodNetwork {
+        crate::backend::PodNetwork::Isolated
+    }
+
     async fn exec(&self, container_id: &str, argv: &[String]) -> Result<ExecOutcome, KubeletError> {
         // `ExecSync`, not the streaming `Exec`: the trait returns a completed
         // outcome, and streaming `Exec` returns only a URL that needs a

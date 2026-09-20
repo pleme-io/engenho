@@ -63,7 +63,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use engenho_kubelet::backend::{ContainerSpec, HostPort};
+use engenho_kubelet::backend::{ContainerSpec, HostPort, PodNetwork};
 use engenho_kubelet::lifecycle::Termination;
 use engenho_kubelet::{
     ContainerObservation, ContainerProbes, ContainerRuntime, ContainerStatus, ExecOutcome,
@@ -725,6 +725,9 @@ impl ContainerRuntime for CountedExec<'_> {
     }
     fn readoption(&self) -> Readoption {
         self.inner.readoption()
+    }
+    fn network(&self) -> PodNetwork {
+        self.inner.network()
     }
     async fn exec(&self, container_id: &str, argv: &[String]) -> Result<ExecOutcome, KubeletError> {
         self.execs.fetch_add(1, Ordering::SeqCst);
