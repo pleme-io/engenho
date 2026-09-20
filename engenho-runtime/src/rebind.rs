@@ -114,10 +114,15 @@ where
 /// `pending-dedup: contained` — this is
 /// `engenho_controllers::contain::contained`, line for line, which is
 /// `pub(crate)` in its crate. Export it there and this copy is deleted.
-/// `a_serve_that_panics_after_it_has_yielded_is_contained_too` is the
-/// oracle for that swap: it fails unless the replacement contains a panic
-/// raised on a poll after the first, which is the whole reason this is a
-/// `poll_fn` and not one `catch_unwind` around the future.
+/// Two oracles cover that swap, and they cover different halves.
+/// `a_serve_that_panics_after_it_has_yielded_is_contained_too` below fails
+/// unless the replacement contains a panic raised on a poll after the first,
+/// which is the whole reason this is a `poll_fn` and not one `catch_unwind`
+/// around the future. `tests/contained_dedup.rs` holds the line-for-line
+/// claim itself: while two definitions exist it fails if this one drifts
+/// from the original — which a behaviour test cannot catch, since a drifted
+/// copy that still contains panics passes it — and once the copy is gone it
+/// checks that the import took its place.
 async fn contained<F: Future>(fut: F) -> Result<F::Output, PanicMessage> {
     let mut fut = std::pin::pin!(fut);
     std::future::poll_fn(move |cx| {
