@@ -234,12 +234,6 @@ const DEVIATIONS: &[Deviation] = &[
               timeoutSeconds instead. Every bookmark it does send is monotonic.",
     },
     Deviation {
-        case: "event_shape.deleted_via_selector_transition_carries_transition_rv",
-        why: "NOT a design choice: pending I4 (T3.7-relabel). A change that takes an object out \
-              of a watch's selector is filtered out, not sent as DELETED from the prior state; \
-              the store's watch event does not carry the prior object yet",
-    },
-    Deviation {
         case: "server_timeout.randomized_when_unset",
         why: "engenho puts no server-chosen deadline on a watch that names no timeoutSeconds \
               (r7_8 watch_without_timeout_seconds_stays_open); kube-rs (290 s) and client-go's \
@@ -402,7 +396,14 @@ fn matrix_event(line: &Value) -> Value {
 }
 
 /// A line in the selector row's notation: `MODIFIED pod{foo}@1002`.
-fn selector_event(line: &Value) -> String {
+///
+/// A FILTERED watcher's DELETED is spelled `pod{foo} body with rv 1003`
+/// instead, because that is the distinction the row is about: the object is
+/// not the post-image the change wrote but the BODY the watcher last saw,
+/// stamped with the revision that took it out of the view. An unfiltered
+/// watcher never makes that substitution, so its DELETED keeps the `@rv`
+/// spelling.
+fn selector_event(line: &Value, filtered: bool) -> String {
     let labels = &line["object"]["metadata"]["labels"];
     let present: Vec<&str> = ["foo", "bar"]
         .into_iter()
@@ -411,7 +412,11 @@ fn selector_event(line: &Value) -> String {
     let mut s = line["type"].as_str().unwrap_or("?").to_owned();
     s.push_str(" pod{");
     s.push_str(&present.join(","));
-    s.push_str("}@");
+    if filtered && line["type"] == "DELETED" {
+        s.push_str("} body with rv ");
+    } else {
+        s.push_str("}@");
+    }
     s.push_str(&rv_of(line).map_or_else(String::new, |r| r.to_string()));
     s
 }
@@ -1035,7 +1040,7 @@ async fn answer(case: &Case) -> Answer {
                     json!(
                         events_of(&w)
                             .iter()
-                            .map(|l| selector_event(l))
+                            .map(|l| selector_event(l, !selector.is_empty()))
                             .collect::<Vec<_>>()
                     ),
                 );

@@ -45,7 +45,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use bytes::Bytes;
 use engenho_kube_proto::{CONTENT_TYPE_PROTOBUF, Gvk, is_protobuf_content_type};
-use engenho_store::{Revision, WatchEventKind, WatchSignal, WatchStream};
+use engenho_store::{ChangeSignal, Revision, WatchEventKind, WatchStream};
 use engenho_types::auth::UserInfo;
 use engenho_types::generated_v1_34::Subresource;
 use engenho_types::patch::PatchType;
@@ -1526,7 +1526,7 @@ async fn do_list_or_watch(
 }
 
 /// Per-stream state for the watch `unfold` — owns everything the
-/// streaming closure needs to filter + encode each `WatchSignal`.
+/// streaming closure needs to project + encode each `ChangeSignal`.
 struct WatchStreamState {
     stream: WatchStream,
     handler: Arc<dyn ResourceHandler>,
@@ -1684,28 +1684,38 @@ async fn watch_response(
             // Racing here rather than wrapping the whole stream keeps the
             // in-band 410 paths below reachable right up to the deadline.
             let next = match st.deadline {
-                Some(at) => match tokio::time::timeout_at(at, st.stream.next()).await {
+                Some(at) => match tokio::time::timeout_at(at, st.stream.next_change()).await {
                     Ok(item) => item,
                     Err(_) => return None,
                 },
-                None => st.stream.next().await,
+                None => st.stream.next_change().await,
             };
             match next {
-                Some(Ok(WatchSignal::Event(ev))) => {
-                    // Filter to this handler's GVK + requested namespace,
-                    // then by selectors. A change to another kind / ns /
-                    // non-matching object advances the shared revision
-                    // but is dropped here.
+                Some(Ok(ChangeSignal::Change(change))) => {
+                    // Filter to this handler's GVK + requested namespace: a
+                    // change to another kind / ns advances the shared
+                    // revision but is dropped here.
                     if !gvk_ns_matches(
-                        &ev.key,
+                        &change.key,
                         st.handler.group(),
                         st.handler.version(),
                         st.handler.kind(),
                         st.namespace.as_deref(),
-                    ) || !st.selectors.matches(&ev.object)
-                    {
+                    ) {
                         continue;
                     }
+                    // Then PROJECT the change through the selectors, over
+                    // BOTH of its images. Testing only the post-image would
+                    // drop the change that takes an object OUT of the view,
+                    // and the client would keep the object forever, believing
+                    // the last state it was sent; upstream's
+                    // `cacheWatcher.convertToWatchEvent` sends DELETED from
+                    // the prior image instead. `None` is the fourth outcome:
+                    // outside the view before AND after, so nothing is due.
+                    let Some(ev) = engenho_store::project(&change, |obj| st.selectors.matches(obj))
+                    else {
+                        continue;
+                    };
                     let api_version = st.handler.api_version();
                     let gvk = watch_gvk(
                         WatchGvk {
@@ -1719,7 +1729,7 @@ async fn watch_response(
                     st.progress.delivered(Revision(ev.resource_version));
                     return Some((Ok::<Bytes, Infallible>(line), st));
                 }
-                Some(Ok(WatchSignal::Bookmark(rev))) => {
+                Some(Ok(ChangeSignal::Bookmark(rev))) => {
                     if st.progress.forwards_bookmark(rev) {
                         let api_version = st.handler.api_version();
                         let gvk = WatchGvk {
