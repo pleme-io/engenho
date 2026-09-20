@@ -321,8 +321,11 @@ jobs:
   # mode attaches each leg to the release before any gate) or without a
   # `package` that declares its binary (T0.8), a job other than
   # publish-release that writes a GitHub Release, a job that names
-  # `latest`, an image-push call that leaves `tag` or `additionalTags` at
-  # their `latest` defaults, a publishing job release-assets does not wait
+  # `latest`, an image-push call whose `tag` is not derived from
+  # `${{ github.ref_name }}` (upstream requires the input as of substrate
+  # b236191, but accepts any non-empty value, including a moving one) or
+  # that leaves `additionalTags` at its `latest` default, a publishing job
+  # release-assets does not wait
   # on, or a job its catalog does not know. Its tests,
   # ci/release-contract.test.tlisp, run in ci-contract-tests below.
   # ───────────────────────────────────────────────────────────────────────────

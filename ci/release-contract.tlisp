@@ -27,8 +27,33 @@
 ;;     aarch64 legs (T0.8).
 ;;   * only publish-release writes a GitHub Release, and only
 ;;     promote-latest names the `latest` tag. Every image-push.yml call
-;;     declares `tag` and `additionalTags: ''` explicitly, since both
-;;     defaults push `latest`.
+;;     declares `tag` and `additionalTags: ''` explicitly.
+;;
+;;     Those two inputs stopped being the same kind of promise on 2026-09-19,
+;;     and the difference is what the two rules below are each for.
+;;
+;;     `tag` has no default upstream any more: substrate b236191 made it
+;;     `required: true`. Read what that buys tier-honestly — GitHub refuses a
+;;     call that OMITS `tag`, and nothing else. A tag that is PRESENT and
+;;     still a moving pointer at something other than this release
+;;     (`tag: nightly-amd64`, `tag: latest`) is accepted upstream; the `tag:`
+;;     rule below, which requires ${{ github.ref_name }} inside it, is the
+;;     only thing that refuses that. It is stricter than the upstream
+;;     requirement, not a copy of it, so it stays.
+;;
+;;     `additionalTags` still defaults to `latest`, so `additionalTags: ''`
+;;     stays load-bearing on every call here: omit it and each arch leg
+;;     publishes a `:latest` that the two legs then race for — T0.3a's
+;;     original defect, still one omitted input away.
+;;
+;;     Census, counted 2026-09-20 over the locally-cloned pleme-io repos: 39
+;;     real image-push.yml call sites in 24 workflow files (41 grep hits in
+;;     25 files, two of them usage examples inside comments — flows' and
+;;     substrate's own headers). All 39 already passed `tag`, which is why
+;;     removing that default broke nobody. 10 of the 39 (actions 6, escuta 2,
+;;     saber, sarar) omit `additionalTags` and would stop publishing a
+;;     `:latest` pointer the day that default changed — a caller-visible
+;;     decision, and not this repo's to make.
 ;;   * release-assets needs every publishing job, runs only on a `v*` tag,
 ;;     downloads every binary job's artifact into release-files/ before it
 ;;     runs this script in verify mode, and outputs the files and images it
@@ -283,7 +308,7 @@
       (if (equal? kind "image")
         (append
           (if (not (string-contains? (rc:subst-tag (alist-get w "tag" "") rc:PROBE-TAG) rc:PROBE-TAG))
-            (list (string-append at "image-push.yml needs `tag:` containing ${{ github.ref_name }}; its default tag is `latest`"))
+            (list (string-append at "image-push.yml needs `tag:` containing ${{ github.ref_name }}; upstream `required: true` refuses only an omitted tag, not a moving one"))
             (list))
           (if (or (not (rc:has-key? w "additionalTags")) (not (equal? (string-trim (alist-get w "additionalTags" "")) "")))
             (list (string-append at "image-push.yml needs `additionalTags: ''`; its default pushes `latest` with every arch tag"))
