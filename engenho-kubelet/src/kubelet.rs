@@ -6930,6 +6930,20 @@ impl crate::server::KubeletApi for Kubelet {
     fn healthz(&self) -> engenho_substrate::Liveness {
         engenho_substrate::Liveness::Unknown
     }
+
+    /// Nothing relists this kubelet's container runtime yet
+    /// (`pending-runtime-relist`: engenho-runtime's `runtime_health` holds
+    /// the relister loop and its ledger, but no backend here has a `relist`
+    /// for it to drive), so the only honest answer is [`engenho_substrate::Liveness::Unknown`] — and `/healthz`
+    /// renders that as a 500 on its `pleg` check, never as ok.
+    ///
+    /// Written out rather than inherited for the same reason as
+    /// [`Self::healthz`]: "nothing has observed the runtime" is a claim,
+    /// and it should be stated where it is made rather than found by
+    /// noticing an absence.
+    fn pleg(&self) -> engenho_substrate::Liveness {
+        engenho_substrate::Liveness::Unknown
+    }
 }
 
 impl Kubelet {

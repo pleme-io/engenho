@@ -19,9 +19,14 @@
 //!
 //! ★ WHAT IS AND IS NOT SERVED, stated plainly rather than discovered.
 //! `/containerLogs`, `/pods`, `/runningpods` and `/healthz` are served.
-//! `/healthz` answers from the kubelet's OBSERVED liveness, not from a
-//! constant — 200 only for [`engenho_substrate::Liveness::Alive`], 500 for
-//! unknown, stalled and dead. See [`KubeletApi::healthz`].
+//! `/healthz` answers from NAMED CHECKS over what was OBSERVED, not from a
+//! constant and not from one number: `ping`, `syncloop` and `pleg`. It is
+//! 200 only when EVERY check passes, 500 otherwise, and `?verbose` renders
+//! one `[+]<name> ok` / `[-]<name> failed` line per check so an operator
+//! learns WHICH one said so. A live sync loop over a container runtime that
+//! has stopped answering is a broken node, and folding only the kubelet's
+//! own liveness reported it as healthy. See [`HealthChecks`],
+//! [`KubeletApi::healthz`] and [`KubeletApi::pleg`].
 //! `/exec` is served over the `v5.channel.k8s.io` WebSocket subprotocol
 //! for NON-interactive commands — `kubectl exec <pod> -- <cmd>` — which is
 //! the overwhelming majority of real exec traffic. `-i` and `-t` are
@@ -101,6 +106,36 @@ pub trait KubeletApi: Send + Sync + 'static {
     /// overrides this and answers from them; one that holds none is already
     /// correct, and renders a 500 rather than a false ok.
     fn healthz(&self) -> Liveness {
+        Liveness::Unknown
+    }
+
+    /// The container runtime's health, as a relister OBSERVED it — the
+    /// `pleg` check of `/healthz`.
+    ///
+    /// ★ A LIVE SYNC LOOP OVER A DEAD RUNTIME IS STILL A BROKEN NODE. The
+    /// loop can tick on schedule against a container socket that answers
+    /// nothing: every tick finishes, the supervisor's heartbeat stays
+    /// fresh, [`Self::healthz`] reads [`Liveness::Alive`] — and no
+    /// container on the node can be started, stopped or seen. That is the
+    /// gap upstream's PLEG closes (`relistThreshold`, "PLEG is not
+    /// healthy"), and an endpoint that reads only the kubelet's own
+    /// liveness leaves it open while looking like it was closed.
+    ///
+    /// The value is a [`Liveness`] rather than engenho-runtime's
+    /// `RuntimeHealth` for two reasons, and only the first is layering:
+    /// that type lives ABOVE this crate (engenho-runtime depends on
+    /// engenho-kubelet, never the reverse), and both are the SAME
+    /// judgement — `RuntimeHealth` is [`engenho_substrate::Freshness`] over
+    /// when the last successful relist began, which is exactly what a
+    /// `Liveness` carries. An implementor holding a relist ledger converts
+    /// its three states; one holding none returns the default.
+    ///
+    /// The default is [`Liveness::Unknown`] because that is the TRUTHFUL
+    /// answer for a runtime nobody relists — which is every implementor
+    /// today (`pending-runtime-relist` in engenho-runtime's
+    /// `runtime_health`). `/healthz` renders it as a 500, never as ok: a
+    /// check nobody wired must not be the one that votes yes.
+    fn pleg(&self) -> Liveness {
         Liveness::Unknown
     }
 }
@@ -286,29 +321,172 @@ async fn run_exec(
     let _ = socket.close().await;
 }
 
-/// What `/healthz` answers for one observed [`Liveness`].
+/// One named check in the kubelet's `/healthz` report.
 ///
-/// ★ ONE VALUE DECIDES BOTH FACES. The status code and the body are both
-/// derived from the same `Liveness`, so a 200 carrying a body that says
-/// `dead` cannot be written: the handler never picks a status, and there is
-/// no constructor that takes one.
-#[derive(Debug, Clone, Copy)]
-pub struct Healthz(Liveness);
+/// A check is a NAMED OBSERVATION, never a bare verdict: the name is what
+/// an operator reads in `[-]pleg failed`, and the [`Liveness`] is what
+/// decided it. Both faces come off the one value, so a check that renders
+/// `ok` while holding a stall is not a value anyone can build.
+///
+/// The name is a `&'static str`: it comes from [`HealthChecks::of`]'s
+/// closed list in this module, never from a request or an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedCheck {
+    name: &'static str,
+    observed: Liveness,
+}
 
-impl Healthz {
-    /// Render an observation.
+impl NamedCheck {
+    /// The check's name — the `<name>` in `[+]<name> ok`.
     #[must_use]
-    pub const fn of(liveness: Liveness) -> Self {
-        Self(liveness)
+    pub const fn name(self) -> &'static str {
+        self.name
     }
 
-    /// 200 for [`Liveness::Alive`] and 500 for every other state.
+    /// What was observed of the thing this check names.
+    #[must_use]
+    pub const fn observed(self) -> Liveness {
+        self.observed
+    }
+
+    /// Whether it passed. Only [`Liveness::Alive`] does: unknown, stalled
+    /// and dead all fail, because never-observed is not health.
+    #[must_use]
+    pub const fn passed(self) -> bool {
+        self.observed.is_alive()
+    }
+}
+
+impl fmt::Display for NamedCheck {
+    /// Upstream's line shape, with ONE deliberate divergence: the failing
+    /// line names the reason where `k8s.io/apiserver/pkg/server/healthz`
+    /// prints `reason withheld`. Upstream withholds because `/healthz` is
+    /// served pre-authz on the apiserver and a check's error can carry
+    /// cluster detail; this body carries a [`Liveness`], which is a closed
+    /// enum of four states with no request data in it, and naming it is the
+    /// whole reason the endpoint stopped being a constant.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.passed() {
+            write!(f, "[+]{} ok", self.name)
+        } else {
+            write!(f, "[-]{} failed: {}", self.name, self.observed)
+        }
+    }
+}
+
+/// Every check `/healthz` folds, in the order it renders them.
+///
+/// ★ THE LIST IS DERIVED, NOT ASSEMBLED. [`Self::of`] is the only
+/// constructor and it takes one observation per check, so answering
+/// `/healthz` with a SUBSET of the checks is not something a caller can
+/// express — dropping `pleg` is an edit to this function, not a value. That
+/// is the defect being closed: the endpoint read one number, so the thing
+/// nobody folded in was free to be the broken one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HealthChecks([NamedCheck; Self::COUNT]);
+
+impl HealthChecks {
+    /// How many checks `/healthz` folds.
     ///
-    /// `Unknown` is a 500 deliberately: never-observed is its own state, and
+    /// A fixed-size array rather than a `Vec`: a fourth check changes
+    /// [`Self::of`]'s signature, so every caller is MADE to supply an
+    /// observation for it. A `Vec` would let a new check be forgotten at a
+    /// call site and the endpoint would go on answering 200.
+    pub const COUNT: usize = 3;
+
+    /// The report for a kubelet whose sync loop was observed `syncloop` and
+    /// whose container runtime was observed `pleg`.
+    ///
+    /// `ping` is [`Liveness::Alive`] by construction, and it is the only
+    /// check here that may be: it asks "is this HTTP surface serving", and
+    /// the handler having been reached IS that observation. Upstream ships
+    /// the same check under the same name for the same reason.
+    #[must_use]
+    pub const fn of(syncloop: Liveness, pleg: Liveness) -> Self {
+        Self([
+            NamedCheck {
+                name: "ping",
+                observed: Liveness::Alive,
+            },
+            NamedCheck {
+                name: "syncloop",
+                observed: syncloop,
+            },
+            NamedCheck {
+                name: "pleg",
+                observed: pleg,
+            },
+        ])
+    }
+
+    /// The checks, in rendered order.
+    #[must_use]
+    pub const fn checks(&self) -> &[NamedCheck] {
+        &self.0
+    }
+
+    /// Whether every check passed.
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.0.iter().all(|c| c.passed())
+    }
+}
+
+/// Whether `/healthz` renders every check or only the verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verbosity {
+    /// `ok` for a pass. Upstream's default, and what a container probe
+    /// matches on.
+    Terse,
+    /// One line per check, then the verdict. Asked for with `?verbose`.
+    Verbose,
+}
+
+impl Verbosity {
+    /// What a raw query string asks for.
+    ///
+    /// `verbose` is a BARE FLAG: upstream tests for the key's presence and
+    /// never reads its value, so `?verbose`, `?verbose=` and `?verbose=0`
+    /// all mean verbose. Decoded with `form_urlencoded` rather than matched
+    /// as a substring, so `?notverbose=1` is not mistaken for it — the same
+    /// decoder the exec query already goes through.
+    #[must_use]
+    pub fn of(query: Option<&str>) -> Self {
+        match query {
+            Some(q) if form_urlencoded::parse(q.as_bytes()).any(|(k, _)| k == "verbose") => {
+                Self::Verbose
+            }
+            _ => Self::Terse,
+        }
+    }
+}
+
+/// What `/healthz` answers for one [`HealthChecks`] report.
+///
+/// ★ ONE VALUE DECIDES BOTH FACES. The status code and the body are both
+/// derived from the same report, so a 200 carrying a body that says
+/// `[-]pleg failed` cannot be written: the handler never picks a status,
+/// and there is no constructor that takes one.
+#[derive(Debug, Clone, Copy)]
+pub struct Healthz {
+    checks: HealthChecks,
+    verbosity: Verbosity,
+}
+
+impl Healthz {
+    /// Render a report at `verbosity`.
+    #[must_use]
+    pub const fn of(checks: HealthChecks, verbosity: Verbosity) -> Self {
+        Self { checks, verbosity }
+    }
+
+    /// 200 when every check passed, 500 when any did not.
+    ///
+    /// `Unknown` fails deliberately: never-observed is its own state, and
     /// folding it into ok would be the constant answer again, just computed.
     #[must_use]
-    pub const fn status(self) -> StatusCode {
-        if self.0.is_alive() {
+    pub fn status(&self) -> StatusCode {
+        if self.checks.passed() {
             StatusCode::OK
         } else {
             StatusCode::INTERNAL_SERVER_ERROR
@@ -318,12 +496,21 @@ impl Healthz {
 
 impl fmt::Display for Healthz {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            // Upstream's body, and what every probe already matches on.
-            Liveness::Alive => f.write_str("ok"),
-            // `Liveness`'s own `Display` names the state and, for a stall,
-            // when the child was last seen.
-            other => write!(f, "kubelet is not alive: {other}"),
+        // Upstream's body for the ordinary pass, and what every probe
+        // already matches on.
+        if self.checks.passed() && matches!(self.verbosity, Verbosity::Terse) {
+            return f.write_str("ok");
+        }
+        // A FAILURE IS ALWAYS VERBOSE, whatever the query said. A bare 500
+        // tells an operator the node is unhealthy and withholds the one
+        // fact they opened `/healthz` to get: which check said so.
+        for check in self.checks.checks() {
+            writeln!(f, "{check}")?;
+        }
+        if self.checks.passed() {
+            f.write_str("healthz check passed\n")
+        } else {
+            f.write_str("healthz check failed\n")
         }
     }
 }
@@ -334,8 +521,11 @@ impl IntoResponse for Healthz {
     }
 }
 
-async fn healthz(State(s): State<KubeletServer>) -> impl IntoResponse {
-    Healthz::of(s.api.healthz())
+async fn healthz(State(s): State<KubeletServer>, RawQuery(q): RawQuery) -> impl IntoResponse {
+    Healthz::of(
+        HealthChecks::of(s.api.healthz(), s.api.pleg()),
+        Verbosity::of(q.as_deref()),
+    )
 }
 
 async fn stream_unsupported() -> impl IntoResponse {
@@ -356,16 +546,23 @@ mod tests {
     use tower::ServiceExt as _;
 
     /// The fake reports whatever liveness a test hands it, because
-    /// `/healthz` now has four distinguishable answers and a fixture that
-    /// can only produce one of them cannot tell them apart.
+    /// `/healthz` now has four distinguishable answers per check and a
+    /// fixture that can only produce one of them cannot tell them apart.
+    /// The runtime is a SECOND observation, not a copy of the first: the
+    /// case worth pinning is the one where they disagree.
     struct FakeApi {
         liveness: Liveness,
+        pleg: Liveness,
     }
 
     #[async_trait::async_trait]
     impl KubeletApi for FakeApi {
         fn healthz(&self) -> Liveness {
             self.liveness
+        }
+
+        fn pleg(&self) -> Liveness {
+            self.pleg
         }
 
         async fn container_logs(
@@ -408,23 +605,27 @@ mod tests {
         }
     }
 
+    fn app_observing(liveness: Liveness, pleg: Liveness) -> Router {
+        KubeletServer::new(Arc::new(FakeApi { liveness, pleg })).routes()
+    }
+
     fn app_reporting(liveness: Liveness) -> Router {
-        KubeletServer::new(Arc::new(FakeApi { liveness })).routes()
+        app_observing(liveness, Liveness::Alive)
     }
 
     fn app() -> Router {
         app_reporting(Liveness::Alive)
     }
 
-    /// `/healthz` against a kubelet observed in `liveness`.
-    async fn healthz_of(liveness: Liveness) -> (StatusCode, String) {
-        let res = app_reporting(liveness)
-            .oneshot(
-                Request::builder()
-                    .uri("/healthz")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+    /// `GET uri` against a kubelet observed in `liveness` whose container
+    /// runtime was observed in `pleg`.
+    async fn healthz_observing(
+        liveness: Liveness,
+        pleg: Liveness,
+        uri: &str,
+    ) -> (StatusCode, String) {
+        let res = app_observing(liveness, pleg)
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
             .expect("routes");
         let status = res.status();
@@ -432,6 +633,12 @@ mod tests {
             .await
             .expect("body");
         (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// `/healthz` against a kubelet observed in `liveness`, over a runtime
+    /// that IS answering — so the answer is about the kubelet alone.
+    async fn healthz_of(liveness: Liveness) -> (StatusCode, String) {
+        healthz_observing(liveness, Liveness::Alive, "/healthz").await
     }
 
     /// A GET carrying the v5 subprotocol offer but NO upgrade — enough to
@@ -548,6 +755,69 @@ mod tests {
             let (status, body) = healthz_of(liveness).await;
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{state}");
             assert!(body.contains(state), "{state}: got {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn healthz_fails_on_a_runtime_nobody_has_seen_under_a_live_sync_loop() {
+        // THE DEFECT THIS PINS: `/healthz` folded the kubelet's own
+        // liveness and nothing else, so a kubelet whose ticks all finish
+        // against a container socket that has stopped answering reported
+        // `ok` — the node read healthy while no container on it could be
+        // started, stopped or seen. Upstream's PLEG check is what closes
+        // that, and an endpoint reading one number cannot have it.
+        //
+        // Behaviour, not shape: a SECOND failing observation must be able
+        // to turn the answer red on its own.
+        let (status, body) =
+            healthz_observing(Liveness::Alive, Liveness::Unknown, "/healthz?verbose").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "got:\n{body}");
+        assert!(body.contains("[-]pleg"), "got:\n{body}");
+        assert!(body.contains("healthz check failed"), "got:\n{body}");
+        // And the operator learns WHICH check said so: the sync loop is
+        // separately reported as fine, so they go look at the runtime.
+        assert!(body.contains("[+]syncloop ok"), "got:\n{body}");
+    }
+
+    #[tokio::test]
+    async fn a_failing_check_is_named_even_without_asking_for_verbose() {
+        // A bare 500 answers "unhealthy" and withholds the one fact the
+        // operator opened `/healthz` to get. Upstream renders every line on
+        // a failure whatever the query said; so does this.
+        let (status, body) = healthz_observing(Liveness::Alive, Liveness::Dead, "/healthz").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(body.contains("[-]pleg failed: dead"), "got:\n{body}");
+    }
+
+    #[tokio::test]
+    async fn verbose_names_every_check_even_when_all_of_them_pass() {
+        // The pass case is where a missing check hides: a report that folds
+        // two of three still says `ok`. Pinning the whole rendered list is
+        // what makes dropping one visible.
+        let (status, body) =
+            healthz_observing(Liveness::Alive, Liveness::Alive, "/healthz?verbose").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            "[+]ping ok\n[+]syncloop ok\n[+]pleg ok\nhealthz check passed\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn verbose_is_a_bare_flag_and_a_lookalike_key_is_not_one() {
+        // Upstream tests for the KEY's presence and never reads its value.
+        // Decoding rather than substring-matching is what keeps
+        // `?notverbose=1` from turning every probe's body into a report.
+        let (_, terse) =
+            healthz_observing(Liveness::Alive, Liveness::Alive, "/healthz?notverbose=1").await;
+        assert_eq!(terse, "ok");
+        for uri in [
+            "/healthz?verbose",
+            "/healthz?verbose=",
+            "/healthz?verbose=0",
+        ] {
+            let (_, body) = healthz_observing(Liveness::Alive, Liveness::Alive, uri).await;
+            assert!(body.contains("[+]ping ok"), "{uri}: got:\n{body}");
         }
     }
 
