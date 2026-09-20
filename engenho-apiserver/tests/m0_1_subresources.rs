@@ -4,7 +4,10 @@
 //! Covers:
 //!   1. `/scale` GET projects an autoscaling/v1 Scale off the parent.
 //!   2. `/scale` PUT writes ONLY `spec.replicas` (status untouched).
-//!   3. `/scale` PATCH (Scale-shaped merge) updates `spec.replicas`.
+//!   3. `/scale` PATCH applies the algorithm the Content-Type NAMED to the
+//!      projected Scale: a merge patch sets `spec.replicas`, one whose
+//!      replica count is a string is refused 422 and lands nothing, an
+//!      RFC 6902 op list is APPLIED, and a strategic merge sets the count.
 //!   4. `/status` PUT preserves `spec` (status-only write).
 //!   5. `/status` PATCH preserves `spec` (a /status patch naming spec is
 //!      ignored).
@@ -165,6 +168,127 @@ async fn scale_patch_updates_spec_replicas() {
 
     let parent = get_json(&client, &format!("{base}/web")).await;
     assert_eq!(replicas(&parent), 7);
+
+    server.shutdown().await.unwrap();
+}
+
+/// A merge patch of `/scale` whose replica count is a STRING is refused, and
+/// the parent keeps the count it had.
+///
+/// The count is read out of the PATCHED Scale, so a document that is no
+/// longer a Scale has no count to write: upstream answers `NewInvalid` (422)
+/// on the object its patch produced. Reading `spec.replicas` off the patch
+/// body with `as_i64` instead saw `None`, wrote nothing, and answered 200 —
+/// a client told its scale landed when it never did.
+#[tokio::test]
+async fn scale_patch_with_a_non_integer_count_is_refused_and_lands_nothing() {
+    let (_store, server) = boot().await;
+    let addr = server.local_addr();
+    let client = reqwest::Client::new();
+    let base = create_web(addr, &client).await;
+
+    let patch = serde_json::json!({ "spec": { "replicas": "3" } });
+    let resp = client
+        .patch(format!("{base}/web/scale"))
+        .header("Content-Type", "application/merge-patch+json")
+        .json(&patch)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+        "a Scale whose replicas is a string is Invalid, never a silent 200"
+    );
+    let status: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(status.get("kind").unwrap(), "Status");
+    assert_eq!(status.get("reason").unwrap(), "Invalid");
+
+    // Nothing was written: the parent still holds the count it was created
+    // with. (A 422 that had already written would be the worse bug.)
+    let parent = get_json(&client, &format!("{base}/web")).await;
+    assert_eq!(replicas(&parent), 3, "the refused patch wrote nothing");
+
+    server.shutdown().await.unwrap();
+}
+
+/// An RFC 6902 op list on `/scale` is APPLIED — the ops address the projected
+/// Scale, so `/spec/replicas` is a path the interpreter resolves.
+///
+/// The old reader looked for `spec.replicas` in the patch body; a json-patch
+/// body is an ARRAY of ops, so that lookup found nothing, wrote nothing, and
+/// answered 200 with the unchanged Scale. Upstream applies it.
+#[tokio::test]
+async fn scale_patch_applies_an_rfc6902_op_list() {
+    let (_store, server) = boot().await;
+    let addr = server.local_addr();
+    let client = reqwest::Client::new();
+    let base = create_web(addr, &client).await;
+
+    let patch = serde_json::json!([
+        { "op": "replace", "path": "/spec/replicas", "value": 5 }
+    ]);
+    let resp = client
+        .patch(format!("{base}/web/scale"))
+        .header("Content-Type", "application/json-patch+json")
+        .json(&patch)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let returned: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(returned.get("kind").unwrap(), "Scale");
+    assert_eq!(
+        returned.get("spec").unwrap().get("replicas").unwrap(),
+        5,
+        "the Scale answered back carries the patched count"
+    );
+
+    let parent = get_json(&client, &format!("{base}/web")).await;
+    assert_eq!(replicas(&parent), 5, "the op list reached the parent");
+    // The write is still scoped to spec.replicas.
+    assert_eq!(
+        parent
+            .get("spec")
+            .unwrap()
+            .get("selector")
+            .unwrap()
+            .get("matchLabels")
+            .unwrap()
+            .get("app")
+            .unwrap(),
+        "web",
+        "a /scale json patch left the rest of spec alone"
+    );
+
+    server.shutdown().await.unwrap();
+}
+
+/// A strategic merge patch of `/scale` sets the count. Same answer as the
+/// merge patch — the point is that the algorithm is the one the Content-Type
+/// named, so all three arms are exercised rather than one arm standing in for
+/// the others.
+#[tokio::test]
+async fn scale_patch_strategic_merge_sets_the_count() {
+    let (_store, server) = boot().await;
+    let addr = server.local_addr();
+    let client = reqwest::Client::new();
+    let base = create_web(addr, &client).await;
+
+    let patch = serde_json::json!({ "spec": { "replicas": 4 } });
+    let resp = client
+        .patch(format!("{base}/web/scale"))
+        .header("Content-Type", "application/strategic-merge-patch+json")
+        .json(&patch)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let returned: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(returned.get("spec").unwrap().get("replicas").unwrap(), 4);
+
+    let parent = get_json(&client, &format!("{base}/web")).await;
+    assert_eq!(replicas(&parent), 4);
 
     server.shutdown().await.unwrap();
 }

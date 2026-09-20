@@ -15,6 +15,12 @@
 //!     takes `spec.replicas`, writes it back to the parent's
 //!     `spec.replicas` via a scoped `{"spec":{"replicas":N}}` merge patch,
 //!     then re-projects the now-updated parent for the response.
+//!   * `PATCH /scale` → the client's patch applies, BY THE ALGORITHM THE
+//!     CLIENT NAMED, to the projected [`Scale`] — not to the parent, and not
+//!     by reading `spec.replicas` off the patch body. The patched document
+//!     is decoded back into a [`Scale`] ([`ScalePatchRefusal::NotAScale`]
+//!     when it no longer is one), and its `spec.replicas` takes the same
+//!     scoped write `PUT` uses.
 //!
 //! ## A replica count has three states (T1.6)
 //!
@@ -43,6 +49,7 @@
 //! helper (sorted, deterministic), never `format!`-concatenated ad hoc.
 
 use engenho_controllers::{DefaultedInt, REPLICAS, ShapeError};
+use engenho_store::{Gvk, PatchError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -113,6 +120,23 @@ impl Scale {
     pub const API_VERSION: &'static str = "autoscaling/v1";
     /// The fixed `Scale` kind.
     pub const KIND: &'static str = "Scale";
+    /// The `autoscaling` group, as [`Gvk`] wants it split.
+    pub const GROUP: &'static str = "autoscaling";
+    /// The `v1` version, as [`Gvk`] wants it split.
+    pub const VERSION: &'static str = "v1";
+
+    /// The GVK a patch of the `/scale` subresource is interpreted under —
+    /// `autoscaling/v1` `Scale`, the document the client is patching, NEVER
+    /// the parent's GVK. Strategic merge resolves its list strategies from
+    /// this kind's schema, so naming the parent here would answer a
+    /// Deployment's merge keys to a patch of a Scale.
+    ///
+    /// Tier-honest: that `API_VERSION` and `GROUP`/`VERSION` agree is a unit
+    /// test below, not a type — `concat!` cannot read a const.
+    #[must_use]
+    pub fn gvk() -> Gvk {
+        Gvk::new(Self::GROUP, Self::VERSION, Self::KIND)
+    }
 }
 
 /// `status.replicas` of a scalable parent: absent means no replica has been
@@ -141,6 +165,40 @@ impl UnprojectableScale {
 impl From<UnprojectableScale> for ApiError {
     fn from(e: UnprojectableScale) -> Self {
         ApiError::Internal(e.to_string())
+    }
+}
+
+/// Why a `PATCH` of a parent's `/scale` was refused. One typed value with
+/// one `Display`, mapped to its status in exactly one place below — the
+/// three outcomes are different answers, not one string with three
+/// prefixes.
+#[derive(Debug, thiserror::Error)]
+pub enum ScalePatchRefusal {
+    /// The projected [`Scale`] could not be rendered as JSON for the patch
+    /// interpreter to read. A 500: the client sent nothing wrong.
+    #[error("the Scale projection could not be serialized: {0}")]
+    Unserializable(serde_json::Error),
+    /// The patch algorithm itself refused the patch — a malformed RFC 6902
+    /// op array, a pointer that does not resolve, a failed `test`, or
+    /// server-side apply, which this subresource does not serve. A 400, the
+    /// SAME status the main `PATCH` path gives a `PatchError`.
+    #[error("{0}")]
+    Rejected(PatchError),
+    /// The patched document is no longer an `autoscaling/v1` `Scale` — a
+    /// replica count of `"3"`, say. A 422, as upstream answers `NewInvalid`
+    /// on the object its patch produced, rather than writing the old count
+    /// back and calling it a 200.
+    #[error("Scale in version \"v1\" cannot be handled as a Scale: {0}")]
+    NotAScale(serde_json::Error),
+}
+
+impl From<ScalePatchRefusal> for ApiError {
+    fn from(e: ScalePatchRefusal) -> Self {
+        match &e {
+            ScalePatchRefusal::Unserializable(_) => ApiError::Internal(e.to_string()),
+            ScalePatchRefusal::Rejected(_) => ApiError::BadRequest(e.to_string()),
+            ScalePatchRefusal::NotAScale(_) => ApiError::Invalid(e.to_string()),
+        }
     }
 }
 
@@ -262,6 +320,23 @@ mod tests {
             },
             "status": { "replicas": 3 }
         })
+    }
+
+    /// `Gvk` wants group and version apart; the wire wants them joined. The
+    /// two spellings are literals, so this is the gate that keeps them one
+    /// fact — a `Scale::gvk()` naming a group the projection does not serve
+    /// would resolve merge strategies against a kind nobody asked about.
+    #[test]
+    fn gvk_and_api_version_are_one_fact() {
+        let gvk = Scale::gvk();
+        assert_eq!(gvk.group, Scale::GROUP);
+        assert_eq!(gvk.version, Scale::VERSION);
+        assert_eq!(gvk.kind, Scale::KIND);
+        assert_eq!(
+            Scale::API_VERSION,
+            [Scale::GROUP, Scale::VERSION].join("/"),
+            "the projected apiVersion and the patch GVK must name one kind"
+        );
     }
 
     #[test]

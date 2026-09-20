@@ -9,7 +9,7 @@ use engenho_controllers::admission::{
     AdmissionAction, AdmissionChain, AdmissionDecision, AdmissionRequest,
 };
 use engenho_store::{
-    ContinueToken, Revision, StoreMesh, WatchOpts,
+    ContinueToken, PatchBody, Revision, StoreMesh, WatchOpts, apply_patch_algorithm,
     command::{Reason, ResourceCommand, ResourceOp},
     resource::ResourceKey,
     watch_backend::WATCH_CHANNEL_CAPACITY,
@@ -22,7 +22,7 @@ use crate::field_validation::PatchFields;
 use crate::object_body::ObjectBody;
 use crate::params::{DryRun, ResumePoint, Selectors, body_precondition};
 use crate::pod_logs::{LogQuery, PodLogReader};
-use crate::scale::{Scale, project_scale};
+use crate::scale::{Scale, ScalePatchRefusal, project_scale};
 use crate::watch_end::Compacted;
 use crate::watch_start::{WatchRefusal, WatchStart};
 
@@ -241,8 +241,9 @@ pub trait ResourceHandler: Send + Sync + 'static {
     }
 
     /// PATCH the parent's `/scale`. Default typed 404. `StoreBackedHandler`
-    /// translates the Scale-shaped patch's `spec.replicas` into a
-    /// `{"spec":{"replicas":N}}` merge patch on the parent.
+    /// applies the patch — by the algorithm `patch_type` names — to the
+    /// PROJECTED Scale, then writes the patched Scale's `spec.replicas`
+    /// back to the parent as a `{"spec":{"replicas":N}}` merge patch.
     async fn patch_scale(
         &self,
         _namespace: Option<&str>,
@@ -1094,7 +1095,7 @@ impl ResourceHandler for StoreBackedHandler {
         namespace: Option<&str>,
         name: &str,
         patch: Value,
-        _patch_type: engenho_types::patch::PatchType,
+        patch_type: engenho_types::patch::PatchType,
     ) -> Result<Value, ApiError> {
         let key = self.key(namespace, name)?;
         let live = self
@@ -1102,21 +1103,36 @@ impl ResourceHandler for StoreBackedHandler {
             .get(&key)
             .await
             .ok_or_else(|| self.not_found(name))?;
-        // Projectable before anything is written (see `put_scale`).
-        project_scale(&live)?;
-        // Translate the Scale-shaped patch's spec.replicas into a scoped
-        // `{"spec":{"replicas":N}}` merge patch on the parent. A scale patch
-        // that doesn't carry spec.replicas is a no-op replica change → leave
-        // the parent's replicas alone (empty scoped patch).
-        let replicas = patch
-            .get("spec")
-            .and_then(|s| s.get("replicas"))
-            .and_then(Value::as_i64);
-        let scoped = match replicas {
-            Some(n) => serde_json::json!({ "spec": { "replicas": n } }),
-            None => serde_json::json!({}),
-        };
-        let expected = body_precondition(&patch)?;
+        // ★ THE PATCH APPLIES TO THE SCALE, BY THE ALGORITHM THE CLIENT NAMED.
+        // Reading `spec.replicas` off the patch BODY instead — with `as_i64`,
+        // and with the patch type discarded — answered 200 to two patches it
+        // had never applied: a merge patch declaring `"replicas": "3"` (which
+        // upstream refuses 422) and any RFC 6902 op list, whose ops live under
+        // `/op` and `/path`, so `spec.replicas` was simply absent and the
+        // parent kept its old count. Both left the client told its scale
+        // landed. Projecting first also keeps `put_scale`'s rule that an
+        // unprojectable parent is refused BEFORE anything is written.
+        let current = serde_json::to_value(project_scale(&live)?)
+            .map_err(ScalePatchRefusal::Unserializable)?;
+        let body = PatchBody::from_raw(patch_type, patch).map_err(ScalePatchRefusal::Rejected)?;
+        let patched = apply_patch_algorithm(
+            patch_type,
+            &current,
+            &body,
+            write_plan::patch_schema(),
+            &Scale::gvk(),
+        )
+        .map_err(ScalePatchRefusal::Rejected)?;
+        // The client's CAS, read from the document the patch produced — so a
+        // patch that pins `metadata.resourceVersion` is honoured, and one that
+        // does not inherits the parent's own rv (the projection carries it).
+        let expected = body_precondition(&patched)?;
+        // The patched document must still BE a Scale. Upstream decodes the
+        // patched object and answers `NewInvalid` when it cannot; a count it
+        // could not read is never rounded back to the stored one.
+        let scale: Scale = serde_json::from_value(patched).map_err(ScalePatchRefusal::NotAScale)?;
+        // Write ONLY spec.replicas, the same scoped write `put_scale` makes.
+        let scoped = serde_json::json!({ "spec": { "replicas": scale.spec.replicas } });
         let _ = self
             .propose_scoped_patch(&key, name, scoped, expected)
             .await?;

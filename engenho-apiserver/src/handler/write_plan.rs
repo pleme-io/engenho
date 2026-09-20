@@ -115,6 +115,15 @@ const WRITE_ATTEMPTS: usize = 32;
 /// list strategy identically. One per process, so its cache is shared.
 static PATCH_SCHEMA: LazyLock<OpenApiPatchEnv> = LazyLock::new(OpenApiPatchEnv::new);
 
+/// The ONE [`OpenApiPatchEnv`] this crate patches through, for the paths
+/// that compute a patched document outside [`WritePlan`] — today the
+/// `/scale` subresource, whose patch applies to a projected Scale rather
+/// than to a stored object. A second `OpenApiPatchEnv` would be a second
+/// answer to the same list-strategy question, and a second cache.
+pub(super) fn patch_schema() -> &'static OpenApiPatchEnv {
+    &PATCH_SCHEMA
+}
+
 /// A main-object write, as the client asked for it.
 pub(super) enum WriteRequest {
     /// POST: the body is the object to create.
