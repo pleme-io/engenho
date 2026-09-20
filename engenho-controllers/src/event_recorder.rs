@@ -115,8 +115,11 @@ pub enum Reason {
     /// after the kubelet's `ProbeBlind` pod condition, raised once the
     /// blindness is sustained.
     ///
-    /// Emitter: the kubelet's `report_blindness`, once per blind streak, on
-    /// the pod.
+    /// Emitter: none yet. It waits on one site, `report_blindness` in
+    /// `engenho-kubelet/src/kubelet.rs`, which already fires once per blind
+    /// streak on the pod and still records that streak under
+    /// [`Reason::Unhealthy`] — the very reading this variant exists to end
+    /// (T1.1 / I27).
     ProbeBlind,
     /// The container is in a crash-restart backoff.
     BackOff,

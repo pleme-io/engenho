@@ -20,8 +20,20 @@
 //! * a row whose variant has gained an emitter is a promise now kept, and the
 //!   row has to go, or the next reader is told the opposite of the truth.
 //!
-//! A gate, not a type. Nothing stops a variant being added with no emitter;
-//! this fails the build when one is.
+//! The ledger records *that* a promise is unkept. The other half of the
+//! status lives on each variant, in prose: *which* site emits it, or which
+//! one it waits on. That half was measured by nobody, and it was wrong in the
+//! direction that misleads most — `ProbeBlind` read "Emitter: the kubelet's
+//! `report_blindness`" while that function recorded `Unhealthy`, so the
+//! vocabulary advertised a kept promise this file's own ledger, two
+//! directories away, recorded as unkept. Deleting one stale clause leaves the
+//! next one free to appear, so the claim is read too: a variant whose doc
+//! names an emitter must have one, and a variant whose doc says it has none
+//! must have none.
+//!
+//! A gate, not a type. Nothing stops a variant being added with no emitter,
+//! nor a doc being written that overstates one; this fails the build when
+//! either happens.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -95,6 +107,72 @@ fn reason_variants(src: &str) -> BTreeSet<String> {
         .filter_map(|arm| arm.split_once(" =>"))
         .map(|(name, _)| name.to_owned())
         .collect()
+}
+
+/// What a variant's own doc comment says about having an emitter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EmitterClaim {
+    /// The doc names a site that emits it: an `Emitter:` sentence that does
+    /// not open with "none", or an "Emitted by" clause.
+    Kept,
+    /// The doc says in as many words that no site emits it yet.
+    Awaited,
+    /// The doc says neither. The ledger above is then the only record, which
+    /// is allowed — this gate reads claims, it does not require one.
+    Silent,
+}
+
+/// Each variant's doc comment, its `///` lines joined into one, keyed by
+/// variant.
+///
+/// Read from the `enum Reason` block rather than the `as_str` match, because
+/// the docs hang off the variants there. The two readers are cross-checked
+/// against each other below: a parser that silently found nothing would make
+/// every claim trivially true, which is the failure mode this whole file
+/// exists to refuse.
+fn variant_docs(src: &str) -> BTreeMap<String, String> {
+    let body = src
+        .split_once("pub enum Reason {")
+        .expect("the vocabulary defines `enum Reason`")
+        .1
+        .split_once("\n}")
+        .expect("the enum closes at column zero")
+        .0;
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut docs = BTreeMap::new();
+    let mut doc: Vec<&str> = Vec::new();
+    for line in body.lines().map(str::trim) {
+        if let Some(text) = line.strip_prefix("///") {
+            let text = text.trim();
+            if !text.is_empty() {
+                doc.push(text);
+            }
+        } else if let Some(name) = line.strip_suffix(',') {
+            if !name.is_empty() && name.chars().all(ident) {
+                docs.insert(name.to_owned(), doc.join(" "));
+            }
+            doc.clear();
+        }
+    }
+    docs
+}
+
+/// Classify one joined doc comment.
+///
+/// "Emitter:" is the vocabulary's own convention for the sentence that
+/// settles this, so it wins where both appear; "Emitted by" is the older
+/// spelling still used by the variants whose emitter never moved.
+fn emitter_claim(doc: &str) -> EmitterClaim {
+    if let Some((_, rest)) = doc.split_once("Emitter:") {
+        if rest.trim_start().starts_with("none") {
+            return EmitterClaim::Awaited;
+        }
+        return EmitterClaim::Kept;
+    }
+    if doc.contains("Emitted by") {
+        return EmitterClaim::Kept;
+    }
+    EmitterClaim::Silent
 }
 
 /// The names a file can reach the vocabulary by.
@@ -311,5 +389,71 @@ fn a_reason_with_no_emitter_is_on_the_record() {
         now_kept.is_empty(),
         "these reasons now have an emitter and their AWAITING_EMITTER row is \
          stale — delete it, so the ledger keeps saying what is true: {now_kept:#?}"
+    );
+}
+
+/// The second gate. What each variant's doc says about its emitter is what
+/// the scan finds — in both directions.
+///
+/// The ledger above cannot catch this: it records only whether a site exists,
+/// never whether the sentence beside the variant agrees. `ProbeBlind` sat
+/// wrong on exactly that seam, naming `report_blindness` as its emitter while
+/// `report_blindness` recorded `Unhealthy` and the ledger listed the variant
+/// as awaiting one.
+#[test]
+fn a_variant_doc_agrees_with_the_emitters_the_scan_finds() {
+    let root = workspace_root();
+    let src = fs::read_to_string(root.join(VOCABULARY)).expect("the vocabulary is readable");
+    let variants = reason_variants(&src);
+    let docs = variant_docs(&src);
+    let sites = emit_sites(&root, &variants);
+
+    // The doc reader itself, against the reader that is already trusted. A
+    // parse that came back empty would satisfy every assertion below.
+    let documented: BTreeSet<&str> = docs.keys().map(String::as_str).collect();
+    let declared: BTreeSet<&str> = variants.iter().map(String::as_str).collect();
+    assert_eq!(
+        documented, declared,
+        "the doc reader and the `as_str` reader must see the same variants"
+    );
+    for known in [
+        "FailedMount",
+        "ProbeBlind",
+        "WouldReject",
+        "ProvisioningFailed",
+    ] {
+        assert!(
+            docs[known].contains("Emitter:") || docs[known].contains("Emitted by"),
+            "`{known}` carries an emitter sentence the reader must see: {:?}",
+            docs[known]
+        );
+    }
+
+    let claim_of = |v: &str| emitter_claim(&docs[v]);
+    assert_eq!(claim_of("ProvisioningFailed"), EmitterClaim::Kept);
+    assert_eq!(claim_of("WouldReject"), EmitterClaim::Awaited);
+    assert_eq!(claim_of("Started"), EmitterClaim::Silent);
+
+    let overstated: Vec<(&str, &Vec<String>)> = variants
+        .iter()
+        .filter(|v| claim_of(v) == EmitterClaim::Kept && sites[v.as_str()].is_empty())
+        .map(|v| (v.as_str(), &sites[v.as_str()]))
+        .collect();
+    assert!(
+        overstated.is_empty(),
+        "these variants name an emitter their doc does not have — no `src/` \
+         site constructs them, so the sentence beside the variant tells the \
+         next reader the opposite of the truth: {overstated:#?}"
+    );
+
+    let understated: Vec<(&str, &Vec<String>)> = variants
+        .iter()
+        .filter(|v| claim_of(v) == EmitterClaim::Awaited && !sites[v.as_str()].is_empty())
+        .map(|v| (v.as_str(), &sites[v.as_str()]))
+        .collect();
+    assert!(
+        understated.is_empty(),
+        "these variants say they are waiting for an emitter that has since \
+         landed — say what it is, at the sites listed: {understated:#?}"
     );
 }
