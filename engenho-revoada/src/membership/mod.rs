@@ -40,7 +40,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chitchat::transport::UdpTransport;
-use chitchat::{ChitchatConfig, ChitchatHandle, ChitchatId, FailureDetectorConfig, spawn_chitchat};
+use chitchat::{
+    ChitchatConfig, ChitchatHandle, ChitchatId, FailureDetectorConfig, ProtocolVersion,
+    spawn_chitchat,
+};
 use engenho_types::primitives::Quantity;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, watch};
@@ -307,6 +310,7 @@ impl GossipMesh {
         let cc_config = ChitchatConfig {
             chitchat_id: chitchat_id.clone(),
             cluster_id: config.cluster_id.clone(),
+            extra_cluster_ids: std::collections::HashSet::new(),
             gossip_interval: config.gossip_interval,
             listen_addr: config.gossip_addr,
             seed_nodes: config.seed_nodes.clone(),
@@ -318,6 +322,7 @@ impl GossipMesh {
             marked_for_deletion_grace_period: config.marked_for_deletion_grace_period,
             catchup_callback: None,
             extra_liveness_predicate: None,
+            protocol_version: ProtocolVersion::V0,
         };
 
         let signed_initial = SignedNodeState::sign(config.initial_state.clone(), &config.identity)?;
