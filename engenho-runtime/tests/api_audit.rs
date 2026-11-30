@@ -41,6 +41,13 @@ fn events(data_dir: &Path) -> Vec<Value> {
         .collect()
 }
 
+fn both_recorded(events: &[Value]) -> bool {
+    events.iter().any(|e| e["verb"] == "delete")
+        && events
+            .iter()
+            .any(|e| e["verb"] == "create" && e["objectRef"]["resource"] == "configmaps")
+}
+
 async fn requests_as_admin_and_as_nobody(rt: &Runtime, data_dir: &Path) -> String {
     let base = format!("http://{}", rt.local_addr());
     let token = std::fs::read_to_string(data_dir.join("pki/admin.token"))
@@ -78,7 +85,7 @@ async fn a_daemon_that_names_nothing_records_who_did_what() {
     let token = requests_as_admin_and_as_nobody(&rt, dir.path()).await;
 
     let deadline = Instant::now() + RECORDED_WITHIN;
-    while events(dir.path()).len() < 2 && Instant::now() < deadline {
+    while !both_recorded(&events(dir.path())) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let events = events(dir.path());
