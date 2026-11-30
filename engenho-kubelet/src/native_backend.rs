@@ -3215,4 +3215,71 @@ mod tests {
         assert_eq!(refused.fs_group, None);
         assert_eq!(refused.not_applied, s.confinement.not_applied);
     }
+
+    #[test]
+    fn the_off_switch_drops_the_change_policy_with_the_fs_group() {
+        let mut s = spec("nix:/nix/store/aaa-pkg", &[]);
+        s.confinement.fs_group = Some(65532);
+        s.confinement.fs_group_change_policy = Some("OnRootMismatch".to_string());
+        let on = NativeBackend::new(Isolation::HostProcess, "/tmp/nb-test-logs", Cgroups::Off);
+        assert_eq!(
+            on.confinement_of(&s).fs_group_change_policy.as_deref(),
+            Some("OnRootMismatch")
+        );
+        let off = on.with_fs_group(NativeFsGroup::Off);
+        assert_eq!(off.confinement_of(&s).fs_group_change_policy, None);
+    }
+
+    #[test]
+    fn a_matching_root_is_a_directory_in_the_group_with_every_bit_of_the_mask() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("dir");
+        let file = root.path().join("file");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        for path in [&dir, &file] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o2770)).unwrap();
+            assert_eq!(mode_of(path), 0o2770, "{}", path.display());
+        }
+        let gid = gid_of(&dir);
+        assert!(group_matches(&dir, gid, false));
+        assert!(group_matches(&dir, gid, true));
+        assert!(
+            !group_matches(&file, gid_of(&file), false),
+            "a file is never a matching root"
+        );
+        assert!(
+            !group_matches(&dir, another_group_than(gid), false),
+            "a root in another group does not match"
+        );
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o0770)).unwrap();
+        assert!(
+            !group_matches(&dir, gid, false),
+            "a root without setgid does not match"
+        );
+        assert!(!group_matches(&root.path().join("absent"), gid, false));
+    }
+
+    #[test]
+    fn a_read_only_mount_or_a_read_only_claim_gives_the_fs_group_read_and_never_write() {
+        use crate::pod_volume::MountSource;
+        let b = NativeBackend::new(Isolation::HostProcess, "/tmp/nb-test-logs", Cgroups::Off);
+        for (claim_read_only, mount_read_only) in [(true, false), (false, true)] {
+            let (root, mut s, verdict) = fs_group_pvc(None);
+            let pv = root.path().join("pvc");
+            let fs_group = another_group_than(gid_of(&pv));
+            s.confinement.fs_group = Some(i64::from(fs_group));
+            s.mounts[0].read_only = mount_read_only;
+            if let MountSource::PvcHostDir { read_only, .. } = &mut s.mounts[0].source {
+                *read_only = claim_read_only;
+            }
+            b.hand_over_volumes(&s, &verdict).expect("hands over");
+            let case = format!("claim {claim_read_only} mount {mount_read_only}");
+            assert_eq!(gid_of(&pv), fs_group, "{case}");
+            assert_eq!(mode_of(&pv), 0o2755, "{case}");
+            assert_eq!(mode_of(&pv.join("nested")), 0o2755, "{case}");
+            assert_eq!(mode_of(&pv.join("nested/file")), 0o644, "{case}");
+        }
+    }
 }
