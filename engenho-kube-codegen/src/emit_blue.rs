@@ -134,13 +134,45 @@ impl BlueField {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlueKind {
+    pub group: String,
+    pub version: String,
+    pub kind: String,
+    pub plural: String,
+    pub cluster_scoped: bool,
+}
+
+impl BlueKind {
+    #[must_use]
+    pub fn api_version(&self) -> String {
+        if self.group.is_empty() {
+            self.version.clone()
+        } else {
+            format!("{}/{}", self.group, self.version)
+        }
+    }
+}
+
+impl From<&KindEntry> for BlueKind {
+    fn from(e: &KindEntry) -> Self {
+        BlueKind {
+            group: e.group.to_string(),
+            version: e.version.to_string(),
+            kind: e.kind.to_string(),
+            plural: e.resource.to_string(),
+            cluster_scoped: e.cluster_scoped,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct BlueRecord {
     pub name: String,
     pub key: String,
     pub description: String,
     pub fields: Vec<BlueField>,
-    pub kind: Option<&'static KindEntry>,
+    pub kind: Option<BlueKind>,
 }
 
 #[must_use]
@@ -213,10 +245,10 @@ fn kind_entry(group: &str, kind: &str) -> Result<&'static KindEntry> {
 }
 
 pub fn blue_records(schemas: &BTreeMap<String, SchemaView>) -> Result<Vec<BlueRecord>> {
-    let mut wanted: Vec<(String, Option<&'static KindEntry>)> = Vec::new();
+    let mut wanted: Vec<(String, Option<BlueKind>)> = Vec::new();
     for (group, kind) in BLUE_KINDS {
         let entry = kind_entry(group, kind)?;
-        wanted.push((entry.openapi_key.to_string(), Some(entry)));
+        wanted.push((entry.openapi_key.to_string(), Some(BlueKind::from(entry))));
     }
     wanted.extend(BLUE_SHAPES.iter().map(|k| ((*k).to_string(), None)));
 
@@ -246,7 +278,7 @@ pub fn blue_records(schemas: &BTreeMap<String, SchemaView>) -> Result<Vec<BlueRe
     order(records)
 }
 
-fn order(records: Vec<BlueRecord>) -> Result<Vec<BlueRecord>> {
+pub(crate) fn order(records: Vec<BlueRecord>) -> Result<Vec<BlueRecord>> {
     let by_name: BTreeMap<String, BlueRecord> =
         records.into_iter().map(|r| (r.name.clone(), r)).collect();
     let mut placed: BTreeSet<String> = BTreeSet::new();
@@ -338,15 +370,8 @@ fn sentence(description: &str) -> Result<String> {
 }
 
 fn record_doc(r: &BlueRecord) -> Result<String> {
-    let what = match r.kind {
-        Some(k) => {
-            let gv = if k.group.is_empty() {
-                k.version.to_string()
-            } else {
-                format!("{}/{}", k.group, k.version)
-            };
-            format!("the {gv} {} kind.", k.kind)
-        }
+    let what = match &r.kind {
+        Some(k) => format!("the {} {} kind.", k.api_version(), k.kind),
         None => format!("the `{}` shape.", r.key),
     };
     let example = if r.fields.iter().any(|f| f.required) {
@@ -357,11 +382,13 @@ fn record_doc(r: &BlueRecord) -> Result<String> {
             name = r.name
         )
     };
-    Ok(format!(
-        "{name}: {what} {desc}\n\n{example}",
-        name = r.name,
-        desc = sentence(&r.description)?
-    ))
+    let desc = sentence(&r.description)?;
+    let head = if desc.is_empty() {
+        format!("{}: {what}", r.name)
+    } else {
+        format!("{}: {what} {desc}", r.name)
+    };
+    Ok(format!("{head}\n\n{example}"))
 }
 
 fn record_form(r: &BlueRecord) -> Sexp {
@@ -381,12 +408,7 @@ fn record_form(r: &BlueRecord) -> Sexp {
 
 fn catalog_form(records: &[BlueRecord]) -> Sexp {
     map(records.iter().filter_map(|r| {
-        let k = r.kind?;
-        let api_version = if k.group.is_empty() {
-            k.version.to_string()
-        } else {
-            format!("{}/{}", k.group, k.version)
-        };
+        let k = r.kind.as_ref()?;
         let scope = if k.cluster_scoped {
             "cluster"
         } else {
@@ -395,9 +417,9 @@ fn catalog_form(records: &[BlueRecord]) -> Sexp {
         Some((
             kw(&r.name),
             map([
-                (kw("api_version"), text(&api_version)),
-                (kw("kind"), text(k.kind)),
-                (kw("plural"), text(k.resource)),
+                (kw("api_version"), text(&k.api_version())),
+                (kw("kind"), text(&k.kind)),
+                (kw("plural"), text(&k.plural)),
                 (kw("scope"), kw(scope)),
             ]),
         ))
@@ -417,7 +439,7 @@ fn unset_form(records: &[BlueRecord]) -> Sexp {
     }))
 }
 
-fn wire_form(records: &[BlueRecord]) -> Result<Sexp> {
+pub(crate) fn wire_names(records: &[BlueRecord]) -> Result<BTreeMap<String, String>> {
     let mut wire: BTreeMap<String, String> = BTreeMap::new();
     for f in records.iter().flat_map(|r| &r.fields) {
         if f.name == f.wire {
@@ -432,7 +454,30 @@ fn wire_form(records: &[BlueRecord]) -> Result<Sexp> {
             );
         }
     }
-    Ok(map(wire.iter().map(|(n, w)| (kw(n), text(w)))))
+    Ok(wire)
+}
+
+fn wire_form(records: &[BlueRecord]) -> Result<Sexp> {
+    Ok(map(wire_names(records)?
+        .iter()
+        .map(|(n, w)| (kw(n), text(w)))))
+}
+
+pub struct ModuleDocs {
+    pub moduledoc: String,
+    pub catalog: String,
+    pub unset: String,
+    pub wire: String,
+}
+
+#[must_use]
+pub fn kubernetes_docs() -> ModuleDocs {
+    ModuleDocs {
+        moduledoc: MODULEDOC.to_string(),
+        catalog: CATALOG_DOC.to_string(),
+        unset: UNSET_DOC.to_string(),
+        wire: WIRE_DOC.to_string(),
+    }
 }
 
 const MODULEDOC: &str = "kinds: the Kubernetes kinds blue speaks, as records. engenho-kube-codegen writes this file from the OpenAPI v1.34.0 schemas vendored in engenho-types, with the plural and scope from its KIND_CATALOG; edit the generator, never this file.
@@ -501,18 +546,21 @@ fn record_test(r: &BlueRecord) -> Sexp {
     Sexp::List(vec![sym("deftest"), text(&title), assertion(expr)])
 }
 
-pub fn blue_forms(records: &[BlueRecord]) -> Result<Vec<Sexp>> {
-    let mut forms = vec![call(MODULEDOC_HEAD, [text(MODULEDOC)])];
+pub fn blue_forms(records: &[BlueRecord], docs: &ModuleDocs) -> Result<Vec<Sexp>> {
+    let mut forms = vec![call(MODULEDOC_HEAD, [text(&docs.moduledoc)])];
     for r in records {
         forms.push(documented(&record_doc(r)?, record_form(r)));
     }
     forms.push(documented(
-        CATALOG_DOC,
+        &docs.catalog,
         define("catalog", catalog_form(records)),
     ));
-    forms.push(documented(UNSET_DOC, define("unset", unset_form(records))));
     forms.push(documented(
-        WIRE_DOC,
+        &docs.unset,
+        define("unset", unset_form(records)),
+    ));
+    forms.push(documented(
+        &docs.wire,
         define("wire_names", wire_form(records)?),
     ));
     forms.extend(records.iter().map(record_test));
@@ -520,8 +568,11 @@ pub fn blue_forms(records: &[BlueRecord]) -> Result<Vec<Sexp>> {
 }
 
 pub fn emit_blue_kinds(schemas: &BTreeMap<String, SchemaView>) -> Result<String> {
-    let records = blue_records(schemas)?;
-    let source = blue_lang_fmt::format_forms(&blue_forms(&records)?);
+    render_blue(&blue_records(schemas)?, &kubernetes_docs())
+}
+
+pub fn render_blue(records: &[BlueRecord], docs: &ModuleDocs) -> Result<String> {
+    let source = blue_lang_fmt::format_forms(&blue_forms(records, docs)?);
     let canonical = blue_lang_fmt::format_source_lossless(&source)
         .map_err(|e| anyhow!("generated blue does not parse: {e}"))?;
     ensure!(
