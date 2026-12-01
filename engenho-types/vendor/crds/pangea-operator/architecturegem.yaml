@@ -1,9 +1,8 @@
+---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   name: architecturegems.pangea.pleme.io
-  annotations:
-    helm.sh/resource-policy: keep
 spec:
   group: pangea.pleme.io
   names:
@@ -39,7 +38,7 @@ spec:
             description: ArchitectureGem declares a Pangea architecture gem to be loaded + smoke-tested by the operator's compiler sidecar.
             properties:
               dependencies:
-                description: "Runtime dependency gems the operator loads IN-MEMORY before this gem \u2014 each is cloned + its `lib/` is prepended to the live interpreter's `$LOAD_PATH` (hot, no restart), in declared order, BEFORE the main gem is prepared, so the main gem's `require`s resolve. This is how the operator manages an architecture gem's own dependencies for itself (e.g. `pangea-dashboards` under `pangea-architectures`) \u2014 **no image bundling, no rebuild to add a gem**. Idempotent across reconcile cycles like the main gem."
+                description: Runtime dependency gems the operator loads IN-MEMORY before this gem — each is cloned + its `lib/` is prepended to the live interpreter's `$LOAD_PATH` (hot, no restart), in declared order, BEFORE the main gem is prepared, so the main gem's `require`s resolve. This is how the operator manages an architecture gem's own dependencies for itself (e.g. `pangea-dashboards` under `pangea-architectures`) — **no image bundling, no rebuild to add a gem**. Idempotent across reconcile cycles like the main gem.
                 items:
                   description: A runtime gem dependency the operator clones + `lib/`-prepends to the live `$LOAD_PATH` before the main architecture gem. The typed border for "the operator manages a gem's own dependencies in-memory, for itself."
                   properties:
@@ -91,10 +90,10 @@ spec:
                   type: object
                 type: array
               expectedClasses:
-                description: 'Classes the operator EXPECTS this gem to expose. Operator refuses to advance past `Verifying` if any expected class is missing from the compiler''s loaded namespace.
+                description: |-
+                  Classes the operator EXPECTS this gem to expose. Operator refuses to advance past `Verifying` if any expected class is missing from the compiler's loaded namespace.
 
-
-                  Format: fully-qualified Ruby class names, e.g. `Pangea::Architectures::CloudflareTunnel`.'
+                  Format: fully-qualified Ruby class names, e.g. `Pangea::Architectures::CloudflareTunnel`.
                 items:
                   type: string
                 type: array
@@ -124,7 +123,7 @@ spec:
                 type: string
               policy:
                 default: {}
-                description: "Gem-level policy defaults \u2014 root of the four-level cascade (gem \u2192 workspace \u2192 template \u2192 resource). Lower levels can override with safety precedence (`refuse > requireApproval > autoApply`)."
+                description: Gem-level policy defaults — root of the four-level cascade (gem → workspace → template → resource). Lower levels can override with safety precedence (`refuse > requireApproval > autoApply`).
                 properties:
                   approvalRouting:
                     description: Approval routing for `requireApproval` reactions.
@@ -135,11 +134,11 @@ spec:
                         nullable: true
                         type: string
                       ntfyTopic:
-                        description: "ntfy topic name (homelab convention \u2014 see pleme-io alertmanager-ntfy module)."
+                        description: ntfy topic name (homelab convention — see pleme-io alertmanager-ntfy module).
                         nullable: true
                         type: string
                       slackChannel:
-                        description: "Slack channel (SaaS convention \u2014 Datadog/Splunk-paired clusters)."
+                        description: Slack channel (SaaS convention — Datadog/Splunk-paired clusters).
                         nullable: true
                         type: string
                     type: object
@@ -157,7 +156,7 @@ spec:
                     nullable: true
                     type: string
                   reactive:
-                    description: "Reactive policy \u2014 declarative responses to \"things didn't go to a good state\". Cascade root for downstream workspaces + templates. See `ReactivePolicy` for the shape."
+                    description: Reactive policy — declarative responses to "things didn't go to a good state". Cascade root for downstream workspaces + templates. See `ReactivePolicy` for the shape.
                     nullable: true
                     properties:
                       failureEscalation:
@@ -187,11 +186,11 @@ spec:
                                 nullable: true
                                 type: string
                               ntfyTopic:
-                                description: "ntfy topic name (homelab convention \u2014 see pleme-io alertmanager-ntfy module)."
+                                description: ntfy topic name (homelab convention — see pleme-io alertmanager-ntfy module).
                                 nullable: true
                                 type: string
                               slackChannel:
-                                description: "Slack channel (SaaS convention \u2014 Datadog/Splunk-paired clusters)."
+                                description: Slack channel (SaaS convention — Datadog/Splunk-paired clusters).
                                 nullable: true
                                 type: string
                             type: object
@@ -229,11 +228,11 @@ spec:
                                 nullable: true
                                 type: string
                               ntfyTopic:
-                                description: "ntfy topic name (homelab convention \u2014 see pleme-io alertmanager-ntfy module)."
+                                description: ntfy topic name (homelab convention — see pleme-io alertmanager-ntfy module).
                                 nullable: true
                                 type: string
                               slackChannel:
-                                description: "Slack channel (SaaS convention \u2014 Datadog/Splunk-paired clusters)."
+                                description: Slack channel (SaaS convention — Datadog/Splunk-paired clusters).
                                 nullable: true
                                 type: string
                             type: object
@@ -259,11 +258,11 @@ spec:
                                 nullable: true
                                 type: string
                               ntfyTopic:
-                                description: "ntfy topic name (homelab convention \u2014 see pleme-io alertmanager-ntfy module)."
+                                description: ntfy topic name (homelab convention — see pleme-io alertmanager-ntfy module).
                                 nullable: true
                                 type: string
                               slackChannel:
-                                description: "Slack channel (SaaS convention \u2014 Datadog/Splunk-paired clusters)."
+                                description: Slack channel (SaaS convention — Datadog/Splunk-paired clusters).
                                 nullable: true
                                 type: string
                             type: object
@@ -274,7 +273,7 @@ spec:
                         type: object
                     type: object
                   settlingPolicy:
-                    description: "Settling policy \u2014 what to do if the gem keeps drifting."
+                    description: Settling policy — what to do if the gem keeps drifting.
                     nullable: true
                     properties:
                       maxConsecutiveDriftCycles:
@@ -301,7 +300,7 @@ spec:
                 description: 'Where the gem source lives. M1 supports gitRepository only; future: published-gem (RubyGems.org) and OCI-artifact modes.'
                 properties:
                   gitRepository:
-                    description: "Git repository \u2014 clone the gem at the given ref. Operator (embedded mode) clones into the gem cache + prepends to $LOAD_PATH (Ruby) or registers with the lisp/wasm evaluator per `kind`."
+                    description: Git repository — clone the gem at the given ref. Operator (embedded mode) clones into the gem cache + prepends to $LOAD_PATH (Ruby) or registers with the lisp/wasm evaluator per `kind`.
                     nullable: true
                     properties:
                       path:
@@ -334,7 +333,10 @@ spec:
                     type: object
                   kind:
                     default: Ruby
-                    description: "Which evaluator runs this gem. `Ruby` is the default for backward compatibility \u2014 every existing ArchitectureGem CR continues to validate + reconcile unchanged.\n\n`Lisp` selects the terreno evaluator (terreno milestone M2); `Wasm` selects a typed wasmtime component. Both are reserved at the schema layer today; the operator's prepare_gem returns a typed `NotImplemented` condition until terreno-eval lands."
+                    description: |-
+                      Which evaluator runs this gem. `Ruby` is the default for backward compatibility — every existing ArchitectureGem CR continues to validate + reconcile unchanged.
+
+                      `Lisp` selects the terreno evaluator (terreno milestone M2); `Wasm` selects a typed wasmtime component. Both are reserved at the schema layer today; the operator's prepare_gem returns a typed `NotImplemented` condition until terreno-eval lands.
                     enum:
                     - Ruby
                     - Lisp
@@ -378,7 +380,7 @@ spec:
                       description: '`True`, `False`, `Unknown`.'
                       type: string
                     type:
-                      description: "Condition type \u2014 `Loaded`, `SmokeTested`, `Ready`."
+                      description: Condition type — `Loaded`, `SmokeTested`, `Ready`.
                       type: string
                   required:
                   - lastTransitionTime
@@ -402,7 +404,7 @@ spec:
                       nullable: true
                       type: string
                     inputHash:
-                      description: "Hash of the fixture input \u2014 operator detects fixture drift between releases and re-runs accordingly."
+                      description: Hash of the fixture input — operator detects fixture drift between releases and re-runs accordingly.
                       nullable: true
                       type: string
                     lastRun:
@@ -425,7 +427,7 @@ spec:
                 type: string
               loadedClassCount:
                 default: 0
-                description: "`loadedClasses.len()` \u2014 exposed as a printer column for `kubectl get archgem` ergonomics."
+                description: '`loadedClasses.len()` — exposed as a printer column for `kubectl get archgem` ergonomics.'
                 format: uint32
                 minimum: 0.0
                 type: integer

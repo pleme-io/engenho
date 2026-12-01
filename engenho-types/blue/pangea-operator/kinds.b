@@ -421,6 +421,7 @@ record infrastructure_template_spec(
   import_policy,
   output_bindings: List(output_binding),
   pangea_namespace: Str,
+  plan_posture,
   policies: List(infrastructure_template_spec_policy),
   provider_credentials,
   reactive_policy,
@@ -517,6 +518,7 @@ record infrastructure_template_status(
   policy_evaluation,
   preflight,
   progress,
+  proof,
   rate_limited_until,
   reactions,
   recent_events: List(recent_event),
@@ -767,6 +769,22 @@ record progress(
   resumed,
   step,
   step_started_at
+)
+
+@doc """
+proof: the `InfrastructureTemplate.status.proof` shape. The last proof plan (spec.planPosture: proof): counts from the post-import, post-refresh magma plan, its approval hash and when it was computed.
+
+    proof?({}) #=> false
+"""
+record proof(
+  add: Int,
+  change: Int,
+  destroy: Int,
+  imported: Int,
+  not_imported: Int,
+  not_imported_addresses: List(Str),
+  plan_hash: Str,
+  proved_at: Str
 )
 
 @doc """
@@ -1125,6 +1143,7 @@ def unset()
       import_hints: {},
       import_policy: nil,
       output_bindings: [],
+      plan_posture: nil,
       policies: [],
       provider_credentials: nil,
       reactive_policy: nil,
@@ -1185,6 +1204,7 @@ def unset()
       policy_evaluation: nil,
       preflight: nil,
       progress: nil,
+      proof: nil,
       rate_limited_until: nil,
       reactions: nil,
       recent_events: [],
@@ -1299,6 +1319,7 @@ def unset()
       step: nil,
       step_started_at: nil
     },
+    proof: {not_imported_addresses: []},
     provider_credentials: {
       akeyless: nil,
       aws: nil,
@@ -1485,6 +1506,8 @@ def wire_names()
     mock_output: "mockOutput",
     natural_ids: "naturalIds",
     no_op: "noOp",
+    not_imported: "notImported",
+    not_imported_addresses: "notImportedAddresses",
     ntfy_topic: "ntfyTopic",
     observed_generation: "observedGeneration",
     observed_head_revision: "observedHeadRevision",
@@ -1505,12 +1528,15 @@ def wire_names()
     phase_entered_at: "phaseEnteredAt",
     phase_started_at: "phaseStartedAt",
     phase_timeout: "phaseTimeout",
+    plan_hash: "planHash",
+    plan_posture: "planPosture",
     plan_summary: "planSummary",
     policy_decision: "policyDecision",
     policy_evaluation: "policyEvaluation",
     previous_phase_started_at: "previousPhaseStartedAt",
     previous_pod: "previousPod",
     profile_arn: "profileArn",
+    proved_at: "provedAt",
     provider_credentials: "providerCredentials",
     queued_generation: "queuedGeneration",
     queued_since: "queuedSince",
@@ -1955,6 +1981,21 @@ test "progress builds from unset and its required fields"
       last_progress_at: "x",
       phase: "x",
       phase_started_at: "x"
+    )
+  )
+end
+
+test "proof builds from unset and its required fields"
+  assert proof?(
+    proof(
+      **unset.proof,
+      add: 1,
+      change: 1,
+      destroy: 1,
+      imported: 1,
+      not_imported: 1,
+      plan_hash: "x",
+      proved_at: "x"
     )
   )
 end
