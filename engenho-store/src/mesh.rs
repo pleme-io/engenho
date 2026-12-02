@@ -56,6 +56,8 @@ pub enum StoreError {
     SecretUnreadable { subject: String, fault: SealFault },
     #[error("the store directory was still held {within:?} after terminate")]
     DirectoryStillHeld { within: Duration },
+    #[error("no linearizable read: this replica cannot confirm it is current; leader: {leader:?}")]
+    NotLinearizable { leader: Option<RaftNodeId> },
 }
 
 engenho_substrate::impl_error_kind! {
@@ -69,6 +71,7 @@ engenho_substrate::impl_error_kind! {
         { LeaderUnreachable { .. } } => "leader_unreachable",
         { SecretUnreadable { .. } } => "secret_unreadable",
         { DirectoryStillHeld { .. } } => "directory_still_held",
+        { NotLinearizable { .. } } => "not_linearizable",
     }
 }
 
@@ -871,7 +874,7 @@ impl StoreMesh {
     }
 
     async fn fence(&self, consistency: ReadConsistency, wait: Duration) -> Result<(), ReadRefused> {
-        if consistency != ReadConsistency::Latest || self.voter_count() <= 1 {
+        if consistency != ReadConsistency::Latest || self.single_voter() {
             return Ok(());
         }
         self.read_index(wait).await
@@ -881,7 +884,9 @@ impl StoreMesh {
         &self,
         wait: Duration,
     ) -> Result<crate::revision::Revision, ReadRefused> {
-        self.read_index(wait).await?;
+        if !(self.single_voter() && self.is_leader().await) {
+            self.read_index(wait).await?;
+        }
         Ok(self.current_revision().await)
     }
 
@@ -940,7 +945,7 @@ impl StoreMesh {
             .unwrap_or(false)
     }
 
-    fn voter_count(&self) -> usize {
+    fn single_voter(&self) -> bool {
         self.raft
             .metrics()
             .borrow()
@@ -948,6 +953,7 @@ impl StoreMesh {
             .membership()
             .voter_ids()
             .count()
+            <= 1
     }
 
     /// Wait, up to `wait`, for this replica to reach the revision
@@ -1385,6 +1391,9 @@ mod p4_learner_join;
 
 #[cfg(test)]
 mod p5_forwarded_write;
+
+#[cfg(test)]
+mod single_voter_read;
 
 #[cfg(all(test, feature = "teia-nats"))]
 mod nats_reply_tests;

@@ -74,8 +74,10 @@
 //!   by `tests/t2_8_health_from_observation.rs`, not a type: `RouterState`
 //!   still builds without them (and then fails every check).
 //! * `/readyz`'s store read is linearizable by raft's read index
-//!   (`StoreMesh::linearizable_revision`), for one voter or many: a leader
-//!   deposed by a partition it has not noticed fails the quorum round.
+//!   (`StoreMesh::linearizable_revision`) for many voters: a leader
+//!   deposed by a partition it has not noticed fails the quorum round. A
+//!   single voter that leads reads its applied revision, as the request
+//!   path's fence does.
 //! * The detector reads the controller's own report of what it changed. A
 //!   controller that writes without counting it is invisible here; the
 //!   store-side detector keyed by `(key, controller)` is deferred (T2.8).
@@ -97,7 +99,7 @@ use engenho_controllers::node_lease::RENEW_INTERVAL;
 use engenho_controllers::{
     Beat, Controller, ControllerError, ControllerType, Heartbeat, RESUBSCRIBE, ReconcileOutcome,
 };
-use engenho_store::{Revision, StoreError, StoreMesh};
+use engenho_store::{ReadRefused, Revision, StoreError, StoreMesh};
 use engenho_substrate::{
     Clock as _, Instant as WallInstant, Liveness, StaleAfter, TaskState, WallClock,
 };
@@ -750,7 +752,18 @@ pub(crate) async fn linearizable_revision(store: &StoreMesh) -> Result<Revision,
     store
         .linearizable_revision(engenho_apiserver::health::DEFAULT_STORE_READ_TIMEOUT)
         .await
-        .map_err(|refused| StoreError::Fatal(format!("no linearizable read: {refused}")))
+        .map_err(store_error_of)
+}
+
+fn store_error_of(refused: ReadRefused) -> StoreError {
+    match refused {
+        ReadRefused::NotLinearizable { leader } => StoreError::NotLinearizable { leader },
+        ReadRefused::TooLarge { .. }
+        | ReadRefused::Expired { .. }
+        | ReadRefused::SecretUnreadable { .. } => {
+            StoreError::Fatal(format!("no linearizable read: {refused}"))
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -1258,6 +1271,15 @@ mod tests {
         );
         cluster.heal();
         cluster.terminate().await.unwrap();
+    }
+
+    #[test]
+    fn a_read_that_cannot_confirm_it_is_current_is_not_fatal() {
+        let error = store_error_of(ReadRefused::NotLinearizable { leader: Some(1) });
+        assert!(
+            matches!(error, StoreError::NotLinearizable { leader: Some(1) }),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]

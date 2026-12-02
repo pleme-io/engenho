@@ -168,6 +168,7 @@ const fn store_scope(e: &StoreError) -> ErrorScope {
         | StoreError::Persist(_)
         | StoreError::NoLeader
         | StoreError::LeaderUnreachable { .. }
+        | StoreError::NotLinearizable { .. }
         | StoreError::DirectoryStillHeld { .. } => ErrorScope::Sweep,
     }
 }
@@ -191,7 +192,8 @@ const fn store_class(e: &StoreError) -> FailureKind {
         StoreError::ClientWriteFailed(_)
         | StoreError::Persist(_)
         | StoreError::NoLeader
-        | StoreError::LeaderUnreachable { .. } => FailureKind::Transient,
+        | StoreError::LeaderUnreachable { .. }
+        | StoreError::NotLinearizable { .. } => FailureKind::Transient,
         StoreError::ConfigInvalid(_)
         | StoreError::InitializeFailed(_)
         | StoreError::Fatal(_)
@@ -252,7 +254,8 @@ mod tests {
                     StoreError::ClientWriteFailed(_)
                     | StoreError::Persist(_)
                     | StoreError::NoLeader
-                    | StoreError::LeaderUnreachable { .. } => FailureKind::Transient,
+                    | StoreError::LeaderUnreachable { .. }
+                    | StoreError::NotLinearizable { .. } => FailureKind::Transient,
                     StoreError::ConfigInvalid(_)
                     | StoreError::InitializeFailed(_)
                     | StoreError::Fatal(_)
@@ -291,6 +294,9 @@ mod tests {
             row(ControllerError::Store(StoreError::DirectoryStillHeld {
                 within: std::time::Duration::from_secs(1),
             })),
+            row(ControllerError::Store(StoreError::NotLinearizable {
+                leader: Some(1),
+            })),
             row(ControllerError::InvalidResource(m())),
             row(ControllerError::Shape(shape_error())),
             row(ControllerError::Internal(m())),
@@ -324,6 +330,7 @@ mod tests {
                     | StoreError::Persist(_)
                     | StoreError::NoLeader
                     | StoreError::LeaderUnreachable { .. }
+                    | StoreError::NotLinearizable { .. }
                     | StoreError::DirectoryStillHeld { .. } => ErrorScope::Sweep,
                 },
                 ControllerError::InvalidResource(_)
@@ -340,7 +347,7 @@ mod tests {
     #[test]
     fn store_errors_and_panics_stop_a_sweep_and_nothing_else_does() {
         let rows = every_scope();
-        assert_eq!(rows.len(), 16, "one row per variant");
+        assert_eq!(rows.len(), 17, "one row per variant");
         for (e, want) in rows {
             assert_eq!(e.scope(), want, "{e:?}");
         }
@@ -349,7 +356,7 @@ mod tests {
     #[test]
     fn every_error_variant_maps_to_its_retry_class() {
         let rows = every_variant();
-        assert_eq!(rows.len(), 16, "one row per variant");
+        assert_eq!(rows.len(), 17, "one row per variant");
         for (e, want) in rows {
             assert_eq!(e.classify(), want, "{e:?}");
         }
