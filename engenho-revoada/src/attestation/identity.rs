@@ -12,6 +12,7 @@
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use engenho_substrate::Risca;
+use rand::RngCore as _;
 use rand::rngs::OsRng;
 
 use crate::NodeId;
@@ -27,7 +28,9 @@ impl NodeIdentity {
     /// via cofre.
     #[must_use]
     pub fn generate() -> Self {
-        let signing = SigningKey::generate(&mut OsRng);
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        let signing = SigningKey::from_bytes(&seed);
         Self { signing }
     }
 

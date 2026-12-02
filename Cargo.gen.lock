@@ -1,10 +1,10 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "b2c378fb353c697c4ff267a7d7370a36710b69a95e599070fc915a8bc3ede9b6",
+  "cargo_lock_sha256": "a1b4971256a6306c03207b7d31dc950c39db50f5307670a54ebd49c8eb6f4686",
   "manifest_sha256": {
-    "Cargo.toml": "40571ddd5ab8d693c90a5194dbb99fe321d482280b1eb8cb16cfd119d86db7b3",
+    "Cargo.toml": "77e169341296fe27d2f16d0ddbd313833b56b3252508df0515a4181ca9bffb22",
     "engenho-apiserver/Cargo.toml": "9067f6fa2bc2ae377fa39f17105775d0a8026c554d3fca62b7a1ceb850381307",
-    "engenho-blue/Cargo.toml": "95d5812ff18bcbd975b8620b6ef05783dd781e937cabd4bb6a20eef929537ba3",
+    "engenho-blue/Cargo.toml": "2ee5637d21624bef38f186a9554a1c55520dd1a8ba53e8d5c1e11bf7812b5121",
     "engenho-cluster-config-render/Cargo.toml": "bc169ce048b7e7a8cf50095ce64c234d529b0edfdde5df3bcf796262ac4b21f6",
     "engenho-cluster-config/Cargo.toml": "67d1b32c1e60959ca0c4bf33608cce6ad041f7af875ddf541ce45afdf4c02d3b",
     "engenho-cni/Cargo.toml": "f885e491a2490e5d1503fafe0f625ada2c38ade0ccac21ee27a6ab595f368945",
@@ -17,14 +17,14 @@
     "engenho-diff/Cargo.toml": "b58a040e9e4ade051db52e99e78ad8c20b3c48581751017f66b040081a64d311",
     "engenho-etcd/Cargo.toml": "e6b4272524396e9053cefa45975dd859304c62f4d5992133819fbb932e426884",
     "engenho-fonte-cli/Cargo.toml": "370c6b06297206379f4ad84b91baa3c51796f1a5b8563d7ce127752cc59f1612",
-    "engenho-fonte/Cargo.toml": "0661ddb1706112195dc06efbbd0998b211e8db536a4760057f67913d3de9eac1",
+    "engenho-fonte/Cargo.toml": "52a3da463234789c249c66b3494e963181725b114f2962ecd1185dce19c8c571",
     "engenho-kube-client/Cargo.toml": "13c087c13387687e3eef012b93241130f91e18d2e1bc6a154aebdba25d401d71",
     "engenho-kube-codegen/Cargo.toml": "7ab3d1dc28ff9350251c270452fa2d9d0bac586ab1457d21df2f88654f02e55f",
     "engenho-kube-proto/Cargo.toml": "ceee7a3b75abb4c1dec379a1d8c8bbb2cc1f6b613afd186f4c8eb17bb844493f",
     "engenho-kubelet/Cargo.toml": "b6874cbf22ca77eb852c69b286a831b97f772dfea629a583d5784572f235826d",
     "engenho-mcp/Cargo.toml": "2d34bdb27493966f1ca44828393bae7c7b3efd4585e568e9a6e8f8a0b7919910",
     "engenho-oracle/Cargo.toml": "9b0da2a6c1d469c28eb0617b8d71df0b0bf6db7751596956e0bb74a6ac979984",
-    "engenho-revoada/Cargo.toml": "ddc1cee69537a0bc6cbc42d785c59dbbdabdd3ec2c803248f16dfc44afdc1013",
+    "engenho-revoada/Cargo.toml": "c1d5473605d46e0df05e145e2e4b3a34a8045c0e4b777201cc2f66549c46ad01",
     "engenho-runtime/Cargo.toml": "7d9686ec87f06e1faa2d406464d373e0a1f7c71d524bfbf3c03a8f0375c74c6a",
     "engenho-scheduler/Cargo.toml": "b8e178bbb3012942524cd91c4f5e3c1160e11d2ec81eb81ce5f18bd1504426d1",
     "engenho-serve/Cargo.toml": "e91e4b03ebb3c2537969e30bce65f374c368c8e5a668006970524d2687023cd6",
@@ -37,7 +37,7 @@
     "engenho-teia/Cargo.toml": "c0b840a05f7e1a944503ea3701d4f1f2a4e3656b3c334d9029e8ceb6ee8cbbcc",
     "engenho-types/Cargo.toml": "db73ac6ee09d29dd3e33af9245a0b26fde27cfe78c2ea17c5f6483fc411e564d",
     "engenho-unit/Cargo.toml": "c50c84e16c1c00b4114eb42306bd59b21ce535cb6d4c67237ba9ddb2c68be3e3",
-    "engenho/Cargo.toml": "3994bf5af14bb68aefc41c912d2cf1bb47de5cd43a8474abd0ad53f99a616a3f"
+    "engenho/Cargo.toml": "6ce37c02293ea27c7e43d17c05b4e94a0dce5b25b066e5f1675df904e86719a1"
   },
   "target_resolves": {
     "base": {
@@ -95,6 +95,45 @@
           "getrandom",
           "rand_core"
         ]
+      },
+      "ahash-0.7.9": {
+        "runtime_dependencies": [
+          {
+            "name": "getrandom",
+            "package_key": "getrandom-0.2.17",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": "cfg(any(target_os = \"linux\", target_os = \"android\", target_os = \"windows\", target_os = \"macos\", target_os = \"ios\", target_os = \"freebsd\", target_os = \"openbsd\", target_os = \"netbsd\", target_os = \"dragonfly\", target_os = \"solaris\", target_os = \"illumos\", target_os = \"fuchsia\", target_os = \"redox\", target_os = \"cloudabi\", target_os = \"haiku\", target_os = \"vxworks\", target_os = \"emscripten\", target_os = \"wasi\"))",
+            "tree": "target"
+          },
+          {
+            "name": "once_cell",
+            "package_key": "once_cell-1.21.4",
+            "kind": "normal",
+            "features": [
+              "alloc"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": "cfg(not(all(target_arch = \"arm\", target_os = \"none\")))",
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [
+          {
+            "name": "version_check",
+            "package_key": "version_check-0.9.5",
+            "kind": "build",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "host"
+          }
+        ],
+        "features": []
       },
       "aho-corasick-1.1.5": {
         "runtime_dependencies": [
@@ -1480,6 +1519,11 @@
         "build_dependencies": [],
         "features": []
       },
+      "base16ct-1.0.0": {
+        "runtime_dependencies": [],
+        "build_dependencies": [],
+        "features": []
+      },
       "base64-0.22.1": {
         "runtime_dependencies": [],
         "build_dependencies": [],
@@ -1605,11 +1649,11 @@
         "build_dependencies": [],
         "features": []
       },
-      "blue-lang-bidama-0.0.214": {
+      "blue-lang-bidama-0.0.302": {
         "runtime_dependencies": [
           {
             "name": "blue_lang_waku",
-            "package_key": "blue-lang-waku-0.0.214",
+            "package_key": "blue-lang-waku-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1621,11 +1665,11 @@
         "build_dependencies": [],
         "features": []
       },
-      "blue-lang-check-0.0.214": {
+      "blue-lang-check-0.0.302": {
         "runtime_dependencies": [
           {
             "name": "blue_lang_syntax",
-            "package_key": "blue-lang-syntax-0.0.214",
+            "package_key": "blue-lang-syntax-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1635,7 +1679,7 @@
           },
           {
             "name": "tatara_lisp",
-            "package_key": "tatara-lisp-0.4.17",
+            "package_key": "tatara-lisp-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1661,7 +1705,7 @@
           },
           {
             "name": "tatara_lisp",
-            "package_key": "tatara-lisp-0.4.17",
+            "package_key": "tatara-lisp-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1683,11 +1727,11 @@
         "build_dependencies": [],
         "features": []
       },
-      "blue-lang-fmt-0.0.214": {
+      "blue-lang-fmt-0.0.302": {
         "runtime_dependencies": [
           {
             "name": "blue_lang_syntax",
-            "package_key": "blue-lang-syntax-0.0.214",
+            "package_key": "blue-lang-syntax-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1697,7 +1741,7 @@
           },
           {
             "name": "tatara_lisp",
-            "package_key": "tatara-lisp-0.4.17",
+            "package_key": "tatara-lisp-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1719,7 +1763,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "blue-lang-host-macros-0.0.214": {
+      "blue-lang-host-macros-0.0.302": {
         "runtime_dependencies": [
           {
             "name": "proc_macro2",
@@ -1757,7 +1801,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "blue-lang-mondou-0.0.214": {
+      "blue-lang-mondou-0.0.302": {
         "runtime_dependencies": [
           {
             "name": "blake3",
@@ -1774,7 +1818,7 @@
           },
           {
             "name": "blue_lang_check",
-            "package_key": "blue-lang-check-0.0.214",
+            "package_key": "blue-lang-check-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1784,7 +1828,7 @@
           },
           {
             "name": "blue_lang_fmt",
-            "package_key": "blue-lang-fmt-0.0.214",
+            "package_key": "blue-lang-fmt-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1794,7 +1838,7 @@
           },
           {
             "name": "blue_lang_runtime",
-            "package_key": "blue-lang-runtime-0.0.214",
+            "package_key": "blue-lang-runtime-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1804,7 +1848,7 @@
           },
           {
             "name": "blue_lang_syntax",
-            "package_key": "blue-lang-syntax-0.0.214",
+            "package_key": "blue-lang-syntax-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1814,7 +1858,7 @@
           },
           {
             "name": "blue_lang_waku",
-            "package_key": "blue-lang-waku-0.0.214",
+            "package_key": "blue-lang-waku-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1834,7 +1878,7 @@
           },
           {
             "name": "tameshi",
-            "package_key": "tameshi-0.1.13",
+            "package_key": "tameshi-0.1.15",
             "kind": "normal",
             "features": [
               "merkle"
@@ -1846,7 +1890,7 @@
           },
           {
             "name": "tatara_lisp_eval",
-            "package_key": "tatara-lisp-eval-0.4.17",
+            "package_key": "tatara-lisp-eval-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1858,7 +1902,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "blue-lang-pkg-0.0.214": {
+      "blue-lang-pkg-0.0.302": {
         "runtime_dependencies": [
           {
             "name": "blake3",
@@ -1875,7 +1919,7 @@
           },
           {
             "name": "blue_lang_bidama",
-            "package_key": "blue-lang-bidama-0.0.214",
+            "package_key": "blue-lang-bidama-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1885,7 +1929,7 @@
           },
           {
             "name": "blue_lang_check",
-            "package_key": "blue-lang-check-0.0.214",
+            "package_key": "blue-lang-check-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1895,7 +1939,7 @@
           },
           {
             "name": "blue_lang_fmt",
-            "package_key": "blue-lang-fmt-0.0.214",
+            "package_key": "blue-lang-fmt-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1905,7 +1949,7 @@
           },
           {
             "name": "blue_lang_mondou",
-            "package_key": "blue-lang-mondou-0.0.214",
+            "package_key": "blue-lang-mondou-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1915,7 +1959,7 @@
           },
           {
             "name": "blue_lang_proc",
-            "package_key": "blue-lang-proc-0.0.214",
+            "package_key": "blue-lang-proc-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1925,7 +1969,7 @@
           },
           {
             "name": "blue_lang_runtime",
-            "package_key": "blue-lang-runtime-0.0.214",
+            "package_key": "blue-lang-runtime-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1935,7 +1979,7 @@
           },
           {
             "name": "blue_lang_syntax",
-            "package_key": "blue-lang-syntax-0.0.214",
+            "package_key": "blue-lang-syntax-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1945,7 +1989,7 @@
           },
           {
             "name": "blue_lang_waku",
-            "package_key": "blue-lang-waku-0.0.214",
+            "package_key": "blue-lang-waku-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1977,7 +2021,7 @@
           },
           {
             "name": "tatara_lisp",
-            "package_key": "tatara-lisp-0.4.17",
+            "package_key": "tatara-lisp-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -1987,7 +2031,7 @@
           },
           {
             "name": "tatara_lisp_eval",
-            "package_key": "tatara-lisp-eval-0.4.17",
+            "package_key": "tatara-lisp-eval-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -2011,7 +2055,7 @@
           "embedded"
         ]
       },
-      "blue-lang-runtime-0.0.214": {
+      "blue-lang-runtime-0.0.302": {
         "runtime_dependencies": [
           {
             "name": "bao",
@@ -2038,7 +2082,7 @@
           },
           {
             "name": "blue_lang_check",
-            "package_key": "blue-lang-check-0.0.214",
+            "package_key": "blue-lang-check-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -2048,7 +2092,7 @@
           },
           {
             "name": "blue_lang_fmt",
-            "package_key": "blue-lang-fmt-0.0.214",
+            "package_key": "blue-lang-fmt-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -2058,7 +2102,17 @@
           },
           {
             "name": "blue_lang_proc",
-            "package_key": "blue-lang-proc-0.0.214",
+            "package_key": "blue-lang-proc-0.0.302",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "blue_lang_saturate",
+            "package_key": "blue-lang-saturate-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -2068,7 +2122,7 @@
           },
           {
             "name": "blue_lang_syntax",
-            "package_key": "blue-lang-syntax-0.0.214",
+            "package_key": "blue-lang-syntax-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -2078,7 +2132,7 @@
           },
           {
             "name": "blue_lang_waku",
-            "package_key": "blue-lang-waku-0.0.214",
+            "package_key": "blue-lang-waku-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -2123,6 +2177,26 @@
             "tree": "target"
           },
           {
+            "name": "libc",
+            "package_key": "libc-0.2.191",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": "cfg(unix)",
+            "tree": "target"
+          },
+          {
+            "name": "nusb",
+            "package_key": "nusb-0.1.14",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": "cfg(not(target_arch = \"wasm32\"))",
+            "tree": "target"
+          },
+          {
             "name": "quick_xml",
             "package_key": "quick-xml-0.42.0",
             "kind": "normal",
@@ -2150,6 +2224,21 @@
             "uses_default_features": true,
             "optional": false,
             "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rustls",
+            "package_key": "rustls-0.23.46",
+            "kind": "normal",
+            "features": [
+              "logging",
+              "ring",
+              "std",
+              "tls12"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": "cfg(not(target_arch = \"wasm32\"))",
             "tree": "target"
           },
           {
@@ -2188,7 +2277,7 @@
           },
           {
             "name": "tatara_lisp",
-            "package_key": "tatara-lisp-0.4.17",
+            "package_key": "tatara-lisp-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -2198,7 +2287,7 @@
           },
           {
             "name": "tatara_lisp_eval",
-            "package_key": "tatara-lisp-eval-0.4.17",
+            "package_key": "tatara-lisp-eval-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -2214,6 +2303,16 @@
             "uses_default_features": true,
             "optional": false,
             "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "webpki_roots",
+            "package_key": "webpki-roots-0.26.11",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": "cfg(not(target_arch = \"wasm32\"))",
             "tree": "target"
           },
           {
@@ -2234,11 +2333,37 @@
         "build_dependencies": [],
         "features": []
       },
+      "blue-lang-saturate-0.0.302": {
+        "runtime_dependencies": [
+          {
+            "name": "egg",
+            "package_key": "egg-0.9.5",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tatara_lisp",
+            "package_key": "tatara-lisp-0.4.27",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
       "blue-lang-syntax-0.0.173": {
         "runtime_dependencies": [
           {
             "name": "tatara_lisp",
-            "package_key": "tatara-lisp-0.4.17",
+            "package_key": "tatara-lisp-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -2250,11 +2375,11 @@
         "build_dependencies": [],
         "features": []
       },
-      "blue-lang-syntax-0.0.214": {
+      "blue-lang-syntax-0.0.302": {
         "runtime_dependencies": [
           {
             "name": "tatara_lisp",
-            "package_key": "tatara-lisp-0.4.17",
+            "package_key": "tatara-lisp-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -2266,11 +2391,11 @@
         "build_dependencies": [],
         "features": []
       },
-      "blue-lang-waku-0.0.214": {
+      "blue-lang-waku-0.0.302": {
         "runtime_dependencies": [
           {
             "name": "blue_lang_syntax",
-            "package_key": "blue-lang-syntax-0.0.214",
+            "package_key": "blue-lang-syntax-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -2292,7 +2417,7 @@
           },
           {
             "name": "tatara_lisp",
-            "package_key": "tatara-lisp-0.4.17",
+            "package_key": "tatara-lisp-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -4382,8 +4507,39 @@
             "tree": "target"
           },
           {
+            "name": "zeroize",
+            "package_key": "zeroize-1.9.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "alloc",
+          "oid",
+          "std",
+          "zeroize"
+        ]
+      },
+      "der-0.8.3": {
+        "runtime_dependencies": [
+          {
+            "name": "const_oid",
+            "package_key": "const-oid-0.10.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
             "name": "pem_rfc7468",
-            "package_key": "pem-rfc7468-0.7.0",
+            "package_key": "pem-rfc7468-1.0.0",
             "kind": "normal",
             "features": [
               "alloc"
@@ -4409,7 +4565,6 @@
           "alloc",
           "oid",
           "pem",
-          "std",
           "zeroize"
         ]
       },
@@ -4706,26 +4861,6 @@
       "ed25519-2.2.3": {
         "runtime_dependencies": [
           {
-            "name": "pkcs8",
-            "package_key": "pkcs8-0.10.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "serde",
-            "package_key": "serde-1.0.229",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
             "name": "signature",
             "package_key": "signature-2.2.0",
             "kind": "normal",
@@ -4739,10 +4874,48 @@
         "build_dependencies": [],
         "features": [
           "alloc",
+          "std"
+        ]
+      },
+      "ed25519-3.0.0": {
+        "runtime_dependencies": [
+          {
+            "name": "pkcs8",
+            "package_key": "pkcs8-0.11.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serdect",
+            "package_key": "serdect-0.4.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "signature",
+            "package_key": "signature-3.0.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "alloc",
           "pem",
           "pkcs8",
-          "serde",
-          "std"
+          "serde"
         ]
       },
       "ed25519-dalek-2.2.0": {
@@ -4766,26 +4939,6 @@
             "features": [],
             "uses_default_features": false,
             "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "rand_core",
-            "package_key": "rand_core-0.6.4",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "serde",
-            "package_key": "serde-1.0.229",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": true,
             "target": null,
             "tree": "target"
           },
@@ -4823,15 +4976,208 @@
         "build_dependencies": [],
         "features": [
           "alloc",
+          "fast",
+          "std",
+          "zeroize"
+        ]
+      },
+      "ed25519-dalek-3.0.0": {
+        "runtime_dependencies": [
+          {
+            "name": "curve25519_dalek",
+            "package_key": "curve25519-dalek-5.1.0",
+            "kind": "normal",
+            "features": [
+              "digest"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "ed25519",
+            "package_key": "ed25519-3.0.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde",
+            "package_key": "serde-1.0.229",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "sha2",
+            "package_key": "sha2-0.11.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "signature",
+            "package_key": "signature-3.0.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "subtle",
+            "package_key": "subtle-2.6.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "zeroize",
+            "package_key": "zeroize-1.9.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "alloc",
           "default",
           "fast",
           "pem",
           "pkcs8",
-          "rand_core",
           "serde",
-          "std",
+          "signature",
           "zeroize"
         ]
+      },
+      "egg-0.9.5": {
+        "runtime_dependencies": [
+          {
+            "name": "env_logger",
+            "package_key": "env_logger-0.9.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "fxhash",
+            "package_key": "fxhash-0.2.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "hashbrown",
+            "package_key": "hashbrown-0.12.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "indexmap",
+            "package_key": "indexmap-1.9.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "instant",
+            "package_key": "instant-0.1.13",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "log",
+            "package_key": "log-0.4.35",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "smallvec",
+            "package_key": "smallvec-1.16.5",
+            "kind": "normal",
+            "features": [
+              "const_generics",
+              "union"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "symbol_table",
+            "package_key": "symbol_table-0.2.0",
+            "kind": "normal",
+            "features": [
+              "global"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "symbolic_expressions",
+            "package_key": "symbolic_expressions-5.0.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "thiserror",
+            "package_key": "thiserror-1.0.69",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
       },
       "either-1.19.0": {
         "runtime_dependencies": [],
@@ -5146,7 +5492,7 @@
           },
           {
             "name": "ed25519_dalek",
-            "package_key": "ed25519-dalek-2.2.0",
+            "package_key": "ed25519-dalek-3.0.0",
             "kind": "normal",
             "features": [
               "pem",
@@ -5488,7 +5834,7 @@
         "runtime_dependencies": [
           {
             "name": "blue_lang_host",
-            "package_key": "blue-lang-host-0.0.214",
+            "package_key": "blue-lang-host-0.0.302",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -7707,7 +8053,7 @@
           },
           {
             "name": "ed25519_dalek",
-            "package_key": "ed25519-dalek-2.2.0",
+            "package_key": "ed25519-dalek-3.0.0",
             "kind": "normal",
             "features": [
               "pem",
@@ -8285,10 +8631,9 @@
           },
           {
             "name": "ed25519_dalek",
-            "package_key": "ed25519-dalek-2.2.0",
+            "package_key": "ed25519-dalek-3.0.0",
             "kind": "normal",
             "features": [
-              "rand_core",
               "serde"
             ],
             "uses_default_features": true,
@@ -8513,7 +8858,7 @@
           },
           {
             "name": "ed25519_dalek",
-            "package_key": "ed25519-dalek-2.2.0",
+            "package_key": "ed25519-dalek-3.0.0",
             "kind": "normal",
             "features": [
               "pem",
@@ -9535,7 +9880,7 @@
           },
           {
             "name": "sui_eval",
-            "package_key": "sui-eval-0.1.243",
+            "package_key": "sui-eval-0.1.244",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -9842,6 +10187,24 @@
             "kind": "normal",
             "features": [
               "full"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "env_logger-0.9.3": {
+        "runtime_dependencies": [
+          {
+            "name": "log",
+            "package_key": "log-0.4.35",
+            "kind": "normal",
+            "features": [
+              "std"
             ],
             "uses_default_features": true,
             "optional": false,
@@ -10595,6 +10958,22 @@
           "slab",
           "std"
         ]
+      },
+      "fxhash-0.2.1": {
+        "runtime_dependencies": [
+          {
+            "name": "byteorder",
+            "package_key": "byteorder-1.5.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
       },
       "gen-macros-0.1.57": {
         "runtime_dependencies": [
@@ -13321,7 +13700,7 @@
           },
           {
             "name": "hashbrown",
-            "package_key": "hashbrown-0.17.1",
+            "package_key": "hashbrown-0.15.5",
             "kind": "normal",
             "features": [
               "default-hasher",
@@ -16400,6 +16779,27 @@
         "build_dependencies": [],
         "features": []
       },
+      "hashbrown-0.12.3": {
+        "runtime_dependencies": [
+          {
+            "name": "ahash",
+            "package_key": "ahash-0.7.9",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "ahash",
+          "default",
+          "inline-more",
+          "raw"
+        ]
+      },
       "hashbrown-0.14.5": {
         "runtime_dependencies": [],
         "build_dependencies": [],
@@ -17808,6 +18208,35 @@
           "std"
         ]
       },
+      "indexmap-1.9.3": {
+        "runtime_dependencies": [
+          {
+            "name": "hashbrown",
+            "package_key": "hashbrown-0.12.3",
+            "kind": "normal",
+            "features": [
+              "raw"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [
+          {
+            "name": "autocfg",
+            "package_key": "autocfg-1.5.1",
+            "kind": "build",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "host"
+          }
+        ],
+        "features": []
+      },
       "indexmap-2.14.2": {
         "runtime_dependencies": [
           {
@@ -17951,6 +18380,22 @@
           "serde",
           "yaml"
         ]
+      },
+      "instant-0.1.13": {
+        "runtime_dependencies": [
+          {
+            "name": "cfg_if",
+            "package_key": "cfg-if-1.0.5",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
       },
       "interval-heap-0.0.5": {
         "runtime_dependencies": [
@@ -19121,7 +19566,7 @@
           "os-poll"
         ]
       },
-      "monosashi-0.4.17": {
+      "monosashi-0.4.27": {
         "runtime_dependencies": [],
         "build_dependencies": [],
         "features": []
@@ -20002,7 +20447,7 @@
           "std"
         ]
       },
-      "pem-rfc7468-0.7.0": {
+      "pem-rfc7468-1.0.0": {
         "runtime_dependencies": [
           {
             "name": "base64ct",
@@ -20162,8 +20607,38 @@
         "build_dependencies": [],
         "features": [
           "alloc",
-          "pem",
           "std"
+        ]
+      },
+      "pkcs8-0.11.0": {
+        "runtime_dependencies": [
+          {
+            "name": "der",
+            "package_key": "der-0.8.3",
+            "kind": "normal",
+            "features": [
+              "oid"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "spki",
+            "package_key": "spki-0.8.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "alloc",
+          "pem"
         ]
       },
       "pkg-config-0.3.34": {
@@ -24817,6 +25292,32 @@
         "build_dependencies": [],
         "features": []
       },
+      "serdect-0.4.3": {
+        "runtime_dependencies": [
+          {
+            "name": "base16ct",
+            "package_key": "base16ct-1.0.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde",
+            "package_key": "serde-1.0.229",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
       "sha1-0.10.7": {
         "runtime_dependencies": [
           {
@@ -25316,6 +25817,13 @@
           "std"
         ]
       },
+      "signature-3.0.0": {
+        "runtime_dependencies": [],
+        "build_dependencies": [],
+        "features": [
+          "alloc"
+        ]
+      },
       "simd-adler32-0.3.10": {
         "runtime_dependencies": [],
         "build_dependencies": [],
@@ -25442,8 +25950,28 @@
         "build_dependencies": [],
         "features": [
           "alloc",
-          "pem",
           "std"
+        ]
+      },
+      "spki-0.8.1": {
+        "runtime_dependencies": [
+          {
+            "name": "der",
+            "package_key": "der-0.8.3",
+            "kind": "normal",
+            "features": [
+              "oid"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "alloc",
+          "pem"
         ]
       },
       "stable_deref_trait-1.2.1": {
@@ -25519,9 +26047,11 @@
       "subtle-2.6.1": {
         "runtime_dependencies": [],
         "build_dependencies": [],
-        "features": []
+        "features": [
+          "const-generics"
+        ]
       },
-      "sui-bytecode-0.1.243": {
+      "sui-bytecode-0.1.245": {
         "runtime_dependencies": [
           {
             "name": "rnix",
@@ -25565,7 +26095,7 @@
           },
           {
             "name": "sui_compat",
-            "package_key": "sui-compat-0.1.243",
+            "package_key": "sui-compat-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -25575,7 +26105,7 @@
           },
           {
             "name": "sui_intern",
-            "package_key": "sui-intern-0.1.243",
+            "package_key": "sui-intern-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -25585,7 +26115,7 @@
           },
           {
             "name": "sui_normalize",
-            "package_key": "sui-normalize-0.1.243",
+            "package_key": "sui-normalize-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -25595,7 +26125,7 @@
           },
           {
             "name": "sui_spec",
-            "package_key": "sui-spec-0.1.243",
+            "package_key": "sui-spec-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -25605,7 +26135,7 @@
           },
           {
             "name": "sui_store",
-            "package_key": "sui-store-0.1.243",
+            "package_key": "sui-store-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": false,
@@ -25627,7 +26157,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "sui-compat-0.1.243": {
+      "sui-compat-0.1.245": {
         "runtime_dependencies": [
           {
             "name": "base64",
@@ -25641,12 +26171,9 @@
           },
           {
             "name": "ed25519_dalek",
-            "package_key": "ed25519-dalek-2.2.0",
+            "package_key": "ed25519-dalek-3.0.0",
             "kind": "normal",
-            "features": [
-              "rand_core",
-              "std"
-            ],
+            "features": [],
             "uses_default_features": true,
             "optional": false,
             "target": null,
@@ -25770,7 +26297,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "sui-eval-0.1.243": {
+      "sui-eval-0.1.244": {
         "runtime_dependencies": [
           {
             "name": "base64",
@@ -26015,7 +26542,7 @@
           },
           {
             "name": "sui_bytecode",
-            "package_key": "sui-bytecode-0.1.243",
+            "package_key": "sui-bytecode-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -26025,7 +26552,7 @@
           },
           {
             "name": "sui_compat",
-            "package_key": "sui-compat-0.1.243",
+            "package_key": "sui-compat-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -26035,7 +26562,7 @@
           },
           {
             "name": "sui_graph_store",
-            "package_key": "sui-graph-store-0.1.243",
+            "package_key": "sui-graph-store-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -26045,7 +26572,7 @@
           },
           {
             "name": "sui_intern",
-            "package_key": "sui-intern-0.1.243",
+            "package_key": "sui-intern-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -26055,7 +26582,7 @@
           },
           {
             "name": "sui_normalize",
-            "package_key": "sui-normalize-0.1.243",
+            "package_key": "sui-normalize-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -26065,7 +26592,7 @@
           },
           {
             "name": "sui_resolve",
-            "package_key": "sui-resolve-0.1.243",
+            "package_key": "sui-resolve-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -26075,7 +26602,7 @@
           },
           {
             "name": "sui_spec",
-            "package_key": "sui-spec-0.1.243",
+            "package_key": "sui-spec-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -26085,7 +26612,7 @@
           },
           {
             "name": "sui_store",
-            "package_key": "sui-store-0.1.243",
+            "package_key": "sui-store-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": false,
@@ -26159,7 +26686,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "sui-graph-store-0.1.243": {
+      "sui-graph-store-0.1.245": {
         "runtime_dependencies": [
           {
             "name": "blake3",
@@ -26249,7 +26776,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "sui-intern-0.1.243": {
+      "sui-intern-0.1.245": {
         "runtime_dependencies": [
           {
             "name": "blake3",
@@ -26275,7 +26802,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "sui-normalize-0.1.243": {
+      "sui-normalize-0.1.245": {
         "runtime_dependencies": [
           {
             "name": "rnix",
@@ -26309,7 +26836,7 @@
           },
           {
             "name": "sui_intern",
-            "package_key": "sui-intern-0.1.243",
+            "package_key": "sui-intern-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -26321,7 +26848,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "sui-resolve-0.1.243": {
+      "sui-resolve-0.1.245": {
         "runtime_dependencies": [
           {
             "name": "rnix",
@@ -26355,7 +26882,7 @@
           },
           {
             "name": "sui_intern",
-            "package_key": "sui-intern-0.1.243",
+            "package_key": "sui-intern-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -26367,7 +26894,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "sui-spec-0.1.243": {
+      "sui-spec-0.1.245": {
         "runtime_dependencies": [
           {
             "name": "base64",
@@ -26527,7 +27054,7 @@
           },
           {
             "name": "sui_compat",
-            "package_key": "sui-compat-0.1.243",
+            "package_key": "sui-compat-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -26589,7 +27116,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "sui-store-0.1.243": {
+      "sui-store-0.1.245": {
         "runtime_dependencies": [
           {
             "name": "async_trait",
@@ -26613,12 +27140,9 @@
           },
           {
             "name": "ed25519_dalek",
-            "package_key": "ed25519-dalek-2.2.0",
+            "package_key": "ed25519-dalek-3.0.0",
             "kind": "normal",
-            "features": [
-              "rand_core",
-              "std"
-            ],
+            "features": [],
             "uses_default_features": true,
             "optional": false,
             "target": null,
@@ -26686,7 +27210,7 @@
           },
           {
             "name": "sui_compat",
-            "package_key": "sui-compat-0.1.243",
+            "package_key": "sui-compat-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -26696,7 +27220,7 @@
           },
           {
             "name": "sui_graph_store",
-            "package_key": "sui-graph-store-0.1.243",
+            "package_key": "sui-graph-store-0.1.245",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -26757,6 +27281,40 @@
             "tree": "target"
           }
         ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "symbol_table-0.2.0": {
+        "runtime_dependencies": [
+          {
+            "name": "ahash",
+            "package_key": "ahash-0.7.9",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "hashbrown",
+            "package_key": "hashbrown-0.12.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "default",
+          "global"
+        ]
+      },
+      "symbolic_expressions-5.0.3": {
+        "runtime_dependencies": [],
         "build_dependencies": [],
         "features": []
       },
@@ -26971,7 +27529,7 @@
           "proc-macro"
         ]
       },
-      "tameshi-0.1.13": {
+      "tameshi-0.1.15": {
         "runtime_dependencies": [
           {
             "name": "blake3",
@@ -27083,11 +27641,11 @@
         "build_dependencies": [],
         "features": []
       },
-      "tatara-closed-set-0.4.17": {
+      "tatara-closed-set-0.4.27": {
         "runtime_dependencies": [
           {
             "name": "tatara_closed_set_derive",
-            "package_key": "tatara-closed-set-derive-0.4.17",
+            "package_key": "tatara-closed-set-derive-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -27137,7 +27695,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "tatara-closed-set-derive-0.4.17": {
+      "tatara-closed-set-derive-0.4.27": {
         "runtime_dependencies": [
           {
             "name": "proc_macro2",
@@ -27245,7 +27803,7 @@
           "default"
         ]
       },
-      "tatara-lisp-0.4.17": {
+      "tatara-lisp-0.4.27": {
         "runtime_dependencies": [
           {
             "name": "blake3",
@@ -27281,7 +27839,7 @@
           },
           {
             "name": "tatara_closed_set",
-            "package_key": "tatara-closed-set-0.4.17",
+            "package_key": "tatara-closed-set-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -27291,7 +27849,7 @@
           },
           {
             "name": "tatara_lisp_derive",
-            "package_key": "tatara-lisp-derive-0.4.17",
+            "package_key": "tatara-lisp-derive-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -27353,7 +27911,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "tatara-lisp-derive-0.4.17": {
+      "tatara-lisp-derive-0.4.27": {
         "runtime_dependencies": [
           {
             "name": "proc_macro2",
@@ -27391,7 +27949,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "tatara-lisp-eval-0.4.17": {
+      "tatara-lisp-eval-0.4.27": {
         "runtime_dependencies": [
           {
             "name": "arc_swap",
@@ -27425,7 +27983,7 @@
           },
           {
             "name": "monosashi",
-            "package_key": "monosashi-0.4.17",
+            "package_key": "monosashi-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -27457,7 +28015,7 @@
           },
           {
             "name": "tatara_closed_set",
-            "package_key": "tatara-closed-set-0.4.17",
+            "package_key": "tatara-closed-set-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -27467,7 +28025,7 @@
           },
           {
             "name": "tatara_lisp",
-            "package_key": "tatara-lisp-0.4.17",
+            "package_key": "tatara-lisp-0.4.27",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -27634,7 +28192,7 @@
           },
           {
             "name": "getrandom",
-            "package_key": "getrandom-0.4.3",
+            "package_key": "getrandom-0.3.4",
             "kind": "normal",
             "features": [],
             "uses_default_features": false,
@@ -32363,6 +32921,22 @@
           "default"
         ]
       },
+      "webpki-roots-0.26.11": {
+        "runtime_dependencies": [
+          {
+            "name": "parent",
+            "package_key": "webpki-roots-1.0.12",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
       "webpki-roots-1.0.12": {
         "runtime_dependencies": [
           {
@@ -33759,11 +34333,11 @@
               "std"
             ]
           },
-          "blue-lang-host-0.0.214": {
+          "blue-lang-host-0.0.302": {
             "runtime_dependencies": [
               {
                 "name": "blue_lang_host_macros",
-                "package_key": "blue-lang-host-macros-0.0.214",
+                "package_key": "blue-lang-host-macros-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -33773,7 +34347,7 @@
               },
               {
                 "name": "blue_lang_pkg",
-                "package_key": "blue-lang-pkg-0.0.214",
+                "package_key": "blue-lang-pkg-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -33783,7 +34357,7 @@
               },
               {
                 "name": "blue_lang_runtime",
-                "package_key": "blue-lang-runtime-0.0.214",
+                "package_key": "blue-lang-runtime-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -33793,7 +34367,7 @@
               },
               {
                 "name": "blue_lang_waku",
-                "package_key": "blue-lang-waku-0.0.214",
+                "package_key": "blue-lang-waku-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -33825,7 +34399,7 @@
               },
               {
                 "name": "tatara_lisp",
-                "package_key": "tatara-lisp-0.4.17",
+                "package_key": "tatara-lisp-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -33835,7 +34409,7 @@
               },
               {
                 "name": "tatara_lisp_eval",
-                "package_key": "tatara-lisp-eval-0.4.17",
+                "package_key": "tatara-lisp-eval-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -33860,7 +34434,7 @@
               "packages"
             ]
           },
-          "blue-lang-proc-0.0.214": {
+          "blue-lang-proc-0.0.302": {
             "runtime_dependencies": [
               {
                 "name": "blake3",
@@ -33877,7 +34451,7 @@
               },
               {
                 "name": "blue_lang_waku",
-                "package_key": "blue-lang-waku-0.0.214",
+                "package_key": "blue-lang-waku-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -33907,7 +34481,7 @@
               },
               {
                 "name": "tatara_lisp",
-                "package_key": "tatara-lisp-0.4.17",
+                "package_key": "tatara-lisp-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -33917,7 +34491,7 @@
               },
               {
                 "name": "tatara_lisp_eval",
-                "package_key": "tatara-lisp-eval-0.4.17",
+                "package_key": "tatara-lisp-eval-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -34306,6 +34880,72 @@
               "zeroize"
             ]
           },
+          "curve25519-dalek-5.1.0": {
+            "runtime_dependencies": [
+              {
+                "name": "cfg_if",
+                "package_key": "cfg-if-1.0.5",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "digest",
+                "package_key": "digest-0.11.3",
+                "kind": "normal",
+                "features": [
+                  "block-api"
+                ],
+                "uses_default_features": false,
+                "optional": true,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "subtle",
+                "package_key": "subtle-2.6.1",
+                "kind": "normal",
+                "features": [
+                  "const-generics"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "zeroize",
+                "package_key": "zeroize-1.9.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [
+              {
+                "name": "rustc_version",
+                "package_key": "rustc_version-0.4.1",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              }
+            ],
+            "features": [
+              "alloc",
+              "digest",
+              "precomputed-tables",
+              "zeroize"
+            ]
+          },
           "encoding_rs-0.8.44": {
             "runtime_dependencies": [
               {
@@ -34579,6 +35219,32 @@
               "fallback"
             ]
           },
+          "io-kit-sys-0.4.1": {
+            "runtime_dependencies": [
+              {
+                "name": "core_foundation_sys",
+                "package_key": "core-foundation-sys-0.8.7",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "mach2",
+                "package_key": "mach2-0.4.3",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": []
+          },
           "keccak-0.1.6": {
             "runtime_dependencies": [
               {
@@ -34594,6 +35260,24 @@
             ],
             "build_dependencies": [],
             "features": []
+          },
+          "mach2-0.4.3": {
+            "runtime_dependencies": [
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(any(target_os = \"macos\", target_os = \"ios\"))",
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": [
+              "default"
+            ]
           },
           "mach2-0.6.0": {
             "runtime_dependencies": [],
@@ -34695,6 +35379,92 @@
               "objc2-core-foundation",
               "objc2-core-services"
             ]
+          },
+          "nusb-0.1.14": {
+            "runtime_dependencies": [
+              {
+                "name": "atomic_waker",
+                "package_key": "atomic-waker-1.1.2",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "core_foundation",
+                "package_key": "core-foundation-0.9.4",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"macos\")",
+                "tree": "target"
+              },
+              {
+                "name": "core_foundation_sys",
+                "package_key": "core-foundation-sys-0.8.7",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"macos\")",
+                "tree": "target"
+              },
+              {
+                "name": "futures_core",
+                "package_key": "futures-core-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "io_kit_sys",
+                "package_key": "io-kit-sys-0.4.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"macos\")",
+                "tree": "target"
+              },
+              {
+                "name": "log",
+                "package_key": "log-0.4.35",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "once_cell",
+                "package_key": "once_cell-1.21.4",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "slab",
+                "package_key": "slab-0.4.12",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": []
           },
           "objc2-core-foundation-0.3.2": {
             "runtime_dependencies": [
@@ -35609,11 +36379,11 @@
               "std"
             ]
           },
-          "blue-lang-host-0.0.214": {
+          "blue-lang-host-0.0.302": {
             "runtime_dependencies": [
               {
                 "name": "blue_lang_host_macros",
-                "package_key": "blue-lang-host-macros-0.0.214",
+                "package_key": "blue-lang-host-macros-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -35623,7 +36393,7 @@
               },
               {
                 "name": "blue_lang_pkg",
-                "package_key": "blue-lang-pkg-0.0.214",
+                "package_key": "blue-lang-pkg-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -35633,7 +36403,7 @@
               },
               {
                 "name": "blue_lang_runtime",
-                "package_key": "blue-lang-runtime-0.0.214",
+                "package_key": "blue-lang-runtime-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -35643,7 +36413,7 @@
               },
               {
                 "name": "blue_lang_waku",
-                "package_key": "blue-lang-waku-0.0.214",
+                "package_key": "blue-lang-waku-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -35688,7 +36458,7 @@
               },
               {
                 "name": "tatara_lisp",
-                "package_key": "tatara-lisp-0.4.17",
+                "package_key": "tatara-lisp-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -35698,7 +36468,7 @@
               },
               {
                 "name": "tatara_lisp_eval",
-                "package_key": "tatara-lisp-eval-0.4.17",
+                "package_key": "tatara-lisp-eval-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -35723,7 +36493,7 @@
               "packages"
             ]
           },
-          "blue-lang-proc-0.0.214": {
+          "blue-lang-proc-0.0.302": {
             "runtime_dependencies": [
               {
                 "name": "blake3",
@@ -35740,7 +36510,7 @@
               },
               {
                 "name": "blue_lang_waku",
-                "package_key": "blue-lang-waku-0.0.214",
+                "package_key": "blue-lang-waku-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -35775,7 +36545,7 @@
               },
               {
                 "name": "tatara_lisp",
-                "package_key": "tatara-lisp-0.4.17",
+                "package_key": "tatara-lisp-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -35785,7 +36555,7 @@
               },
               {
                 "name": "tatara_lisp_eval",
-                "package_key": "tatara-lisp-eval-0.4.17",
+                "package_key": "tatara-lisp-eval-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -36083,6 +36853,72 @@
                 "package_key": "subtle-2.6.1",
                 "kind": "normal",
                 "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "zeroize",
+                "package_key": "zeroize-1.9.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [
+              {
+                "name": "rustc_version",
+                "package_key": "rustc_version-0.4.1",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              }
+            ],
+            "features": [
+              "alloc",
+              "digest",
+              "precomputed-tables",
+              "zeroize"
+            ]
+          },
+          "curve25519-dalek-5.1.0": {
+            "runtime_dependencies": [
+              {
+                "name": "cfg_if",
+                "package_key": "cfg-if-1.0.5",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "digest",
+                "package_key": "digest-0.11.3",
+                "kind": "normal",
+                "features": [
+                  "block-api"
+                ],
+                "uses_default_features": false,
+                "optional": true,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "subtle",
+                "package_key": "subtle-2.6.1",
+                "kind": "normal",
+                "features": [
+                  "const-generics"
+                ],
                 "uses_default_features": false,
                 "optional": false,
                 "target": null,
@@ -36456,6 +37292,21 @@
               "xdp"
             ]
           },
+          "linux-raw-sys-0.4.15": {
+            "runtime_dependencies": [],
+            "build_dependencies": [],
+            "features": [
+              "elf",
+              "errno",
+              "general",
+              "if_ether",
+              "ioctl",
+              "net",
+              "netlink",
+              "no_std",
+              "xdp"
+            ]
+          },
           "memfd-0.6.6": {
             "runtime_dependencies": [
               {
@@ -36560,6 +37411,86 @@
               "objc2-core-services"
             ]
           },
+          "nusb-0.1.14": {
+            "runtime_dependencies": [
+              {
+                "name": "atomic_waker",
+                "package_key": "atomic-waker-1.1.2",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "futures_core",
+                "package_key": "futures-core-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(any(target_os = \"linux\", target_os = \"android\"))",
+                "tree": "target"
+              },
+              {
+                "name": "log",
+                "package_key": "log-0.4.35",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "once_cell",
+                "package_key": "once_cell-1.21.4",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "rustix",
+                "package_key": "rustix-0.38.44",
+                "kind": "normal",
+                "features": [
+                  "event",
+                  "fs",
+                  "net"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(any(target_os = \"linux\", target_os = \"android\"))",
+                "tree": "target"
+              },
+              {
+                "name": "slab",
+                "package_key": "slab-0.4.12",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": []
+          },
           "openssl-probe-0.2.2": {
             "runtime_dependencies": [],
             "build_dependencies": [],
@@ -36661,6 +37592,111 @@
               "default",
               "dev_urandom_fallback",
               "wasm32_unknown_unknown_js"
+            ]
+          },
+          "rustix-0.38.44": {
+            "runtime_dependencies": [
+              {
+                "name": "bitflags",
+                "package_key": "bitflags-2.13.2",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc_errno",
+                "package_key": "errno-0.3.15",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": "cfg(all(not(rustix_use_libc), not(miri), target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\"))))",
+                "tree": "target"
+              },
+              {
+                "name": "libc_errno",
+                "package_key": "errno-0.3.15",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(not(windows), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))",
+                "tree": "target"
+              },
+              {
+                "name": "libc_errno",
+                "package_key": "errno-0.3.15",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(windows)",
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": "cfg(all(not(rustix_use_libc), not(miri), target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\"))))",
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(not(windows), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))",
+                "tree": "target"
+              },
+              {
+                "name": "linux_raw_sys",
+                "package_key": "linux-raw-sys-0.4.15",
+                "kind": "normal",
+                "features": [
+                  "general",
+                  "ioctl",
+                  "no_std"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(any(target_os = \"android\", target_os = \"linux\"), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))",
+                "tree": "target"
+              },
+              {
+                "name": "linux_raw_sys",
+                "package_key": "linux-raw-sys-0.4.15",
+                "kind": "normal",
+                "features": [
+                  "elf",
+                  "errno",
+                  "general",
+                  "ioctl",
+                  "no_std"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(not(rustix_use_libc), not(miri), target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\"))))",
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": [
+              "alloc",
+              "default",
+              "event",
+              "fs",
+              "libc-extra-traits",
+              "net",
+              "std",
+              "use-libc-auxv"
             ]
           },
           "rustix-1.1.6": {
@@ -37297,11 +38333,11 @@
               "std"
             ]
           },
-          "blue-lang-host-0.0.214": {
+          "blue-lang-host-0.0.302": {
             "runtime_dependencies": [
               {
                 "name": "blue_lang_host_macros",
-                "package_key": "blue-lang-host-macros-0.0.214",
+                "package_key": "blue-lang-host-macros-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -37311,7 +38347,7 @@
               },
               {
                 "name": "blue_lang_pkg",
-                "package_key": "blue-lang-pkg-0.0.214",
+                "package_key": "blue-lang-pkg-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -37321,7 +38357,7 @@
               },
               {
                 "name": "blue_lang_runtime",
-                "package_key": "blue-lang-runtime-0.0.214",
+                "package_key": "blue-lang-runtime-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -37331,7 +38367,7 @@
               },
               {
                 "name": "blue_lang_waku",
-                "package_key": "blue-lang-waku-0.0.214",
+                "package_key": "blue-lang-waku-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -37376,7 +38412,7 @@
               },
               {
                 "name": "tatara_lisp",
-                "package_key": "tatara-lisp-0.4.17",
+                "package_key": "tatara-lisp-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -37386,7 +38422,7 @@
               },
               {
                 "name": "tatara_lisp_eval",
-                "package_key": "tatara-lisp-eval-0.4.17",
+                "package_key": "tatara-lisp-eval-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -37411,7 +38447,7 @@
               "packages"
             ]
           },
-          "blue-lang-proc-0.0.214": {
+          "blue-lang-proc-0.0.302": {
             "runtime_dependencies": [
               {
                 "name": "blake3",
@@ -37428,7 +38464,7 @@
               },
               {
                 "name": "blue_lang_waku",
-                "package_key": "blue-lang-waku-0.0.214",
+                "package_key": "blue-lang-waku-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -37463,7 +38499,7 @@
               },
               {
                 "name": "tatara_lisp",
-                "package_key": "tatara-lisp-0.4.17",
+                "package_key": "tatara-lisp-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -37473,7 +38509,7 @@
               },
               {
                 "name": "tatara_lisp_eval",
-                "package_key": "tatara-lisp-eval-0.4.17",
+                "package_key": "tatara-lisp-eval-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -37771,6 +38807,72 @@
                 "package_key": "subtle-2.6.1",
                 "kind": "normal",
                 "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "zeroize",
+                "package_key": "zeroize-1.9.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [
+              {
+                "name": "rustc_version",
+                "package_key": "rustc_version-0.4.1",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              }
+            ],
+            "features": [
+              "alloc",
+              "digest",
+              "precomputed-tables",
+              "zeroize"
+            ]
+          },
+          "curve25519-dalek-5.1.0": {
+            "runtime_dependencies": [
+              {
+                "name": "cfg_if",
+                "package_key": "cfg-if-1.0.5",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "digest",
+                "package_key": "digest-0.11.3",
+                "kind": "normal",
+                "features": [
+                  "block-api"
+                ],
+                "uses_default_features": false,
+                "optional": true,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "subtle",
+                "package_key": "subtle-2.6.1",
+                "kind": "normal",
+                "features": [
+                  "const-generics"
+                ],
                 "uses_default_features": false,
                 "optional": false,
                 "target": null,
@@ -38144,6 +39246,21 @@
               "xdp"
             ]
           },
+          "linux-raw-sys-0.4.15": {
+            "runtime_dependencies": [],
+            "build_dependencies": [],
+            "features": [
+              "elf",
+              "errno",
+              "general",
+              "if_ether",
+              "ioctl",
+              "net",
+              "netlink",
+              "no_std",
+              "xdp"
+            ]
+          },
           "memfd-0.6.6": {
             "runtime_dependencies": [
               {
@@ -38248,6 +39365,86 @@
               "objc2-core-services"
             ]
           },
+          "nusb-0.1.14": {
+            "runtime_dependencies": [
+              {
+                "name": "atomic_waker",
+                "package_key": "atomic-waker-1.1.2",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "futures_core",
+                "package_key": "futures-core-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(any(target_os = \"linux\", target_os = \"android\"))",
+                "tree": "target"
+              },
+              {
+                "name": "log",
+                "package_key": "log-0.4.35",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "once_cell",
+                "package_key": "once_cell-1.21.4",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "rustix",
+                "package_key": "rustix-0.38.44",
+                "kind": "normal",
+                "features": [
+                  "event",
+                  "fs",
+                  "net"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(any(target_os = \"linux\", target_os = \"android\"))",
+                "tree": "target"
+              },
+              {
+                "name": "slab",
+                "package_key": "slab-0.4.12",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": []
+          },
           "openssl-probe-0.2.2": {
             "runtime_dependencies": [],
             "build_dependencies": [],
@@ -38349,6 +39546,111 @@
               "default",
               "dev_urandom_fallback",
               "wasm32_unknown_unknown_js"
+            ]
+          },
+          "rustix-0.38.44": {
+            "runtime_dependencies": [
+              {
+                "name": "bitflags",
+                "package_key": "bitflags-2.13.2",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc_errno",
+                "package_key": "errno-0.3.15",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": "cfg(all(not(rustix_use_libc), not(miri), target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\"))))",
+                "tree": "target"
+              },
+              {
+                "name": "libc_errno",
+                "package_key": "errno-0.3.15",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(not(windows), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))",
+                "tree": "target"
+              },
+              {
+                "name": "libc_errno",
+                "package_key": "errno-0.3.15",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(windows)",
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": "cfg(all(not(rustix_use_libc), not(miri), target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\"))))",
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(not(windows), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))",
+                "tree": "target"
+              },
+              {
+                "name": "linux_raw_sys",
+                "package_key": "linux-raw-sys-0.4.15",
+                "kind": "normal",
+                "features": [
+                  "general",
+                  "ioctl",
+                  "no_std"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(any(target_os = \"android\", target_os = \"linux\"), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))",
+                "tree": "target"
+              },
+              {
+                "name": "linux_raw_sys",
+                "package_key": "linux-raw-sys-0.4.15",
+                "kind": "normal",
+                "features": [
+                  "elf",
+                  "errno",
+                  "general",
+                  "ioctl",
+                  "no_std"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(not(rustix_use_libc), not(miri), target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\"))))",
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": [
+              "alloc",
+              "default",
+              "event",
+              "fs",
+              "libc-extra-traits",
+              "net",
+              "std",
+              "use-libc-auxv"
             ]
           },
           "rustix-1.1.6": {
@@ -38995,11 +40297,11 @@
               "std"
             ]
           },
-          "blue-lang-host-0.0.214": {
+          "blue-lang-host-0.0.302": {
             "runtime_dependencies": [
               {
                 "name": "blue_lang_host_macros",
-                "package_key": "blue-lang-host-macros-0.0.214",
+                "package_key": "blue-lang-host-macros-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -39009,7 +40311,7 @@
               },
               {
                 "name": "blue_lang_pkg",
-                "package_key": "blue-lang-pkg-0.0.214",
+                "package_key": "blue-lang-pkg-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -39019,7 +40321,7 @@
               },
               {
                 "name": "blue_lang_runtime",
-                "package_key": "blue-lang-runtime-0.0.214",
+                "package_key": "blue-lang-runtime-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -39029,7 +40331,7 @@
               },
               {
                 "name": "blue_lang_waku",
-                "package_key": "blue-lang-waku-0.0.214",
+                "package_key": "blue-lang-waku-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -39061,7 +40363,7 @@
               },
               {
                 "name": "tatara_lisp",
-                "package_key": "tatara-lisp-0.4.17",
+                "package_key": "tatara-lisp-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -39071,7 +40373,7 @@
               },
               {
                 "name": "tatara_lisp_eval",
-                "package_key": "tatara-lisp-eval-0.4.17",
+                "package_key": "tatara-lisp-eval-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -39096,7 +40398,7 @@
               "packages"
             ]
           },
-          "blue-lang-proc-0.0.214": {
+          "blue-lang-proc-0.0.302": {
             "runtime_dependencies": [
               {
                 "name": "blake3",
@@ -39113,7 +40415,7 @@
               },
               {
                 "name": "blue_lang_waku",
-                "package_key": "blue-lang-waku-0.0.214",
+                "package_key": "blue-lang-waku-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -39143,7 +40445,7 @@
               },
               {
                 "name": "tatara_lisp",
-                "package_key": "tatara-lisp-0.4.17",
+                "package_key": "tatara-lisp-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -39153,7 +40455,7 @@
               },
               {
                 "name": "tatara_lisp_eval",
-                "package_key": "tatara-lisp-eval-0.4.17",
+                "package_key": "tatara-lisp-eval-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -39510,6 +40812,92 @@
               "zeroize"
             ]
           },
+          "curve25519-dalek-5.1.0": {
+            "runtime_dependencies": [
+              {
+                "name": "cfg_if",
+                "package_key": "cfg-if-1.0.5",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "cpufeatures",
+                "package_key": "cpufeatures-0.3.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_arch = \"x86_64\")",
+                "tree": "target"
+              },
+              {
+                "name": "curve25519_dalek_derive",
+                "package_key": "curve25519-dalek-derive-0.1.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(all(not(curve25519_dalek_backend = \"fiat\"), not(curve25519_dalek_backend = \"serial\"), target_arch = \"x86_64\"))",
+                "tree": "host"
+              },
+              {
+                "name": "digest",
+                "package_key": "digest-0.11.3",
+                "kind": "normal",
+                "features": [
+                  "block-api"
+                ],
+                "uses_default_features": false,
+                "optional": true,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "subtle",
+                "package_key": "subtle-2.6.1",
+                "kind": "normal",
+                "features": [
+                  "const-generics"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "zeroize",
+                "package_key": "zeroize-1.9.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [
+              {
+                "name": "rustc_version",
+                "package_key": "rustc_version-0.4.1",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              }
+            ],
+            "features": [
+              "alloc",
+              "digest",
+              "precomputed-tables",
+              "zeroize"
+            ]
+          },
           "curve25519-dalek-derive-0.1.1": {
             "runtime_dependencies": [
               {
@@ -39831,10 +41219,54 @@
               "fallback"
             ]
           },
+          "io-kit-sys-0.4.1": {
+            "runtime_dependencies": [
+              {
+                "name": "core_foundation_sys",
+                "package_key": "core-foundation-sys-0.8.7",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "mach2",
+                "package_key": "mach2-0.4.3",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": []
+          },
           "keccak-0.1.6": {
             "runtime_dependencies": [],
             "build_dependencies": [],
             "features": []
+          },
+          "mach2-0.4.3": {
+            "runtime_dependencies": [
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(any(target_os = \"macos\", target_os = \"ios\"))",
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": [
+              "default"
+            ]
           },
           "mach2-0.6.0": {
             "runtime_dependencies": [],
@@ -39936,6 +41368,92 @@
               "objc2-core-foundation",
               "objc2-core-services"
             ]
+          },
+          "nusb-0.1.14": {
+            "runtime_dependencies": [
+              {
+                "name": "atomic_waker",
+                "package_key": "atomic-waker-1.1.2",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "core_foundation",
+                "package_key": "core-foundation-0.9.4",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"macos\")",
+                "tree": "target"
+              },
+              {
+                "name": "core_foundation_sys",
+                "package_key": "core-foundation-sys-0.8.7",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"macos\")",
+                "tree": "target"
+              },
+              {
+                "name": "futures_core",
+                "package_key": "futures-core-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "io_kit_sys",
+                "package_key": "io-kit-sys-0.4.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"macos\")",
+                "tree": "target"
+              },
+              {
+                "name": "log",
+                "package_key": "log-0.4.35",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "once_cell",
+                "package_key": "once_cell-1.21.4",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "slab",
+                "package_key": "slab-0.4.12",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": []
           },
           "objc2-core-foundation-0.3.2": {
             "runtime_dependencies": [
@@ -40850,11 +42368,11 @@
               "std"
             ]
           },
-          "blue-lang-host-0.0.214": {
+          "blue-lang-host-0.0.302": {
             "runtime_dependencies": [
               {
                 "name": "blue_lang_host_macros",
-                "package_key": "blue-lang-host-macros-0.0.214",
+                "package_key": "blue-lang-host-macros-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -40864,7 +42382,7 @@
               },
               {
                 "name": "blue_lang_pkg",
-                "package_key": "blue-lang-pkg-0.0.214",
+                "package_key": "blue-lang-pkg-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -40874,7 +42392,7 @@
               },
               {
                 "name": "blue_lang_runtime",
-                "package_key": "blue-lang-runtime-0.0.214",
+                "package_key": "blue-lang-runtime-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -40884,7 +42402,7 @@
               },
               {
                 "name": "blue_lang_waku",
-                "package_key": "blue-lang-waku-0.0.214",
+                "package_key": "blue-lang-waku-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -40929,7 +42447,7 @@
               },
               {
                 "name": "tatara_lisp",
-                "package_key": "tatara-lisp-0.4.17",
+                "package_key": "tatara-lisp-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -40939,7 +42457,7 @@
               },
               {
                 "name": "tatara_lisp_eval",
-                "package_key": "tatara-lisp-eval-0.4.17",
+                "package_key": "tatara-lisp-eval-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -40964,7 +42482,7 @@
               "packages"
             ]
           },
-          "blue-lang-proc-0.0.214": {
+          "blue-lang-proc-0.0.302": {
             "runtime_dependencies": [
               {
                 "name": "blake3",
@@ -40981,7 +42499,7 @@
               },
               {
                 "name": "blue_lang_waku",
-                "package_key": "blue-lang-waku-0.0.214",
+                "package_key": "blue-lang-waku-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -41016,7 +42534,7 @@
               },
               {
                 "name": "tatara_lisp",
-                "package_key": "tatara-lisp-0.4.17",
+                "package_key": "tatara-lisp-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -41026,7 +42544,7 @@
               },
               {
                 "name": "tatara_lisp_eval",
-                "package_key": "tatara-lisp-eval-0.4.17",
+                "package_key": "tatara-lisp-eval-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -41292,6 +42810,92 @@
                 "package_key": "subtle-2.6.1",
                 "kind": "normal",
                 "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "zeroize",
+                "package_key": "zeroize-1.9.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [
+              {
+                "name": "rustc_version",
+                "package_key": "rustc_version-0.4.1",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              }
+            ],
+            "features": [
+              "alloc",
+              "digest",
+              "precomputed-tables",
+              "zeroize"
+            ]
+          },
+          "curve25519-dalek-5.1.0": {
+            "runtime_dependencies": [
+              {
+                "name": "cfg_if",
+                "package_key": "cfg-if-1.0.5",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "cpufeatures",
+                "package_key": "cpufeatures-0.3.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_arch = \"x86_64\")",
+                "tree": "target"
+              },
+              {
+                "name": "curve25519_dalek_derive",
+                "package_key": "curve25519-dalek-derive-0.1.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(all(not(curve25519_dalek_backend = \"fiat\"), not(curve25519_dalek_backend = \"serial\"), target_arch = \"x86_64\"))",
+                "tree": "host"
+              },
+              {
+                "name": "digest",
+                "package_key": "digest-0.11.3",
+                "kind": "normal",
+                "features": [
+                  "block-api"
+                ],
+                "uses_default_features": false,
+                "optional": true,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "subtle",
+                "package_key": "subtle-2.6.1",
+                "kind": "normal",
+                "features": [
+                  "const-generics"
+                ],
                 "uses_default_features": false,
                 "optional": false,
                 "target": null,
@@ -41702,6 +43306,21 @@
               "xdp"
             ]
           },
+          "linux-raw-sys-0.4.15": {
+            "runtime_dependencies": [],
+            "build_dependencies": [],
+            "features": [
+              "elf",
+              "errno",
+              "general",
+              "if_ether",
+              "ioctl",
+              "net",
+              "netlink",
+              "no_std",
+              "xdp"
+            ]
+          },
           "memfd-0.6.6": {
             "runtime_dependencies": [
               {
@@ -41806,6 +43425,86 @@
               "objc2-core-services"
             ]
           },
+          "nusb-0.1.14": {
+            "runtime_dependencies": [
+              {
+                "name": "atomic_waker",
+                "package_key": "atomic-waker-1.1.2",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "futures_core",
+                "package_key": "futures-core-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(any(target_os = \"linux\", target_os = \"android\"))",
+                "tree": "target"
+              },
+              {
+                "name": "log",
+                "package_key": "log-0.4.35",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "once_cell",
+                "package_key": "once_cell-1.21.4",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "rustix",
+                "package_key": "rustix-0.38.44",
+                "kind": "normal",
+                "features": [
+                  "event",
+                  "fs",
+                  "net"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(any(target_os = \"linux\", target_os = \"android\"))",
+                "tree": "target"
+              },
+              {
+                "name": "slab",
+                "package_key": "slab-0.4.12",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": []
+          },
           "openssl-probe-0.2.2": {
             "runtime_dependencies": [],
             "build_dependencies": [],
@@ -41897,6 +43596,111 @@
               "default",
               "dev_urandom_fallback",
               "wasm32_unknown_unknown_js"
+            ]
+          },
+          "rustix-0.38.44": {
+            "runtime_dependencies": [
+              {
+                "name": "bitflags",
+                "package_key": "bitflags-2.13.2",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc_errno",
+                "package_key": "errno-0.3.15",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": "cfg(all(not(rustix_use_libc), not(miri), target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\"))))",
+                "tree": "target"
+              },
+              {
+                "name": "libc_errno",
+                "package_key": "errno-0.3.15",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(not(windows), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))",
+                "tree": "target"
+              },
+              {
+                "name": "libc_errno",
+                "package_key": "errno-0.3.15",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(windows)",
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": "cfg(all(not(rustix_use_libc), not(miri), target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\"))))",
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(not(windows), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))",
+                "tree": "target"
+              },
+              {
+                "name": "linux_raw_sys",
+                "package_key": "linux-raw-sys-0.4.15",
+                "kind": "normal",
+                "features": [
+                  "general",
+                  "ioctl",
+                  "no_std"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(any(target_os = \"android\", target_os = \"linux\"), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))",
+                "tree": "target"
+              },
+              {
+                "name": "linux_raw_sys",
+                "package_key": "linux-raw-sys-0.4.15",
+                "kind": "normal",
+                "features": [
+                  "elf",
+                  "errno",
+                  "general",
+                  "ioctl",
+                  "no_std"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(not(rustix_use_libc), not(miri), target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\"))))",
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": [
+              "alloc",
+              "default",
+              "event",
+              "fs",
+              "libc-extra-traits",
+              "net",
+              "std",
+              "use-libc-auxv"
             ]
           },
           "rustix-1.1.6": {
@@ -42543,11 +44347,11 @@
               "std"
             ]
           },
-          "blue-lang-host-0.0.214": {
+          "blue-lang-host-0.0.302": {
             "runtime_dependencies": [
               {
                 "name": "blue_lang_host_macros",
-                "package_key": "blue-lang-host-macros-0.0.214",
+                "package_key": "blue-lang-host-macros-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -42557,7 +44361,7 @@
               },
               {
                 "name": "blue_lang_pkg",
-                "package_key": "blue-lang-pkg-0.0.214",
+                "package_key": "blue-lang-pkg-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -42567,7 +44371,7 @@
               },
               {
                 "name": "blue_lang_runtime",
-                "package_key": "blue-lang-runtime-0.0.214",
+                "package_key": "blue-lang-runtime-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -42577,7 +44381,7 @@
               },
               {
                 "name": "blue_lang_waku",
-                "package_key": "blue-lang-waku-0.0.214",
+                "package_key": "blue-lang-waku-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -42622,7 +44426,7 @@
               },
               {
                 "name": "tatara_lisp",
-                "package_key": "tatara-lisp-0.4.17",
+                "package_key": "tatara-lisp-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -42632,7 +44436,7 @@
               },
               {
                 "name": "tatara_lisp_eval",
-                "package_key": "tatara-lisp-eval-0.4.17",
+                "package_key": "tatara-lisp-eval-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -42657,7 +44461,7 @@
               "packages"
             ]
           },
-          "blue-lang-proc-0.0.214": {
+          "blue-lang-proc-0.0.302": {
             "runtime_dependencies": [
               {
                 "name": "blake3",
@@ -42674,7 +44478,7 @@
               },
               {
                 "name": "blue_lang_waku",
-                "package_key": "blue-lang-waku-0.0.214",
+                "package_key": "blue-lang-waku-0.0.302",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -42709,7 +44513,7 @@
               },
               {
                 "name": "tatara_lisp",
-                "package_key": "tatara-lisp-0.4.17",
+                "package_key": "tatara-lisp-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -42719,7 +44523,7 @@
               },
               {
                 "name": "tatara_lisp_eval",
-                "package_key": "tatara-lisp-eval-0.4.17",
+                "package_key": "tatara-lisp-eval-0.4.27",
                 "kind": "normal",
                 "features": [],
                 "uses_default_features": true,
@@ -42985,6 +44789,92 @@
                 "package_key": "subtle-2.6.1",
                 "kind": "normal",
                 "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "zeroize",
+                "package_key": "zeroize-1.9.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [
+              {
+                "name": "rustc_version",
+                "package_key": "rustc_version-0.4.1",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              }
+            ],
+            "features": [
+              "alloc",
+              "digest",
+              "precomputed-tables",
+              "zeroize"
+            ]
+          },
+          "curve25519-dalek-5.1.0": {
+            "runtime_dependencies": [
+              {
+                "name": "cfg_if",
+                "package_key": "cfg-if-1.0.5",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "cpufeatures",
+                "package_key": "cpufeatures-0.3.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_arch = \"x86_64\")",
+                "tree": "target"
+              },
+              {
+                "name": "curve25519_dalek_derive",
+                "package_key": "curve25519-dalek-derive-0.1.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(all(not(curve25519_dalek_backend = \"fiat\"), not(curve25519_dalek_backend = \"serial\"), target_arch = \"x86_64\"))",
+                "tree": "host"
+              },
+              {
+                "name": "digest",
+                "package_key": "digest-0.11.3",
+                "kind": "normal",
+                "features": [
+                  "block-api"
+                ],
+                "uses_default_features": false,
+                "optional": true,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "subtle",
+                "package_key": "subtle-2.6.1",
+                "kind": "normal",
+                "features": [
+                  "const-generics"
+                ],
                 "uses_default_features": false,
                 "optional": false,
                 "target": null,
@@ -43395,6 +45285,21 @@
               "xdp"
             ]
           },
+          "linux-raw-sys-0.4.15": {
+            "runtime_dependencies": [],
+            "build_dependencies": [],
+            "features": [
+              "elf",
+              "errno",
+              "general",
+              "if_ether",
+              "ioctl",
+              "net",
+              "netlink",
+              "no_std",
+              "xdp"
+            ]
+          },
           "memfd-0.6.6": {
             "runtime_dependencies": [
               {
@@ -43499,6 +45404,86 @@
               "objc2-core-services"
             ]
           },
+          "nusb-0.1.14": {
+            "runtime_dependencies": [
+              {
+                "name": "atomic_waker",
+                "package_key": "atomic-waker-1.1.2",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "futures_core",
+                "package_key": "futures-core-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(any(target_os = \"linux\", target_os = \"android\"))",
+                "tree": "target"
+              },
+              {
+                "name": "log",
+                "package_key": "log-0.4.35",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "once_cell",
+                "package_key": "once_cell-1.21.4",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "rustix",
+                "package_key": "rustix-0.38.44",
+                "kind": "normal",
+                "features": [
+                  "event",
+                  "fs",
+                  "net"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(any(target_os = \"linux\", target_os = \"android\"))",
+                "tree": "target"
+              },
+              {
+                "name": "slab",
+                "package_key": "slab-0.4.12",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": []
+          },
           "openssl-probe-0.2.2": {
             "runtime_dependencies": [],
             "build_dependencies": [],
@@ -43590,6 +45575,111 @@
               "default",
               "dev_urandom_fallback",
               "wasm32_unknown_unknown_js"
+            ]
+          },
+          "rustix-0.38.44": {
+            "runtime_dependencies": [
+              {
+                "name": "bitflags",
+                "package_key": "bitflags-2.13.2",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc_errno",
+                "package_key": "errno-0.3.15",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": "cfg(all(not(rustix_use_libc), not(miri), target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\"))))",
+                "tree": "target"
+              },
+              {
+                "name": "libc_errno",
+                "package_key": "errno-0.3.15",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(not(windows), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))",
+                "tree": "target"
+              },
+              {
+                "name": "libc_errno",
+                "package_key": "errno-0.3.15",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(windows)",
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": true,
+                "target": "cfg(all(not(rustix_use_libc), not(miri), target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\"))))",
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(not(windows), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))",
+                "tree": "target"
+              },
+              {
+                "name": "linux_raw_sys",
+                "package_key": "linux-raw-sys-0.4.15",
+                "kind": "normal",
+                "features": [
+                  "general",
+                  "ioctl",
+                  "no_std"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(any(target_os = \"android\", target_os = \"linux\"), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))",
+                "tree": "target"
+              },
+              {
+                "name": "linux_raw_sys",
+                "package_key": "linux-raw-sys-0.4.15",
+                "kind": "normal",
+                "features": [
+                  "elf",
+                  "errno",
+                  "general",
+                  "ioctl",
+                  "no_std"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": "cfg(all(not(rustix_use_libc), not(miri), target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\"))))",
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [],
+            "features": [
+              "alloc",
+              "default",
+              "event",
+              "fs",
+              "libc-extra-traits",
+              "net",
+              "std",
+              "use-libc-auxv"
             ]
           },
           "rustix-1.1.6": {
@@ -44191,6 +46281,10 @@
     "aead-0.5.2": {
       "edition": "2021"
     },
+    "ahash-0.7.9": {
+      "edition": "2018",
+      "build_script": "build.rs"
+    },
     "aho-corasick-1.1.5": {
       "edition": "2021"
     },
@@ -44287,6 +46381,9 @@
     "bao-0.13.1": {
       "edition": "2021"
     },
+    "base16ct-1.0.0": {
+      "edition": "2024"
+    },
     "base64-0.22.1": {
       "edition": "2018"
     },
@@ -44324,45 +46421,48 @@
     "block-buffer-0.12.1": {
       "edition": "2024"
     },
-    "blue-lang-bidama-0.0.214": {
+    "blue-lang-bidama-0.0.302": {
       "edition": "2021"
     },
-    "blue-lang-check-0.0.214": {
+    "blue-lang-check-0.0.302": {
       "edition": "2021"
     },
     "blue-lang-fmt-0.0.173": {
       "edition": "2021"
     },
-    "blue-lang-fmt-0.0.214": {
+    "blue-lang-fmt-0.0.302": {
       "edition": "2021"
     },
-    "blue-lang-host-0.0.214": {
+    "blue-lang-host-0.0.302": {
       "edition": "2021"
     },
-    "blue-lang-host-macros-0.0.214": {
+    "blue-lang-host-macros-0.0.302": {
       "edition": "2021",
       "proc_macro": true
     },
-    "blue-lang-mondou-0.0.214": {
+    "blue-lang-mondou-0.0.302": {
       "edition": "2021"
     },
-    "blue-lang-pkg-0.0.214": {
+    "blue-lang-pkg-0.0.302": {
       "edition": "2021",
       "build_script": "build.rs"
     },
-    "blue-lang-proc-0.0.214": {
+    "blue-lang-proc-0.0.302": {
       "edition": "2021"
     },
-    "blue-lang-runtime-0.0.214": {
+    "blue-lang-runtime-0.0.302": {
+      "edition": "2021"
+    },
+    "blue-lang-saturate-0.0.302": {
       "edition": "2021"
     },
     "blue-lang-syntax-0.0.173": {
       "edition": "2021"
     },
-    "blue-lang-syntax-0.0.214": {
+    "blue-lang-syntax-0.0.302": {
       "edition": "2021"
     },
-    "blue-lang-waku-0.0.214": {
+    "blue-lang-waku-0.0.302": {
       "edition": "2021"
     },
     "borsh-1.8.1": {
@@ -44614,6 +46714,10 @@
       "edition": "2021",
       "build_script": "build.rs"
     },
+    "curve25519-dalek-5.1.0": {
+      "edition": "2024",
+      "build_script": "build.rs"
+    },
     "curve25519-dalek-derive-0.1.1": {
       "edition": "2021",
       "proc_macro": true
@@ -44653,6 +46757,9 @@
     "der-0.7.10": {
       "edition": "2021"
     },
+    "der-0.8.3": {
+      "edition": "2024"
+    },
     "der-parser-9.0.0": {
       "edition": "2018"
     },
@@ -44688,8 +46795,17 @@
     "ed25519-2.2.3": {
       "edition": "2021"
     },
+    "ed25519-3.0.0": {
+      "edition": "2024"
+    },
     "ed25519-dalek-2.2.0": {
       "edition": "2021"
+    },
+    "ed25519-dalek-3.0.0": {
+      "edition": "2024"
+    },
+    "egg-0.9.5": {
+      "edition": "2018"
     },
     "either-1.19.0": {
       "edition": "2021"
@@ -44992,6 +47108,9 @@
       "edition": "2018",
       "proc_macro": true
     },
+    "env_logger-0.9.3": {
+      "edition": "2018"
+    },
     "equivalent-1.0.3": {
       "edition": "2015"
     },
@@ -45073,6 +47192,13 @@
     },
     "futures-util-0.3.34": {
       "edition": "2018"
+    },
+    "fxhash-0.2.1": {
+      "edition": "2015",
+      "lib_target": {
+        "name": "fxhash",
+        "path": "lib.rs"
+      }
     },
     "gen-macros-0.1.57": {
       "edition": "2024",
@@ -45288,6 +47414,9 @@
     "hash32-0.3.1": {
       "edition": "2015"
     },
+    "hashbrown-0.12.3": {
+      "edition": "2021"
+    },
     "hashbrown-0.14.5": {
       "edition": "2021"
     },
@@ -45405,6 +47534,10 @@
     "imbl-sized-chunks-0.2.0": {
       "edition": "2021"
     },
+    "indexmap-1.9.3": {
+      "edition": "2021",
+      "build_script": "build.rs"
+    },
     "indexmap-2.14.2": {
       "edition": "2024"
     },
@@ -45428,6 +47561,9 @@
     "insta-1.49.0": {
       "edition": "2021"
     },
+    "instant-0.1.13": {
+      "edition": "2018"
+    },
     "interval-heap-0.0.5": {
       "edition": "2015"
     },
@@ -45438,6 +47574,10 @@
       "edition": "2018"
     },
     "io-extras-0.19.0": {
+      "edition": "2021",
+      "build_script": "build.rs"
+    },
+    "io-kit-sys-0.4.1": {
       "edition": "2021",
       "build_script": "build.rs"
     },
@@ -45515,6 +47655,9 @@
     "linux-raw-sys-0.12.1": {
       "edition": "2021"
     },
+    "linux-raw-sys-0.4.15": {
+      "edition": "2021"
+    },
     "litemap-0.8.3": {
       "edition": "2021"
     },
@@ -45561,6 +47704,9 @@
       "edition": "2018",
       "build_script": "build.rs",
       "links": "lzma"
+    },
+    "mach2-0.4.3": {
+      "edition": "2015"
     },
     "mach2-0.6.0": {
       "edition": "2024"
@@ -45622,7 +47768,7 @@
     "mio-1.2.4": {
       "edition": "2021"
     },
-    "monosashi-0.4.17": {
+    "monosashi-0.4.27": {
       "edition": "2021"
     },
     "multimap-0.10.1": {
@@ -45673,6 +47819,9 @@
     "num-traits-0.2.19": {
       "edition": "2021",
       "build_script": "build.rs"
+    },
+    "nusb-0.1.14": {
+      "edition": "2021"
     },
     "objc2-core-foundation-0.3.2": {
       "edition": "2021"
@@ -45745,8 +47894,8 @@
     "pem-3.0.6": {
       "edition": "2021"
     },
-    "pem-rfc7468-0.7.0": {
-      "edition": "2021"
+    "pem-rfc7468-1.0.0": {
+      "edition": "2024"
     },
     "percent-encoding-2.3.2": {
       "edition": "2018"
@@ -45766,6 +47915,9 @@
     },
     "pkcs8-0.10.2": {
       "edition": "2021"
+    },
+    "pkcs8-0.11.0": {
+      "edition": "2024"
     },
     "pkg-config-0.3.34": {
       "edition": "2021"
@@ -46036,6 +48188,10 @@
     "rusticata-macros-4.1.0": {
       "edition": "2018"
     },
+    "rustix-0.38.44": {
+      "edition": "2021",
+      "build_script": "build.rs"
+    },
     "rustix-1.1.6": {
       "edition": "2021",
       "build_script": "build.rs"
@@ -46164,6 +48320,9 @@
     "serde_yaml-0.9.34+deprecated": {
       "edition": "2021"
     },
+    "serdect-0.4.3": {
+      "edition": "2024"
+    },
     "sha1-0.10.7": {
       "edition": "2018"
     },
@@ -46200,6 +48359,9 @@
     "signature-2.2.0": {
       "edition": "2021"
     },
+    "signature-3.0.0": {
+      "edition": "2024"
+    },
     "simd-adler32-0.3.10": {
       "edition": "2018"
     },
@@ -46227,6 +48389,9 @@
     "spki-0.7.3": {
       "edition": "2021"
     },
+    "spki-0.8.1": {
+      "edition": "2024"
+    },
     "stable_deref_trait-1.2.1": {
       "edition": "2015"
     },
@@ -46246,28 +48411,28 @@
     "subtle-2.6.1": {
       "edition": "2018"
     },
-    "sui-bytecode-0.1.243": {
+    "sui-bytecode-0.1.245": {
       "edition": "2024"
     },
-    "sui-compat-0.1.243": {
+    "sui-compat-0.1.245": {
       "edition": "2024"
     },
-    "sui-eval-0.1.243": {
+    "sui-eval-0.1.244": {
       "edition": "2024"
     },
-    "sui-graph-store-0.1.243": {
+    "sui-graph-store-0.1.245": {
       "edition": "2024"
     },
-    "sui-intern-0.1.243": {
+    "sui-intern-0.1.245": {
       "edition": "2024"
     },
-    "sui-normalize-0.1.243": {
+    "sui-normalize-0.1.245": {
       "edition": "2024"
     },
-    "sui-resolve-0.1.243": {
+    "sui-resolve-0.1.245": {
       "edition": "2024"
     },
-    "sui-spec-0.1.243": {
+    "sui-spec-0.1.245": {
       "edition": "2024",
       "binaries": [
         {
@@ -46280,8 +48445,14 @@
         }
       ]
     },
-    "sui-store-0.1.243": {
+    "sui-store-0.1.245": {
       "edition": "2024"
+    },
+    "symbol_table-0.2.0": {
+      "edition": "2021"
+    },
+    "symbolic_expressions-5.0.3": {
+      "edition": "2015"
     },
     "symlink-0.1.0": {
       "edition": "2015"
@@ -46308,7 +48479,7 @@
       "edition": "2021",
       "build_script": "build.rs"
     },
-    "tameshi-0.1.13": {
+    "tameshi-0.1.15": {
       "edition": "2024",
       "binaries": [
         {
@@ -46327,32 +48498,32 @@
     "tatara-closed-set-0.3.64": {
       "edition": "2021"
     },
-    "tatara-closed-set-0.4.17": {
+    "tatara-closed-set-0.4.27": {
       "edition": "2021"
     },
     "tatara-closed-set-derive-0.3.64": {
       "edition": "2021",
       "proc_macro": true
     },
-    "tatara-closed-set-derive-0.4.17": {
+    "tatara-closed-set-derive-0.4.27": {
       "edition": "2021",
       "proc_macro": true
     },
     "tatara-lisp-0.3.64": {
       "edition": "2021"
     },
-    "tatara-lisp-0.4.17": {
+    "tatara-lisp-0.4.27": {
       "edition": "2021"
     },
     "tatara-lisp-derive-0.3.64": {
       "edition": "2021",
       "proc_macro": true
     },
-    "tatara-lisp-derive-0.4.17": {
+    "tatara-lisp-derive-0.4.27": {
       "edition": "2021",
       "proc_macro": true
     },
-    "tatara-lisp-eval-0.4.17": {
+    "tatara-lisp-eval-0.4.27": {
       "edition": "2021"
     },
     "tatara-wasm-0.2.833": {
@@ -46730,6 +48901,9 @@
     },
     "wat-1.263.0": {
       "edition": "2024"
+    },
+    "webpki-roots-0.26.11": {
+      "edition": "2021"
     },
     "webpki-roots-1.0.12": {
       "edition": "2021"

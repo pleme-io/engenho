@@ -52,3 +52,4 @@ tracing-subscriber = { workspace = true }
 nix        = { version = "0.29", default-features = false, features = ["signal", "user"] }
 serde_json = { workspace = true }
 tempfile   = "3"
+toml       = "0.8"

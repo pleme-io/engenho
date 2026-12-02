@@ -47,7 +47,7 @@ openraft           = { workspace = true }
 
 # Layer D — real BLAKE3 + ed25519 attestation chain (R4).
 blake3             = "1"
-ed25519-dalek      = { version = "2", features = ["rand_core", "serde"] }
+ed25519-dalek      = { version = "3", features = ["serde"] }
 rand               = "0.8"
 
 # Face-level resource verbs: NativeEnvelope CBOR for PureRaftFace's

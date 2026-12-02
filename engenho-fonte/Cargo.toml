@@ -70,7 +70,7 @@ engenho-types          = { workspace = true }
 engenho-kube-client    = { workspace = true, optional = true }
 # Optional — enabled by `with-tameshi`. Cross-workspace path dep
 # to pleme-io/tameshi for cryptographic chain attestation.
-tameshi                = { version = "0.1.0", optional = true }
+tameshi                = { version = "0.1.15", default-features = false, features = ["merkle", "heartbeat"], optional = true }
 # Optional — enabled by `with-promessa`. Cross-workspace path dep
 # to pleme-io/promessa for typed promise reconciliation.
 promessa-types         = { version = "0.1.0", optional = true }

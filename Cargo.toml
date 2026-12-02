@@ -207,7 +207,7 @@ time                   = "0.3"
 # Deterministic cluster PKI: a BLAKE3-derived seed → an ed25519 key, so a
 # fresh engenho produces a byte-identical CA / kubeconfig (no random keygen).
 blake3                 = "1"
-ed25519-dalek          = { version = "2", features = ["pkcs8", "pem"] }
+ed25519-dalek          = { version = "3", features = ["pkcs8", "pem"] }
 
 [workspace.lints]
 
@@ -275,3 +275,6 @@ codegen-units = 16
 # function names, which is the one thing a failing stress case needs.
 strip = false
 debug = false
+
+[patch.crates-io]
+async-nats = { git = "https://github.com/pleme-io/nats.rs", rev = "d319839fb694f593eab568f31e897a6658eb471b" }
