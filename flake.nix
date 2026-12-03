@@ -7,9 +7,13 @@
     substrate.url = "github:pleme-io/substrate";
     # For lib.genAttrs in the engenho-mcp secondary-package graft below.
     nixpkgs.follows = "substrate/nixpkgs";
+    blue = {
+      url = "github:pleme-io/blue";
+      inputs.substrate.follows = "substrate";
+    };
   };
 
-  outputs = { self, substrate, nixpkgs, ... }:
+  outputs = { self, substrate, nixpkgs, blue, ... }:
     let
       inherit (nixpkgs) lib;
 
@@ -98,6 +102,20 @@
         member = "engenho";
         tests.cargo = testsCargo;
       };
+
+      blueGreeterComponent = system:
+        import ./engenho-kubelet/tests/blue_greeter_component.nix { inherit system blue; };
+      blueComponentSystems = [ "x86_64-linux" "aarch64-linux" ];
+      blueComponentTests = system: (substrate.rust.workspace {
+        src = ./.;
+        inherit prose;
+        member = "engenho";
+        tests.cargo = {
+          runs = [{ args = [ "-p" "engenho-kubelet" "--all-features" "--test" "wasm_backend_blue_component" "--no-fail-fast" ]; }];
+          env.ENGENHO_BLUE_GREETER_COMPONENT = "${blueGreeterComponent system}";
+          inherit (testsCargo) nativeBuildInputs buildInputs;
+        };
+      }).checks.${system}.tests;
 
       # `engenho-mcp` — the MCP surface for engenho-managed clusters (crate
       # engenho-mcp). The fleet's claude MCP overlay consumes
@@ -364,7 +382,10 @@
       {
         packages = lib.genAttrs mcpSystems (system:
           memberPackages.${system}
-          // lib.optionalAttrs (builtins.elem system imageSystems) imageAttrs);
+          // lib.optionalAttrs (builtins.elem system imageSystems) imageAttrs
+          // lib.optionalAttrs (builtins.elem system blueComponentSystems) {
+            blue-greeter-component = blueGreeterComponent system;
+          });
       }
 
       {
@@ -377,6 +398,8 @@
             pkgs = pkgsFor system;
           };
           flake-surface = flakeSurface system;
+        } // lib.optionalAttrs (builtins.elem system blueComponentSystems) {
+          blue-component = blueComponentTests system;
         } // lib.optionalAttrs (lib.hasSuffix "-linux" system) {
           native-delegation = import ./nix/tests/native-delegation-test.nix {
             inherit nixpkgs system;

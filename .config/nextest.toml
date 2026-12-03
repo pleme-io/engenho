@@ -5,8 +5,7 @@
 # tests, and none of them needs a flag to do it:
 #
 #   * test.yml, the PR gate. It runs nextest from substrate's pin.
-#   * deep-test.yml, the scheduled breadth run: cross-OS, proptest stress
-#     and coverage.
+#   * deep-test.yml, the tag-tier breadth run: proptest stress and coverage.
 #   * substrate's rust-auto-release test gate. It runs
 #     `nextest run --no-tests=fail --workspace --no-fail-fast` and was never
 #     told about engenho-diff, so before this file it executed the live-oracle
@@ -116,7 +115,8 @@ test-group = 'live-oracle'
 # fixture builds blue's wasm toolchain with nix, which on a cold CI runner
 # took over 10 minutes per run (test.yml run 42582121522: the whole suite went
 # from 148 s to 685 s). So the PR gate leaves it out by name above and
-# deep-test.yml runs it as its own leg; it is never skipped silently.
+# the flake's checks.blue-component runs it with ENGENHO_BLUE_GREETER_COMPONENT
+# set to the closure built from the locked blue input; it is never skipped silently.
 default-filter = 'package(=engenho-kubelet) & binary(=wasm_backend_blue_component)'
 
 [profile.oracle]

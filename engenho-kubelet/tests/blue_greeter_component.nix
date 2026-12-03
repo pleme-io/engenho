@@ -1,6 +1,7 @@
-{ flake ? "github:pleme-io/blue", system ? builtins.currentSystem }:
+{ system ? builtins.currentSystem
+, blue ? builtins.getFlake "github:pleme-io/blue/${(builtins.fromJSON (builtins.readFile ../../flake.lock)).nodes.blue.locked.rev}"
+}:
 let
-  blue = builtins.getFlake flake;
   src = /. + builtins.unsafeDiscardStringContext "${blue.outPath}/examples/http";
 in
 (blue.lib.project { inherit src; }).packages.${system}.service-greeter-component

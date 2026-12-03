@@ -7,12 +7,12 @@ name: deep-test
 # The two answer different questions:
 #   test.yml   — "does this CHANGE compile and pass?"  Fast, ubuntu, blocking,
 #                runs on every push + PR.
-#   deep-test  — "has the WORLD moved under us?"       Slow, cross-OS, stress,
-#                coverage, advisories. Time-triggered, NON-blocking by trigger.
-# Concretely deep-test owns four things test.yml deliberately does not: a
-# macOS leg, a 4,096-case proptest run, a coverage artifact, and a RustSec
-# advisory scan. None of those belong on the PR critical path; all of them
-# rot silently if nobody ever runs them.
+#   deep-test  — "has the WORLD moved under us?"       Slow, stress,
+#                coverage, advisories. Runs on a version tag, NON-blocking.
+# Concretely deep-test owns what test.yml deliberately does not: a 4,096-case
+# proptest run, a coverage artifact, a RustSec advisory scan, and blue's
+# engine component served as a wasm pod. None of those belong on the PR
+# critical path; all of them rot silently if nobody ever runs them.
 # Mutation testing is scheduled too, but it is not here: it also gates pushes
 # that touch a seam file, so it has its own workflow (mutation.yml), and none
 # of its jobs depend on this file's.
@@ -65,13 +65,11 @@ name: deep-test
 # ─────────────────────────────────────────────────────────────────────────────
 
 on:
-  # Deliberately NO `push:` and NO `pull_request:`. This workflow ran on every
-  # PR while permanently red, which is precisely how a never-green gate came to
-  # sit next to a shim that compiled nothing and nobody noticed either. Breadth
-  # checks report; they do not block.
+  push:
+    tags: ['v*']
   workflow_dispatch: {}
   schedule:
-    - cron: '0 7 * * *'  # 07:00 UTC daily — catches toolchain + advisory drift
+    - cron: '0 7 * * *'
 
 permissions:
   contents: read
@@ -82,49 +80,31 @@ env:
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
-  # ── Cross-OS: the one axis test.yml genuinely does not cover ─────────────
-  # Whole workspace per OS, NOT a hand-listed per-crate matrix. `--workspace`
-  # cannot drift out of date; a literal crate list demonstrably did.
-  # Which tests run is decided by .config/nextest.toml, the same file test.yml
-  # and substrate's release gate read: its default-filter skips engenho-diff's
-  # four live-oracle binaries, which are still compiled below. Every job in
-  # this file gets nextest from substrate's pin through nix-setup's
-  # `nextest: "true"`, as test.yml does.
-  cross-os:
-    name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  resolve:
+    if: vars.ENGENHO_DEEP_TEST != 'off' && (github.event_name != 'schedule' || vars.ENGENHO_DEEP_TEST_DAILY == 'on')
+    uses: pleme-io/substrate/.github/workflows/runner-resolve.yml@main
+    with:
+      runner: ${{ vars.ENGENHO_DEEP_TEST_RUNNER || 'pleme-public-org' }}
+
+  checks:
+    name: nix checks (${{ matrix.system }})
+    needs: resolve
+    runs-on: ${{ matrix.system == 'aarch64-darwin' && 'macos-latest' || needs.resolve.outputs.runner }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        system: [x86_64-linux, aarch64-darwin]
+        exclude: ${{ fromJSON(vars.PLEME_DARWIN_CI == 'on' && '[]' || '[{"system":"aarch64-darwin"}]') }}
     steps:
       - uses: actions/checkout@v4
-      - uses: pleme-io/actions/git-credentials@main
-        with:
-          bot-pat: ${{ secrets.BOT_PAT }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: deep-${{ matrix.os }}
       - uses: pleme-io/actions/nix-setup@main
         with:
           github-token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
-          nextest: "true"
-      - name: compile engenho-diff (live-oracle crate — compiled, not run)
-        run: cargo test -p engenho-diff --all-targets --all-features --locked --no-run
-      - name: cargo nextest run --workspace --all-targets --all-features
+      - name: workspace tests and blue's engine component as a wasm pod
         run: >-
-          cargo nextest run --workspace --all-targets --all-features
-          --locked --no-fail-fast --no-tests=fail
-      - name: blue's engine component as a wasm pod (nextest profile blue-component)
-        run: >-
-          cargo nextest run --profile blue-component -p engenho-kubelet
-          --all-features --locked --no-fail-fast --no-tests=fail
-      # nextest does not run doctests; kept on cargo as its own leg for the
-      # same reason as in test.yml.
-      - name: cargo test --doc
-        run: cargo test --workspace --all-features --locked --doc --no-fail-fast
+          nix build --no-link --print-build-logs
+          .#checks.${{ matrix.system }}.tests
+          ${{ matrix.system == 'x86_64-linux' && format('.#checks.{0}.blue-component', matrix.system) || '' }}
 
   # ── Property-test stress: 4,096 cases per property ──────────────────────
   # Distinct scope from test.yml, which runs each property at its default
@@ -150,7 +130,8 @@ jobs:
   # cargo-nextest package in its flake.nix).
   property-stress:
     name: proptest stress (4k cases)
-    runs-on: ubuntu-latest
+    needs: resolve
+    runs-on: ${{ needs.resolve.outputs.runner }}
     env:
       PROPTEST_CASES: '4096'
     steps:
@@ -175,7 +156,8 @@ jobs:
   # ── Coverage artifact ───────────────────────────────────────────────────
   coverage:
     name: coverage
-    runs-on: ubuntu-latest
+    needs: resolve
+    runs-on: ${{ needs.resolve.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: pleme-io/actions/git-credentials@main
@@ -220,7 +202,8 @@ jobs:
   # alert someone can act on.
   audit:
     name: cargo audit
-    runs-on: ubuntu-latest
+    needs: resolve
+    runs-on: ${{ needs.resolve.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: pleme-io/actions/git-credentials@main

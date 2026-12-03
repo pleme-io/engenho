@@ -29,6 +29,14 @@ const SERVICE: &str = "greeter";
 fn closure() -> &'static str {
     static CLOSURE: OnceLock<String> = OnceLock::new();
     CLOSURE.get_or_init(|| {
+        if let Some(path) = std::env::var_os("ENGENHO_BLUE_GREETER_COMPONENT") {
+            let path = path.to_string_lossy().into_owned();
+            assert!(
+                path.starts_with("/nix/store/") && path.ends_with("-service-greeter-component"),
+                "ENGENHO_BLUE_GREETER_COMPONENT is {path:?}, not blue's greeter component closure"
+            );
+            return path;
+        }
         let file = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/blue_greeter_component.nix"
