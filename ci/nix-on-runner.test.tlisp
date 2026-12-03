@@ -30,8 +30,9 @@
     (assert (> (car (cdr r)) 0) "and the scan examined at least one step that needs Nix")))
 
 (deftest "the real nextest steps exist, so the nextest rule is not vacuous over them"
-  ;; test.yml's leg and deep-test.yml's cross-os, property-stress and
-  ;; coverage. A floor, not a count: a fifth nextest job is not a failure.
+  ;; test.yml's leg and deep-test.yml's property-stress and coverage; the
+  ;; cross-os leg became checks.tests through nix. A floor, not a count: a
+  ;; fourth nextest job is not a failure.
   ;; `append`, not `flatten`: a step is itself an alist, which flatten would
   ;; take apart.
   (let ((steps (reduce
@@ -41,8 +42,8 @@
                      (alist-get (car (cdr p)) "jobs" (list))))
                  (list)
                  (nor:workflows))))
-    (assert (>= (length (filter (fn (st) (nor:runs-nextest? (alist-get st "run" ""))) steps)) 4)
-      "at least four steps run nextest")))
+    (assert (>= (length (filter (fn (st) (nor:runs-nextest? (alist-get st "run" ""))) steps)) 3)
+      "at least three steps run nextest")))
 
 ;; ── Fixture: one job that keeps every rule ───────────────────────────────
 
