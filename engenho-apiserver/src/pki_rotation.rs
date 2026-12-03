@@ -338,7 +338,16 @@ mod tests {
     use tokio_rustls::TlsConnector;
     use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
 
-    const NOW: i64 = 1_790_000_000;
+    static NOW: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| {
+        i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap()
+            - 40 * 86_400
+    });
     const YEAR: i64 = 365 * 86_400;
 
     fn sans() -> OwnedSans {
@@ -351,7 +360,7 @@ mod tests {
 
     async fn first(dir: &std::path::Path) -> FirstLeaves {
         let ca = Arc::new(load_or_generate_ca(dir).unwrap());
-        CertRenewer::issue_first(ca, sans(), Leases::start(), NOW)
+        CertRenewer::issue_first(ca, sans(), Leases::start(), *NOW)
             .await
             .unwrap()
     }
@@ -391,8 +400,8 @@ mod tests {
         let leaves = first(dir.path()).await;
         for pem in [&leaves.server.cert_chain_pem, &leaves.client.cert_pem] {
             let end = not_after(pem);
-            assert!(end > NOW, "{end}");
-            assert!(end <= NOW + YEAR, "{end}");
+            assert!(end > *NOW, "{end}");
+            assert!(end <= *NOW + YEAR, "{end}");
         }
         assert_eq!(leaves.renewer.counts().failed(), 0);
         assert_eq!(not_after(&leaves.server.ca_cert_pem), STANDING_NOT_AFTER);
@@ -425,7 +434,7 @@ mod tests {
         let before = presented(addr, &ca_pem).await;
 
         renewer
-            .tick(NOW, |_| panic!("no new client lease yet"))
+            .tick(*NOW, |_| panic!("no new client lease yet"))
             .await;
         assert_eq!(
             renewer.counts().renewed(),
@@ -434,7 +443,7 @@ mod tests {
         );
         assert_eq!(presented(addr, &ca_pem).await, before);
 
-        renewer.tick(NOW + 31 * 86_400, |_| Ok(())).await;
+        renewer.tick(*NOW + 31 * 86_400, |_| Ok(())).await;
         assert!(renewer.counts().renewed() >= 1);
         assert_eq!(renewer.counts().failed(), 0);
         assert_ne!(presented(addr, &ca_pem).await, before);
@@ -445,7 +454,7 @@ mod tests {
     async fn a_new_client_leaf_is_published_and_a_failed_publish_is_retried() {
         let dir = tempfile::tempdir().unwrap();
         let renewer = first(dir.path()).await.renewer;
-        let later = NOW + 91 * 86_400;
+        let later = *NOW + 91 * 86_400;
 
         renewer.tick(later, |_| Err("disk full".to_string())).await;
         assert_eq!(renewer.counts().failed(), 1, "counted");
@@ -480,7 +489,7 @@ mod tests {
         let addr = server.local_addr();
         let before = presented(addr, &ca_pem).await;
 
-        renewer.tick(NOW + 31 * 86_400, |_| Ok(())).await;
+        renewer.tick(*NOW + 31 * 86_400, |_| Ok(())).await;
 
         assert_eq!(renewer.counts().failed(), 1);
         assert_eq!(
@@ -496,12 +505,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ca = Arc::new(load_or_generate_ca(dir.path()).unwrap());
         let broken = Leases(Err("no program".to_string()));
-        let leaves = CertRenewer::issue_first(ca, sans(), broken, NOW)
+        let leaves = CertRenewer::issue_first(ca, sans(), broken, *NOW)
             .await
             .unwrap();
         assert_eq!(not_after(&leaves.client.cert_pem), STANDING_NOT_AFTER);
         assert_eq!(leaves.renewer.counts().failed(), 2);
-        leaves.renewer.tick(NOW, |_| Ok(())).await;
+        leaves.renewer.tick(*NOW, |_| Ok(())).await;
         assert_eq!(leaves.renewer.counts().failed(), 4, "each tick says so");
     }
 
