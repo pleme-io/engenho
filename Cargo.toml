@@ -39,7 +39,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.53.194"
+version = "0.53.195"
 edition = "2024"
 rust-version = "1.89.0"
 license = "MIT"
@@ -58,33 +58,33 @@ keywords = ["kubernetes", "engenho", "pleme-io"]
 # entry and resolves the dep against the registry. Operators
 # building locally always use `path`; downstream crates pulling
 # us from crates.io use `version`.
-engenho-types          = { path = "engenho-types", version = "0.53.194" }
-engenho-cluster-config = { path = "engenho-cluster-config", version = "0.53.194" }
-engenho-kube-client    = { path = "engenho-kube-client", version = "0.53.194" }
-engenho-kube-proto     = { path = "engenho-kube-proto", version = "0.53.194" }
-engenho-store          = { path = "engenho-store", version = "0.53.194" }
-engenho-apiserver      = { path = "engenho-apiserver", version = "0.53.194" }
-engenho-blue           = { path = "engenho-blue", version = "0.53.194" }
-engenho-serve          = { path = "engenho-serve", version = "0.53.194" }
-engenho-control-types  = { path = "engenho-control-types", version = "0.53.194" }
-engenho-control-server = { path = "engenho-control-server", version = "0.53.194" }
-engenho-control-client = { path = "engenho-control-client", version = "0.53.194" }
-engenho-unit           = { path = "engenho-unit", version = "0.53.194" }
-engenho-runtime        = { path = "engenho-runtime", version = "0.53.194" }
-engenho-scheduler      = { path = "engenho-scheduler", version = "0.53.194" }
-engenho-controllers    = { path = "engenho-controllers", version = "0.53.194" }
-engenho-config         = { path = "engenho-config", version = "0.53.194" }
-engenho-kubelet        = { path = "engenho-kubelet", version = "0.53.194" }
-engenho-teia           = { path = "engenho-teia", version = "0.53.194" }
-engenho-substrate      = { path = "engenho-substrate", version = "0.53.194" }
-engenho-substrate-core = { path = "engenho-substrate-core", version = "0.53.194" }
-engenho-substrate-props = { path = "engenho-substrate-props", version = "0.53.194" }
-engenho-sui-typescape  = { path = "engenho-sui-typescape", version = "0.53.194" }
-engenho-fonte          = { path = "engenho-fonte", version = "0.53.194" }
-engenho-revoada        = { path = "engenho-revoada", version = "0.53.194" }
-engenho-cni            = { path = "engenho-cni", version = "0.53.194" }
-engenho-csi            = { path = "engenho-csi", version = "0.53.194" }
-engenho-etcd           = { path = "engenho-etcd", version = "0.53.194" }
+engenho-types          = { path = "engenho-types", version = "0.53.195" }
+engenho-cluster-config = { path = "engenho-cluster-config", version = "0.53.195" }
+engenho-kube-client    = { path = "engenho-kube-client", version = "0.53.195" }
+engenho-kube-proto     = { path = "engenho-kube-proto", version = "0.53.195" }
+engenho-store          = { path = "engenho-store", version = "0.53.195" }
+engenho-apiserver      = { path = "engenho-apiserver", version = "0.53.195" }
+engenho-blue           = { path = "engenho-blue", version = "0.53.195" }
+engenho-serve          = { path = "engenho-serve", version = "0.53.195" }
+engenho-control-types  = { path = "engenho-control-types", version = "0.53.195" }
+engenho-control-server = { path = "engenho-control-server", version = "0.53.195" }
+engenho-control-client = { path = "engenho-control-client", version = "0.53.195" }
+engenho-unit           = { path = "engenho-unit", version = "0.53.195" }
+engenho-runtime        = { path = "engenho-runtime", version = "0.53.195" }
+engenho-scheduler      = { path = "engenho-scheduler", version = "0.53.195" }
+engenho-controllers    = { path = "engenho-controllers", version = "0.53.195" }
+engenho-config         = { path = "engenho-config", version = "0.53.195" }
+engenho-kubelet        = { path = "engenho-kubelet", version = "0.53.195" }
+engenho-teia           = { path = "engenho-teia", version = "0.53.195" }
+engenho-substrate      = { path = "engenho-substrate", version = "0.53.195" }
+engenho-substrate-core = { path = "engenho-substrate-core", version = "0.53.195" }
+engenho-substrate-props = { path = "engenho-substrate-props", version = "0.53.195" }
+engenho-sui-typescape  = { path = "engenho-sui-typescape", version = "0.53.195" }
+engenho-fonte          = { path = "engenho-fonte", version = "0.53.195" }
+engenho-revoada        = { path = "engenho-revoada", version = "0.53.195" }
+engenho-cni            = { path = "engenho-cni", version = "0.53.195" }
+engenho-csi            = { path = "engenho-csi", version = "0.53.195" }
+engenho-etcd           = { path = "engenho-etcd", version = "0.53.195" }
 
 # Pleme-io sibling-directory path deps for typed-dispatcher
 # catalog integration.
