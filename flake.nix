@@ -116,6 +116,15 @@
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
       }).checks.${system}.tests;
+      propertyStressTests = system: (substrate.rust.workspace {
+        src = ./.;
+        inherit prose;
+        member = "engenho";
+        tests.cargo = testsCargo // {
+          runs = [ ((builtins.head testsCargo.runs) // { args = (builtins.head testsCargo.runs).args ++ [ "--profile" "stress" ]; }) ];
+          env.PROPTEST_CASES = "4096";
+        };
+      }).checks.${system}.tests;
 
       # `engenho-mcp` — the MCP surface for engenho-managed clusters (crate
       # engenho-mcp). The fleet's claude MCP overlay consumes
@@ -398,6 +407,7 @@
             pkgs = pkgsFor system;
           };
           flake-surface = flakeSurface system;
+          property-stress = propertyStressTests system;
         } // lib.optionalAttrs (builtins.elem system blueComponentSystems) {
           blue-component = blueComponentTests system;
         } // lib.optionalAttrs (lib.hasSuffix "-linux" system) {

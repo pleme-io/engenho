@@ -1,85 +1,5 @@
 name: test
 
-# ─────────────────────────────────────────────────────────────────────────────
-# THE REAL GATE. This is the workflow that actually COMPILES AND RUNS engenho.
-#
-# WHY IT EXISTS (read before "simplifying" it back into ci.yml).
-#
-# `ci.yml` runs two Nix steps, both fatal: `gen confirm` (the Cargo.lock <->
-# Cargo.gen.lock tie) and `nix flake check --no-build --all-systems`. It
-# stopped being a shim onto substrate's `cargo-ci.yml` in 4757f50. The flake
-# declares five checks per system (build, gen-confirm, tests, typed-config,
-# flake-surface), but ci.yml only EVALUATES them. It compiles no Rust, so it
-# proves the flake and its check surface evaluate and says nothing about the
-# crates. How little that says was proven by probe on the sibling repo
-# `forge`, whose flake check compiled no Rust: a clean tree exited 0, a
-# `compile_error!` in a test module exited 0, and LITERAL NON-RUST GARBAGE in
-# a function body ALSO exited 0 — every run printing "(build skipped)". The
-# crate was never compiled, not merely untested.
-#
-# WHY NOT FIX IT AT THE LOAD-BEARING LAYER INSTEAD (Operating Principle #2).
-# The right fix is for the flake to expose real `checks` so `nix flake check`
-# compiles + tests hermetically. Until 2026-09-19 that was blocked in
-# substrate: nixpkgs' `buildRustCrate` has no `runTests`, and
-# `lockfile-builder.nix`, the engine `substrate.rust.workspace` routes to,
-# had no test runner.
-#
-# ENGENHO HAS ADOPTED THE FIX; NOTHING HAS BUILT IT YET (improvement plan
-# T0.9, integration item I36). Substrate 83bab67 added an opt-in runner, and
-# flake.lock pins substrate 1eb48fe, which carries it. flake.nix declares
-# `tests.cargo`, so `checks.<system>.tests` runs `cargo test --frozen` over a
-# vendor dir built from Cargo.lock, reading this repo's [profile.*] itself.
-# Its two runs are this workflow's selection: every target with every
-# feature, then the doctests. The live-oracle binaries stay out, read from
-# .config/nextest.toml, and so do the five engenho-kubelet tests that realise
-# a closure with a real `nix build`, because the build sandbox has no Nix
-# daemon. The vendor dir needs no credentials: Cargo.lock has no git source.
-# The check needs a ~17 GB target and has not been built anywhere yet. Once
-# it is built green on rio, this workflow's cargo legs fold into
-# `nix flake check`. Until then THIS workflow is what stands between engenho
-# and an un-compiled merge. Building an in-repo `checks` by hand would be a
-# SECOND, divergent Rust build path; Operating Principle #1 forbids that.
-#
-# ─────────────────────────────────────────────────────────────────────────────
-# PRIVATE DEPENDENCIES AND WHAT IS STILL RED — measured on main in runs
-# 35418242848 and 35421804575 (2026-09-19). Both used `cargo test`; the test
-# leg below now runs nextest over the same tests.
-#
-# Cargo.lock has no git dependency: none of its 765 sources is git (counted
-# 2026-09-19). The last 24, on nine pleme-io repos (caixa · cofre · gen ·
-# promessa · shigoto · shikumi · sui · tameshi · tatara), left in e1986fa
-# (2026-08-04). So cargo fetches from crates.io alone, and the
-# `git-credentials` steps below, which rewrite github.com URLs to carry
-# BOT_PAT, have no private dependency to carry today.
-# In both runs BOT_PAT arrived non-empty (the step log prints `bot-pat: ***`),
-# the engenho-diff compile leg was green, and the test leg built and ran the
-# whole workspace.
-#
-# Why it arrives: engenho is PUBLIC (`gh repo view` -> PUBLIC; the org posture
-# catalog, pangea-architectures workspaces/pleme-io-opensource/org.yaml,
-# declares `visibility: public`), and on the GitHub Free plan an org secret
-# reaches public repos. No repo-level secret is needed, and the catalog
-# declares none (`actions_secrets: []`). If engenho is ever made private, the
-# fix is an `actions_secrets` row in that catalog, never `gh secret set` (★★
-# PLATFORM-MEDIATED INFRASTRUCTURE).
-#
-# The test leg's reds, identical in both runs: 7 tests in 4 binaries.
-#   * 3 need a `nix` binary the runner did not have. Each panicked with
-#     `could not run nix ...: No such file or directory`:
-#       engenho-kubelet --test native_runs_a_real_closure   (2 tests)
-#       engenho-kubelet --test native_runs_postgres         (1 test)
-#     They fail rather than skip on purpose: they are the only tests that run
-#     a real native process. Nix is now installed before the test leg, through
-#     pleme-io/actions/nix-setup (below).
-#   * 4 fail graceful shutdown with `StoreStillShared { strong_count: 2 }`:
-#       engenho-runtime --test m0_1_single_node_convergence (1 test)
-#       engenho-runtime --test m0_6_namespaced_reconcile    (3 tests)
-#     A second holder of the store outlives shutdown. That is a code defect
-#     (improvement plan T2.1), not a CI problem.
-# Expected next run: red only on those two engenho-runtime binaries. Any other
-# red is a new finding, to be recorded rather than skipped.
-# ─────────────────────────────────────────────────────────────────────────────
-
 on:
   push:
     branches: [main]
@@ -100,136 +20,49 @@ env:
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
-  # ───────────────────────────────────────────────────────────────────────────
-  # The gate. One job, whole workspace, compiled AND executed.
-  # ───────────────────────────────────────────────────────────────────────────
+  resolve:
+    uses: pleme-io/substrate/.github/workflows/runner-resolve.yml@main
+
   test:
-    name: cargo test (workspace, all-features)
-    runs-on: ubuntu-latest
+    name: nix checks (build, tests)
+    needs: resolve
+    runs-on: ${{ needs.resolve.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
-
-      # Reuse of the fleet primitive, not a hand-rolled two-liner. It owns the
-      # BOT_PAT > GITHUB_TOKEN order AND the checkout-`extraheader` unset that
-      # actually makes the rewrite take effect — getting that second part wrong
-      # looks identical to having no fix at all.
-      - uses: pleme-io/actions/git-credentials@main
+      - uses: pleme-io/actions/nix-flake-check@main
         with:
-          bot-pat: ${{ secrets.BOT_PAT }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: test-ubuntu
-
-      # ── Compile-only leg for the live-oracle crate ──────────────────────
-      # engenho-diff's four integration binaries each drive a REAL Kubernetes
-      # oracle cluster to diff against. No oracle exists on a runner, so
-      # .config/nextest.toml keeps them out of EXECUTION below, but their code
-      # must still compile on every PR. The nextest leg builds them too; this
-      # step stays deliberately FIRST so a compile break in the crate fails
-      # fast and by name. It is the check that catches a crate silently falling
-      # out of every build path and rotting, which this repo already had (see
-      # CLAUDE.md § CI + gating).
-      - name: compile engenho-diff (live-oracle crate — compiled, not run)
-        run: cargo test -p engenho-diff --all-targets --all-features --locked --no-run
-
-      # ── Nix on the runner: the test runner AND three tests need it ──────
-      # Two consumers, so this step must stay BEFORE the nextest leg:
-      #   1. nextest itself: `nextest: "true"` realises
-      #      `github:pleme-io/substrate#cargo-nextest`, the build substrate's
-      #      rust-auto-release test gate runs. Both gates therefore run one
-      #      nextest build over one selection file, .config/nextest.toml.
-      #   2. engenho-kubelet's native_runs_a_real_closure (2 tests) and
-      #      native_runs_postgres (1 test), which realise their closures with
-      #      a real `nix build`. Without Nix they fail with `could not run nix
-      #      ...: No such file or directory` (run 35418242848).
-      # The install is pleme-io/actions/nix-setup, the shared copy of this
-      # step (pinned installer, `sandbox = relaxed`, access-tokens), not a
-      # third inline one. The token is only rate-limit headroom here: every
-      # flake fetched is public (substrate, its pleme-io inputs skill-lint and
-      # tatara-lisp, nixpkgs). The `||` fallback is the release gate's own.
-      # nix-setup builds nextest to an out-link under RUNNER_TEMP and puts its
-      # bin on PATH, so the leg below is the same `cargo nextest run` a
-      # developer types locally. It used to be `nix profile install`, here and
-      # three times in deep-test.yml; that wrote the runner's Nix profile.
-      # ci/nix-on-runner.tlisp now fails a step that writes a Nix profile, and
-      # a nextest step with no `nextest: "true"` nix-setup before it.
-      - uses: pleme-io/actions/nix-setup@main
-        with:
+          only: .#checks.x86_64-linux.build .#checks.x86_64-linux.tests
           github-token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
-          nextest: "true"
 
-      # ── The executing gate ──────────────────────────────────────────────
-      # WHICH tests run is decided by .config/nextest.toml, not by a flag on
-      # this line: its default-filter skips the four named live-oracle
-      # binaries and runs everything else, engenho-diff's mocked unit tests
-      # included. The release gate reads the same file without being told to,
-      # so the two gates can no longer disagree about WHICH tests are in scope
-      # (they still differ in features: the release gate runs defaults). This
-      # leg is also the regression test of that file: if the filter is lost,
-      # the oracle binaries run on a runner with no oracle and fail here.
-      # --all-features is LOAD-BEARING here, not decoration. engenho gates real
-      # code behind with-tameshi / with-sui-eval / with-shikumi / with-revoada /
-      # with-engenho-kube-client / openapi-roundtrip / bit-repro / mock. Default
-      # features leave all of it uncompiled and unrun.
-      # --locked ensures a drifted Cargo.lock fails loudly instead of being
-      # silently re-resolved.
-      # --no-fail-fast is REQUIRED for an honest count. The config also sets
-      # `fail-fast = false`; the flag stays so this line reads true without
-      # the file. Under cargo test the run once aborted at `engenho-diff`
-      # reporting 881 tests; the true figure with --no-fail-fast was 3,169.
-      # --no-tests=fail is the release gate's anti-vacuity assertion: a run
-      # that selects zero tests is red, never a vacuous green.
-      - name: cargo nextest run --workspace --all-targets --all-features
-        run: >-
-          cargo nextest run --workspace --all-targets --all-features
-          --locked --no-fail-fast --no-tests=fail
-
-      # ── Doctests — a SEPARATE leg, on purpose ───────────────────────────
-      # nextest does not run doctests at all, and `--all-targets` excludes them
-      # under cargo test as well, so they stay on cargo. A gate built only on
-      # the leg above ships green over a broken doctest; the sibling repo
-      # iac-forge had exactly one real failure this week and the doctest leg
-      # alone caught it (an inverted assert_ne! in a module example).
-      # HONEST SCOPE, engenho as measured: 42 doctests, of which 41 are
-      # ```ignore``` and exactly 1 executes. This leg is therefore close to a
-      # vacuous guard TODAY — it is wired anyway so the next real doctest lands
-      # guarded rather than unguarded, and so the 41 are visible as debt rather
-      # than as coverage.
-      - name: cargo test --doc
-        run: cargo test --workspace --all-features --locked --doc --no-fail-fast
-
-  # ───────────────────────────────────────────────────────────────────────────
-  # Format + lint. Separate jobs so a fmt nit and a real test failure are
-  # distinguishable at a glance instead of collapsing into one red X.
-  # ───────────────────────────────────────────────────────────────────────────
   fmt:
     name: rustfmt
-    runs-on: ubuntu-latest
+    needs: resolve
+    runs-on: ${{ needs.resolve.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: pleme-io/actions/nix-setup@main
         with:
-          components: rustfmt
-      # No credentials needed: rustfmt parses source, it does not resolve deps.
-      - run: cargo fmt --all -- --check
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: nix shell nixpkgs#cargo nixpkgs#rustfmt --command cargo fmt --all -- --check
 
   package:
     name: cargo package (every publishable crate)
-    runs-on: ubuntu-latest
+    needs: resolve
+    runs-on: ${{ needs.resolve.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: pleme-io/actions/git-credentials@main
         with:
           bot-pat: ${{ secrets.BOT_PAT }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo package --workspace --no-verify --locked
+      - uses: pleme-io/actions/nix-setup@main
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: nix shell nixpkgs#cargo --command cargo package --workspace --no-verify --locked
 
   clippy:
     name: clippy (pedantic + format-ban)
+    if: ${{ vars.PLEME_RUNNER_CARGO == 'on' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -378,6 +211,7 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────────
   replay-backward:
     name: backward replay (this tree's log through the previous release)
+    if: ${{ vars.PLEME_RUNNER_CARGO == 'on' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

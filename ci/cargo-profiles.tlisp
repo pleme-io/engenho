@@ -89,6 +89,10 @@
 (define prof:NEXTEST-STRESS "\\s--cargo-profile(\\s+|=)stress\\s")
 (define prof:CARGO-STRESS "\\s--profile(\\s+|=)stress\\s")
 (define prof:RELEASE-FLAG "\\s(--release|-r)\\s")
+(define prof:FLAKE "flake.nix")
+(define prof:BUILDS-STRESS-CHECK "\\.#checks\\.[A-Za-z0-9_-]+\\.property-stress(\\s|$)")
+(define prof:FLAKE-STRESS-PROFILE "\"--profile\"\\s+\"stress\"")
+(define prof:FLAKE-STRESS-CASES "PROPTEST_CASES\\s*=\\s*\"([1-9][0-9]{3,}|[3-9][0-9]{2}|2[6-9][0-9]|25[7-9])\"")
 
 ;; ── Reading parsed TOML and YAML ─────────────────────────────────────────
 ;; toml-parse and yaml-parse both yield a table as a list of (key value).
@@ -232,6 +236,17 @@
         "does not select the stress profile (`--profile stress`)")
       (else ""))))
 
+(define (prof:builds-stress-check? run) (re-match? prof:BUILDS-STRESS-CHECK (string-append run " ")))
+
+(define (prof:flake-stress-problem)
+  (let ((text (if (path-exists? prof:FLAKE) (read-file prof:FLAKE) "")))
+    (cond
+      ((not (re-match? prof:FLAKE-STRESS-PROFILE text))
+        "builds the property-stress check, but flake.nix does not select the stress profile (`\"--profile\" \"stress\"`)")
+      ((not (re-match? prof:FLAKE-STRESS-CASES text))
+        "builds the property-stress check, but flake.nix does not raise PROPTEST_CASES above 256")
+      (else ""))))
+
 (define (prof:raises-cases? env) (> (prof:int (prof:get env "PROPTEST_CASES")) prof:PROPTEST-DEFAULT-CASES))
 
 ;; (violations stress-steps) for one parsed workflow named `wf-name`.
@@ -251,12 +266,16 @@
                      (run (prof:get st "run"))
                      (sat (string-append at " " (prof:step-label st)))
                      (env-vs (prof:env-violations sat step-env))
-                     (stress? (and (string? run) (prof:runs-tests? run)
-                                   (or (prof:raises-cases? wf-env) (prof:raises-cases? job-env) (prof:raises-cases? step-env))))
-                     (problem (if stress? (prof:stress-step-problem run) "")))
+                     (nix-stress? (and (string? run) (prof:builds-stress-check? run)))
+                     (stress? (or nix-stress?
+                                  (and (string? run) (prof:runs-tests? run)
+                                       (or (prof:raises-cases? wf-env) (prof:raises-cases? job-env) (prof:raises-cases? step-env)))))
+                     (problem (cond (nix-stress? (prof:flake-stress-problem))
+                                    (stress? (string-append "raises PROPTEST_CASES but " (prof:stress-step-problem run)))
+                                    (else ""))))
                 (list
                   (append (car acc2) env-vs
-                    (if (equal? problem "") (list) (list (string-append sat " raises PROPTEST_CASES but " problem))))
+                    (if (or (equal? problem "") (equal? problem "raises PROPTEST_CASES but ")) (list) (list (string-append sat " " problem))))
                   (+ (car (cdr acc2)) (if stress? 1 0)))))
             job-acc
             (prof:as-list (prof:get job "steps")))))

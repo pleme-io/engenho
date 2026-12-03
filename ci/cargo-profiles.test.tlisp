@@ -90,21 +90,16 @@ jobs:
     (assert (equal? (prof:get stress "overflow-checks") true) "overflow checks on")
     (assert (equal? (prof:get stress "strip") false) "not stripped, so a backtrace names functions")))
 
-(deftest "the real deep-test.yml runs its property-stress job under the stress profile"
+(deftest "the real deep-test.yml builds the property-stress check, and flake.nix declares it under the stress profile"
   (let* ((wf (yaml-parse (read-file ".github/workflows/deep-test.yml")))
          (report (prof:workflow-report "deep-test.yml" wf))
          (job (prof:get (prof:get wf "jobs") "property-stress"))
-         (runs (filter (fn (r) (and (string? r) (prof:runs-tests? r)))
+         (runs (filter (fn (r) (and (string? r) (prof:builds-stress-check? r)))
                  (map (fn (st) (prof:get st "run")) (prof:as-list (prof:get job "steps"))))))
     (assert (= (length (car report)) 0) "deep-test.yml keeps the lane rule")
     (assert (>= (car (cdr report)) 1) "and has a stress step")
-    (assert (prof:raises-cases? (prof:get job "env")) "property-stress raises PROPTEST_CASES")
-    (assert (> (length runs) 0) "property-stress runs tests")
-    (for-each
-      (fn (r)
-        (assert (re-match? prof:NEXTEST-STRESS (string-append " " r " ")) (string-append "selects the stress profile: " r))
-        (assert (not (re-match? prof:RELEASE-FLAG (string-append " " r " "))) (string-append "never --release: " r)))
-      runs)))
+    (assert (> (length runs) 0) "property-stress builds the nix check")
+    (assert (equal? (prof:flake-stress-problem) "") "flake.nix selects the stress profile and raises PROPTEST_CASES")))
 
 ;; ── The fixture, clean ───────────────────────────────────────────────────
 

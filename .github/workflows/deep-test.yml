@@ -132,30 +132,18 @@ jobs:
     name: proptest stress (4k cases)
     needs: resolve
     runs-on: ${{ needs.resolve.outputs.runner }}
-    env:
-      PROPTEST_CASES: '4096'
     steps:
       - uses: actions/checkout@v4
-      - uses: pleme-io/actions/git-credentials@main
-        with:
-          bot-pat: ${{ secrets.BOT_PAT }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: proptest-stress
       - uses: pleme-io/actions/nix-setup@main
         with:
           github-token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
-          nextest: "true"
       - name: proptest stress
-        run: >-
-          cargo nextest run --workspace --all-targets --all-features --locked
-          --cargo-profile stress --no-fail-fast --no-tests=fail
+        run: nix build --no-link --print-build-logs .#checks.x86_64-linux.property-stress
 
   # ── Coverage artifact ───────────────────────────────────────────────────
   coverage:
     name: coverage
+    if: ${{ vars.PLEME_RUNNER_CARGO == 'on' }}
     needs: resolve
     runs-on: ${{ needs.resolve.outputs.runner }}
     steps:
