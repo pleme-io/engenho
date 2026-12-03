@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "5ebb06ff14aac0d06d697b6abd9256de37ad4e5948b4e1e08c6cbbf23c2671ed",
+  "cargo_lock_sha256": "bc9753e2070a513dadf0873a05d7326d76fe27fcd1ead4cb8e04b9093c9bd1c1",
   "manifest_sha256": {
     "Cargo.toml": "4037b3fc400529c00a887951b67e9569f2e30f40ccd86cd235e67461ef2490e9",
     "engenho-apiserver/Cargo.toml": "9067f6fa2bc2ae377fa39f17105775d0a8026c554d3fca62b7a1ceb850381307",
@@ -11750,7 +11750,7 @@
           },
           {
             "name": "kstring",
-            "package_key": "kstring-2.0.5",
+            "package_key": "kstring-2.0.2",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -18246,7 +18246,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "kstring-2.0.5": {
+      "kstring-2.0.2": {
         "runtime_dependencies": [
           {
             "name": "serde",
@@ -45486,7 +45486,7 @@
     "kotae-0.1.2": {
       "edition": "2024"
     },
-    "kstring-2.0.5": {
+    "kstring-2.0.2": {
       "edition": "2021"
     },
     "lazy_static-1.5.1": {
