@@ -44,8 +44,7 @@ async fn dry_run_records_invocation_without_spawning() {
 
 #[tokio::test]
 async fn live_run_against_real_binary_succeeds() {
-    // Use /bin/echo as the binary — always available on macOS + Linux.
-    let stage = SubprocessStage::new(StageKind::Cloud, "/bin/echo", |s| {
+    let stage = SubprocessStage::new(StageKind::Cloud, "echo", |s| {
         vec!["hello".into(), s.name.to_string()]
     });
     stage.provision(&sample("rio")).await.unwrap();

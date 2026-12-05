@@ -45,8 +45,8 @@
       #     nextest gate uses, so they are not restated here. Each binary holds
       #     one test named after it, which is what lets a binary name serve as
       #     a test name.
-      #   * the engenho-kubelet tests that realise a closure with a real
-      #     `nix build`. The sandbox has no Nix daemon. test.yml still runs them.
+      #   * Cargo.toml's metadata.substrate.tests.skip, the list substrate's
+      #     per-crate release gate reads too.
       # A skip that stops matching (a renamed test, a second test in an oracle
       # binary) lets the test run and fail on the missing oracle or daemon, so
       # drift turns this check red rather than quietly skipping more.
@@ -54,20 +54,8 @@
         (builtins.fromTOML (builtins.readFile ./.config/nextest.toml)).profile.default.default-filter;
       oracleBinaries = lib.concatLists (builtins.filter builtins.isList
         (builtins.split "binary\\(=([A-Za-z0-9_]+)\\)" nextestDefaultFilter));
-      needsNixDaemon = [
-        # engenho-kubelet/tests/native_runs_a_real_closure.rs
-        "a_nix_closure_runs_as_a_native_process_and_its_output_is_readable"
-        "a_signalled_container_reports_its_signal_not_a_clean_exit"
-        "a_container_sees_only_its_declared_environment"
-        "a_workload_ignoring_sigterm_is_sigkilled_after_the_pods_grace_and_reaped"
-        "a_limited_container_joins_its_leaf_before_it_runs_and_the_leaf_goes_when_it_is_reaped"
-        "the_pods_run_as_user_is_the_workloads_uid_on_linux"
-        # engenho-kubelet/tests/native_runs_postgres.rs
-        "postgres_runs_natively_under_the_kubelet_from_a_nix_closure"
-        # engenho-kubelet/tests/wasm_backend_blue_component.rs
-        "blues_engine_component_serves_a_blue_program_as_a_wasm_pod"
-        "without_its_program_bundle_the_component_fails_fast_by_name"
-      ];
+      cargoTestSkips = (lib.importTOML ./Cargo.toml).workspace.metadata.substrate.tests.skip;
+      crateSkips = lib.concatLists (lib.attrValues (builtins.removeAttrs cargoTestSkips [ "engenho-diff" ]));
       sandboxSkips =
         if oracleBinaries == [ ]
         then throw ''
@@ -75,7 +63,9 @@
           names no `binary(=…)`, so checks.tests would run the live-oracle
           binaries in a sandbox with no oracle. Name them there, one binary each.
         ''
-        else oracleBinaries ++ needsNixDaemon;
+        else if cargoTestSkips.engenho-diff or [ ] != lib.filter (n: builtins.pathExists (./engenho-diff/tests + "/${n}.rs")) oracleBinaries
+        then throw "engenho flake: Cargo.toml metadata.substrate.tests.skip.engenho-diff must name the oracle binaries .config/nextest.toml filters out"
+        else oracleBinaries ++ crateSkips;
       testsCargo = {
         runs = [
           {

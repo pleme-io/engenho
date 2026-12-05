@@ -27,7 +27,7 @@ User=svc
 Group=svc
 SupplementaryGroups=dialout
 DynamicUser=true
-Environment="PATH=/usr/bin:/bin"
+Environment="PATH=@PATH@"
 Environment="MARKER=from-unit"
 EnvironmentFile=-/run/svc/generated.env
 StateDirectory=svc/state
@@ -80,9 +80,13 @@ fn root() -> tempfile::TempDir {
     root
 }
 
+fn host_path() -> String {
+    std::env::var("PATH").expect("the test runs with a PATH")
+}
+
 fn write_unit(root: &Path) -> std::path::PathBuf {
     let path = root.join("svc.service");
-    std::fs::write(&path, UNIT).unwrap();
+    std::fs::write(&path, UNIT.replace("@PATH@", &host_path())).unwrap();
     path
 }
 
@@ -169,7 +173,7 @@ fn plan_prepare_and_the_pre_step_produce_what_exec_would_run() {
     );
     assert_eq!(env["MARKER"], "from-unit");
     assert_eq!(
-        env["PATH"], "/usr/bin:/bin",
+        env["PATH"], host_path(),
         "the unit's PATH wins over the default"
     );
     assert_eq!(env["USER"], "svc");

@@ -275,3 +275,51 @@ codegen-units = 16
 # function names, which is the one thing a failing stress case needs.
 strip = false
 debug = false
+
+[workspace.metadata.substrate.tests.reads]
+engenho-controllers = ["."]
+engenho-kube-codegen = ["engenho-types"]
+engenho-revoada = ["."]
+engenho-substrate-core = ["."]
+
+[workspace.metadata.substrate.tests.skip]
+engenho-diff = ["m0_core_crud_parity", "patch_parity", "selector_parity", "status_subresource_parity"]
+engenho-kubelet = [
+  "a_nix_closure_runs_as_a_native_process_and_its_output_is_readable",
+  "a_signalled_container_reports_its_signal_not_a_clean_exit",
+  "a_container_sees_only_its_declared_environment",
+  "a_workload_ignoring_sigterm_is_sigkilled_after_the_pods_grace_and_reaped",
+  "a_limited_container_joins_its_leaf_before_it_runs_and_the_leaf_goes_when_it_is_reaped",
+  "the_pods_run_as_user_is_the_workloads_uid_on_linux",
+  "postgres_runs_natively_under_the_kubelet_from_a_nix_closure",
+  "blues_engine_component_serves_a_blue_program_as_a_wasm_pod",
+  "without_its_program_bundle_the_component_fails_fast_by_name",
+  "cgroup::tests::a_cgroup_another_process_shares_is_refused_and_nothing_is_written",
+  "cgroup::tests::a_default_bound_reaches_its_own_knob_and_a_declared_memory_limit_wins",
+  "cgroup::tests::a_host_with_no_unified_hierarchy_is_refused",
+  "cgroup::tests::a_leaf_that_cannot_be_created_is_an_error_not_a_silent_skip",
+  "cgroup::tests::a_leaf_whose_memory_min_cannot_be_read_fails_the_rebalance",
+  "cgroup::tests::a_leafs_usage_is_its_cpu_time_and_its_working_set",
+  "cgroup::tests::a_second_adopt_in_one_process_finds_the_unit_from_its_supervisor",
+  "cgroup::tests::a_tree_can_write_only_the_default_bounds_its_controllers_carry",
+  "cgroup::tests::a_unit_whose_subtree_control_cannot_be_written_is_refused",
+  "cgroup::tests::a_unit_without_cpu_or_memory_is_refused",
+  "cgroup::tests::a_value_the_kernel_reads_back_differently_is_a_readback_error_and_no_leaf_is_left",
+  "cgroup::tests::adopt_enables_only_the_controllers_it_was_delegated",
+  "cgroup::tests::adopt_moves_itself_out_before_any_controller_is_enabled",
+  "cgroup::tests::adopt_sweeps_empty_leaves_a_previous_daemon_left_and_keeps_busy_ones",
+  "cgroup::tests::an_unmarked_cgroup_is_refused_and_nothing_is_written",
+  "cgroup::tests::enforcement_names_why_each_mode_does_not_enforce",
+  "cgroup::tests::page_rounding_of_a_byte_bound_is_not_a_mismatch",
+  "cgroup::tests::prepare_writes_the_plan_and_reads_every_value_back",
+  "cgroup::tests::release_removes_the_leaf_and_a_leaf_still_holding_a_process_stays",
+  "cgroup::tests::the_delegation_marker_is_the_xattr_and_only_a_one_counts",
+  "cgroup::tests::workloads_memory_min_is_the_sum_of_its_leaves",
+  "native_backend::tests::a_containers_own_storage_is_handed_to_its_account_and_a_host_path_is_not",
+  "native_backend::tests::a_matching_root_is_a_directory_in_the_group_with_every_bit_of_the_mask",
+  "native_backend::tests::a_pvc_volume_is_handed_to_the_pods_fs_group_and_untouched_without_one",
+  "native_backend::tests::a_read_only_mount_or_a_read_only_claim_gives_the_fs_group_read_and_never_write",
+  "native_backend::tests::chown_tree_reaches_every_entry_below_and_never_through_a_symlink",
+  "native_backend::tests::default_limits_join_the_plan_on_a_delegated_node_and_are_never_a_refusal_elsewhere",
+  "native_backend::tests::the_off_switch_and_a_host_path_keep_their_group_and_on_root_mismatch_skips_a_matching_root",
+]
