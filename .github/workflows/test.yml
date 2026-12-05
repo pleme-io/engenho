@@ -96,7 +96,8 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────────
   nix-on-runner:
     name: nix on the runner (workflow contract)
-    runs-on: ubuntu-latest
+    needs: resolve
+    runs-on: ${{ needs.resolve.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: pleme-io/actions/tatara-script@main
@@ -121,7 +122,8 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────────
   release-contract:
     name: release publishes after the gate (workflow contract)
-    runs-on: ubuntu-latest
+    needs: resolve
+    runs-on: ${{ needs.resolve.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: pleme-io/actions/tatara-script@main
@@ -174,7 +176,8 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────────
   ci-contract-tests:
     name: ci/*.test.tlisp + mutation-gate lists
-    runs-on: ubuntu-latest
+    needs: resolve
+    runs-on: ${{ needs.resolve.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: pleme-io/actions/tatara-script@main
