@@ -165,7 +165,7 @@ impl ComposeIr {
         }
         let value = serde_json::Value::Object(root);
         // serde_json -> serde_yaml round-trip; safe + canonical.
-        serde_yaml::to_string(&value).unwrap_or_else(|_| "{}".into())
+        serde_norway::to_string(&value).unwrap_or_else(|_| "{}".into())
     }
 }
 

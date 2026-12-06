@@ -13,7 +13,7 @@
 //!
 //! 3. [`ClusterConfig::render_bootstrap_manifests`] — emits CNI install
 //!    manifests, ingress controller manifests, LB manifests, DNS overlay
-//!    manifests, FluxCD install, ArgoCD install. Each manifest is
+//!    manifests, `FluxCD` install, `ArgoCD` install. Each manifest is
 //!    keyed by filename for `/var/lib/rancher/k3s/server/manifests/`.
 
 use indoc::formatdoc;
@@ -31,7 +31,7 @@ impl ClusterConfig {
     ///
     /// R-K8S.1b: this is now a thin wrapper around the typed
     /// [`crate::K3sServerConfig`] — every emitted byte flows
-    /// through `serde_yaml::to_string` on a typed struct, NOT
+    /// through `serde_norway::to_string` on a typed struct, NOT
     /// `formatdoc!` of K8s YAML (closes the ★★ TYPED-EMISSION
     /// violation per `pleme-io/theory/TYPED-EMISSION.md`).
     #[must_use]
@@ -54,7 +54,7 @@ impl ClusterConfig {
 
         crate::K3sServerConfig::from_typed_inputs(
             &self.cluster_name,
-            net.node_port_range.clone(),
+            net.node_port_range,
             &sans,
             net.mtu,
             net.advertise_address,
@@ -102,7 +102,7 @@ impl ClusterConfig {
         if net.kube_proxy.disabled {
             disable.push(K3sComponent::KubeProxy);
         }
-        disable.sort_by_key(|c| c.as_k3s_disable());
+        disable.sort_by_key(super::network::K3sComponent::as_k3s_disable);
         disable.dedup();
         for c in &disable {
             args.push(format!("--disable={}", c.as_k3s_disable()));
@@ -157,19 +157,17 @@ impl ClusterConfig {
 
         // Ingress controller manifests (only when non-default).
         match net.ingress {
-            IngressChoice::Traefik => {} // k3s default
+            IngressChoice::Traefik | IngressChoice::None => {}
             IngressChoice::Nginx => out.push(nginx_ingress_manifest()),
             IngressChoice::Contour => out.push(contour_manifest()),
             IngressChoice::GatewayApi => out.push(gateway_api_manifest()),
-            IngressChoice::None => {} // operator-provided
         }
 
         // LoadBalancer manifests (only when non-default).
         match net.load_balancer {
-            LoadBalancerChoice::Servicelb => {} // k3s default
+            LoadBalancerChoice::Servicelb | LoadBalancerChoice::None => {}
             LoadBalancerChoice::Metallb => out.push(metallb_manifest()),
             LoadBalancerChoice::KubeVip => out.push(kubevip_manifest()),
-            LoadBalancerChoice::None => {} // operator-provided
         }
 
         // DNS overlay (nodelocal-dns when chosen).
