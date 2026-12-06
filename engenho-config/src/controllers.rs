@@ -228,7 +228,7 @@ namespace: ""
 fallback_interval_seconds: 30
 debounce_milliseconds: 50
 "#;
-        let cfg: ControllersConfig = serde_yaml::from_str(yaml).unwrap();
+        let cfg: ControllersConfig = serde_norway::from_str(yaml).unwrap();
         assert!(cfg.enable.namespace, "missing flag defaults to true");
         // The same default-true contract covers the later service_routing
         // flag — pre-existing YAML lacking it still enables it.
