@@ -221,7 +221,7 @@ pub fn emit_kubeconfig(
         }],
     };
 
-    serde_yaml::to_string(&config).map_err(|e| KubeError::Encode(format!("kubeconfig emit: {e}")))
+    serde_norway::to_string(&config).map_err(|e| KubeError::Encode(format!("kubeconfig emit: {e}")))
 }
 
 /// User name + context name for the admin-client-cert kubeconfig.
@@ -292,7 +292,7 @@ pub fn emit_kubeconfig_with_admin(
         }],
     };
 
-    serde_yaml::to_string(&config).map_err(|e| KubeError::Encode(format!("kubeconfig emit: {e}")))
+    serde_norway::to_string(&config).map_err(|e| KubeError::Encode(format!("kubeconfig emit: {e}")))
 }
 
 impl Kubeconfig {
@@ -302,7 +302,7 @@ impl Kubeconfig {
     ///
     /// Returns [`KubeError::Decode`] if the YAML is malformed.
     pub fn from_yaml(s: &str) -> Result<Self, KubeError> {
-        serde_yaml::from_str(s).map_err(|e| KubeError::Decode(format!("kubeconfig parse: {e}")))
+        serde_norway::from_str(s).map_err(|e| KubeError::Decode(format!("kubeconfig parse: {e}")))
     }
 
     /// Read + parse from disk.
@@ -659,7 +659,7 @@ contexts: []
     fn emitted_kubeconfig_is_valid_yaml() {
         // serde_yaml round-trips the emitted document (no structural junk).
         let yaml = emit_kubeconfig("c", "https://127.0.0.1:6443", SAMPLE_CA_PEM).expect("emit");
-        let _v: serde_yaml::Value =
-            serde_yaml::from_str(&yaml).expect("emitted kubeconfig is valid YAML");
+        let _v: serde_norway::Value =
+            serde_norway::from_str(&yaml).expect("emitted kubeconfig is valid YAML");
     }
 }
