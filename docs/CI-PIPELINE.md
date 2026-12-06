@@ -131,6 +131,16 @@ tatara similarly. Engenho follows the same shape.
   clear candidate for extraction to a future substrate
   `image-manifest.yml` reusable workflow (see "Gaps" below).
 
+### `.github/workflows/deep-test.yml` — assurance tier
+
+| Field | Value |
+|---|---|
+| Triggers | `v*` tag and dispatch; a daily schedule when `ENGENHO_DEEP_TEST_DAILY=on`; off when `ENGENHO_DEEP_TEST=off` |
+| Runner | plo, `ENGENHO_DEEP_TEST_RUNNER` (default `pleme-public-org`) |
+| Steps | `checks.tests` and `checks.blue-component` through nix (darwin leg only when `PLEME_DARWIN_CI=on`); the whole workspace under `[profile.stress]` with `PROPTEST_CASES=4096`; coverage artifact; `cargo audit` |
+| Audit ignores | `.cargo/audit.toml` ignores RUSTSEC-2026-0620: curve25519-dalek 4.1.3 reaches its AVX-512 backend only on nightly |
+| Blocks merge | no |
+
 ## Substrate primitives in use
 
 | Workflow | Source |
