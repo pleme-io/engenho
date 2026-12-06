@@ -23,6 +23,11 @@
 ;;            the installer pin and the nix.conf (sandbox = relaxed, tokens).
 ;;   profile  no step writes a Nix profile (`nix profile install|add|upgrade|
 ;;            remove`, `nix-env -i`/`--install`). Tools come from nix-setup.
+;;   allsys   no step evaluates every system in one nix process
+;;            (`--all-systems`): one process for four systems peaked at
+;;            12.6 GB, past a runner's MemoryHigh (4 GiB on plo), and the
+;;            build wall OOM-killed it (ci run 47604730514). One step per
+;;            system, `--system <s>`.
 ;;   nextest  a step that runs nextest (`cargo nextest`, `cargo llvm-cov
 ;;            nextest`) comes after a nix-setup step with `nextest: "true"`
 ;;            in the same job.
@@ -53,6 +58,7 @@
 (define nor:RUNS-NEXTEST "(^|\\s)cargo\\s+(llvm-cov\\s+)?nextest\\s")
 (define nor:RUNS-CARGO-TEST "(^|\\s)cargo\\s+test\\s")
 (define nor:COMPILE-ONLY "\\s--no-run\\s")
+(define nor:ALL-SYSTEMS "(^|\\s)nix\\s(.*\\s)?--all-systems\\s")
 (define nor:WRITES-PROFILE
   "(^|\\s)nix\\s+profile\\s+(install|add|upgrade|remove)\\s|(^|\\s)nix-env\\s(.*\\s)?(-[A-Za-z]*i[A-Za-z]*|--install)\\s")
 
@@ -61,6 +67,8 @@
 (define (nor:runs-nextest? run) (re-match? nor:RUNS-NEXTEST (nor:padded run)))
 
 (define (nor:writes-profile? run) (re-match? nor:WRITES-PROFILE (nor:padded run)))
+
+(define (nor:evals-all-systems? run) (re-match? nor:ALL-SYSTEMS (nor:padded run)))
 
 (define (nor:needs-nix? run)
   (let ((text (nor:padded run)))
@@ -111,6 +119,11 @@
                       (append found (list (nor:finding wf job st
                         (string-append "writes a Nix profile; tools come from " nor:SEAM-PREFIX
                           " (nextest: \"true\" for nextest)"))))
+                      (+ consumers 1)))
+                  ((nor:evals-all-systems? run)
+                    (list seen seen-nextest
+                      (append found (list (nor:finding wf job st
+                        "evaluates every system in one nix process (--all-systems); one step per system, --system <s>")))
                       (+ consumers 1)))
                   ((nor:runs-nextest? run)
                     (list seen seen-nextest

@@ -94,6 +94,37 @@ jobs:
   (assert (not (nor:writes-profile? "nix-env -q")) "a nix-env query writes nothing")
   (assert (not (nor:writes-profile? "nix build --out-link x .#y")) "an out-link is not a profile"))
 
+;; ── allsys ──────────────────────────────────────────────────────────────
+
+(deftest "a flake check of every system in one process fails"
+  (let ((found (t:found
+                 (t:swap t:WORKFLOW
+                   "      - name: read the store\n"
+                   "      - name: eval\n        run: nix flake check --no-build --all-systems\n      - name: read the store\n"))))
+    (assert (= (length found) 1) "one finding")
+    (assert (t:has? found "eval` evaluates every system in one nix process") "names the step")))
+
+(deftest "--all-systems is caught wherever it sits; one --system is not"
+  (assert (nor:evals-all-systems? "nix flake check --all-systems") "last flag")
+  (assert (nor:evals-all-systems? "nix flake show --all-systems --json") "another subcommand")
+  (assert (not (nor:evals-all-systems? "nix flake check --no-build --system x86_64-darwin")) "one system")
+  (assert (not (nor:evals-all-systems? "echo --all-systems")) "not a nix call"))
+
+(deftest "ci.yml evaluates each system the flake declares, one step each"
+  (let* ((m (re-captures "mcpSystems = \\[([^\\]]*)\\]" (read-file "flake.nix")))
+         (systems (map (fn (q) (string-replace q "\"" ""))
+                    (re-find-all "\"[a-z0-9_]+-[a-z]+\"" (car (cdr m)))))
+         (runs (map (fn (st) (alist-get st "run" ""))
+                 (alist-get (alist-get (alist-get (yaml-parse (read-file ".github/workflows/ci.yml")) "jobs" (list))
+                              "flake-eval" (list))
+                   "steps" (list)))))
+    (assert (= (length systems) 4) "flake.nix declares four systems")
+    (for-each
+      (fn (sy)
+        (assert (= (length (filter (fn (r) (equal? r (string-append "nix flake check --no-build --system " sy))) runs)) 1)
+          (string-append "one flake-eval step evaluates " sy)))
+      systems)))
+
 ;; ── nextest ──────────────────────────────────────────────────────────────
 
 (deftest "a nextest step after a nix-setup without nextest fails"
