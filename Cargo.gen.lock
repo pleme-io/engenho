@@ -1,42 +1,42 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "cde197ec1229578e4e48e5226e2fc5acca5c2ee0e21ebc547f4c29a814422d51",
+  "cargo_lock_sha256": "4cbfe622868b06e153498113dec71a23f45bf1fed059f43dbab1b999b7a39edb",
   "manifest_sha256": {
-    "Cargo.toml": "e6521268e73fec4dd4d1634b1582a708bd7638f6167515ea5fbb28158b25d96d",
+    "Cargo.toml": "8dc4537d8b1f6707895bec5322a494d2c6c850fb2ea2c271c230342cb2d8b949",
     "engenho-apiserver/Cargo.toml": "aeef436a3f47aed782c0701805f9932fd99f4bbcd98ca03a2a7f3fff97b544d5",
-    "engenho-cluster-config-render/Cargo.toml": "5f5f6d40c2b9a572f18418d12e568412517972684259f34a9aa3d34de0a5dc8c",
-    "engenho-cluster-config/Cargo.toml": "49d8ea7131956ec2d6323ae41968f624fab66bbbbca1afbb0537b2327a683391",
+    "engenho-cluster-config-render/Cargo.toml": "bc169ce048b7e7a8cf50095ce64c234d529b0edfdde5df3bcf796262ac4b21f6",
+    "engenho-cluster-config/Cargo.toml": "67d1b32c1e60959ca0c4bf33608cce6ad041f7af875ddf541ce45afdf4c02d3b",
     "engenho-cni/Cargo.toml": "f885e491a2490e5d1503fafe0f625ada2c38ade0ccac21ee27a6ab595f368945",
-    "engenho-config/Cargo.toml": "663a2eb970f314f8eea6242fce63190a45c143f25e356e8eaa566e83c3c73ac8",
-    "engenho-control-client/Cargo.toml": "e90cb5d2e9e5c53d1e59b43b6f99fe2d5edf7ec1c21923edede71172d1c0de91",
+    "engenho-config/Cargo.toml": "936fd1e0a84fa3c36affa5579895401ab674c666d13e85fc721a91a18dc9f00d",
+    "engenho-control-client/Cargo.toml": "2bc4ee44336fcaead277a5f6a93440b3076f5a988450cd9afdfb9fcb58963de8",
     "engenho-control-server/Cargo.toml": "04f883c3bdc3cddb47558bdfaf37b00c3418e3c036ca405b400a9f4948f2b7e6",
-    "engenho-control-types/Cargo.toml": "6f31045cccf72f10354b019946ca1c373c5ce9158b244f7f986a7292d24ba1b5",
+    "engenho-control-types/Cargo.toml": "7c829b3b1bf788421930d9ca76ead15aadac4c7b36cadac51ba13c4dfdf458f4",
     "engenho-controllers/Cargo.toml": "954ef744c98e1c84b6e8f86d1fdf781a7c9845a4a754803805cc097453fa9ef4",
     "engenho-csi/Cargo.toml": "3c39cb1483e2bcb62a63b87a826fb365c2b971852859e9008352768538a919d3",
     "engenho-diff/Cargo.toml": "b58a040e9e4ade051db52e99e78ad8c20b3c48581751017f66b040081a64d311",
     "engenho-etcd/Cargo.toml": "e6b4272524396e9053cefa45975dd859304c62f4d5992133819fbb932e426884",
     "engenho-fonte-cli/Cargo.toml": "370c6b06297206379f4ad84b91baa3c51796f1a5b8563d7ce127752cc59f1612",
-    "engenho-fonte/Cargo.toml": "a074bc92449afc5b002c35965f1c0e8f86754064d7bf7e6d86cb7c496c5bfd1e",
-    "engenho-kube-client/Cargo.toml": "91708a8a8ec2457678a3dcb977c6145d09b82a0930e609381cce93af4a1c7b3e",
-    "engenho-kube-codegen/Cargo.toml": "2fd91bb5b562a4adbd5f8298595155bcdbb51c52070e49b2efc47cc805a070ea",
-    "engenho-kube-proto/Cargo.toml": "7545b21650bdbf36fa4b0592ee3659069a39555f10174f42142bf337b1f1c00b",
-    "engenho-kubelet/Cargo.toml": "bbcb36938330fc43891cec8f82d59f178db561e1676f474b9f6db3cb1300cf34",
-    "engenho-mcp/Cargo.toml": "a73d0471a92fe4eeb98d75f5ca945aeafcf56c6034e36f47d06bbf980ed9e369",
+    "engenho-fonte/Cargo.toml": "04343a7d710c292cfed4e39283052957f4fcf50d1d504752943db96b341f0f8d",
+    "engenho-kube-client/Cargo.toml": "13c087c13387687e3eef012b93241130f91e18d2e1bc6a154aebdba25d401d71",
+    "engenho-kube-codegen/Cargo.toml": "c575c5727101c672340eff0ff9e25d70e68ad86ba605ff6754079261c3d4ee69",
+    "engenho-kube-proto/Cargo.toml": "e4ac477cb2cf16e5fa5105173197164b851009155bb1c85a04af8e4f1e6ce6bd",
+    "engenho-kubelet/Cargo.toml": "cd811e998c4ad8d15bcddc79076fb653c4016ae3ebba00a8ca76507580d92a1f",
+    "engenho-mcp/Cargo.toml": "2d34bdb27493966f1ca44828393bae7c7b3efd4585e568e9a6e8f8a0b7919910",
     "engenho-oracle/Cargo.toml": "9b0da2a6c1d469c28eb0617b8d71df0b0bf6db7751596956e0bb74a6ac979984",
-    "engenho-revoada/Cargo.toml": "08cfd6e45e8acfb75f3073e3a70a9a11a9c33575c43509d0199b1e73bb8012f9",
-    "engenho-runtime/Cargo.toml": "174d02add9f535d978810e32762a0a7094095bf2c5ccf6bb539410b0f7a5b87e",
+    "engenho-revoada/Cargo.toml": "398d71b6accc8ecfbb8dcf04cbfa5ea87bc7c86218370de99c11b7cc991e8646",
+    "engenho-runtime/Cargo.toml": "a7d91579a1b1900b9d79e8a6183f44ca1e9e9ce8c1c075f5cb160c0c2efc75e1",
     "engenho-scheduler/Cargo.toml": "b8e178bbb3012942524cd91c4f5e3c1160e11d2ec81eb81ce5f18bd1504426d1",
     "engenho-serve/Cargo.toml": "e91e4b03ebb3c2537969e30bce65f374c368c8e5a668006970524d2687023cd6",
     "engenho-store/Cargo.toml": "c1630fdd51788287b06e85c72280af36a0953aa3b94f751dd64137ae2c59d404",
     "engenho-substrate-core/Cargo.toml": "3bc0b7054258b721c4ac21dc36f7bf1b949352bb0d345171db6f812461d5bf8b",
-    "engenho-substrate-incubator/Cargo.toml": "b50e274b639f6bc7cee77c27de9e3c01e2f250505707ca33ab1997bd68b54bd4",
+    "engenho-substrate-incubator/Cargo.toml": "3b5f25d85008a0ae19c65ce9628ddbb8e11b5aafa63f9b6681d5d4e97dda8855",
     "engenho-substrate-props/Cargo.toml": "d5a75c33f45b46eddd6d7d4a7166e002f10b0787e57dc35bbbdd1521e126bec6",
     "engenho-substrate/Cargo.toml": "1a10dc9c0d10746216a4b6b6f9ada55b826ef57b5e0e7354ea9bdc636b920a0f",
     "engenho-sui-typescape/Cargo.toml": "30fde1a3a1db010241fa2d2c10c14a4953dcbb9979d760cf0843622f3b694207",
     "engenho-teia/Cargo.toml": "c0b840a05f7e1a944503ea3701d4f1f2a4e3656b3c334d9029e8ceb6ee8cbbcc",
-    "engenho-types/Cargo.toml": "ed835cbe693033a0b05c49550da9b34545d51a477a28a053bd0a86878bc917c3",
+    "engenho-types/Cargo.toml": "db73ac6ee09d29dd3e33af9245a0b26fde27cfe78c2ea17c5f6483fc411e564d",
     "engenho-unit/Cargo.toml": "c50c84e16c1c00b4114eb42306bd59b21ce535cb6d4c67237ba9ddb2c68be3e3",
-    "engenho/Cargo.toml": "99f5aa512d4dbd227658b8abae14cd29e4526c6690fa28b563118d6c73754b6a"
+    "engenho/Cargo.toml": "3f59f8cd35353703422d1d43ad24a9b7176b5fab3487340793c2f0ab6d962da8"
   },
   "target_resolves": {
     "base": {
@@ -5215,8 +5215,8 @@
             "tree": "target"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -5709,8 +5709,8 @@
             "tree": "target"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -5789,8 +5789,8 @@
             "tree": "target"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -5941,8 +5941,8 @@
             "tree": "target"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -5952,7 +5952,7 @@
           },
           {
             "name": "shikumi",
-            "package_key": "shikumi-0.1.1083",
+            "package_key": "shikumi-0.1.1084",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -6060,8 +6060,8 @@
             "tree": "target"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -6469,8 +6469,8 @@
             "tree": "host"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "build",
             "features": [],
             "uses_default_features": true,
@@ -7271,7 +7271,7 @@
           },
           {
             "name": "shikumi",
-            "package_key": "shikumi-0.1.1083",
+            "package_key": "shikumi-0.1.1084",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -7536,8 +7536,8 @@
             "tree": "target"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -7642,8 +7642,8 @@
             "tree": "target"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -8006,7 +8006,7 @@
           },
           {
             "name": "tatara_wasm",
-            "package_key": "tatara-wasm-0.2.828",
+            "package_key": "tatara-wasm-0.2.830",
             "kind": "normal",
             "features": [
               "wasi-http"
@@ -8227,8 +8227,8 @@
             "tree": "target"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -8409,7 +8409,7 @@
           },
           {
             "name": "gen_platform",
-            "package_key": "gen-platform-0.1.52",
+            "package_key": "gen-platform-0.1.54",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -8419,7 +8419,7 @@
           },
           {
             "name": "gen_types",
-            "package_key": "gen-types-0.1.52",
+            "package_key": "gen-types-0.1.55",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -8483,8 +8483,8 @@
             "tree": "target"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -8780,8 +8780,8 @@
             "tree": "target"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -8791,7 +8791,7 @@
           },
           {
             "name": "shikumi",
-            "package_key": "shikumi-0.1.1083",
+            "package_key": "shikumi-0.1.1084",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -9478,8 +9478,8 @@
             "tree": "target"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -9786,8 +9786,8 @@
             "tree": "target"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -10793,7 +10793,7 @@
           "std"
         ]
       },
-      "gen-macros-0.1.52": {
+      "gen-macros-0.1.55": {
         "runtime_dependencies": [
           {
             "name": "proc_macro2",
@@ -10832,11 +10832,11 @@
         "build_dependencies": [],
         "features": []
       },
-      "gen-platform-0.1.52": {
+      "gen-platform-0.1.54": {
         "runtime_dependencies": [
           {
             "name": "gen_macros",
-            "package_key": "gen-macros-0.1.52",
+            "package_key": "gen-macros-0.1.55",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -10846,7 +10846,7 @@
           },
           {
             "name": "gen_types",
-            "package_key": "gen-types-0.1.52",
+            "package_key": "gen-types-0.1.55",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -10900,7 +10900,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "gen-types-0.1.52": {
+      "gen-types-0.1.55": {
         "runtime_dependencies": [
           {
             "name": "blake3",
@@ -13498,7 +13498,7 @@
           },
           {
             "name": "hashbrown",
-            "package_key": "hashbrown-0.17.1",
+            "package_key": "hashbrown-0.16.1",
             "kind": "normal",
             "features": [
               "default-hasher",
@@ -16697,21 +16697,9 @@
         ]
       },
       "hashbrown-0.17.1": {
-        "runtime_dependencies": [
-          {
-            "name": "foldhash",
-            "package_key": "foldhash-0.2.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          }
-        ],
+        "runtime_dependencies": [],
         "build_dependencies": [],
         "features": [
-          "default-hasher",
           "inline-more"
         ]
       },
@@ -21456,7 +21444,7 @@
         "runtime_dependencies": [
           {
             "name": "heck",
-            "package_key": "heck-0.5.0",
+            "package_key": "heck-0.4.1",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -26717,6 +26705,62 @@
           "std"
         ]
       },
+      "serde_norway-0.9.42": {
+        "runtime_dependencies": [
+          {
+            "name": "indexmap",
+            "package_key": "indexmap-2.14.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "itoa",
+            "package_key": "itoa-1.0.18",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "ryu",
+            "package_key": "ryu-1.0.23",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde",
+            "package_key": "serde-1.0.229",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "unsafe_libyaml_norway",
+            "package_key": "unsafe-libyaml-norway-0.2.15",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
       "serde_path_to_error-0.1.20": {
         "runtime_dependencies": [
           {
@@ -27167,7 +27211,7 @@
           },
           {
             "name": "gen_platform",
-            "package_key": "gen-platform-0.1.52",
+            "package_key": "gen-platform-0.1.54",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -27177,7 +27221,7 @@
           },
           {
             "name": "gen_types",
-            "package_key": "gen-types-0.1.52",
+            "package_key": "gen-types-0.1.55",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -27243,7 +27287,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "shikumi-0.1.1083": {
+      "shikumi-0.1.1084": {
         "runtime_dependencies": [
           {
             "name": "arc_swap",
@@ -27271,8 +27315,7 @@
             "kind": "normal",
             "features": [
               "env",
-              "toml",
-              "yaml"
+              "toml"
             ],
             "uses_default_features": true,
             "optional": false,
@@ -27281,7 +27324,7 @@
           },
           {
             "name": "gen_platform",
-            "package_key": "gen-platform-0.1.52",
+            "package_key": "gen-platform-0.1.54",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -27291,7 +27334,7 @@
           },
           {
             "name": "gen_types",
-            "package_key": "gen-types-0.1.52",
+            "package_key": "gen-types-0.1.55",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -27354,8 +27397,8 @@
             "tree": "target"
           },
           {
-            "name": "serde_yaml",
-            "package_key": "serde_yaml-0.9.34+deprecated",
+            "name": "serde_norway",
+            "package_key": "serde_norway-0.9.42",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -30335,7 +30378,7 @@
           },
           {
             "name": "tatara_lisp",
-            "package_key": "tatara-lisp-0.3.27",
+            "package_key": "tatara-lisp-0.3.64",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -30921,11 +30964,11 @@
           "std"
         ]
       },
-      "tatara-closed-set-0.3.27": {
+      "tatara-closed-set-0.3.64": {
         "runtime_dependencies": [
           {
             "name": "tatara_closed_set_derive",
-            "package_key": "tatara-closed-set-derive-0.3.27",
+            "package_key": "tatara-closed-set-derive-0.3.64",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -30953,7 +30996,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "tatara-closed-set-derive-0.3.27": {
+      "tatara-closed-set-derive-0.3.64": {
         "runtime_dependencies": [
           {
             "name": "proc_macro2",
@@ -31029,7 +31072,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "tatara-lisp-0.3.27": {
+      "tatara-lisp-0.3.64": {
         "runtime_dependencies": [
           {
             "name": "blake3",
@@ -31065,7 +31108,7 @@
           },
           {
             "name": "tatara_closed_set",
-            "package_key": "tatara-closed-set-0.3.27",
+            "package_key": "tatara-closed-set-0.3.64",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -31075,7 +31118,7 @@
           },
           {
             "name": "tatara_lisp_derive",
-            "package_key": "tatara-lisp-derive-0.3.27",
+            "package_key": "tatara-lisp-derive-0.3.64",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -31169,7 +31212,7 @@
           "default"
         ]
       },
-      "tatara-lisp-derive-0.3.27": {
+      "tatara-lisp-derive-0.3.64": {
         "runtime_dependencies": [
           {
             "name": "proc_macro2",
@@ -31311,7 +31354,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "tatara-wasm-0.2.828": {
+      "tatara-wasm-0.2.830": {
         "runtime_dependencies": [
           {
             "name": "anyhow",
@@ -31439,7 +31482,7 @@
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
-            "optional": true,
+            "optional": false,
             "target": null,
             "tree": "target"
           }
@@ -33980,6 +34023,11 @@
         ]
       },
       "unsafe-libyaml-0.2.11": {
+        "runtime_dependencies": [],
+        "build_dependencies": [],
+        "features": []
+      },
+      "unsafe-libyaml-norway-0.2.15": {
         "runtime_dependencies": [],
         "build_dependencies": [],
         "features": []
@@ -48609,14 +48657,14 @@
     "futures-util-0.3.32": {
       "edition": "2018"
     },
-    "gen-macros-0.1.52": {
+    "gen-macros-0.1.55": {
       "edition": "2024",
       "proc_macro": true
     },
-    "gen-platform-0.1.52": {
+    "gen-platform-0.1.54": {
       "edition": "2024"
     },
-    "gen-types-0.1.52": {
+    "gen-types-0.1.55": {
       "edition": "2024"
     },
     "generic-array-0.14.7": {
@@ -49803,6 +49851,9 @@
       "edition": "2021",
       "build_script": "build.rs"
     },
+    "serde_norway-0.9.42": {
+      "edition": "2021"
+    },
     "serde_path_to_error-0.1.20": {
       "edition": "2021"
     },
@@ -49842,7 +49893,7 @@
     "shigoto-types-0.1.13": {
       "edition": "2024"
     },
-    "shikumi-0.1.1083": {
+    "shikumi-0.1.1084": {
       "edition": "2024"
     },
     "shlex-2.0.1": {
@@ -50008,13 +50059,13 @@
       "edition": "2018",
       "build_script": "build.rs"
     },
-    "tatara-closed-set-0.3.27": {
+    "tatara-closed-set-0.3.64": {
       "edition": "2021"
     },
     "tatara-closed-set-0.4.10": {
       "edition": "2021"
     },
-    "tatara-closed-set-derive-0.3.27": {
+    "tatara-closed-set-derive-0.3.64": {
       "edition": "2021",
       "proc_macro": true
     },
@@ -50022,13 +50073,13 @@
       "edition": "2021",
       "proc_macro": true
     },
-    "tatara-lisp-0.3.27": {
+    "tatara-lisp-0.3.64": {
       "edition": "2021"
     },
     "tatara-lisp-0.4.10": {
       "edition": "2021"
     },
-    "tatara-lisp-derive-0.3.27": {
+    "tatara-lisp-derive-0.3.64": {
       "edition": "2021",
       "proc_macro": true
     },
@@ -50039,7 +50090,7 @@
     "tatara-lisp-eval-0.4.10": {
       "edition": "2021"
     },
-    "tatara-wasm-0.2.828": {
+    "tatara-wasm-0.2.830": {
       "edition": "2021"
     },
     "tempfile-3.27.0": {
@@ -50235,6 +50286,19 @@
       "edition": "2015"
     },
     "unsafe-libyaml-0.2.11": {
+      "edition": "2021",
+      "binaries": [
+        {
+          "name": "run-emitter-test-suite",
+          "path": "src/bin/run-emitter-test-suite.rs"
+        },
+        {
+          "name": "run-parser-test-suite",
+          "path": "src/bin/run-parser-test-suite.rs"
+        }
+      ]
+    },
+    "unsafe-libyaml-norway-0.2.15": {
       "edition": "2021",
       "binaries": [
         {

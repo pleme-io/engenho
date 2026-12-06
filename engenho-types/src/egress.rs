@@ -129,7 +129,7 @@ impl CiliumNetworkPolicy {
     /// guards an unreachable serde_yaml failure.
     #[must_use]
     pub fn to_yaml(&self) -> String {
-        serde_yaml::to_string(self).expect("CiliumNetworkPolicy serializes")
+        serde_norway::to_string(self).expect("CiliumNetworkPolicy serializes")
     }
 }
 
@@ -249,7 +249,7 @@ impl TraefikIngressRoute {
     /// Never — the fixed struct shape always serializes.
     #[must_use]
     pub fn to_yaml(&self) -> String {
-        serde_yaml::to_string(self).expect("TraefikIngressRoute serializes")
+        serde_norway::to_string(self).expect("TraefikIngressRoute serializes")
     }
 }
 
@@ -792,12 +792,12 @@ mod tests {
         let yaml = policy.to_yaml();
         // The emitted document parses back into a generic YAML value
         // with the documented structure.
-        let v: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
-        assert_eq!(v["apiVersion"], serde_yaml::Value::from("cilium.io/v2"));
-        assert_eq!(v["kind"], serde_yaml::Value::from("CiliumNetworkPolicy"));
+        let v: serde_norway::Value = serde_norway::from_str(&yaml).unwrap();
+        assert_eq!(v["apiVersion"], serde_norway::Value::from("cilium.io/v2"));
+        assert_eq!(v["kind"], serde_norway::Value::from("CiliumNetworkPolicy"));
         assert_eq!(
             v["spec"]["endpointSelector"]["matchLabels"]["app"],
-            serde_yaml::Value::from("podinfo")
+            serde_norway::Value::from("podinfo")
         );
         assert!(v["spec"]["ingress"].is_sequence());
     }
@@ -848,14 +848,14 @@ mod tests {
             None,
         );
         let yaml = route.to_yaml();
-        let v: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        let v: serde_norway::Value = serde_norway::from_str(&yaml).unwrap();
         assert_eq!(
             v["spec"]["routes"][0]["services"][0]["port"],
-            serde_yaml::Value::from(80)
+            serde_norway::Value::from(80)
         );
         assert_eq!(
             v["spec"]["routes"][0]["kind"],
-            serde_yaml::Value::from("Rule")
+            serde_norway::Value::from("Rule")
         );
     }
 

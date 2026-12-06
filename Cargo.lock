@@ -801,9 +801,9 @@ checksum = "6236364b88b9b6d0bc181ba374cf1ab55ba3ef97a1cb6f8cddad48a273767fb5"
 
 [[package]]
 name = "caixa-core"
-version = "0.1.3"
+version = "0.1.686"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19b1211f3500b1d8c96054c510b6b736d971f01d663a8de22d008afdec5ef3a2"
+checksum = "6ced36b4c4e802bbc9529b4583805fb6874e5a624a6b4c39890a0f6302c236de"
 dependencies = [
  "canteiro-types",
  "gen-platform",
@@ -812,15 +812,15 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "tatara-lisp 0.3.27",
+ "tatara-lisp 0.3.64",
  "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "caixa-helm"
-version = "0.1.3"
+version = "0.1.686"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4938e593e5aac6d6fb474ea181fde940fad1b9f3db4e42010e9fcfe865cd9df4"
+checksum = "3c09d7b76ed7d4edcad7cc7a1c1c3b4b35e9a6deabd3c5dad41b3e9e4dedfd50"
 dependencies = [
  "caixa-core",
  "serde",
@@ -1767,7 +1767,7 @@ dependencies = [
  "pleme-io-kazari 0.2.2",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "tempfile",
  "tokio",
  "tracing",
@@ -1831,7 +1831,7 @@ dependencies = [
  "indoc",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "thiserror 2.0.18",
 ]
 
@@ -1844,7 +1844,7 @@ dependencies = [
  "engenho-cluster-config",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
 ]
 
 [[package]]
@@ -1870,7 +1870,7 @@ dependencies = [
  "gethostname",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "shikumi",
  "tempfile",
  "thiserror 2.0.18",
@@ -1887,7 +1887,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1938,7 +1938,7 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "sha2",
  "syn 2.0.119",
  "typify",
@@ -2053,14 +2053,14 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "shigoto-budget",
  "shigoto-dag",
  "shigoto-retry",
  "shigoto-types",
  "shikumi",
  "tameshi",
- "tatara-lisp 0.3.27",
+ "tatara-lisp 0.3.64",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -2098,7 +2098,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "thiserror 2.0.18",
  "tokio",
  "url",
@@ -2113,7 +2113,7 @@ dependencies = [
  "prettyplease",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "syn 2.0.119",
 ]
 
@@ -2130,7 +2130,7 @@ dependencies = [
  "protox",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "thiserror 2.0.18",
 ]
 
@@ -2192,7 +2192,7 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -2230,7 +2230,7 @@ dependencies = [
  "rand 0.8.6",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "shigoto-types",
  "tempfile",
  "thiserror 2.0.18",
@@ -2269,7 +2269,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "shikumi",
  "tempfile",
  "thiserror 2.0.18",
@@ -2376,7 +2376,7 @@ dependencies = [
  "futures",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "thiserror 2.0.18",
  "tokio",
 ]
@@ -2441,7 +2441,7 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "shigoto-types",
  "thiserror 2.0.18",
 ]
@@ -2801,9 +2801,9 @@ dependencies = [
 
 [[package]]
 name = "gen-macros"
-version = "0.1.52"
+version = "0.1.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45aa54e78709c6e9644351c49be01154ea4e2ec8f52197e06312d594b3fc9b7b"
+checksum = "522e8f4d0f4af82ee13c37507c12907c0587a982f8a17c8b378b14ae81ac24c8"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2812,9 +2812,9 @@ dependencies = [
 
 [[package]]
 name = "gen-platform"
-version = "0.1.52"
+version = "0.1.54"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bbe0fc580d799cdec0d3e87f0b70eac8958aaf5d5f2051652512aca3ea2c07b"
+checksum = "42f8754d46d4c50c8b38377d45a595f7ab208e94adc6585c110ec97125bd53f7"
 dependencies = [
  "gen-macros",
  "gen-types",
@@ -2826,9 +2826,9 @@ dependencies = [
 
 [[package]]
 name = "gen-types"
-version = "0.1.52"
+version = "0.1.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a36de42423d45a3a53484df348c00d9691603252d6630dd3f980e01d560da7eb"
+checksum = "f6d5dd9f013ffd978542607400199cf39f3fdff3feb36e52d13a4f7c20b6b0bd"
 dependencies = [
  "blake3",
  "chrono",
@@ -3312,7 +3312,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19753d40da53d0ec41604750eeb969097a90fb2d7f7992730d904541c04e2c19"
 dependencies = [
  "bstr",
- "hashbrown 0.17.1",
+ "hashbrown 0.16.1",
 ]
 
 [[package]]
@@ -3913,9 +3913,6 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-dependencies = [
- "foldhash 0.2.0",
-]
 
 [[package]]
 name = "hashlink"
@@ -5784,9 +5781,9 @@ dependencies = [
 
 [[package]]
 name = "promessa-types"
-version = "0.1.1"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44fcb830cef5667a2eba21e764e7be333e70148e5d5cbbfc94e534297ef612ee"
+checksum = "d1d5fe7dd03de0f19bc7871276bf5a9707b728466aaabd99686dcfde58ac583a"
 dependencies = [
  "async-trait",
  "blake3",
@@ -5835,7 +5832,7 @@ version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03da047801ff44bb6a4d407d4860c05fd70bb81714e6b2f3812603d5b145b042"
 dependencies = [
- "heck 0.5.0",
+ "heck 0.4.1",
  "itertools",
  "log",
  "multimap",
@@ -7232,6 +7229,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_norway"
+version = "0.9.42"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e408f29489b5fd500fab51ff1484fc859bb655f32c671f307dcd733b72e8168c"
+dependencies = [
+ "indexmap",
+ "itoa",
+ "ryu",
+ "serde",
+ "unsafe-libyaml-norway",
+]
+
+[[package]]
 name = "serde_path_to_error"
 version = "0.1.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7422,9 +7432,9 @@ dependencies = [
 
 [[package]]
 name = "shikumi"
-version = "0.1.1083"
+version = "0.1.1084"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "253ee1f04558dcc476384a4be719428df4322816ad73c5e2e7731d3808cc5523"
+checksum = "d340f2caa2bc6c020e7223bc89cd330687a9dd2aacdcfe6686f46ba1339ea1c1"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -7435,7 +7445,7 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_norway",
  "thiserror 2.0.18",
  "tracing",
 ]
@@ -7972,7 +7982,7 @@ dependencies = [
  "sha2",
  "sui-compat",
  "tar",
- "tatara-lisp 0.3.27",
+ "tatara-lisp 0.3.64",
  "thiserror 2.0.18",
  "ureq",
  "url",
@@ -8110,9 +8120,9 @@ dependencies = [
 
 [[package]]
 name = "tameshi"
-version = "0.1.3"
+version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6689f5e1a546013df8ff9abe9dbf0ace6240b824d31f6798c8311b1121f77581"
+checksum = "d453959031daa4ae7fffa1e1e3d257ceee79bc93afef426174dc1405b7e1ae8c"
 dependencies = [
  "axum 0.8.9",
  "blake3",
@@ -8126,7 +8136,7 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
- "serde_yaml_ng",
+ "serde_norway",
  "sha2",
  "shikumi",
  "tempfile",
@@ -8161,11 +8171,11 @@ checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 
 [[package]]
 name = "tatara-closed-set"
-version = "0.3.27"
+version = "0.3.64"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c270ba04ecfd2268f817e0d41fd19e829315f890bc97d372f1fbe291083d603c"
+checksum = "ab5957a85fdf3bbabe58332b59b4d1eae91c6d8e12d6aebfcad85d044fb01fd7"
 dependencies = [
- "tatara-closed-set-derive 0.3.27",
+ "tatara-closed-set-derive 0.3.64",
 ]
 
 [[package]]
@@ -8179,9 +8189,9 @@ dependencies = [
 
 [[package]]
 name = "tatara-closed-set-derive"
-version = "0.3.27"
+version = "0.3.64"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "efc4de162992884b188fac459128bb0546a776f4f33a48604302fcae47f008cf"
+checksum = "553e05104250924bb943f4427051e4f52ca6eac63218a0e0a0c18651edd1c2d3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8201,15 +8211,15 @@ dependencies = [
 
 [[package]]
 name = "tatara-lisp"
-version = "0.3.27"
+version = "0.3.64"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6d4818fc60a03547e3722cc197aaec740130f433e4d022613ba36e36a406ee9"
+checksum = "e3c1ccb522ac57a35a9dbfdf3b7f2bca57391c807f95d4d4b2942d64bcecf18c"
 dependencies = [
  "blake3",
  "serde",
  "serde_json",
- "tatara-closed-set 0.3.27",
- "tatara-lisp-derive 0.3.27",
+ "tatara-closed-set 0.3.64",
+ "tatara-lisp-derive 0.3.64",
  "thiserror 2.0.18",
 ]
 
@@ -8229,9 +8239,9 @@ dependencies = [
 
 [[package]]
 name = "tatara-lisp-derive"
-version = "0.3.27"
+version = "0.3.64"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02e392fa6003be174dfa7a96d9d577c50ddc51a12fccf2caee401f7cc5376fb9"
+checksum = "e41fe8cff169dbab6425e042c9a9293e0e2a828fe433be527eb7d1d72e113cfe"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8966,6 +8976,12 @@ name = "unsafe-libyaml"
 version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
+
+[[package]]
+name = "unsafe-libyaml-norway"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b39abd59bf32521c7f2301b52d05a6a2c975b6003521cbd0c6dc1582f0a22104"
 
 [[package]]
 name = "untrusted"

@@ -31,7 +31,7 @@ impl ClusterConfig {
     ///
     /// R-K8S.1b: this is now a thin wrapper around the typed
     /// [`crate::K3sServerConfig`] — every emitted byte flows
-    /// through `serde_yaml::to_string` on a typed struct, NOT
+    /// through `serde_norway::to_string` on a typed struct, NOT
     /// `formatdoc!` of K8s YAML (closes the ★★ TYPED-EMISSION
     /// violation per `pleme-io/theory/TYPED-EMISSION.md`).
     #[must_use]
