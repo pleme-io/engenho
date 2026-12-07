@@ -297,7 +297,7 @@ Operating Principle #1 forbids.
 | `release.yml` | `v*` tag | 2 binaries, 4 arch images, 2 multi-arch indexes, 1 chart, exact tags only; then `release-assets` (needs every publishing job, finds all 23 assets) and `promote-latest` (moves `:latest` per image). A red leg or a missing asset leaves `:latest` where it was | — |
 | `deep-test.yml` | `v*` tag + dispatch | assurance tier on plo, stress and audit: [docs/CI-PIPELINE.md](docs/CI-PIPELINE.md#githubworkflowsdeep-testyml--assurance-tier) | no |
 | `mutation.yml` | schedule + dispatch; push + PR touching a seam | `cargo mutants` over `ci/seam-files.txt`: every mutant nightly, the changed lines on a push. A surviving mutant fails unless `ci/mutants-allowlist.txt` says why (`ci/mutation-gate.tlisp`) | yes, on a push that touches a seam |
-| `ci.yml` | push + PR | `checks.<system>.gen-confirm` (fatal lock tie, the locked gen) + `nix flake check --no-build --system <s>`, one step per system (fatal; evaluates, compiles no Rust; one process for all four systems peaked at 12.6 GB and was OOM-killed, rule `allsys` in `ci/nix-on-runner.tlisp`) | yes |
+| `ci.yml` | push + PR | lock tie + eval-only flake check per system: [docs/CI-PIPELINE.md](docs/CI-PIPELINE.md#githubworkflowsciyml--every-commit) | yes |
 
 `deep-test.yml` deliberately has **no** `push`/`pull_request` trigger:
 it ran on every PR while permanently red, which is how a never-green

@@ -24,17 +24,24 @@ tatara similarly. Engenho follows the same shape.
 ### `.github/workflows/ci.yml` — every commit
 
   No longer a substrate shim (4757f50). After `pleme-io/actions/nix-setup`
-  it runs two fatal steps: `nix run github:pleme-io/gen -- confirm` (the
-  `Cargo.lock` ↔ `Cargo.gen.lock` tie) and `nix flake check --no-build
-  --all-systems`, which evaluates every check on every system and builds
-  none. It compiles no Rust; `test.yml` is the gate that does.
+  it runs fatal steps only: `checks.<system>.gen-confirm` (the
+  `Cargo.lock` ↔ `Cargo.gen.lock` tie, from the gen that `flake.lock`
+  pins, which plo's store already holds; `nix run github:pleme-io/gen`
+  recompiled gen's moving main after every gen push, 1.7 to 4.6 min of a
+  run), then `nix flake check --no-build --system <s>`, one step per
+  system in `mcpSystems`, which evaluates every check and builds none.
+  One process for all four systems peaked at 12.6 GB and was OOM-killed
+  by plo's build wall (run 47604730514); one system peaks at 2.5 to
+  4.0 GB. Rule `allsys` in `ci/nix-on-runner.tlisp` refuses a nix step
+  with `--all-systems`. It compiles no Rust; `test.yml` is the gate
+  that does.
 
   The flake's checks, per system (flake.nix):
 
   | Check | What building it proves | Built in CI? |
   |---|---|---|
   | `build` | the `engenho` binary compiles through substrate's buildRustCrate path (`Cargo.gen.lock`) | no |
-  | `gen-confirm` | `Cargo.gen.lock` matches `Cargo.lock` | no (ci.yml's `gen confirm` step runs the same check) |
+  | `gen-confirm` | `Cargo.gen.lock` matches `Cargo.lock` | yes, in ci.yml |
   | `tests` | `cargo test --frozen` over a vendor dir built from `Cargo.lock`: every target with every feature, then the doctests. Skips the live-oracle binaries (named in `.config/nextest.toml`) and the five engenho-kubelet tests that realise a closure with a real `nix build`. Needs a ~17 GB target | no; not yet built anywhere |
   | `typed-config` | the module trio's typed options (asserts at evaluation) | evaluated |
   | `flake-surface` | every output layer's checks survive the merge (asserts at evaluation) | evaluated |
@@ -188,8 +195,8 @@ push + helm chart push would fail with `unauthorized`.
     --all-features` with substrate's pinned nextest. Which tests run
     is set by `.config/nextest.toml`, the same file substrate's release
     gate reads; the measured count is in CLAUDE.md § Test count.
-  * `nix flake check --no-build --all-systems` (fatal, in ci.yml)
-    evaluates every check on every system, which runs the
+  * `nix flake check --no-build --system <s>` (fatal, in ci.yml, one
+    step per system) evaluates every check, which runs the
     evaluation-time assertions in `typed-config` and `flake-surface`;
     it compiles no Rust.
   * `ci/cargo-profiles.test.tlisp` (test.yml, job `ci-contract-tests`)
