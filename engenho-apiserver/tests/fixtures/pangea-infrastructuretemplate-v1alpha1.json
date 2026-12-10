@@ -1,0 +1,2216 @@
+{
+  "group": "pangea.pleme.io",
+  "kind": "InfrastructureTemplate",
+  "plural": "infrastructuretemplates",
+  "version": "v1alpha1",
+  "openAPIV3Schema": {
+    "properties": {
+      "spec": {
+        "properties": {
+          "approvedPlanHash": {
+            "nullable": true,
+            "type": "string"
+          },
+          "autoApprove": {
+            "default": true,
+            "type": "boolean"
+          },
+          "cleanProofApplies": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "complianceProfiles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "conflictPolicy": {
+            "nullable": true,
+            "properties": {
+              "defaultResolution": {
+                "enum": [
+                  "import",
+                  "skip",
+                  "fail"
+                ],
+                "nullable": true,
+                "type": "string"
+              },
+              "enabled": {
+                "nullable": true,
+                "type": "boolean"
+              },
+              "maxRounds": {
+                "format": "uint32",
+                "minimum": 0,
+                "nullable": true,
+                "type": "integer"
+              },
+              "rules": {
+                "items": {
+                  "properties": {
+                    "kinds": {
+                      "items": {
+                        "enum": [
+                          "alreadyExists",
+                          "alreadyProtected",
+                          "other"
+                        ],
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "resolution": {
+                      "enum": [
+                        "import",
+                        "skip",
+                        "fail"
+                      ],
+                      "type": "string"
+                    },
+                    "resourceTypes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "resolution"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "defaultDecision": {
+            "enum": [
+              "autoApply",
+              "requireApproval",
+              "refuse"
+            ],
+            "nullable": true,
+            "type": "string"
+          },
+          "destroyAuthorization": {
+            "nullable": true,
+            "properties": {
+              "authorizedBy": {
+                "type": "string"
+              },
+              "expiresAt": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "template": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "authorizedBy",
+              "expiresAt",
+              "reason",
+              "template"
+            ],
+            "type": "object"
+          },
+          "destroyProtection": {
+            "default": true,
+            "type": "boolean"
+          },
+          "destroyProtectionPolicyConsent": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "dialect": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "ruby",
+              "lava",
+              "json"
+            ],
+            "type": "string"
+          },
+          "executor": {
+            "nullable": true,
+            "type": "string"
+          },
+          "importHints": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "importPolicy": {
+            "nullable": true,
+            "properties": {
+              "adoptOnAlreadyExists": {
+                "type": "boolean"
+              },
+              "autoOnConflict": {
+                "default": true,
+                "type": "boolean"
+              },
+              "naturalIds": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "lifecycle": {
+            "enum": [
+              "ephemeral",
+              "persistent"
+            ],
+            "type": "string"
+          },
+          "outputBindings": {
+            "items": {
+              "properties": {
+                "output": {
+                  "type": "string"
+                },
+                "secretRef": {
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "namespace": {
+                      "type": "string"
+                    },
+                    "sensitive": {
+                      "default": false,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "name",
+                    "namespace"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "output",
+                "secretRef"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "outputPublication": {
+            "enum": [
+              "stateRow",
+              "declared"
+            ],
+            "type": "string"
+          },
+          "pangeaNamespace": {
+            "type": "string"
+          },
+          "planPosture": {
+            "enum": [
+              "apply",
+              "proof"
+            ],
+            "type": "string"
+          },
+          "policies": {
+            "items": {
+              "properties": {
+                "decision": {
+                  "enum": [
+                    "autoApply",
+                    "requireApproval",
+                    "refuse"
+                  ],
+                  "type": "string"
+                },
+                "match": {
+                  "properties": {
+                    "actions": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "addressPatterns": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "attributes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "resourceTypes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "riskLevels": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "decision",
+                "match",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "providerCredentials": {
+            "nullable": true,
+            "properties": {
+              "akeyless": {
+                "nullable": true,
+                "properties": {
+                  "secretRef": {
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "secretRef"
+                ],
+                "type": "object"
+              },
+              "aws": {
+                "nullable": true,
+                "properties": {
+                  "region": {
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "roleArn": {
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "rolesAnywhere": {
+                    "nullable": true,
+                    "properties": {
+                      "certSecretRef": {
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "namespace": {
+                            "nullable": true,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      "profileArn": {
+                        "type": "string"
+                      },
+                      "roleArn": {
+                        "type": "string"
+                      },
+                      "sessionDurationSeconds": {
+                        "format": "uint32",
+                        "minimum": 0,
+                        "nullable": true,
+                        "type": "integer"
+                      },
+                      "trustAnchorArn": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "certSecretRef",
+                      "profileArn",
+                      "roleArn",
+                      "trustAnchorArn"
+                    ],
+                    "type": "object"
+                  },
+                  "secretRef": {
+                    "nullable": true,
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-kubernetes-validations": [
+                  {
+                    "message": "exactly one of secretRef or rolesAnywhere must be set",
+                    "rule": "has(self.secretRef) != has(self.rolesAnywhere)"
+                  }
+                ]
+              },
+              "cloudflare": {
+                "nullable": true,
+                "properties": {
+                  "secretRef": {
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "secretRef"
+                ],
+                "type": "object"
+              },
+              "datadog": {
+                "nullable": true,
+                "properties": {
+                  "secretRef": {
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "secretRef"
+                ],
+                "type": "object"
+              },
+              "discord": {
+                "nullable": true,
+                "properties": {
+                  "secretRef": {
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "secretRef"
+                ],
+                "type": "object"
+              },
+              "github": {
+                "nullable": true,
+                "properties": {
+                  "secretRef": {
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "secretRef"
+                ],
+                "type": "object"
+              },
+              "google": {
+                "nullable": true,
+                "properties": {
+                  "secretRef": {
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "secretRef"
+                ],
+                "type": "object"
+              },
+              "kubernetes": {
+                "nullable": true,
+                "properties": {
+                  "eks": {
+                    "nullable": true,
+                    "properties": {
+                      "awsSecretRef": {
+                        "nullable": true,
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "namespace": {
+                            "nullable": true,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      "clusterName": {
+                        "type": "string"
+                      },
+                      "region": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "clusterName",
+                      "region"
+                    ],
+                    "type": "object"
+                  },
+                  "secretRef": {
+                    "nullable": true,
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-kubernetes-validations": [
+                  {
+                    "message": "exactly one of secretRef or eks must be set",
+                    "rule": "has(self.secretRef) != has(self.eks)"
+                  }
+                ]
+              },
+              "onePassword": {
+                "nullable": true,
+                "properties": {
+                  "secretRef": {
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "secretRef"
+                ],
+                "type": "object"
+              },
+              "porkbun": {
+                "nullable": true,
+                "properties": {
+                  "secretRef": {
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "secretRef"
+                ],
+                "type": "object"
+              },
+              "purelymail": {
+                "nullable": true,
+                "properties": {
+                  "secretRef": {
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "secretRef"
+                ],
+                "type": "object"
+              },
+              "tailscale": {
+                "nullable": true,
+                "properties": {
+                  "secretRef": {
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "secretRef"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "reactivePolicy": {
+            "nullable": true,
+            "properties": {
+              "failureEscalation": {
+                "nullable": true,
+                "properties": {
+                  "maxConsecutiveFailures": {
+                    "default": 5,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "onExhaustion": {
+                    "default": "alert",
+                    "enum": [
+                      "alert",
+                      "suspend",
+                      "page"
+                    ],
+                    "type": "string"
+                  },
+                  "routing": {
+                    "nullable": true,
+                    "properties": {
+                      "githubIssueTemplate": {
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "ntfyTopic": {
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "slackChannel": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              "phaseTimeout": {
+                "nullable": true,
+                "properties": {
+                  "applying": {
+                    "default": "30m",
+                    "type": "string"
+                  },
+                  "compiling": {
+                    "default": "5m",
+                    "type": "string"
+                  },
+                  "onTimeout": {
+                    "default": "alert",
+                    "enum": [
+                      "alert",
+                      "suspend",
+                      "page"
+                    ],
+                    "type": "string"
+                  },
+                  "planning": {
+                    "default": "10m",
+                    "type": "string"
+                  },
+                  "routing": {
+                    "nullable": true,
+                    "properties": {
+                      "githubIssueTemplate": {
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "ntfyTopic": {
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "slackChannel": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              "verifiedBlocked": {
+                "nullable": true,
+                "properties": {
+                  "onBlocked": {
+                    "default": "alert",
+                    "enum": [
+                      "alert",
+                      "suspend",
+                      "page"
+                    ],
+                    "type": "string"
+                  },
+                  "routing": {
+                    "nullable": true,
+                    "properties": {
+                      "githubIssueTemplate": {
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "ntfyTopic": {
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "slackChannel": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "timeout": {
+                    "default": "10m",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "refreshInterval": {
+            "default": "5m",
+            "type": "string"
+          },
+          "retryPolicy": {
+            "nullable": true,
+            "properties": {
+              "backoffSeconds": {
+                "default": 30,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxRetries": {
+                "default": 3,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "secretFiles": {
+            "items": {
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "secretRef": {
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "namespace": {
+                      "nullable": true,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "key",
+                "name",
+                "secretRef"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "secretVariables": {
+            "items": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "valueFrom": {
+                  "properties": {
+                    "secretKeyRef": {
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "name"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "secretKeyRef"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "name",
+                "valueFrom"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "settlingPolicy": {
+            "nullable": true,
+            "properties": {
+              "maxConsecutiveDriftCycles": {
+                "default": 5,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "onExhaustion": {
+                "default": "fail",
+                "enum": [
+                  "fail",
+                  "alert",
+                  "continue"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "source": {
+            "properties": {
+              "configMapRef": {
+                "nullable": true,
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "namespace": {
+                    "nullable": true,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "name"
+                ],
+                "type": "object"
+              },
+              "gitRepository": {
+                "nullable": true,
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "ref": {
+                    "default": "main",
+                    "type": "string"
+                  },
+                  "secretRef": {
+                    "nullable": true,
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "url"
+                ],
+                "type": "object"
+              },
+              "inline": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "suspend": {
+            "default": false,
+            "type": "boolean"
+          },
+          "templateName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "variableRefs": {
+            "additionalProperties": {
+              "properties": {
+                "mockOutput": {
+                  "x-kubernetes-preserve-unknown-fields": true
+                },
+                "outputKey": {
+                  "type": "string"
+                },
+                "templateRef": {
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "namespace": {
+                      "nullable": true,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "outputKey",
+                "templateRef"
+              ],
+              "type": "object"
+            },
+            "nullable": true,
+            "type": "object"
+          },
+          "variables": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "pangeaNamespace",
+          "source"
+        ],
+        "type": "object"
+      },
+      "status": {
+        "nullable": true,
+        "properties": {
+          "acknowledgedGeneration": {
+            "default": 0,
+            "format": "int64",
+            "type": "integer"
+          },
+          "applyCursorAdvancedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "applyCursorCount": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "approvedPlanHash": {
+            "nullable": true,
+            "type": "string"
+          },
+          "autoSuspended": {
+            "default": false,
+            "type": "boolean"
+          },
+          "backend": {
+            "nullable": true,
+            "type": "string"
+          },
+          "compiledAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "compiledRevision": {
+            "nullable": true,
+            "type": "string"
+          },
+          "compliance": {
+            "nullable": true,
+            "properties": {
+              "failedControls": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lastCheckAt": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "passedControls": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "profiles": {
+                "items": {
+                  "properties": {
+                    "failedControlIds": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "profile": {
+                      "type": "string"
+                    },
+                    "score": {
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "profile",
+                    "score",
+                    "status"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "score": {
+                "format": "double",
+                "type": "number"
+              },
+              "skippedControls": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "failedControls",
+              "lastCheckAt",
+              "passedControls",
+              "score",
+              "skippedControls",
+              "status"
+            ],
+            "type": "object"
+          },
+          "conditions": {
+            "items": {
+              "properties": {
+                "lastTransitionTime": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "observedGeneration": {
+                  "format": "int64",
+                  "nullable": true,
+                  "type": "integer"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "lastTransitionTime",
+                "message",
+                "reason",
+                "status",
+                "type"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "consecutiveCompileFailures": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "consecutiveDriftCycles": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cycleCount": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "driftDetails": {
+            "default": [],
+            "items": {
+              "properties": {
+                "action": {
+                  "type": "string"
+                },
+                "address": {
+                  "type": "string"
+                },
+                "attributes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "matchedPolicy": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "policyDecision": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "risk": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "address",
+                "risk"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "driftFingerprint": {
+            "nullable": true,
+            "type": "string"
+          },
+          "driftTotal": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "executor": {
+            "nullable": true,
+            "type": "string"
+          },
+          "failureCount": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generationLagSince": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "lastAppliedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "lastAppliedRevision": {
+            "nullable": true,
+            "type": "string"
+          },
+          "lastCycle": {
+            "nullable": true,
+            "properties": {
+              "actionDistribution": {
+                "nullable": true,
+                "properties": {
+                  "create": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "delete": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "noOp": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "other": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "replace": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "update": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "appliedCount": {
+                "format": "uint64",
+                "minimum": 0,
+                "nullable": true,
+                "type": "integer"
+              },
+              "bundleRef": {
+                "nullable": true,
+                "properties": {
+                  "bundleId": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "sizeBytes": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "bundleId",
+                  "kind",
+                  "sizeBytes"
+                ],
+                "type": "object"
+              },
+              "completedAt": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "cycle": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "executor": {
+                "nullable": true,
+                "type": "string"
+              },
+              "lifecyclePhase": {
+                "nullable": true,
+                "type": "string"
+              },
+              "outcomes": {
+                "items": {
+                  "properties": {
+                    "action": {
+                      "nullable": true,
+                      "type": "string"
+                    },
+                    "address": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "nullable": true,
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "enum": [
+                        "Matched",
+                        "Updated",
+                        "Created",
+                        "Destroyed",
+                        "Imported",
+                        "Drifted",
+                        "Failed"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "address",
+                    "outcome"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "planSummary": {
+                "nullable": true,
+                "type": "string"
+              },
+              "severityRollup": {
+                "nullable": true,
+                "properties": {
+                  "breaking": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "cosmetic": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "functional": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "sourceRevision": {
+                "nullable": true,
+                "type": "string"
+              },
+              "startedAt": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "summary": {
+                "default": {
+                  "created": 0,
+                  "destroyed": 0,
+                  "driftedUncorrected": 0,
+                  "failed": 0,
+                  "imported": 0,
+                  "matched": 0,
+                  "updated": 0
+                },
+                "properties": {
+                  "created": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "destroyed": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "driftedUncorrected": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "failed": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "imported": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "matched": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "updated": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "completedAt",
+              "cycle",
+              "startedAt"
+            ],
+            "type": "object"
+          },
+          "lastDriftCheckAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "lastError": {
+            "nullable": true,
+            "type": "string"
+          },
+          "lastEscalatedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "lastEscalationReason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "lastFreshnessCheckAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "lastPlannedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "lastReconcileRequestHandled": {
+            "nullable": true,
+            "type": "string"
+          },
+          "leaf": {
+            "nullable": true,
+            "properties": {
+              "cycleP95Ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "nullable": true,
+                "type": "integer"
+              },
+              "fat": {
+                "type": "boolean"
+              },
+              "floor": {
+                "nullable": true,
+                "properties": {
+                  "cycleP95Ms": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  "leafKeys": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "leafKeys"
+                ],
+                "type": "object"
+              },
+              "inputsDigest": {
+                "nullable": true,
+                "type": "string"
+              },
+              "leafKeys": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "peakRssBytes": {
+                "format": "uint64",
+                "minimum": 0,
+                "nullable": true,
+                "type": "integer"
+              },
+              "refusal": {
+                "nullable": true,
+                "properties": {
+                  "inputs": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "inputs",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "regressions": {
+                "items": {
+                  "properties": {
+                    "floor": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "metric": {
+                      "enum": [
+                        "leafKeys",
+                        "cycleP95Ms"
+                      ],
+                      "type": "string"
+                    },
+                    "now": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "tolerancePercent": {
+                      "format": "uint32",
+                      "minimum": 0,
+                      "nullable": true,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "floor",
+                    "metric",
+                    "now"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "skipReason": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "fat",
+              "leafKeys"
+            ],
+            "type": "object"
+          },
+          "observedGeneration": {
+            "default": 0,
+            "format": "int64",
+            "type": "integer"
+          },
+          "observedHeadRevision": {
+            "nullable": true,
+            "type": "string"
+          },
+          "observedSpecDigest": {
+            "nullable": true,
+            "type": "string"
+          },
+          "outputs": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object"
+          },
+          "pass": {
+            "nullable": true,
+            "properties": {
+              "generation": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "heartbeatAt": {
+                "format": "date-time",
+                "nullable": true,
+                "type": "string"
+              },
+              "incarnation": {
+                "nullable": true,
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "settled",
+                  "pending",
+                  "planning",
+                  "applying",
+                  "failed",
+                  "stalled"
+                ],
+                "type": "string"
+              },
+              "queuedGeneration": {
+                "format": "int64",
+                "nullable": true,
+                "type": "integer"
+              },
+              "queuedSince": {
+                "format": "date-time",
+                "nullable": true,
+                "type": "string"
+              },
+              "reason": {
+                "nullable": true,
+                "type": "string"
+              },
+              "since": {
+                "format": "date-time",
+                "nullable": true,
+                "type": "string"
+              },
+              "stall": {
+                "enum": [
+                  "queuedBehind",
+                  "pendingNotStarted",
+                  "heartbeatLost",
+                  "orphanedPhase",
+                  "noProgress",
+                  "unnamed"
+                ],
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "generation",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "pendingCreates": {
+            "nullable": true,
+            "properties": {
+              "count": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "names": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "since": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "sources": {
+                "items": {
+                  "enum": [
+                    "plan",
+                    "catalog"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "count",
+              "since"
+            ],
+            "type": "object"
+          },
+          "pendingPlanHash": {
+            "nullable": true,
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "Refused",
+              "Pending",
+              "Verifying",
+              "Verified",
+              "Compiling",
+              "Initializing",
+              "Planning",
+              "Applying",
+              "Ready",
+              "Drifted",
+              "Failed",
+              "CompileBlocked",
+              "Destroying"
+            ],
+            "nullable": true,
+            "type": "string"
+          },
+          "phaseEnteredAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "planSummary": {
+            "nullable": true,
+            "type": "string"
+          },
+          "policyEvaluation": {
+            "nullable": true,
+            "properties": {
+              "aggregate": {
+                "type": "string"
+              },
+              "autoApplyCount": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "evaluatedCount": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "refuseCount": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "refusedAddresses": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "requireApprovalCount": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "aggregate"
+            ],
+            "type": "object"
+          },
+          "preflight": {
+            "nullable": true,
+            "properties": {
+              "at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "checks": {
+                "items": {
+                  "properties": {
+                    "check": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "nullable": true,
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "enum": [
+                        "passed",
+                        "failed",
+                        "skipped"
+                      ],
+                      "type": "string"
+                    },
+                    "reason": {
+                      "nullable": true,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "check",
+                    "outcome"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "passed": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "at",
+              "passed"
+            ],
+            "type": "object"
+          },
+          "progress": {
+            "nullable": true,
+            "properties": {
+              "credentialExpiresAt": {
+                "format": "date-time",
+                "nullable": true,
+                "type": "string"
+              },
+              "finishedAt": {
+                "format": "date-time",
+                "nullable": true,
+                "type": "string"
+              },
+              "inFlight": {
+                "nullable": true,
+                "properties": {
+                  "address": {
+                    "type": "string"
+                  },
+                  "rpc": {
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "since": {
+                    "format": "date-time",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "address",
+                  "since"
+                ],
+                "type": "object"
+              },
+              "lastProgressAt": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "phase": {
+                "enum": [
+                  "Refused",
+                  "Pending",
+                  "Verifying",
+                  "Verified",
+                  "Compiling",
+                  "Initializing",
+                  "Planning",
+                  "Applying",
+                  "Ready",
+                  "Drifted",
+                  "Failed",
+                  "CompileBlocked",
+                  "Destroying"
+                ],
+                "type": "string"
+              },
+              "phaseStartedAt": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "pod": {
+                "nullable": true,
+                "type": "string"
+              },
+              "resourcesDone": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resourcesTotal": {
+                "format": "uint64",
+                "minimum": 0,
+                "nullable": true,
+                "type": "integer"
+              },
+              "resumed": {
+                "nullable": true,
+                "properties": {
+                  "at": {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "phase": {
+                    "enum": [
+                      "Refused",
+                      "Pending",
+                      "Verifying",
+                      "Verified",
+                      "Compiling",
+                      "Initializing",
+                      "Planning",
+                      "Applying",
+                      "Ready",
+                      "Drifted",
+                      "Failed",
+                      "CompileBlocked",
+                      "Destroying"
+                    ],
+                    "type": "string"
+                  },
+                  "previousPhaseStartedAt": {
+                    "format": "date-time",
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "previousPod": {
+                    "nullable": true,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at",
+                  "phase"
+                ],
+                "type": "object"
+              },
+              "step": {
+                "enum": [
+                  "preflight",
+                  "compile",
+                  "refresh",
+                  "plan",
+                  "apply",
+                  "record"
+                ],
+                "nullable": true,
+                "type": "string"
+              },
+              "stepStartedAt": {
+                "format": "date-time",
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "lastProgressAt",
+              "phase",
+              "phaseStartedAt"
+            ],
+            "type": "object"
+          },
+          "proof": {
+            "nullable": true,
+            "properties": {
+              "add": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "change": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "destroy": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "imported": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "notImported": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "notImportedAddresses": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "planHash": {
+                "type": "string"
+              },
+              "provedAt": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "add",
+              "change",
+              "destroy",
+              "imported",
+              "notImported",
+              "planHash",
+              "provedAt"
+            ],
+            "type": "object"
+          },
+          "rateLimitedUntil": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "reactions": {
+            "nullable": true,
+            "properties": {
+              "activeSince": {
+                "additionalProperties": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "counts": {
+                "additionalProperties": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              "last": {
+                "nullable": true,
+                "properties": {
+                  "ageSeconds": {
+                    "default": 0,
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "at": {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "notified": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "trigger": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at",
+                  "trigger"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "recentEvents": {
+            "items": {
+              "properties": {
+                "at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "count": {
+                  "default": 1,
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "type": {
+                  "enum": [
+                    "Normal",
+                    "Warning"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "at",
+                "message",
+                "reason",
+                "type"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "resources": {
+            "nullable": true,
+            "properties": {
+              "added": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "changed": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "destroyed": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "total": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "stateKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "stuckResources": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "verifiedBlockedSince": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "required": [
+      "spec"
+    ],
+    "title": "InfrastructureTemplate",
+    "type": "object"
+  }
+}

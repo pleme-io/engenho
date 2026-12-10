@@ -1,0 +1,93 @@
+{
+  "apiVersion": "pangea.pleme.io/v1alpha1",
+  "kind": "InfrastructureTemplate",
+  "metadata": {
+    "name": "estate-eks-access",
+    "namespace": "default"
+  },
+  "spec": {
+    "autoApprove": true,
+    "defaultDecision": "autoApply",
+    "destroyProtection": true,
+    "dialect": "json",
+    "executor": "magma",
+    "importHints": {},
+    "importPolicy": {
+      "adoptOnAlreadyExists": true,
+      "autoOnConflict": false
+    },
+    "outputBindings": [
+      {
+        "output": "token",
+        "secretRef": {
+          "key": "token",
+          "name": "estate-eks-target",
+          "namespace": "pangea-system",
+          "sensitive": false
+        }
+      }
+    ],
+    "outputPublication": "declared",
+    "pangeaNamespace": "estate",
+    "planPosture": "apply",
+    "policies": [
+      {
+        "decision": "refuse",
+        "match": {
+          "actions": [
+            "delete",
+            "replace"
+          ]
+        },
+        "name": "destruction-is-never-automatic"
+      },
+      {
+        "decision": "autoApply",
+        "match": {
+          "actions": [
+            "create",
+            "update"
+          ]
+        },
+        "name": "additive-and-in-place-converge"
+      }
+    ],
+    "providerCredentials": {
+      "kubernetes": {
+        "eks": {
+          "awsSecretRef": {
+            "name": "estate-aws-credential",
+            "namespace": "pangea-system"
+          },
+          "clusterName": "estate-eks",
+          "region": "us-east-2"
+        }
+      }
+    },
+    "refreshInterval": "60m",
+    "source": {
+      "inline": "{\"output\":{\"service_account\":{\"value\":\"${kubernetes_service_account_v1.engenho-plo.metadata[0].name}\"},\"token\":{\"sensitive\":true,\"value\":\"${kubernetes_secret_v1.engenho-plo-token.data.token}\"}},\"resource\":{\"kubernetes_cluster_role_binding_v1\":{\"engenho-plo\":{\"metadata\":{\"name\":\"engenho-plo\"},\"role_ref\":{\"api_group\":\"rbac.authorization.k8s.io\",\"kind\":\"ClusterRole\",\"name\":\"cluster-admin\"},\"subject\":[{\"kind\":\"ServiceAccount\",\"name\":\"engenho-plo\",\"namespace\":\"kube-system\"}]}},\"kubernetes_secret_v1\":{\"engenho-plo-token\":{\"metadata\":{\"annotations\":{\"kubernetes.io/service-account.name\":\"engenho-plo\"},\"name\":\"engenho-plo-token\",\"namespace\":\"kube-system\"},\"type\":\"kubernetes.io/service-account-token\",\"wait_for_service_account_token\":true}},\"kubernetes_service_account_v1\":{\"engenho-plo\":{\"metadata\":{\"annotations\":{\"pleme.io/cluster\":\"${var.cluster_name}\"},\"name\":\"engenho-plo\",\"namespace\":\"kube-system\"}}}},\"terraform\":{\"required_providers\":{\"kubernetes\":{\"source\":\"hashicorp/kubernetes\"}}},\"variable\":{\"cluster_ca_data\":{\"type\":\"string\"},\"cluster_endpoint\":{\"type\":\"string\"},\"cluster_name\":{\"type\":\"string\"}}}"
+    },
+    "suspend": false,
+    "variableRefs": {
+      "cluster_ca_data": {
+        "outputKey": "cluster_ca_data",
+        "templateRef": {
+          "name": "estate-eks-cluster"
+        }
+      },
+      "cluster_endpoint": {
+        "outputKey": "cluster_endpoint",
+        "templateRef": {
+          "name": "estate-eks-cluster"
+        }
+      },
+      "cluster_name": {
+        "outputKey": "cluster_name",
+        "templateRef": {
+          "name": "estate-eks-cluster"
+        }
+      }
+    }
+  }
+}

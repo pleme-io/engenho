@@ -106,6 +106,17 @@
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
       }).checks.${system}.tests;
+      crdSchemaOracleTests = system: (substrate.rust.workspace {
+        src = ./.;
+        inherit prose;
+        member = "engenho";
+        tests.cargo = {
+          runs = [{ args = [ "-p" "engenho-apiserver" "--test" "crd_schema_upstream_parity" "--no-fail-fast" "--" "--nocapture" ]; }];
+          env.ENGENHO_KUBE_APISERVER = "${(pkgsFor system).kubernetes}/bin/kube-apiserver";
+          env.ENGENHO_ETCD = "${(pkgsFor system).etcd}/bin/etcd";
+          inherit (testsCargo) nativeBuildInputs buildInputs;
+        };
+      }).checks.${system}.tests;
       propertyStressTests = system: (substrate.rust.workspace {
         src = ./.;
         inherit prose;
@@ -398,6 +409,8 @@
           };
           flake-surface = flakeSurface system;
           property-stress = propertyStressTests system;
+        } // lib.optionalAttrs (lib.hasSuffix "-linux" system) {
+          crd-schema-oracle = crdSchemaOracleTests system;
         } // lib.optionalAttrs (builtins.elem system blueComponentSystems) {
           blue-component = blueComponentTests system;
         } // lib.optionalAttrs (lib.hasSuffix "-linux" system) {

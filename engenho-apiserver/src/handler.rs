@@ -555,6 +555,7 @@ pub struct StoreBackedHandler {
     /// this unset for a custom resource means accepting data every downstream
     /// controller was written to assume impossible.
     crd_schema: Option<Arc<serde_json::Value>>,
+    crd_schema_enforcement: crate::schema_validation::Enforcement,
     printer: Option<crate::printer::Printer>,
     /// Optional in-process Pod-log reader (the kubelet adapter). `None` for
     /// every kind except Pod (and for Pod when no kubelet is wired — tests /
@@ -599,6 +600,7 @@ impl StoreBackedHandler {
             admission: None,
             namespace_lifecycle: false,
             crd_schema: None,
+            crd_schema_enforcement: crate::schema_validation::Enforcement::Structural,
             printer: None,
             log_reader: None,
             stream_proxy: None,
@@ -703,6 +705,15 @@ impl StoreBackedHandler {
         if schema.is_object() {
             self.crd_schema = Some(Arc::new(schema));
         }
+        self
+    }
+
+    #[must_use]
+    pub fn with_crd_schema_enforcement(
+        mut self,
+        enforcement: crate::schema_validation::Enforcement,
+    ) -> Self {
+        self.crd_schema_enforcement = enforcement;
         self
     }
 
@@ -1850,6 +1861,7 @@ pub struct RouterHandlerSink {
     /// A clone of the live RouterState — `register`/`unregister` swap the
     /// shared `ArcSwap`, so the change is visible to in-flight requests.
     router: crate::router::RouterState,
+    crd_schema_enforcement: crate::schema_validation::Enforcement,
 }
 
 impl RouterHandlerSink {
@@ -1865,7 +1877,17 @@ impl RouterHandlerSink {
             store,
             admission,
             router,
+            crd_schema_enforcement: crate::schema_validation::Enforcement::Structural,
         }
+    }
+
+    #[must_use]
+    pub fn with_crd_schema_enforcement(
+        mut self,
+        enforcement: crate::schema_validation::Enforcement,
+    ) -> Self {
+        self.crd_schema_enforcement = enforcement;
+        self
     }
 
     /// Box as the trait object the controller consumes.
@@ -1941,6 +1963,7 @@ impl DynamicHandlerSink for RouterHandlerSink {
             // CrdHandlerSpec so the handler can reject a CR that violates the
             // types its author declared.
             .with_crd_schema(spec.schema.clone())
+            .with_crd_schema_enforcement(self.crd_schema_enforcement)
             .with_printer_columns(&spec.printer_columns)
             // A dynamically-registered CR lives in a namespace like anything
             // else, so the same NamespaceLifecycle rule applies.

@@ -300,6 +300,15 @@ in
         zero is raised by one, as upstream does, so a controller filtering on a
         generation change sees the delete. `kept`: it is left as it was.
       '';
+      customResourceSchema = optional (types.enum [ "structural" "types_only" "off" ]) ''
+        How a custom resource is checked against its CRD's structural schema on
+        every write. `structural` (engenho's default): unknown fields pruned,
+        non-nullable nulls dropped, defaults applied, then type, required, enum,
+        pattern, bounds and lengths checked, unchanged fields ratcheted on update,
+        a violation answered 422 Invalid with its causes. `types_only`: the
+        earlier check (type, properties, items, required, defaults). `off`: no
+        schema check.
+      '';
       storedCrds = optional (types.enum [ "before_bind" "by_controller" ]) ''
         When a booting node serves the CRDs already in its store.
         `before_bind` (engenho's default): before the apiserver accepts its
@@ -735,6 +744,7 @@ in
         stored_crds = cfg.runtime.storedCrds;
         batch_protobuf = cfg.runtime.batchProtobuf;
         deletion_generation = cfg.runtime.deletionGeneration;
+        custom_resource_schema = cfg.runtime.customResourceSchema;
         host_path_allowlist = cfg.runtime.hostPathAllowlist;
         node_manifests_dir = cfg.runtime.nodeManifestsDir;
         # DERIVED, never a second hand-list: an explicit `podmanBinary` wins,

@@ -283,6 +283,7 @@ engenho-revoada = ["."]
 engenho-substrate-core = ["."]
 
 [workspace.metadata.substrate.tests.skip]
+engenho-apiserver = ["structural_schema_agrees_with_an_upstream_apiserver"]
 engenho-diff = ["m0_core_crud_parity", "patch_parity", "selector_parity", "status_subresource_parity"]
 engenho-kubelet = [
   "a_nix_closure_runs_as_a_native_process_and_its_output_is_readable",

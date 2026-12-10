@@ -31,6 +31,8 @@ pub enum ApiError {
     /// look like a transient protocol error and be retried forever.
     #[error("{0}")]
     Invalid(String),
+    #[error("{}", .0.message)]
+    InvalidObject(Box<InvalidStatus>),
     /// The request's `Accept` named no media type this server can produce —
     /// the K8s 406 Not Acceptable equivalent. Distinct from
     /// [`Self::UnsupportedMediaType`] (415), which is about the REQUEST body's
@@ -148,7 +150,7 @@ impl ApiError {
             Self::Conflict(_, _) => ErrorKind::Conflict,
             Self::ResourceVersionConflict(_) => ErrorKind::ResourceVersionConflict,
             Self::BadRequest(_) => ErrorKind::BadRequest,
-            Self::Invalid(_) => ErrorKind::Invalid,
+            Self::Invalid(_) | Self::InvalidObject(_) => ErrorKind::Invalid,
             Self::NotAcceptable(_) => ErrorKind::NotAcceptable,
             Self::Unauthorized(_) => ErrorKind::Unauthorized,
             Self::UnsupportedMediaType(_) => ErrorKind::UnsupportedMediaType,
@@ -172,7 +174,7 @@ impl ApiError {
                 StatusCode::CONFLICT
             }
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
-            Self::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Invalid(_) | Self::InvalidObject(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::NotAcceptable(_) => StatusCode::NOT_ACCEPTABLE,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -227,6 +229,12 @@ impl<D: Serialize> K8sStatus<D> {
     fn to_value(&self) -> serde_json::Value {
         serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InvalidStatus {
+    pub message: String,
+    pub details: serde_json::Value,
 }
 
 /// The `details` of a plain failure `Status`: none. Uninhabited, so a plain
@@ -404,7 +412,7 @@ impl ApiError {
             // adds `details.causes` (see `status`).
             Self::ResourceVersionConflict(_) | Self::ApplyConflict(_) => "Conflict",
             Self::BadRequest(_) => "BadRequest",
-            Self::Invalid(_) => "Invalid",
+            Self::Invalid(_) | Self::InvalidObject(_) => "Invalid",
             Self::NotAcceptable(_) => "NotAcceptable",
             Self::Unauthorized(_) => "Unauthorized",
             Self::UnsupportedMediaType(_) => "UnsupportedMediaType",
@@ -443,6 +451,13 @@ impl ApiError {
                 )
                 .to_value()
             }
+            Self::InvalidObject(invalid) => K8sStatus::failure(
+                code,
+                self.reason(),
+                invalid.message.clone(),
+                Some(invalid.details.clone()),
+            )
+            .to_value(),
             Self::TooLargeResourceVersion(_) => K8sStatus::failure(
                 code,
                 self.reason(),

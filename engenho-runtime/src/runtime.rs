@@ -507,6 +507,17 @@ impl Runtime {
         // with the CrdController spawned in spawn_children.
         let handler_sink: Arc<dyn DynamicHandlerSink> =
             RouterHandlerSink::new(store.clone(), admission.clone(), router_state.clone())
+                .with_crd_schema_enforcement(match boot.custom_resource_schema {
+                    engenho_config::CustomResourceSchema::Structural => {
+                        engenho_apiserver::schema_validation::Enforcement::Structural
+                    }
+                    engenho_config::CustomResourceSchema::TypesOnly => {
+                        engenho_apiserver::schema_validation::Enforcement::TypesOnly
+                    }
+                    engenho_config::CustomResourceSchema::Off => {
+                        engenho_apiserver::schema_validation::Enforcement::Off
+                    }
+                })
                 .into_dyn();
         // Keep a router_state clone so the Pod `/log` handler (which needs the
         // kubelet, built later in spawn_children) can be registered after the

@@ -93,11 +93,12 @@ use super::{
     ResourceHandler, StoreBackedHandler, admission_request, inject_type_meta,
     preserve_immutable_meta, preserve_status, stamp_namespace,
 };
-use crate::error::ApiError;
+use crate::error::{ApiError, InvalidStatus};
 use crate::field_validation::{KindRef, PatchFields};
 use crate::object_body::ObjectBody;
 use crate::params::{ApplyOptions, DryRun, body_precondition};
-use crate::schema_validation::SchemaViolation;
+use crate::schema_validation::structural::{self, CauseReason, FieldCause};
+use crate::schema_validation::{Enforcement, SchemaViolation};
 use crate::validation::Violation;
 
 /// How many times one write is planned. Each lost compare-and-swap means
@@ -319,6 +320,7 @@ pub(super) enum InvalidCause {
     Field(Violation),
     /// A CRD structural-schema check.
     Schema(SchemaViolation),
+    Structural(FieldCause),
 }
 
 impl std::fmt::Display for InvalidCause {
@@ -327,8 +329,41 @@ impl std::fmt::Display for InvalidCause {
             Self::Name(e) => write!(f, "metadata.name: {e}"),
             Self::Field(v) => write!(f, "{v}"),
             Self::Schema(v) => write!(f, "{v}"),
+            Self::Structural(c) => write!(f, "{c}"),
         }
     }
+}
+
+impl InvalidCause {
+    fn wire(&self) -> serde_json::Value {
+        let (reason, message, field) = match self {
+            Self::Name(e) => (
+                CauseReason::Invalid.wire(),
+                e.to_string(),
+                "metadata.name".to_string(),
+            ),
+            Self::Field(v) => (
+                reason_of(&v.message).wire(),
+                v.message.clone(),
+                v.field.clone(),
+            ),
+            Self::Schema(v) => (CauseReason::Invalid.wire(), v.to_string(), v.path.clone()),
+            Self::Structural(c) => (c.reason.wire(), c.message.clone(), c.field.clone()),
+        };
+        serde_json::json!({"reason": reason, "message": message, "field": field})
+    }
+}
+
+fn reason_of(message: &str) -> CauseReason {
+    [
+        ("Required value", CauseReason::Required),
+        ("Unsupported value", CauseReason::NotSupported),
+        ("Too long", CauseReason::TooLong),
+        ("Too many", CauseReason::TooMany),
+    ]
+    .into_iter()
+    .find_map(|(prefix, reason)| message.starts_with(prefix).then_some(reason))
+    .unwrap_or(CauseReason::Invalid)
 }
 
 /// Upstream's `NewInvalid` sentence: `<Kind> "<name>" is invalid: <cause>;
@@ -336,6 +371,7 @@ impl std::fmt::Display for InvalidCause {
 /// to hit the next spends a round trip per mistake.
 #[derive(Debug)]
 pub(super) struct ObjectInvalid {
+    group: String,
     kind: String,
     name: String,
     causes: Vec<InvalidCause>,
@@ -343,14 +379,41 @@ pub(super) struct ObjectInvalid {
 
 impl std::fmt::Display for ObjectInvalid {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} \"{}\" is invalid: ", self.kind, self.name)?;
+        f.write_str(&self.kind)?;
+        if !self.group.is_empty() {
+            write!(f, ".{}", self.group)?;
+        }
+        write!(f, " \"{}\" is invalid: ", self.name)?;
+        let many = self.causes.len() > 1;
+        if many {
+            f.write_str("[")?;
+        }
         for (i, cause) in self.causes.iter().enumerate() {
             if i > 0 {
-                f.write_str("; ")?;
+                f.write_str(", ")?;
             }
             write!(f, "{cause}")?;
         }
+        if many {
+            f.write_str("]")?;
+        }
         Ok(())
+    }
+}
+
+impl ObjectInvalid {
+    fn details(&self) -> serde_json::Value {
+        let mut details = serde_json::Map::new();
+        details.insert("name".into(), self.name.clone().into());
+        if !self.group.is_empty() {
+            details.insert("group".into(), self.group.clone().into());
+        }
+        details.insert("kind".into(), self.kind.clone().into());
+        details.insert(
+            "causes".into(),
+            self.causes.iter().map(InvalidCause::wire).collect(),
+        );
+        serde_json::Value::Object(details)
     }
 }
 
@@ -407,7 +470,10 @@ impl From<WriteRefusal> for ApiError {
             WriteRefusal::NamespaceMissing(_) => Self::NotFound(refusal.to_string()),
             WriteRefusal::NamespaceTerminating(_) => Self::Forbidden(refusal.to_string()),
             WriteRefusal::ApplyConflict(conflicts) => Self::ApplyConflict(conflicts.to_causes()),
-            WriteRefusal::Invalid(_) => Self::Invalid(refusal.to_string()),
+            WriteRefusal::Invalid(invalid) => Self::InvalidObject(Box::new(InvalidStatus {
+                message: invalid.to_string(),
+                details: invalid.details(),
+            })),
             WriteRefusal::NameMismatch { .. }
             | WriteRefusal::PatchRejected(_)
             | WriteRefusal::ApplyWithoutManager => Self::BadRequest(refusal.to_string()),
@@ -590,7 +656,7 @@ impl StoreBackedHandler {
         }
 
         // ── 8. DEFAULT → VALIDATE → CRD SCHEMA. ───────────────────────────
-        self.default_and_validate(&mut candidate, name)?;
+        self.default_and_validate(&mut candidate, name, lifecycle.prior())?;
 
         // ── 9. ADMISSION, over the whole candidate. ───────────────────────
         let mut candidate = self.admit(&lifecycle, key, candidate, user_info).await?;
@@ -635,6 +701,7 @@ impl StoreBackedHandler {
         // object must not look transient.
         if let Err(e) = ResourceName::parse_for_kind(name, &self.group, &self.kind) {
             return Err(WriteRefusal::Invalid(ObjectInvalid {
+                group: self.group.clone(),
                 kind: self.kind.clone(),
                 name: name.to_string(),
                 causes: vec![InvalidCause::Name(e)],
@@ -669,7 +736,12 @@ impl StoreBackedHandler {
     /// Flux's `GitRepository` CRD defaults `spec.timeout`; the object was
     /// stored without it and source-controller v1.8.5 panicked on the nil
     /// duration on every reconcile.
-    fn default_and_validate(&self, candidate: &mut Value, name: &str) -> Result<(), ApiError> {
+    fn default_and_validate(
+        &self,
+        candidate: &mut Value,
+        name: &str,
+        prior: Option<&Value>,
+    ) -> Result<(), ApiError> {
         crate::defaulting::apply(&self.group, &self.version, &self.kind, candidate);
         let violations =
             crate::validation::validate(&self.group, &self.version, &self.kind, candidate);
@@ -678,14 +750,31 @@ impl StoreBackedHandler {
                 .invalid(name, violations.into_iter().map(InvalidCause::Field))
                 .into());
         }
-        if let Some(schema) = &self.crd_schema {
-            crate::schema_validation::apply_defaults(schema, candidate);
-            let violations = crate::schema_validation::validate(schema, candidate);
-            if !violations.is_empty() {
-                return Err(self
-                    .invalid(name, violations.into_iter().map(InvalidCause::Schema))
-                    .into());
+        let Some(schema) = &self.crd_schema else {
+            return Ok(());
+        };
+        match self.crd_schema_enforcement {
+            Enforcement::Structural => {
+                let admission = structural::admit(schema, candidate, prior);
+                if !admission.is_admitted() {
+                    return Err(self
+                        .invalid(
+                            name,
+                            admission.causes.into_iter().map(InvalidCause::Structural),
+                        )
+                        .into());
+                }
             }
+            Enforcement::TypesOnly => {
+                crate::schema_validation::apply_defaults(schema, candidate);
+                let violations = crate::schema_validation::validate(schema, candidate);
+                if !violations.is_empty() {
+                    return Err(self
+                        .invalid(name, violations.into_iter().map(InvalidCause::Schema))
+                        .into());
+                }
+            }
+            Enforcement::Off => {}
         }
         Ok(())
     }
@@ -866,6 +955,7 @@ impl StoreBackedHandler {
 
     fn invalid(&self, name: &str, causes: impl Iterator<Item = InvalidCause>) -> WriteRefusal {
         WriteRefusal::Invalid(ObjectInvalid {
+            group: self.group.clone(),
             kind: self.kind.clone(),
             name: name.to_string(),
             causes: causes.collect(),

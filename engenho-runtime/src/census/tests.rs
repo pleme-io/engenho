@@ -441,7 +441,7 @@ async fn custom_resources_are_judged_by_their_crd_schema_after_its_defaults() {
     assert_eq!(names(&report), ["example.com/v1/Widget default/bad"]);
     assert!(matches!(
         &report.matches()[0].finding,
-        Finding::SchemaInvalid(v) if v.path == "spec.size"
+        Finding::StructuralInvalid(c) if c.field == "spec.size"
     ));
     assert_eq!(
         report.examined().get(&widget),

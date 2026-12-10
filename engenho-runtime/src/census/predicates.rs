@@ -181,11 +181,17 @@ pub(super) fn would_reject(gvk: &Gvk, objects: &[Value], schema: Option<&Value>)
             });
         }
         if let Some(schema) = schema {
-            schema_validation::apply_defaults(schema, &mut body);
-            for violation in schema_validation::validate(schema, &body) {
+            let admission = schema_validation::structural::admit(schema, &mut body, None);
+            for cause in admission.causes {
                 found.push(Match {
                     subject: Subject::object(gvk, object),
-                    finding: Finding::SchemaInvalid(violation),
+                    finding: Finding::StructuralInvalid(cause),
+                });
+            }
+            for path in admission.pruned {
+                found.push(Match {
+                    subject: Subject::object(gvk, object),
+                    finding: Finding::StructuralPruned(path),
                 });
             }
         }

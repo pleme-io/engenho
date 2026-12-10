@@ -102,6 +102,7 @@ not (
     )
 )
 & not (package(=engenho-kubelet) & binary(=wasm_backend_blue_component))
+& not (package(=engenho-apiserver) & binary(=crd_schema_upstream_parity))
 '''
 
 # Defined on the default profile, so every other profile inherits it after its
@@ -118,6 +119,9 @@ test-group = 'live-oracle'
 # the flake's checks.blue-component runs it with ENGENHO_BLUE_GREETER_COMPONENT
 # set to the closure built from the locked blue input; it is never skipped silently.
 default-filter = 'package(=engenho-kubelet) & binary(=wasm_backend_blue_component)'
+
+[profile.crd-schema-oracle]
+default-filter = 'package(=engenho-apiserver) & binary(=crd_schema_upstream_parity)'
 
 [profile.oracle]
 # Every integration binary in engenho-diff, a superset of the four names that

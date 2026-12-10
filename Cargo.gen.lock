@@ -1,9 +1,9 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "3bedfab16cbf03846812f94a5bbb58a657d0434dd96e50900bd09f8da182e347",
+  "cargo_lock_sha256": "722b6668d169eab6ee93ce027d596b61e7196a2601d3604c138a2cd6fb2516df",
   "manifest_sha256": {
-    "Cargo.toml": "8bc0a53c0ccd64c5b9bb3030fcaedba580120a6cffdfd9b3dcda88f3d483bcea",
-    "engenho-apiserver/Cargo.toml": "9067f6fa2bc2ae377fa39f17105775d0a8026c554d3fca62b7a1ceb850381307",
+    "Cargo.toml": "73fbf526d019d18f31443c5cc5216ab0c23f81504dce504e2cc0c00c9ed330bb",
+    "engenho-apiserver/Cargo.toml": "89b501b2a183b07826787ff15380e31638fda56d0f5a0fb2fdfddd94c9779e19",
     "engenho-blue/Cargo.toml": "95d5812ff18bcbd975b8620b6ef05783dd781e937cabd4bb6a20eef929537ba3",
     "engenho-cluster-config-render/Cargo.toml": "bc169ce048b7e7a8cf50095ce64c234d529b0edfdde5df3bcf796262ac4b21f6",
     "engenho-cluster-config/Cargo.toml": "67d1b32c1e60959ca0c4bf33608cce6ad041f7af875ddf541ce45afdf4c02d3b",
@@ -5313,6 +5313,16 @@
               "pem",
               "x509-parser"
             ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "regex",
+            "package_key": "regex-1.13.1",
+            "kind": "normal",
+            "features": [],
             "uses_default_features": true,
             "optional": false,
             "target": null,

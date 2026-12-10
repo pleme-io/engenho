@@ -56,6 +56,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use engenho_apiserver::schema_validation::SchemaViolation;
+use engenho_apiserver::schema_validation::structural::FieldCause;
 use engenho_apiserver::validation::Violation;
 use engenho_scheduler::filter::Rejection;
 use engenho_store::{ImageInconsistency, StoreError};
@@ -337,6 +338,8 @@ pub enum Finding {
     Invalid(Violation),
     /// [`Predicate::StoredWouldReject`]: the CRD's structural schema.
     SchemaInvalid(SchemaViolation),
+    StructuralInvalid(FieldCause),
+    StructuralPruned(String),
     /// [`Predicate::StoreImageInconsistent`].
     ImageInconsistent {
         /// Which disagreement.
@@ -379,6 +382,10 @@ impl fmt::Display for Finding {
             ),
             Self::Invalid(v) => write!(f, "invalid: {}: {}", v.field, v.message),
             Self::SchemaInvalid(v) => write!(f, "schema: {v}"),
+            Self::StructuralInvalid(c) => write!(f, "schema: {c}"),
+            Self::StructuralPruned(path) => {
+                write!(f, "schema: {path}: unknown field, pruned on the next write")
+            }
             Self::ImageInconsistent { kind, hits } => write!(f, "{kind}: {hits} hit(s)"),
             Self::SubresourceLost(lost) => write!(f, "{lost}"),
         }
@@ -397,6 +404,8 @@ impl fmt::Display for Reason<'_> {
             Finding::NoReplicaSetRunsTemplate => f.write_str("no_replicaset_runs_template"),
             Finding::Invalid(v) => f.write_str(&v.field),
             Finding::SchemaInvalid(v) => f.write_str(&v.path),
+            Finding::StructuralInvalid(c) => f.write_str(&c.field),
+            Finding::StructuralPruned(path) => f.write_str(path),
             Finding::ImageInconsistent { kind, .. } => f.write_str(kind.reason()),
             Finding::SubresourceLost(lost) => write!(f, "{}", lost.resource()),
         }

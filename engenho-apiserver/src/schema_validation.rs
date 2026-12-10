@@ -44,6 +44,16 @@
 
 use serde_json::Value;
 
+pub mod structural;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Enforcement {
+    #[default]
+    Structural,
+    TypesOnly,
+    Off,
+}
+
 /// One validation failure, addressed by its JSON path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchemaViolation {

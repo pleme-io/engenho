@@ -59,6 +59,7 @@ time               = { workspace = true }
 # HTTPS. The trait seam keeps engenho-controllers reqwest-free; the live impl
 # lives here next to the rest of the apiserver's HTTP surface.
 reqwest            = { workspace = true, features = ["json", "rustls-tls"] }
+regex              = "1"
 
 engenho-types      = { workspace = true }
 engenho-store      = { workspace = true }

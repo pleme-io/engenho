@@ -340,6 +340,16 @@ pub enum DeletionGeneration {
     Kept,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum CustomResourceSchema {
+    #[default]
+    Structural,
+    TypesOnly,
+    Off,
+}
+
 /// When a booting node serves the CRDs already in its store. `BeforeBind`,
 /// the default: every served version is registered before the apiserver
 /// accepts its first request. `ByController`: the CRD controller registers
@@ -614,6 +624,9 @@ pub struct RuntimeConfig {
     #[allow(missing_docs)]
     #[serde(default)]
     pub deletion_generation: DeletionGeneration,
+    #[allow(missing_docs)]
+    #[serde(default)]
+    pub custom_resource_schema: CustomResourceSchema,
     /// Optional explicit podman binary path.
     ///
     /// Used by the shell-out backend, and by the `PodmanApi` backend ONLY on
@@ -693,6 +706,7 @@ impl TieredConfig for RuntimeConfig {
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
+            custom_resource_schema: CustomResourceSchema::Structural,
             podman_binary: None,
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::new(),
@@ -772,6 +786,7 @@ impl TieredConfig for RuntimeConfig {
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
+            custom_resource_schema: CustomResourceSchema::Structural,
             podman_binary: None,
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::from(DEFAULT_NODE_MANIFESTS_DIR),
@@ -849,6 +864,7 @@ impl TieredConfig for RuntimeConfig {
             stored_crds: self.stored_crds,
             batch_protobuf: self.batch_protobuf,
             deletion_generation: self.deletion_generation,
+            custom_resource_schema: self.custom_resource_schema,
             // No "unset" sentinel on an enum whose safe arm is also a
             // meaningful value, so the overlay's value wins — same rule as
             // `durable` and `kubelet_backend` above. A node asking for
@@ -1174,6 +1190,7 @@ mod tests {
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
+            custom_resource_schema: CustomResourceSchema::Structural,
             podman_binary: None,
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::new(),
@@ -1974,6 +1991,49 @@ mod stored_crds_tests {
         }
         assert!(
             EngenhoConfig::from_yaml_with_defaults("runtime:\n  stored_crds: maybe\n").is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod custom_resource_schema_tests {
+    use super::CustomResourceSchema;
+    use crate::EngenhoConfig;
+    use shikumi::TieredConfig;
+
+    #[test]
+    fn a_config_that_does_not_name_it_is_structural() {
+        let cfg = EngenhoConfig::from_yaml_with_defaults("runtime: {}\n").expect("parses");
+        assert_eq!(
+            cfg.runtime.custom_resource_schema,
+            CustomResourceSchema::Structural
+        );
+        assert_eq!(
+            super::RuntimeConfig::prescribed_default().custom_resource_schema,
+            CustomResourceSchema::Structural
+        );
+        assert_eq!(
+            super::RuntimeConfig::bare().custom_resource_schema,
+            CustomResourceSchema::Structural
+        );
+    }
+
+    #[test]
+    fn each_wire_name_reads_back_as_its_variant() {
+        for (wire, want) in [
+            ("structural", CustomResourceSchema::Structural),
+            ("types_only", CustomResourceSchema::TypesOnly),
+            ("off", CustomResourceSchema::Off),
+        ] {
+            let cfg = EngenhoConfig::from_yaml_with_defaults(&format!(
+                "runtime:\n  custom_resource_schema: {wire}\n"
+            ))
+            .unwrap_or_else(|e| panic!("`{wire}` must parse: {e}"));
+            assert_eq!(cfg.runtime.custom_resource_schema, want);
+        }
+        assert!(
+            EngenhoConfig::from_yaml_with_defaults("runtime:\n  custom_resource_schema: loose\n")
+                .is_err()
         );
     }
 }
