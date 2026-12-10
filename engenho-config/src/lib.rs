@@ -145,8 +145,8 @@ pub use runtime::{
     ApiAudit, BatchProtobuf, CertRotation, ClosureLocalBuilds, CustomResourceSchema,
     DEFAULT_NODE_MANIFESTS_DIR, DeletionGeneration, HealthReasons, KubeconfigVisibility,
     KubeletAuth, KubeletBackendKind, KubeletBackendRefusal, NativeCgroups, NativeFsGroup,
-    NativeMounts, NativeSecurity, NativeWorkloads, RESERVED_RUNTIME_CLASSES, RuntimeClassBinding,
-    RuntimeConfig, SecretsAtRest, StoredCrds,
+    NativeMounts, NativeSecurity, NativeSlices, NativeWorkloads, RESERVED_RUNTIME_CLASSES,
+    RuntimeClassBinding, RuntimeConfig, SecretsAtRest, StoredCrds,
 };
 pub use scheduler::{SchedulerConfig, SchedulerStrategyKind};
 pub use teia::TeiaConfig;

@@ -102,7 +102,8 @@ use crate::backend::{
     LogRead, Readoption, Resources,
 };
 use crate::cgroup::{
-    CgroupPlan, CgroupTree, Cgroups, ResourceEnforcement, Unenforceable, UnparseableResources,
+    CgroupPlan, CgroupTree, Cgroups, ResourceEnforcement, SliceName, Unenforceable,
+    UnparseableResources,
 };
 use crate::cri::{ExitDisposition, RunState};
 use crate::error::KubeletError;
@@ -111,7 +112,7 @@ use crate::kakoi::{Asked, DefaultLimits, Kakoi, NativeSecurity, Node, Verdict};
 use crate::native_survival::{Handle, Projection, Record, Store, WorkloadLifetime};
 use crate::pod_volume::BindSource;
 use crate::private_mounts::NativeMounts;
-use engenho_config::NativeFsGroup;
+use engenho_config::{NativeFsGroup, NativeSlices};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -414,7 +415,7 @@ impl Leaf {
 #[derive(Debug)]
 enum Admission {
     Unbounded,
-    Bounded(Arc<CgroupTree>, CgroupPlan),
+    Bounded(Arc<CgroupTree>, CgroupPlan, Option<SliceName>),
 }
 
 fn chown_tree(path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
@@ -894,6 +895,7 @@ impl NativeContainer {
 /// Runs containers as native host processes out of Nix closures.
 pub struct NativeBackend {
     security: NativeSecurity,
+    slices: NativeSlices,
     mounts: NativeMounts,
     fs_group: NativeFsGroup,
     isolation: Isolation,
@@ -965,6 +967,46 @@ impl NativeBackend {
     pub fn with_mounts(mut self, mounts: NativeMounts) -> Self {
         self.mounts = mounts;
         self
+    }
+
+    #[must_use]
+    pub fn with_slices(mut self, slices: NativeSlices) -> Self {
+        self.slices = slices;
+        self
+    }
+
+    fn placement(&self, asked: Option<&str>) -> Result<Option<SliceName>, NativeError> {
+        let Some(asked) = asked else {
+            return Ok(None);
+        };
+        if self.slices == NativeSlices::Ignored {
+            tracing::warn!(slice = %asked, "runtime.native_slices is ignored: the workload runs in the daemon's own subtree");
+            return Ok(None);
+        }
+        let slice = SliceName::parse(asked).map_err(|e| NativeError::Refused(e.to_string()))?;
+        if self.survival.is_some() {
+            return Err(NativeError::Refused(
+                [
+                    "the pod asks for the slice ",
+                    slice.name(),
+                    ", and a workload that outlives the daemon is adopted from the daemon's own subtree only; \
+                     set runtime.native_workloads: bound or drop the annotation",
+                ]
+                .concat(),
+            ));
+        }
+        if !matches!(self.cgroups, Cgroups::Delegated(_)) {
+            return Err(NativeError::Refused(
+                [
+                    "the pod asks for the slice ",
+                    slice.name(),
+                    " and this node does not run its workloads in a delegated cgroup subtree; \
+                     set runtime.native_slices: ignored to run it in place",
+                ]
+                .concat(),
+            ));
+        }
+        Ok(Some(slice))
     }
 
     /// Choose whether a pod's `fsGroup` is applied. The default is
@@ -1100,6 +1142,7 @@ impl NativeBackend {
     pub fn new(isolation: Isolation, log_dir: impl Into<PathBuf>, cgroups: Cgroups) -> Self {
         Self {
             security: NativeSecurity::default(),
+            slices: NativeSlices::default(),
             mounts: NativeMounts::default(),
             fs_group: NativeFsGroup::default(),
             isolation,
@@ -1320,7 +1363,9 @@ impl NativeBackend {
         &self,
         resources: &Resources,
         limits: &DefaultLimits,
+        slice: Option<&str>,
     ) -> Result<Admission, NativeError> {
+        let placement = self.placement(slice)?;
         let (Cgroups::Delegated(_) | Cgroups::NotDelegated(_)) = &self.cgroups else {
             return Ok(Admission::Unbounded);
         };
@@ -1331,13 +1376,14 @@ impl NativeBackend {
             return Ok(Admission::Bounded(
                 Arc::clone(tree),
                 plan.with_defaults(limits),
+                placement,
             ));
         }
         if plan.is_empty() {
             return Ok(Admission::Unbounded);
         }
         match &self.cgroups {
-            Cgroups::Delegated(tree) => Ok(Admission::Bounded(Arc::clone(tree), plan)),
+            Cgroups::Delegated(tree) => Ok(Admission::Bounded(Arc::clone(tree), plan, placement)),
             Cgroups::NotDelegated(e) if plan.bounds() => Err(NativeError::ResourcesUnenforceable(
                 Unenforceable::NotDelegated(e.clone()),
             )),
@@ -1576,7 +1622,11 @@ impl ContainerRuntime for NativeBackend {
             }
             return Err(NativeError::Refused(why).into());
         }
-        let admission = self.admit(&spec.resources, &verdict.limits)?;
+        let admission = self.admit(
+            &spec.resources,
+            &verdict.limits,
+            spec.confinement.slice.as_deref(),
+        )?;
         let closure = Self::closure_of(spec)?;
         let (program, args) = Self::program_and_args(&closure, spec)?;
         let private = self.private_mounts_for(spec)?;
@@ -1658,10 +1708,12 @@ impl ContainerRuntime for NativeBackend {
 
         let leaf = match admission {
             Admission::Unbounded => None,
-            Admission::Bounded(tree, plan) => {
-                let prepared = tree
-                    .prepare(&id, &plan)
-                    .map_err(|e| NativeError::ResourcesUnenforceable(Unenforceable::Leaf(e)))?;
+            Admission::Bounded(tree, plan, placement) => {
+                let prepared = match &placement {
+                    Some(slice) => tree.prepare_in(slice, &id, &plan),
+                    None => tree.prepare(&id, &plan),
+                }
+                .map_err(|e| NativeError::ResourcesUnenforceable(Unenforceable::Leaf(e)))?;
                 join_on_exec(&mut cmd, prepared.procs);
                 Some(Leaf {
                     tree,
@@ -2795,7 +2847,7 @@ mod tests {
         let limited = declaring(&serde_json::json!({ "limits": { "memory": "64Mi" } }));
         let Err(NativeError::ResourcesUnenforceable(Unenforceable::NotDelegated(
             crate::cgroup::CgroupError::NotDelegated { why, .. },
-        ))) = b.admit(&limited.resources, &DefaultLimits::default())
+        ))) = b.admit(&limited.resources, &DefaultLimits::default(), None)
         else {
             panic!("a limit this node cannot enforce is refused as NotDelegated");
         };
@@ -2840,7 +2892,8 @@ mod tests {
         )));
         assert!(matches!(cgroups, Cgroups::Delegated(_)), "{cgroups:?}");
         let delegated = NativeBackend::new(Isolation::HostProcess, "/tmp/nb-test-logs", cgroups);
-        let Ok(Admission::Bounded(_, plan)) = delegated.admit(&Resources::default(), &limits)
+        let Ok(Admission::Bounded(_, plan, None)) =
+            delegated.admit(&Resources::default(), &limits, None)
         else {
             panic!("a delegated node gives every container a leaf");
         };
@@ -2850,12 +2903,12 @@ mod tests {
         let undelegated =
             NativeBackend::new(Isolation::HostProcess, "/tmp/nb-test-logs", undelegated());
         assert!(matches!(
-            undelegated.admit(&Resources::default(), &limits),
+            undelegated.admit(&Resources::default(), &limits, None),
             Ok(Admission::Unbounded)
         ));
         let off = NativeBackend::new(Isolation::HostProcess, "/tmp/nb-test-logs", Cgroups::Off);
         assert!(matches!(
-            off.admit(&Resources::default(), &limits),
+            off.admit(&Resources::default(), &limits, None),
             Ok(Admission::Unbounded)
         ));
     }
@@ -2866,7 +2919,7 @@ mod tests {
         let weighted =
             declaring(&serde_json::json!({ "requests": { "cpu": "1", "memory": "1Mi" } }));
         assert!(matches!(
-            b.admit(&weighted.resources, &DefaultLimits::default()),
+            b.admit(&weighted.resources, &DefaultLimits::default(), None),
             Ok(Admission::Unbounded)
         ));
         let shown = b
@@ -2899,7 +2952,7 @@ mod tests {
                 "limits": { "memory": "64Mi", "cpu": "512Quatloos" }
             }));
             assert!(matches!(
-                b.admit(&declared.resources, &DefaultLimits::default()),
+                b.admit(&declared.resources, &DefaultLimits::default(), None),
                 Ok(Admission::Unbounded)
             ));
             let shown = b

@@ -78,8 +78,8 @@ use serde_json::Value;
 
 use engenho_controllers::admission::{AdmissionAction, AdmissionDecision};
 use engenho_store::{
-    ApplyConflicts, ApplyRefusal, Gvk, OpenApiPatchEnv, PatchBody, PatchError, Revision,
-    VersionMeta, apply_patch_algorithm, apply_ssa,
+    ApplyConflicts, ApplyRefusal, Gvk, OpenApiPatchEnv, PatchBody, PatchError, PatchSchemaEnv,
+    Revision, VersionMeta, apply_patch_algorithm, apply_ssa,
     command::{Reason, ResourceCommand, ResourceOp, TxnCompare, TxnOp},
     resource::ResourceKey,
     unchanged,
@@ -114,6 +114,35 @@ const WRITE_ATTEMPTS: usize = 32;
 /// so a candidate computed here and a `Patch` replayed there resolve every
 /// list strategy identically. One per process, so its cache is shared.
 static PATCH_SCHEMA: LazyLock<OpenApiPatchEnv> = LazyLock::new(OpenApiPatchEnv::new);
+
+struct CrdPatchEnv<'a> {
+    schema: Option<&'a Value>,
+}
+
+impl PatchSchemaEnv for CrdPatchEnv<'_> {
+    fn merge_strategy(
+        &self,
+        gvk: &Gvk,
+        json_path: &engenho_store::JsonPath,
+    ) -> engenho_store::ListMergeStrategy {
+        PATCH_SCHEMA.merge_strategy(gvk, json_path)
+    }
+
+    fn list_key_default(
+        &self,
+        gvk: &Gvk,
+        json_path: &engenho_store::JsonPath,
+        key: &str,
+    ) -> Option<Value> {
+        PATCH_SCHEMA.list_key_default(gvk, json_path, key)
+    }
+
+    fn is_granular_map(&self, gvk: &Gvk, json_path: &engenho_store::JsonPath) -> bool {
+        self.schema
+            .is_some_and(|schema| structural::is_granular_map(schema, json_path.segments()))
+            || PATCH_SCHEMA.is_granular_map(gvk, json_path)
+    }
+}
 
 /// A main-object write, as the client asked for it.
 pub(super) enum WriteRequest {
@@ -606,7 +635,9 @@ impl StoreBackedHandler {
                 &opts.manager,
                 opts.force,
                 &gvk,
-                &*PATCH_SCHEMA,
+                &CrdPatchEnv {
+                    schema: self.crd_schema.as_deref(),
+                },
                 now,
             )
             .map_err(|refusal| match refusal {

@@ -157,6 +157,7 @@ async fn a_template_reference_without_a_name_is_refused_as_upstream_refuses_it()
         assert_eq!(
             causes(&status),
             [
+                ("<nil>".to_string(), "FieldValueInvalid".to_string()),
                 (
                     "spec.variableRefs.cluster_endpoint.outputKey".to_string(),
                     "FieldValueRequired".to_string()
@@ -209,5 +210,24 @@ async fn an_unknown_field_is_pruned_before_it_is_stored() {
     assert_eq!(
         stored["spec"]["variableRefs"]["cluster_name"]["templateRef"],
         json!({"name": "estate-eks-cluster"})
+    );
+}
+
+#[tokio::test]
+async fn an_apply_that_drops_a_reference_removes_the_whole_entry() {
+    let served = serve(Enforcement::Structural, "crd-structural-ssa-drop").await;
+    let full = live();
+    let (code, stored) = served.apply(&full).await;
+    assert!(code == 200 || code == 201, "{code}: {stored}");
+    let mut narrowed = full.clone();
+    narrowed["spec"]["variableRefs"]
+        .as_object_mut()
+        .unwrap()
+        .remove("cluster_endpoint");
+    let (code, stored) = served.apply(&narrowed).await;
+    assert_eq!(code, 200, "{stored}");
+    assert_eq!(
+        stored["spec"]["variableRefs"],
+        narrowed["spec"]["variableRefs"]
     );
 }

@@ -84,6 +84,8 @@ pub struct Confinement {
     /// [`crate::private_mounts::MOUNTS_ANNOTATION`] states it.
     #[serde(default)]
     pub mounts: Option<String>,
+    #[serde(default)]
+    pub slice: Option<String>,
     /// `hostPID`, from the pod.
     #[serde(default)]
     pub host_pid: bool,
@@ -138,6 +140,7 @@ impl Default for Confinement {
             root_grant: None,
             access: None,
             mounts: None,
+            slice: None,
             host_pid: false,
             host_ipc: false,
             host_network: false,
@@ -226,6 +229,7 @@ impl Confinement {
             .map(str::to_string);
         self.access = annotation(crate::kakoi::ACCESS_ANNOTATION).map(str::to_string);
         self.mounts = annotation(crate::private_mounts::MOUNTS_ANNOTATION).map(str::to_string);
+        self.slice = annotation(crate::cgroup::SLICE_ANNOTATION).map(str::to_string);
         let spec = pod.get("spec");
         let flag = |k: &str| {
             spec.and_then(|s| s.get(k))

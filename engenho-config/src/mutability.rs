@@ -290,6 +290,7 @@ fn build() -> Vec<LeafSpec> {
         batch_protobuf => restart,
         deletion_generation => restart,
         custom_resource_schema => restart,
+        native_slices => restart,
         podman_binary => restart,
         host_path_allowlist => restart,
         node_manifests_dir => restart,

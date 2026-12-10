@@ -2,7 +2,7 @@
   "schema_version": 2,
   "cargo_lock_sha256": "722b6668d169eab6ee93ce027d596b61e7196a2601d3604c138a2cd6fb2516df",
   "manifest_sha256": {
-    "Cargo.toml": "73fbf526d019d18f31443c5cc5216ab0c23f81504dce504e2cc0c00c9ed330bb",
+    "Cargo.toml": "3ba36919f891041011956dc217b1f06a478dcade528ca48d532a7e60b77cd31b",
     "engenho-apiserver/Cargo.toml": "89b501b2a183b07826787ff15380e31638fda56d0f5a0fb2fdfddd94c9779e19",
     "engenho-blue/Cargo.toml": "95d5812ff18bcbd975b8620b6ef05783dd781e937cabd4bb6a20eef929537ba3",
     "engenho-cluster-config-render/Cargo.toml": "bc169ce048b7e7a8cf50095ce64c234d529b0edfdde5df3bcf796262ac4b21f6",

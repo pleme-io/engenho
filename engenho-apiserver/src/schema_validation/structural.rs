@@ -60,13 +60,57 @@ pub fn admit(schema: &Value, candidate: &mut Value, prior: Option<&Value>) -> Ad
     prune(schema, candidate, "", true, &mut admission.pruned);
     default_and_drop_nulls(schema, candidate, true);
     validate(schema, candidate, prior, "", true, &mut admission.causes);
+    if !admission.causes.is_empty() && carries_rules(schema) {
+        admission.causes.push(FieldCause {
+            field: "<nil>".into(),
+            reason: CauseReason::Invalid,
+            message: RULES_UNCHECKED.into(),
+        });
+    }
     admission
+}
+
+const RULES_UNCHECKED: &str = "Invalid value: null: some validation rules were not checked because the object was invalid; correct the existing errors to complete validation";
+
+fn carries_rules(schema: &Value) -> bool {
+    match schema {
+        Value::Object(map) => {
+            map.contains_key("x-kubernetes-validations") || map.values().any(carries_rules)
+        }
+        Value::Array(items) => items.iter().any(carries_rules),
+        _ => false,
+    }
 }
 
 #[must_use]
 pub fn judge(schema: &Value, stored: &Value) -> Admission {
     let mut candidate = stored.clone();
     admit(schema, &mut candidate, None)
+}
+
+fn through_items(schema: &Value) -> &Value {
+    match schema.get("items") {
+        Some(items) if schema.get("type").and_then(Value::as_str) == Some("array") => items,
+        _ => schema,
+    }
+}
+
+#[must_use]
+pub fn is_granular_map(schema: &Value, segments: &[String]) -> bool {
+    let mut at = schema;
+    for segment in segments {
+        let next = at
+            .get("properties")
+            .and_then(|p| p.get(segment))
+            .or_else(|| at.get("additionalProperties").filter(|a| a.is_object()));
+        match next {
+            Some(sub) => at = through_items(sub),
+            None => return false,
+        }
+    }
+    at.get("properties").is_none()
+        && at.get("additionalProperties").is_some_and(Value::is_object)
+        && at.get("x-kubernetes-map-type").and_then(Value::as_str) != Some("atomic")
 }
 
 fn flag(schema: &Map<String, Value>, key: &str) -> bool {
@@ -92,14 +136,14 @@ fn index(path: &str, i: usize) -> String {
 
 fn additional(schema: &Map<String, Value>) -> Additional<'_> {
     match schema.get("additionalProperties") {
-        Some(Value::Object(sub)) => Additional::Schema(sub),
+        Some(sub @ Value::Object(_)) => Additional::Schema(sub),
         Some(Value::Bool(true)) => Additional::Any,
         _ => Additional::None,
     }
 }
 
 enum Additional<'a> {
-    Schema(&'a Map<String, Value>),
+    Schema(&'a Value),
     Any,
     None,
 }
@@ -129,7 +173,7 @@ fn prune(schema: &Value, value: &mut Value, path: &str, root: bool, pruned: &mut
                 match extra {
                     Additional::Schema(sub) => {
                         if let Some(v) = map.get_mut(&key) {
-                            prune_with(sub, v, &at, pruned);
+                            prune(sub, v, &at, false, pruned);
                         }
                     }
                     Additional::Any => {}
@@ -150,16 +194,6 @@ fn prune(schema: &Value, value: &mut Value, path: &str, root: bool, pruned: &mut
         }
         _ => {}
     }
-}
-
-fn prune_with(
-    schema: &Map<String, Value>,
-    value: &mut Value,
-    path: &str,
-    pruned: &mut Vec<String>,
-) {
-    let wrapped = Value::Object(schema.clone());
-    prune(&wrapped, value, path, false, pruned);
 }
 
 fn nullable(schema: &Value) -> bool {
@@ -356,34 +390,7 @@ fn check_scalar(schema: &Map<String, Value>, value: &Value, path: &str, out: &mu
         push(out, path, CauseReason::NotSupported, message);
     }
     if let Value::String(s) = value {
-        let chars = s.chars().count();
-        if let Some(max) = count(schema, "maxLength")
-            && chars > max
-        {
-            push(
-                out,
-                path,
-                CauseReason::TooLong,
-                format!("Too long: may not be more than {max} bytes"),
-            );
-        }
-        if let Some(min) = count(schema, "minLength")
-            && chars < min
-        {
-            invalid(
-                out,
-                path,
-                value,
-                &format!("should be at least {min} chars long"),
-            );
-        }
-        if let Some(pattern) = schema.get("pattern").and_then(Value::as_str) {
-            match regex::Regex::new(pattern) {
-                Ok(re) if re.is_match(s) => {}
-                Ok(_) => invalid(out, path, value, &format!("should match '{pattern}'")),
-                Err(_) => {}
-            }
-        }
+        check_string(schema, s, value, path, out);
     }
     if let Some(n) = value.as_f64() {
         let exclusive_min = flag(schema, "exclusiveMinimum");
@@ -433,6 +440,44 @@ fn check_scalar(schema: &Map<String, Value>, value: &Value, path: &str, out: &mu
                 &format!("should be a multiple of {}", number_text(step)),
             );
         }
+    }
+}
+
+fn check_string(
+    schema: &Map<String, Value>,
+    s: &str,
+    value: &Value,
+    path: &str,
+    out: &mut Vec<FieldCause>,
+) {
+    let chars = s.chars().count();
+    if let Some(max) = count(schema, "maxLength")
+        && chars > max
+    {
+        push(
+            out,
+            path,
+            CauseReason::TooLong,
+            format!("Too long: may not be more than {max} bytes"),
+        );
+        return;
+    }
+    if let Some(min) = count(schema, "minLength")
+        && chars < min
+    {
+        invalid(
+            out,
+            path,
+            value,
+            &format!("should be at least {min} chars long"),
+        );
+        return;
+    }
+    if let Some(pattern) = schema.get("pattern").and_then(Value::as_str)
+        && let Ok(re) = regex::Regex::new(pattern)
+        && !re.is_match(s)
+    {
+        invalid(out, path, value, &format!("should match '{pattern}'"));
     }
 }
 
@@ -552,8 +597,7 @@ fn validate(
                 if let Some(sub) = props.and_then(|p| p.get(key)) {
                     validate(sub, v, old_child, &at, false, out);
                 } else if let Additional::Schema(sub) = extra {
-                    let wrapped = Value::Object(sub.clone());
-                    validate(&wrapped, v, old_child, &at, false, out);
+                    validate(sub, v, old_child, &at, false, out);
                 }
             }
         }
@@ -630,6 +674,22 @@ mod tests {
     }
 
     #[test]
+    fn a_schema_with_rules_says_they_were_not_checked_when_it_refuses() {
+        let mut schema = template_schema();
+        schema["properties"]["spec"]["x-kubernetes-validations"] = json!([{"rule": "true"}]);
+        let found = causes(
+            &schema,
+            json!({"spec": {"variableRefs": {"a": {"templateRef": {}}}}}),
+        );
+        let last = found.last().unwrap();
+        assert_eq!(
+            (last.field.as_str(), last.reason),
+            ("<nil>", CauseReason::Invalid)
+        );
+        assert!(causes(&schema, json!({"spec": {}})).is_empty());
+    }
+
+    #[test]
     fn a_complete_template_reference_is_admitted() {
         let found = causes(
             &template_schema(),
@@ -689,6 +749,19 @@ mod tests {
     }
 
     #[test]
+    fn a_string_reports_its_first_failing_bound_only() {
+        let schema = spec_schema(
+            json!({"type": "object", "properties": {"name": {"type": "string", "pattern": "^[a-z]+$", "minLength": 2}}}),
+        );
+        let found = causes(&schema, json!({"spec": {"name": "A"}}));
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].message,
+            "Invalid value: \"A\": spec.name in body should be at least 2 chars long"
+        );
+    }
+
+    #[test]
     fn numeric_bounds_hold_inclusive_and_exclusive() {
         let schema = spec_schema(json!({"type": "object", "properties": {
             "a": {"type": "integer", "minimum": 1, "maximum": 3},
@@ -720,7 +793,7 @@ mod tests {
         .iter()
         .map(|c| c.reason)
         .collect();
-        assert_eq!(reasons, [CauseReason::TooLong, CauseReason::TooMany]);
+        assert_eq!(reasons, [CauseReason::TooMany, CauseReason::TooLong]);
         assert_eq!(
             causes(&schema, json!({"spec": {"s": "a", "l": []}})).len(),
             2
@@ -734,7 +807,7 @@ mod tests {
         let mut object = json!({"apiVersion": "x/v1", "kind": "K", "metadata": {"name": "n"}, "spec": {"keep": "a", "drop": 1}, "extra": true});
         let admission = admit(&schema, &mut object, None);
         assert!(admission.is_admitted());
-        assert_eq!(admission.pruned, ["spec.drop", "extra"]);
+        assert_eq!(admission.pruned, ["extra", "spec.drop"]);
         assert_eq!(
             object,
             json!({"apiVersion": "x/v1", "kind": "K", "metadata": {"name": "n"}, "spec": {"keep": "a"}})
@@ -845,6 +918,19 @@ mod tests {
         let found = causes(&schema, json!({"spec": {"tags": ["a", 7]}}));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].field, "spec.tags[1]");
+    }
+
+    #[test]
+    fn a_map_of_objects_is_granular_and_a_struct_is_not() {
+        let schema = template_schema();
+        let at = |p: &str| p.split('.').map(str::to_string).collect::<Vec<_>>();
+        assert!(is_granular_map(&schema, &at("spec.variableRefs")));
+        assert!(!is_granular_map(&schema, &at("spec")));
+        assert!(!is_granular_map(
+            &schema,
+            &at("spec.variableRefs.a.templateRef")
+        ));
+        assert!(!is_granular_map(&schema, &at("spec.absent")));
     }
 
     #[test]

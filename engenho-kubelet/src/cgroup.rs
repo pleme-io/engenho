@@ -22,6 +22,76 @@ pub const SUBTREE_CONTROL: &str = "cgroup.subtree_control";
 pub const DELEGATION_MARKERS: [&str; 2] = ["user.delegate", "trusted.delegate"];
 pub const REQUIRED_CONTROLLERS: [&str; 2] = ["cpu", "memory"];
 pub const ENABLED_CONTROLLERS: [&str; 4] = ["cpu", "memory", "pids", "io"];
+pub const SLICE_ANNOTATION: &str = "engenho.pleme.io/slice";
+pub const PLACED_PREFIX: &str = "engenho-workload-";
+const SLICE_DEPTH: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SliceName {
+    name: String,
+    path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SliceNameError {
+    pub name: String,
+}
+
+impl fmt::Display for SliceNameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{SLICE_ANNOTATION} is {:?}, which is not a systemd slice name \
+             (`<a>-<b>.slice`: letters, digits, `:`, `_` and `.`, joined by single dashes)",
+            self.name
+        )
+    }
+}
+
+impl std::error::Error for SliceNameError {}
+
+impl SliceName {
+    pub fn parse(name: &str) -> Result<Self, SliceNameError> {
+        let refused = || SliceNameError {
+            name: name.to_string(),
+        };
+        let stem = name.strip_suffix(".slice").ok_or_else(refused)?;
+        let parts: Vec<&str> = stem.split('-').collect();
+        let legal = |part: &&str| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.'))
+        };
+        if !parts.iter().all(legal) {
+            return Err(refused());
+        }
+        let mut path = PathBuf::new();
+        for i in 1..=parts.len() {
+            path.push([parts[..i].join("-").as_str(), ".slice"].concat());
+        }
+        Ok(Self {
+            name: name.to_string(),
+            path,
+        })
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl fmt::Display for SliceName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.name)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ResourceEnforcement {
@@ -282,6 +352,10 @@ pub enum CgroupError {
         wrote: String,
         read: String,
     },
+    SliceAbsent {
+        slice: String,
+        path: PathBuf,
+    },
 }
 
 impl CgroupError {
@@ -320,6 +394,12 @@ impl fmt::Display for CgroupError {
             Self::Readback { path, wrote, read } => write!(
                 f,
                 "wrote {wrote:?} to {} and the kernel reads back {read:?}",
+                path.display()
+            ),
+            Self::SliceAbsent { slice, path } => write!(
+                f,
+                "the slice {slice} has no cgroup at {}: systemd realizes a slice \
+                 only while a unit runs in it, so start one there or name a realized slice",
                 path.display()
             ),
         }
@@ -468,6 +548,7 @@ pub struct CgroupTree {
     fs: Box<dyn CgroupFs>,
     unit: PathBuf,
     controllers: Vec<&'static str>,
+    placed: std::sync::Mutex<std::collections::BTreeMap<String, PathBuf>>,
 }
 
 impl CgroupTree {
@@ -490,8 +571,10 @@ impl CgroupTree {
             fs,
             unit,
             controllers: controllers.0,
+            placed: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         };
         tree.sweep()?;
+        tree.sweep_placed();
         Ok(tree)
     }
 
@@ -516,7 +599,74 @@ impl CgroupTree {
 
     #[must_use]
     pub fn leaf(&self, name: &str) -> PathBuf {
-        self.workloads().join(name)
+        self.placed
+            .lock()
+            .ok()
+            .and_then(|placed| placed.get(name).cloned())
+            .unwrap_or_else(|| self.workloads().join(name))
+    }
+
+    #[must_use]
+    pub fn slice_dir(slice: &SliceName) -> PathBuf {
+        Path::new(CGROUP_MOUNT).join(slice.path())
+    }
+
+    pub fn prepare_in(
+        &self,
+        slice: &SliceName,
+        name: &str,
+        plan: &CgroupPlan,
+    ) -> Result<PreparedLeaf, CgroupError> {
+        let parent = Self::slice_dir(slice);
+        match self.fs.read(&parent.join(CONTROLLERS)) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(CgroupError::SliceAbsent {
+                    slice: slice.name().to_string(),
+                    path: parent,
+                });
+            }
+            Err(e) => return Err(CgroupError::io(CgroupOp::Read, &parent, &e)),
+        }
+        let dir = parent.join([PLACED_PREFIX, name].concat());
+        ensure_dir(self.fs.as_ref(), &dir)?;
+        if let Ok(mut placed) = self.placed.lock() {
+            placed.insert(name.to_string(), dir.clone());
+        }
+        match self.configure(&dir, plan) {
+            Ok(procs) => Ok(PreparedLeaf {
+                name: name.to_string(),
+                procs,
+            }),
+            Err(e) => {
+                if let Err(cleanup) = self.release(name) {
+                    tracing::warn!(error = %cleanup, leaf = %dir.display(), "a slice leaf that failed to prepare could not be removed");
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn sweep_placed(&self) {
+        let mut stack = vec![(PathBuf::from(CGROUP_MOUNT), 0_usize)];
+        while let Some((dir, depth)) = stack.pop() {
+            let Ok(children) = self.fs.subdirs(&dir) else {
+                continue;
+            };
+            for child in children {
+                let path = dir.join(&child);
+                if child.starts_with(PLACED_PREFIX) {
+                    if let Err(e) = write(self.fs.as_ref(), &path.join(KILL), "1") {
+                        tracing::warn!(leaf = %path.display(), error = %e, "a previous daemon's slice leaf could not be killed");
+                    }
+                    if let Err(e) = self.fs.remove_dir(&path) {
+                        tracing::info!(leaf = %path.display(), error = %e, "a previous daemon's slice leaf is still emptying; the next start sweeps it");
+                    }
+                } else if child.ends_with(".slice") && depth < SLICE_DEPTH {
+                    stack.push((path, depth + 1));
+                }
+            }
+        }
     }
 
     pub fn prepare(&self, name: &str, plan: &CgroupPlan) -> Result<PreparedLeaf, CgroupError> {
@@ -593,6 +743,9 @@ impl CgroupTree {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(CgroupError::io(CgroupOp::RemoveDir, &dir, &e)),
+        }
+        if let Ok(mut placed) = self.placed.lock() {
+            placed.remove(name);
         }
         self.rebalance_memory_min()
     }
@@ -1397,6 +1550,96 @@ mod tests {
             node.read(&format!("{UNIT}/{WORKLOADS}/memory.min")),
             "2097152"
         );
+    }
+
+    #[test]
+    fn a_slice_name_resolves_to_its_nested_cgroup_path() {
+        let slice = SliceName::parse("system-build.slice").unwrap();
+        assert_eq!(slice.path(), Path::new("system.slice/system-build.slice"));
+        assert_eq!(
+            CgroupTree::slice_dir(&slice),
+            Path::new("/sys/fs/cgroup/system.slice/system-build.slice")
+        );
+        assert_eq!(
+            SliceName::parse("system-build-deliver.slice")
+                .unwrap()
+                .path(),
+            Path::new("system.slice/system-build.slice/system-build-deliver.slice")
+        );
+        for bad in [
+            "system-build",
+            "-.slice",
+            "a--b.slice",
+            "a/b.slice",
+            "../x.slice",
+            "a-.slice",
+            ".slice",
+        ] {
+            assert!(SliceName::parse(bad).is_err(), "{bad} must be refused");
+        }
+    }
+
+    #[test]
+    fn a_leaf_placed_in_a_slice_is_bounded_there_and_released_from_there() {
+        let node = Node::delegated();
+        let slice_dir = node.path("/sys/fs/cgroup/system.slice/system-build.slice");
+        std::fs::create_dir_all(&slice_dir).unwrap();
+        std::fs::write(slice_dir.join(CONTROLLERS), "cpu memory pids").unwrap();
+        let tree = node.adopt().0.unwrap();
+        let slice = SliceName::parse("system-build.slice").unwrap();
+        let declared = serde_json::json!({ "limits": { "memory": "64Mi", "cpu": "250m" } });
+        tree.prepare_in(&slice, "default_regen_regen", &plan(&declared))
+            .unwrap();
+        let leaf =
+            "/sys/fs/cgroup/system.slice/system-build.slice/engenho-workload-default_regen_regen";
+        assert_eq!(tree.leaf("default_regen_regen"), Path::new(leaf));
+        assert_eq!(node.read(&format!("{leaf}/memory.max")), "67108864");
+        assert_eq!(node.read(&format!("{leaf}/memory.oom.group")), "1");
+        assert_eq!(node.read(&format!("{leaf}/cpu.max")), "25000 100000");
+        assert!(
+            !node
+                .path(&format!("{UNIT}/{WORKLOADS}/default_regen_regen"))
+                .exists()
+        );
+        tree.release("default_regen_regen").unwrap();
+        assert!(!node.path(leaf).exists());
+        assert_eq!(
+            tree.leaf("default_regen_regen"),
+            Path::new(UNIT).join(WORKLOADS).join("default_regen_regen")
+        );
+    }
+
+    #[test]
+    fn a_slice_systemd_has_not_realized_is_refused_by_name() {
+        let node = Node::delegated();
+        let tree = node.adopt().0.unwrap();
+        let slice = SliceName::parse("system-absent.slice").unwrap();
+        let err = tree
+            .prepare_in(&slice, "default_x_x", &CgroupPlan::default())
+            .unwrap_err();
+        assert!(matches!(err, CgroupError::SliceAbsent { .. }), "{err}");
+    }
+
+    #[test]
+    fn adopt_kills_and_removes_a_slice_leaf_a_previous_daemon_left() {
+        let node = Node::delegated();
+        let stale =
+            node.path("/sys/fs/cgroup/system.slice/system-build.slice/engenho-workload-old");
+        std::fs::create_dir_all(&stale).unwrap();
+        let kept =
+            node.path("/sys/fs/cgroup/system.slice/system-build.slice/factory-regen.service");
+        std::fs::create_dir_all(&kept).unwrap();
+        let (tree, log) = node.adopt();
+        tree.unwrap();
+        let log = log.lock().unwrap().clone();
+        let stale_host =
+            PathBuf::from("/sys/fs/cgroup/system.slice/system-build.slice/engenho-workload-old");
+        assert!(
+            log.contains(&Op::Write(stale_host.join(KILL), "1".into())),
+            "{log:?}"
+        );
+        assert!(log.contains(&Op::RemoveDir(stale_host)), "{log:?}");
+        assert!(kept.exists());
     }
 
     #[test]

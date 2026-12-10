@@ -272,6 +272,7 @@ impl Kakoi {
             root_grant,
             access,
             mounts: _,
+            slice: _,
             host_pid,
             host_ipc,
             host_network,

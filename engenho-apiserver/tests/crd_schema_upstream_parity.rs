@@ -98,7 +98,7 @@ fn probe() -> Kind {
                         },
                         "labels": {"type": "object", "maxProperties": 2, "additionalProperties": {"type": "string"}},
                         "free": {"type": "object", "x-kubernetes-preserve-unknown-fields": true},
-                        "port": {"x-kubernetes-int-or-string": true, "anyOf": [{"type": "integer"}, {"type": "string"}]},
+                        "port": {"x-kubernetes-int-or-string": true},
                         "opt": {"type": "string", "nullable": true},
                         "plain": {"type": "string"},
                         "nested": {
@@ -257,6 +257,7 @@ impl Upstream {
             .expect("etcd starts");
         let key = rcgen::KeyPair::generate().unwrap();
         std::fs::write(root.join("sa.key"), key.serialize_pem()).unwrap();
+        std::fs::write(root.join("sa.pub"), key.public_key_pem()).unwrap();
         std::fs::write(
             root.join("tokens.csv"),
             format!("{TOKEN},oracle,oracle,\"system:masters\"\n"),
@@ -274,7 +275,7 @@ impl Upstream {
                 "--service-account-issuer=https://kubernetes.default.svc".to_string(),
                 format!(
                     "--service-account-key-file={}",
-                    root.join("sa.key").display()
+                    root.join("sa.pub").display()
                 ),
                 format!(
                     "--service-account-signing-key-file={}",
@@ -324,7 +325,8 @@ impl Upstream {
             }
             assert!(
                 Instant::now() < deadline,
-                "the upstream apiserver did not become ready"
+                "the upstream apiserver did not become ready: {}",
+                std::fs::read_to_string(self._dir.path().join("apiserver.err")).unwrap_or_default()
             );
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -336,6 +338,24 @@ impl Upstream {
             .post(format!("{}{path}", self.base))
             .bearer_auth(TOKEN)
             .json(body)
+            .send()
+            .await
+            .unwrap();
+        let code = response.status().as_u16();
+        (code, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn apply(&self, path: &str, body: &Value) -> (u16, Value) {
+        let name = body["metadata"]["name"].as_str().unwrap();
+        let response = self
+            .client
+            .patch(format!(
+                "{}{path}/{name}?fieldManager=oracle&force=true",
+                self.base
+            ))
+            .bearer_auth(TOKEN)
+            .header("Content-Type", "application/apply-patch+yaml")
+            .body(serde_json::to_vec(body).unwrap())
             .send()
             .await
             .unwrap();
@@ -437,6 +457,33 @@ impl Engenho {
     }
 }
 
+impl Engenho {
+    async fn apply(&self, path: &str, body: &Value) -> (u16, Value) {
+        let name = body["metadata"]["name"].as_str().unwrap();
+        let response = self
+            .client
+            .patch(format!(
+                "http://{}{path}/{name}?fieldManager=oracle&force=true",
+                self.server.local_addr()
+            ))
+            .header("Content-Type", "application/apply-patch+yaml")
+            .body(serde_json::to_vec(body).unwrap())
+            .send()
+            .await
+            .unwrap();
+        let code = response.status().as_u16();
+        (code, response.json().await.unwrap_or(Value::Null))
+    }
+}
+
+fn applied(code: u16, body: &Value) -> Value {
+    if code == 200 || code == 201 {
+        json!({"code": "applied", "variableRefs": body["spec"]["variableRefs"]})
+    } else {
+        answer(code, body)
+    }
+}
+
 fn answer(code: u16, body: &Value) -> Value {
     if code == 201 {
         return json!({"code": code, "spec": body["spec"]});
@@ -494,8 +541,15 @@ async fn structural_schema_agrees_with_an_upstream_apiserver() {
     residue["metadata"]["name"] = json!("estate-eks-access-residue");
     residue["spec"]["variableRefs"]["cluster_endpoint"] = json!({"templateRef": {}});
     rows.push(("estate-residue".into(), template.collection(), residue));
-    rows.push(("estate-live".into(), template.collection(), live));
+    rows.push(("estate-live".into(), template.collection(), live.clone()));
 
+    let mut dropped = live.clone();
+    dropped["metadata"]["name"] = json!("estate-eks-access-dropped");
+    let mut narrowed = dropped.clone();
+    narrowed["spec"]["variableRefs"]
+        .as_object_mut()
+        .unwrap()
+        .remove("cluster_endpoint");
     let mut disagreements = Vec::new();
     for (name, path, object) in &rows {
         let (up_code, up_body) = upstream.send(path, object).await;
@@ -505,6 +559,16 @@ async fn structural_schema_agrees_with_an_upstream_apiserver() {
         println!("{name}: upstream {up}");
         if up != en {
             disagreements.push(format!("{name}\n  upstream {up}\n  engenho  {en}"));
+        }
+    }
+    for (step, object) in [("ssa-full", &dropped), ("ssa-drops-a-map-entry", &narrowed)] {
+        let (up_code, up_body) = upstream.apply(&template.collection(), object).await;
+        let (en_code, en_body) = engenho.apply(&template.collection(), object).await;
+        let up = applied(up_code, &up_body);
+        let en = applied(en_code, &en_body);
+        println!("{step}: upstream {up}");
+        if up != en {
+            disagreements.push(format!("{step}\n  upstream {up}\n  engenho  {en}"));
         }
     }
     assert!(

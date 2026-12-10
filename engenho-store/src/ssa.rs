@@ -283,6 +283,7 @@ fn build_fieldset(
                 out.self_owned = true;
                 return;
             }
+            let granular_map = env.is_granular_map(gvk, path);
             for (k, v) in obj {
                 // Skip apiserver-owned metadata leaves so a manager never
                 // claims ownership of resourceVersion/uid/managedFields/etc.
@@ -302,6 +303,9 @@ fn build_fieldset(
                     .entry(PathElement::Field(k.clone()))
                     .or_default();
                 build_fieldset(v, gvk, env, &path.child(k), child);
+                if granular_map && v.is_object() {
+                    child.self_owned = true;
+                }
             }
         }
         Value::Array(arr) => {
@@ -1111,6 +1115,60 @@ mod tests {
     }
 
     // ── FIELD REMOVAL ───────────────────────────────────────────────────
+
+    struct RefsMap;
+
+    impl PatchSchemaEnv for RefsMap {
+        fn merge_strategy(&self, _gvk: &Gvk, _json_path: &JsonPath) -> ListMergeStrategy {
+            ListMergeStrategy::Replace
+        }
+
+        fn is_granular_map(&self, _gvk: &Gvk, json_path: &JsonPath) -> bool {
+            json_path.segments() == ["spec", "refs"]
+        }
+    }
+
+    #[test]
+    fn dropping_an_entry_of_a_map_of_objects_removes_the_entry_not_its_leaves() {
+        let full = json!({"spec": {"refs": {
+            "a": {"key": "a", "ref": {"name": "up"}},
+            "b": {"key": "b", "ref": {"name": "up"}}
+        }}});
+        let created = apply_ssa(None, &full, "mgr", false, &cm_gvk(), &RefsMap, TIME).unwrap();
+        let mut current = created.merged().clone();
+        set_managed_fields(&mut current, created.managed_fields().clone());
+        let narrowed = json!({"spec": {"refs": {"a": {"key": "a", "ref": {"name": "up"}}}}});
+        let out = apply_ssa(
+            Some(&current),
+            &narrowed,
+            "mgr",
+            false,
+            &cm_gvk(),
+            &RefsMap,
+            TIME,
+        )
+        .unwrap();
+        assert_eq!(out.merged()["spec"]["refs"], narrowed["spec"]["refs"]);
+        let flat = MockPatchEnv::new();
+        let created = apply_ssa(None, &full, "mgr", false, &cm_gvk(), &flat, TIME).unwrap();
+        let mut current = created.merged().clone();
+        set_managed_fields(&mut current, created.managed_fields().clone());
+        let with_struct_rule = apply_ssa(
+            Some(&current),
+            &narrowed,
+            "mgr",
+            false,
+            &cm_gvk(),
+            &flat,
+            TIME,
+        )
+        .unwrap();
+        assert_eq!(
+            with_struct_rule.merged()["spec"]["refs"]["b"],
+            json!({"ref": {}}),
+            "an env that knows no maps keeps the earlier struct rule"
+        );
+    }
 
     #[test]
     fn dropping_field_removes_it() {

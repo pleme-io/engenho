@@ -164,6 +164,7 @@ pub fn make_container_runtime_on_node(
         native_security,
         native_mounts,
         native_fs_group,
+        engenho_config::NativeSlices::default(),
         native_lifetime,
     )
 }
@@ -184,6 +185,7 @@ pub fn make_container_runtime_with_classes(
     native_security: engenho_config::NativeSecurity,
     native_mounts: engenho_config::NativeMounts,
     native_fs_group: engenho_config::NativeFsGroup,
+    native_slices: engenho_config::NativeSlices,
     native_lifetime: crate::native_survival::WorkloadLifetime,
 ) -> Result<Arc<dyn ContainerRuntime>, BackendRefused> {
     let build = |runtime: &NodeRuntime, lifetime| {
@@ -195,6 +197,7 @@ pub fn make_container_runtime_with_classes(
             native_security,
             native_mounts,
             native_fs_group,
+            native_slices,
             lifetime,
         )
     };
@@ -220,6 +223,7 @@ fn make_one_runtime(
     native_security: engenho_config::NativeSecurity,
     native_mounts: engenho_config::NativeMounts,
     native_fs_group: engenho_config::NativeFsGroup,
+    native_slices: engenho_config::NativeSlices,
     native_lifetime: crate::native_survival::WorkloadLifetime,
 ) -> Result<Arc<dyn ContainerRuntime>, BackendRefused> {
     if let Some(refused) = construction_refusal(kind) {
@@ -329,6 +333,7 @@ fn make_one_runtime(
             .with_security(native_security)
             .with_mounts(native_mounts)
             .with_fs_group(native_fs_group)
+            .with_slices(native_slices)
             .with_lifetime(native_lifetime)
             .map_err(|e| BackendRefused::NativeSurvival(e.to_string()))?,
         ),
@@ -436,6 +441,7 @@ mod tests {
             engenho_config::NativeSecurity::Enforce,
             engenho_config::NativeMounts::default(),
             engenho_config::NativeFsGroup::default(),
+            engenho_config::NativeSlices::default(),
             crate::native_survival::WorkloadLifetime::Bound,
         )
     }

@@ -343,6 +343,15 @@ pub enum DeletionGeneration {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(missing_docs)]
+pub enum NativeSlices {
+    #[default]
+    Placed,
+    Ignored,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
 pub enum CustomResourceSchema {
     #[default]
     Structural,
@@ -627,6 +636,9 @@ pub struct RuntimeConfig {
     #[allow(missing_docs)]
     #[serde(default)]
     pub custom_resource_schema: CustomResourceSchema,
+    #[allow(missing_docs)]
+    #[serde(default)]
+    pub native_slices: NativeSlices,
     /// Optional explicit podman binary path.
     ///
     /// Used by the shell-out backend, and by the `PodmanApi` backend ONLY on
@@ -707,6 +719,7 @@ impl TieredConfig for RuntimeConfig {
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
             custom_resource_schema: CustomResourceSchema::Structural,
+            native_slices: NativeSlices::Placed,
             podman_binary: None,
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::new(),
@@ -787,6 +800,7 @@ impl TieredConfig for RuntimeConfig {
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
             custom_resource_schema: CustomResourceSchema::Structural,
+            native_slices: NativeSlices::Placed,
             podman_binary: None,
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::from(DEFAULT_NODE_MANIFESTS_DIR),
@@ -865,6 +879,7 @@ impl TieredConfig for RuntimeConfig {
             batch_protobuf: self.batch_protobuf,
             deletion_generation: self.deletion_generation,
             custom_resource_schema: self.custom_resource_schema,
+            native_slices: self.native_slices,
             // No "unset" sentinel on an enum whose safe arm is also a
             // meaningful value, so the overlay's value wins — same rule as
             // `durable` and `kubelet_backend` above. A node asking for
@@ -1191,6 +1206,7 @@ mod tests {
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
             custom_resource_schema: CustomResourceSchema::Structural,
+            native_slices: NativeSlices::Placed,
             podman_binary: None,
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::new(),
@@ -1991,6 +2007,33 @@ mod stored_crds_tests {
         }
         assert!(
             EngenhoConfig::from_yaml_with_defaults("runtime:\n  stored_crds: maybe\n").is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod native_slices_tests {
+    use super::NativeSlices;
+    use crate::EngenhoConfig;
+    use shikumi::TieredConfig;
+
+    #[test]
+    fn a_config_that_does_not_name_it_places_and_ignored_reads_back() {
+        let cfg = EngenhoConfig::from_yaml_with_defaults("runtime: {}\n").expect("parses");
+        assert_eq!(cfg.runtime.native_slices, NativeSlices::Placed);
+        assert_eq!(
+            super::RuntimeConfig::prescribed_default().native_slices,
+            NativeSlices::Placed
+        );
+        assert_eq!(
+            super::RuntimeConfig::bare().native_slices,
+            NativeSlices::Placed
+        );
+        let off = EngenhoConfig::from_yaml_with_defaults("runtime:\n  native_slices: ignored\n")
+            .expect("parses");
+        assert_eq!(off.runtime.native_slices, NativeSlices::Ignored);
+        assert!(
+            EngenhoConfig::from_yaml_with_defaults("runtime:\n  native_slices: maybe\n").is_err()
         );
     }
 }

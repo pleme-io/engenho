@@ -300,6 +300,12 @@ in
         zero is raised by one, as upstream does, so a controller filtering on a
         generation change sees the delete. `kept`: it is left as it was.
       '';
+      nativeSlices = optional (types.enum [ "placed" "ignored" ]) ''
+        Whether a native pod's `engenho.pleme.io/slice` annotation places its
+        cgroup leaf under that systemd slice (`placed`, engenho's default: the
+        slice's memory and CPU walls bound it, beside its own limits) or is
+        ignored, the leaf staying in the daemon's own subtree (`ignored`).
+      '';
       customResourceSchema = optional (types.enum [ "structural" "types_only" "off" ]) ''
         How a custom resource is checked against its CRD's structural schema on
         every write. `structural` (engenho's default): unknown fields pruned,
@@ -745,6 +751,7 @@ in
         batch_protobuf = cfg.runtime.batchProtobuf;
         deletion_generation = cfg.runtime.deletionGeneration;
         custom_resource_schema = cfg.runtime.customResourceSchema;
+        native_slices = cfg.runtime.nativeSlices;
         host_path_allowlist = cfg.runtime.hostPathAllowlist;
         node_manifests_dir = cfg.runtime.nodeManifestsDir;
         # DERIVED, never a second hand-list: an explicit `podmanBinary` wins,

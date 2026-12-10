@@ -246,6 +246,10 @@ pub trait PatchSchemaEnv: Send + Sync {
     fn list_key_default(&self, _gvk: &Gvk, _json_path: &JsonPath, _key: &str) -> Option<Value> {
         None
     }
+
+    fn is_granular_map(&self, _gvk: &Gvk, _json_path: &JsonPath) -> bool {
+        false
+    }
 }
 
 /// `env`'s strategies, with its list-key defaults only when `enabled`: off
@@ -267,6 +271,10 @@ impl PatchSchemaEnv for ListKeyDefaults<'_> {
         self.enabled
             .then(|| self.env.list_key_default(gvk, json_path, key))
             .flatten()
+    }
+
+    fn is_granular_map(&self, gvk: &Gvk, json_path: &JsonPath) -> bool {
+        self.env.is_granular_map(gvk, json_path)
     }
 }
 
