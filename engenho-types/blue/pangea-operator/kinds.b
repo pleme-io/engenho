@@ -277,6 +277,13 @@ record drift_detail(
 )
 
 @doc """
+eks: the `InfrastructureTemplate.spec.providerCredentials.kubernetes.eks` shape. EKS cluster whose endpoint, CA and token the operator resolves per run. Mutually exclusive with `secretRef`.
+
+    eks?({}) #=> false
+"""
+record eks(aws_secret_ref, cluster_name: Str, region: Str)
+
+@doc """
 failed: the `WorkspaceCatalog.status.leaves.failed[]` shape.
 
     failed?({}) #=> false
@@ -316,7 +323,11 @@ import_policy: the `InfrastructureTemplate.spec.importPolicy` shape. Automatic-i
 
     import_policy?(import_policy(**unset.import_policy)) #=> true
 """
-record import_policy(auto_on_conflict, natural_ids: Map)
+record import_policy(
+  adopt_on_already_exists,
+  auto_on_conflict,
+  natural_ids: Map
+)
 
 @doc """
 in_flight: the `InfrastructureTemplate.status.progress.inFlight` shape.
@@ -410,16 +421,20 @@ infrastructure_template_spec: the `InfrastructureTemplate.spec` shape.
 record infrastructure_template_spec(
   approved_plan_hash,
   auto_approve,
+  clean_proof_applies,
   compliance_profiles: List(Str),
   conflict_policy,
   default_decision,
   destroy_authorization,
   destroy_protection,
+  destroy_protection_policy_consent,
   dialect,
   executor,
   import_hints: Map,
   import_policy,
+  lifecycle,
   output_bindings: List(output_binding),
+  output_publication,
   pangea_namespace: Str,
   plan_posture,
   policies: List(infrastructure_template_spec_policy),
@@ -527,6 +542,13 @@ record infrastructure_template_status(
   stuck_resources: List(Str),
   verified_blocked_since
 )
+
+@doc """
+kubernetes: the `InfrastructureTemplate.spec.providerCredentials.kubernetes` shape. Kubernetes API credentials for the `kubernetes` provider (magma executor). Exactly one source: `secretRef`, a Secret holding `host`, `cluster_ca_certificate` (PEM or base64 of PEM) and `token`; or `eks`, where the operator reads the endpoint and CA with eks:DescribeCluster and mints a presigned STS token (`k8s-aws-v1.`) on every run, with no exec credential plugin.
+
+    kubernetes?(kubernetes(**unset.kubernetes)) #=> true
+"""
+record kubernetes(eks, secret_ref)
 
 @doc """
 last: the `InfrastructureTemplate.status.reactions.last` shape.
@@ -800,6 +822,7 @@ record provider_credentials(
   discord,
   github,
   google,
+  kubernetes,
   one_password,
   porkbun,
   purelymail,
@@ -1100,6 +1123,7 @@ def unset()
     },
     destroy_authorization: {},
     drift_detail: {attributes: [], matched_policy: nil, policy_decision: nil},
+    eks: {aws_secret_ref: nil},
     failed: {since: nil},
     failure_escalation: {
       max_consecutive_failures: nil,
@@ -1109,7 +1133,11 @@ def unset()
     floor: {cycle_p95_ms: nil},
     git_repository: {ref: nil, secret_ref: nil},
     git_repository_secret_ref: {namespace: nil},
-    import_policy: {auto_on_conflict: nil, natural_ids: {}},
+    import_policy: {
+      adopt_on_already_exists: nil,
+      auto_on_conflict: nil,
+      natural_ids: {}
+    },
     in_flight: {rpc: nil},
     match: {
       actions: [],
@@ -1133,16 +1161,20 @@ def unset()
     infrastructure_template_spec: {
       approved_plan_hash: nil,
       auto_approve: nil,
+      clean_proof_applies: nil,
       compliance_profiles: [],
       conflict_policy: nil,
       default_decision: nil,
       destroy_authorization: nil,
       destroy_protection: nil,
+      destroy_protection_policy_consent: nil,
       dialect: nil,
       executor: nil,
       import_hints: {},
       import_policy: nil,
+      lifecycle: nil,
       output_bindings: [],
+      output_publication: nil,
       plan_posture: nil,
       policies: [],
       provider_credentials: nil,
@@ -1213,6 +1245,7 @@ def unset()
       stuck_resources: [],
       verified_blocked_since: nil
     },
+    kubernetes: {eks: nil, secret_ref: nil},
     last: {age_seconds: nil, notified: nil},
     outcome: {action: nil, message: nil},
     last_cycle: {
@@ -1328,6 +1361,7 @@ def unset()
       discord: nil,
       github: nil,
       google: nil,
+      kubernetes: nil,
       one_password: nil,
       porkbun: nil,
       purelymail: nil,
@@ -1404,6 +1438,7 @@ def wire_names()
     action_distribution: "actionDistribution",
     active_since: "activeSince",
     address_patterns: "addressPatterns",
+    adopt_on_already_exists: "adoptOnAlreadyExists",
     age_seconds: "ageSeconds",
     applied_count: "appliedCount",
     apply_cursor_advanced_at: "applyCursorAdvancedAt",
@@ -1424,7 +1459,9 @@ def wire_names()
     ca_cert_key: "caCertKey",
     cert_secret_ref: "certSecretRef",
     class_name: "className",
+    clean_proof_applies: "cleanProofApplies",
     cloudflare_secret_ref: "cloudflareSecretRef",
+    cluster_name: "clusterName",
     compiled_at: "compiledAt",
     compiled_revision: "compiledRevision",
     completed_at: "completedAt",
@@ -1444,6 +1481,7 @@ def wire_names()
     default_variables: "defaultVariables",
     destroy_authorization: "destroyAuthorization",
     destroy_protection: "destroyProtection",
+    destroy_protection_policy_consent: "destroyProtectionPolicyConsent",
     drift_details: "driftDetails",
     drift_fingerprint: "driftFingerprint",
     drift_reaction: "driftReaction",
@@ -1519,6 +1557,7 @@ def wire_names()
     one_password: "onePassword",
     output_bindings: "outputBindings",
     output_key: "outputKey",
+    output_publication: "outputPublication",
     pangea_namespace: "pangeaNamespace",
     passed_controls: "passedControls",
     password_key: "passwordKey",
@@ -1766,6 +1805,10 @@ test "drift_detail builds from unset and its required fields"
   )
 end
 
+test "eks builds from unset and its required fields"
+  assert eks?(eks(**unset.eks, cluster_name: "x", region: "x"))
+end
+
 test "failed builds from unset and its required fields"
   assert failed?(failed(**unset.failed, leaf: "x", reason: "x"))
 end
@@ -1884,6 +1927,10 @@ test "infrastructure_template_status builds from unset"
   assert infrastructure_template_status?(
     infrastructure_template_status(**unset.infrastructure_template_status)
   )
+end
+
+test "kubernetes builds from unset"
+  assert kubernetes?(kubernetes(**unset.kubernetes))
 end
 
 test "last builds from unset and its required fields"
