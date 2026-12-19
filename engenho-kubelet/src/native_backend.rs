@@ -2861,6 +2861,7 @@ mod tests {
         assert!(!shown.contains("  "), "{shown}");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn default_limits_join_the_plan_on_a_delegated_node_and_are_never_a_refusal_elsewhere() {
         let limits = DefaultLimits {
