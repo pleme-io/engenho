@@ -316,6 +316,7 @@ engenho-kubelet = [
   "cgroup::tests::a_cgroup_another_process_shares_is_refused_and_nothing_is_written",
   "cgroup::tests::a_leaf_placed_in_a_slice_is_bounded_there_and_released_from_there",
   "cgroup::tests::a_slice_systemd_has_not_realized_is_refused_by_name",
+  "cgroup::tests::a_slice_whose_controllers_systemd_cleared_is_enabled_again_for_the_next_leaf",
   "cgroup::tests::adopt_kills_and_removes_a_slice_leaf_a_previous_daemon_left",
   "cgroup::tests::a_default_bound_reaches_its_own_knob_and_a_declared_memory_limit_wins",
   "cgroup::tests::a_host_with_no_unified_hierarchy_is_refused",

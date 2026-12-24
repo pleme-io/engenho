@@ -59,6 +59,7 @@ const SHIPPED: &[&str] = &[
     "engenho-controllers",
     "engenho-csi",
     "engenho-etcd",
+    "engenho-gitops",
     "engenho-kube-client",
     "engenho-kube-proto",
     "engenho-kubelet",
