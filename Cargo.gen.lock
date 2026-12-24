@@ -2,7 +2,7 @@
   "schema_version": 2,
   "cargo_lock_sha256": "a94bede074260d5b4ba2a30ddc443e4a2e0586f8aa9228dbd3c8896ae9dbab72",
   "manifest_sha256": {
-    "Cargo.toml": "be44dbcf4d422316494a3a50b8bdda071001e22e8c1580c68ea02abca8c4d886",
+    "Cargo.toml": "9983a07036f978f486a8658754987abac1043e9794901ef1cd31db79b64ab4de",
     "engenho-apiserver/Cargo.toml": "89b501b2a183b07826787ff15380e31638fda56d0f5a0fb2fdfddd94c9779e19",
     "engenho-blue/Cargo.toml": "95d5812ff18bcbd975b8620b6ef05783dd781e937cabd4bb6a20eef929537ba3",
     "engenho-cluster-config-render/Cargo.toml": "bc169ce048b7e7a8cf50095ce64c234d529b0edfdde5df3bcf796262ac4b21f6",
@@ -1541,13 +1541,6 @@
           "std"
         ]
       },
-      "bitflags-1.3.2": {
-        "runtime_dependencies": [],
-        "build_dependencies": [],
-        "features": [
-          "default"
-        ]
-      },
       "bitflags-2.13.2": {
         "runtime_dependencies": [],
         "build_dependencies": [],
@@ -2304,100 +2297,6 @@
         ],
         "build_dependencies": [],
         "features": []
-      },
-      "borsh-1.8.1": {
-        "runtime_dependencies": [
-          {
-            "name": "borsh_derive",
-            "package_key": "borsh-derive-1.8.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "host"
-          }
-        ],
-        "build_dependencies": [
-          {
-            "name": "cfg_aliases",
-            "package_key": "cfg_aliases-0.2.2",
-            "kind": "build",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "host"
-          }
-        ],
-        "features": [
-          "borsh-derive",
-          "derive",
-          "std",
-          "unstable__schema"
-        ]
-      },
-      "borsh-derive-1.8.1": {
-        "runtime_dependencies": [
-          {
-            "name": "once_cell",
-            "package_key": "once_cell-1.21.4",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "proc_macro_crate",
-            "package_key": "proc-macro-crate-3.5.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "proc_macro2",
-            "package_key": "proc-macro2-1.0.107",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "quote",
-            "package_key": "quote-1.0.47",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "syn",
-            "package_key": "syn-3.0.10",
-            "kind": "normal",
-            "features": [
-              "fold",
-              "full"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "default",
-          "schema"
-        ]
       },
       "bstr-1.13.1": {
         "runtime_dependencies": [
@@ -3225,25 +3124,6 @@
         "build_dependencies": [],
         "features": []
       },
-      "console-0.16.6": {
-        "runtime_dependencies": [
-          {
-            "name": "libc",
-            "package_key": "libc-0.2.191",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "alloc",
-          "std"
-        ]
-      },
       "const-oid-0.10.3": {
         "runtime_dependencies": [],
         "build_dependencies": [],
@@ -3272,25 +3152,6 @@
         "runtime_dependencies": [],
         "build_dependencies": [],
         "features": []
-      },
-      "cpp_demangle-0.5.1": {
-        "runtime_dependencies": [
-          {
-            "name": "cfg_if",
-            "package_key": "cfg-if-1.0.5",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "alloc",
-          "std"
-        ]
       },
       "cranelift-assembler-x64-0.135.10": {
         "runtime_dependencies": [],
@@ -4259,117 +4120,6 @@
           "std"
         ]
       },
-      "defmt-0.3.101": {
-        "runtime_dependencies": [
-          {
-            "name": "defmt10",
-            "package_key": "defmt-1.2.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "alloc"
-        ]
-      },
-      "defmt-1.2.0": {
-        "runtime_dependencies": [
-          {
-            "name": "bitflags",
-            "package_key": "bitflags-1.3.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "defmt_macros",
-            "package_key": "defmt-macros-1.2.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "host"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "alloc"
-        ]
-      },
-      "defmt-macros-1.2.0": {
-        "runtime_dependencies": [
-          {
-            "name": "defmt_parser",
-            "package_key": "defmt-parser-1.1.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "proc_macro2",
-            "package_key": "proc-macro2-1.0.107",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "quote",
-            "package_key": "quote-1.0.47",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "syn",
-            "package_key": "syn-3.0.10",
-            "kind": "normal",
-            "features": [
-              "extra-traits",
-              "full"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": []
-      },
-      "defmt-parser-1.1.0": {
-        "runtime_dependencies": [
-          {
-            "name": "thiserror",
-            "package_key": "thiserror-2.0.21",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": []
-      },
       "der-0.7.10": {
         "runtime_dependencies": [
           {
@@ -4840,20 +4590,6 @@
         "features": [
           "std",
           "use_std"
-        ]
-      },
-      "embedded-io-0.4.0": {
-        "runtime_dependencies": [],
-        "build_dependencies": [],
-        "features": [
-          "alloc"
-        ]
-      },
-      "embedded-io-0.6.1": {
-        "runtime_dependencies": [],
-        "build_dependencies": [],
-        "features": [
-          "alloc"
         ]
       },
       "engenho-0.53.197": {
@@ -6635,16 +6371,6 @@
             "tree": "target"
           },
           {
-            "name": "tempfile",
-            "package_key": "tempfile-3.27.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
             "name": "thiserror",
             "package_key": "thiserror-2.0.21",
             "kind": "normal",
@@ -6766,9 +6492,7 @@
             "tree": "host"
           }
         ],
-        "features": [
-          "test-driver"
-        ]
+        "features": []
       },
       "engenho-diff-0.53.197": {
         "runtime_dependencies": [
@@ -7556,9 +7280,7 @@
           }
         ],
         "build_dependencies": [],
-        "features": [
-          "mock"
-        ]
+        "features": []
       },
       "engenho-kube-codegen-0.53.197": {
         "runtime_dependencies": [
@@ -9354,8 +9076,7 @@
         ],
         "build_dependencies": [],
         "features": [
-          "default",
-          "test-support"
+          "default"
         ]
       },
       "engenho-substrate-0.53.197": {
@@ -11000,10 +10721,7 @@
         ],
         "build_dependencies": [],
         "features": [
-          "js",
-          "js-sys",
-          "std",
-          "wasm-bindgen"
+          "std"
         ]
       },
       "getrandom-0.3.4": {
@@ -11100,9 +10818,7 @@
           }
         ],
         "build_dependencies": [],
-        "features": [
-          "std"
-        ]
+        "features": []
       },
       "getrandom-0.4.3": {
         "runtime_dependencies": [
@@ -11210,8 +10926,7 @@
         "build_dependencies": [],
         "features": [
           "std",
-          "sys_rng",
-          "wasm_js"
+          "sys_rng"
         ]
       },
       "gimli-0.33.0": {
@@ -11778,64 +11493,6 @@
         "build_dependencies": [],
         "features": []
       },
-      "gix-archive-0.32.0": {
-        "runtime_dependencies": [
-          {
-            "name": "bstr",
-            "package_key": "bstr-1.13.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_date",
-            "package_key": "gix-date-0.15.6",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_error",
-            "package_key": "gix-error-0.2.5",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_object",
-            "package_key": "gix-object-0.60.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_worktree_stream",
-            "package_key": "gix-worktree-stream-0.32.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "sha1"
-        ]
-      },
       "gix-attributes-0.33.2": {
         "runtime_dependencies": [
           {
@@ -11950,138 +11607,6 @@
         ],
         "build_dependencies": [],
         "features": []
-      },
-      "gix-blame-0.13.0": {
-        "runtime_dependencies": [
-          {
-            "name": "gix_commitgraph",
-            "package_key": "gix-commitgraph-0.37.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_date",
-            "package_key": "gix-date-0.15.6",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_diff",
-            "package_key": "gix-diff-0.63.0",
-            "kind": "normal",
-            "features": [
-              "blob"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_error",
-            "package_key": "gix-error-0.2.5",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_hash",
-            "package_key": "gix-hash-0.25.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_object",
-            "package_key": "gix-object-0.60.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_revwalk",
-            "package_key": "gix-revwalk-0.31.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_trace",
-            "package_key": "gix-trace-0.1.21",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_traverse",
-            "package_key": "gix-traverse-0.57.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_worktree",
-            "package_key": "gix-worktree-0.52.0",
-            "kind": "normal",
-            "features": [
-              "attributes"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "smallvec",
-            "package_key": "smallvec-1.16.5",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "thiserror",
-            "package_key": "thiserror-2.0.21",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "sha1"
-        ]
       },
       "gix-chunk-0.7.3": {
         "runtime_dependencies": [
@@ -12565,36 +12090,6 @@
             "tree": "target"
           },
           {
-            "name": "gix_command",
-            "package_key": "gix-command-0.9.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_filter",
-            "package_key": "gix-filter-0.30.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_fs",
-            "package_key": "gix-fs-0.21.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
             "name": "gix_hash",
             "package_key": "gix-hash-0.25.1",
             "kind": "normal",
@@ -12605,204 +12100,11 @@
             "tree": "target"
           },
           {
-            "name": "imara_diff",
-            "package_key": "gix-imara-diff-0.2.5",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
             "name": "gix_object",
             "package_key": "gix-object-0.60.0",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_path",
-            "package_key": "gix-path-0.12.6",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_tempfile",
-            "package_key": "gix-tempfile-23.0.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_trace",
-            "package_key": "gix-trace-0.1.21",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_traverse",
-            "package_key": "gix-traverse-0.57.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_worktree",
-            "package_key": "gix-worktree-0.52.0",
-            "kind": "normal",
-            "features": [
-              "attributes"
-            ],
-            "uses_default_features": false,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "thiserror",
-            "package_key": "thiserror-2.0.21",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "blob",
-          "sha1"
-        ]
-      },
-      "gix-dir-0.25.0": {
-        "runtime_dependencies": [
-          {
-            "name": "bstr",
-            "package_key": "bstr-1.13.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_discover",
-            "package_key": "gix-discover-0.51.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_fs",
-            "package_key": "gix-fs-0.21.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_ignore",
-            "package_key": "gix-ignore-0.21.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_index",
-            "package_key": "gix-index-0.51.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_object",
-            "package_key": "gix-object-0.60.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_path",
-            "package_key": "gix-path-0.12.6",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_pathspec",
-            "package_key": "gix-pathspec-0.18.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_trace",
-            "package_key": "gix-trace-0.1.21",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_utils",
-            "package_key": "gix-utils-0.3.6",
-            "kind": "normal",
-            "features": [
-              "bstr"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_worktree",
-            "package_key": "gix-worktree-0.52.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
             "optional": false,
             "target": null,
             "tree": "target"
@@ -13450,37 +12752,6 @@
         "build_dependencies": [],
         "features": []
       },
-      "gix-imara-diff-0.2.5": {
-        "runtime_dependencies": [
-          {
-            "name": "bstr",
-            "package_key": "bstr-1.13.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "hashbrown",
-            "package_key": "hashbrown-0.17.1",
-            "kind": "normal",
-            "features": [
-              "default-hasher",
-              "inline-more"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "default"
-        ]
-      },
       "gix-index-0.51.0": {
         "runtime_dependencies": [
           {
@@ -13729,200 +13000,6 @@
         ],
         "build_dependencies": [],
         "features": []
-      },
-      "gix-merge-0.16.0": {
-        "runtime_dependencies": [
-          {
-            "name": "bstr",
-            "package_key": "bstr-1.13.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_command",
-            "package_key": "gix-command-0.9.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_diff",
-            "package_key": "gix-diff-0.63.0",
-            "kind": "normal",
-            "features": [
-              "blob"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_filter",
-            "package_key": "gix-filter-0.30.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_fs",
-            "package_key": "gix-fs-0.21.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_hash",
-            "package_key": "gix-hash-0.25.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "imara_diff",
-            "package_key": "gix-imara-diff-0.2.5",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_index",
-            "package_key": "gix-index-0.51.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_object",
-            "package_key": "gix-object-0.60.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_path",
-            "package_key": "gix-path-0.12.6",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_quote",
-            "package_key": "gix-quote-0.7.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_revision",
-            "package_key": "gix-revision-0.45.0",
-            "kind": "normal",
-            "features": [
-              "merge_base"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_revwalk",
-            "package_key": "gix-revwalk-0.31.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_tempfile",
-            "package_key": "gix-tempfile-23.0.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_trace",
-            "package_key": "gix-trace-0.1.21",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_worktree",
-            "package_key": "gix-worktree-0.52.0",
-            "kind": "normal",
-            "features": [
-              "attributes"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "nonempty",
-            "package_key": "nonempty-0.12.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "thiserror",
-            "package_key": "thiserror-2.0.21",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "sha1"
-        ]
       },
       "gix-negotiate-0.31.0": {
         "runtime_dependencies": [
@@ -15388,161 +14465,6 @@
           "sha1"
         ]
       },
-      "gix-status-0.30.0": {
-        "runtime_dependencies": [
-          {
-            "name": "bstr",
-            "package_key": "bstr-1.13.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "filetime",
-            "package_key": "filetime-0.2.29",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_diff",
-            "package_key": "gix-diff-0.63.0",
-            "kind": "normal",
-            "features": [
-              "blob"
-            ],
-            "uses_default_features": false,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_dir",
-            "package_key": "gix-dir-0.25.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_features",
-            "package_key": "gix-features-0.48.1",
-            "kind": "normal",
-            "features": [
-              "progress"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_filter",
-            "package_key": "gix-filter-0.30.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_fs",
-            "package_key": "gix-fs-0.21.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_hash",
-            "package_key": "gix-hash-0.25.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_index",
-            "package_key": "gix-index-0.51.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_object",
-            "package_key": "gix-object-0.60.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_path",
-            "package_key": "gix-path-0.12.6",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_pathspec",
-            "package_key": "gix-pathspec-0.18.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_worktree",
-            "package_key": "gix-worktree-0.52.0",
-            "kind": "normal",
-            "features": [
-              "attributes"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "thiserror",
-            "package_key": "thiserror-2.0.21",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "sha1",
-          "worktree-rewrites"
-        ]
-      },
       "gix-submodule-0.30.0": {
         "runtime_dependencies": [
           {
@@ -15624,16 +14546,6 @@
       "gix-tempfile-23.0.2": {
         "runtime_dependencies": [
           {
-            "name": "dashmap",
-            "package_key": "dashmap-6.2.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
             "name": "gix_fs",
             "package_key": "gix-fs-0.21.2",
             "kind": "normal",
@@ -15675,10 +14587,7 @@
           }
         ],
         "build_dependencies": [],
-        "features": [
-          "default",
-          "hp-hashmap"
-        ]
+        "features": []
       },
       "gix-trace-0.1.21": {
         "runtime_dependencies": [],
@@ -15968,18 +14877,6 @@
       "gix-utils-0.3.6": {
         "runtime_dependencies": [
           {
-            "name": "bstr",
-            "package_key": "bstr-1.13.1",
-            "kind": "normal",
-            "features": [
-              "std"
-            ],
-            "uses_default_features": false,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
             "name": "fastrand",
             "package_key": "fastrand-2.5.0",
             "kind": "normal",
@@ -16011,9 +14908,7 @@
           }
         ],
         "build_dependencies": [],
-        "features": [
-          "bstr"
-        ]
+        "features": []
       },
       "gix-validate-0.11.4": {
         "runtime_dependencies": [
@@ -16239,117 +15134,6 @@
           {
             "name": "thiserror",
             "package_key": "thiserror-2.0.21",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "sha1"
-        ]
-      },
-      "gix-worktree-stream-0.32.0": {
-        "runtime_dependencies": [
-          {
-            "name": "gix_attributes",
-            "package_key": "gix-attributes-0.33.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_error",
-            "package_key": "gix-error-0.2.5",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_features",
-            "package_key": "gix-features-0.48.1",
-            "kind": "normal",
-            "features": [
-              "io-pipe",
-              "progress"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_filter",
-            "package_key": "gix-filter-0.30.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_fs",
-            "package_key": "gix-fs-0.21.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_hash",
-            "package_key": "gix-hash-0.25.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_object",
-            "package_key": "gix-object-0.60.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_path",
-            "package_key": "gix-path-0.12.6",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "gix_traverse",
-            "package_key": "gix-traverse-0.57.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "parking_lot",
-            "package_key": "parking_lot-0.12.5",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -18028,73 +16812,6 @@
         "build_dependencies": [],
         "features": []
       },
-      "insta-1.49.0": {
-        "runtime_dependencies": [
-          {
-            "name": "console",
-            "package_key": "console-0.16.6",
-            "kind": "normal",
-            "features": [
-              "std"
-            ],
-            "uses_default_features": false,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "once_cell",
-            "package_key": "once_cell-1.21.4",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "serde",
-            "package_key": "serde-1.0.229",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "similar",
-            "package_key": "similar-2.7.0",
-            "kind": "normal",
-            "features": [
-              "inline"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "tempfile",
-            "package_key": "tempfile-3.27.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "colors",
-          "console",
-          "default",
-          "json",
-          "serde",
-          "yaml"
-        ]
-      },
       "interval-heap-0.0.5": {
         "runtime_dependencies": [
           {
@@ -18392,16 +17109,6 @@
       "kstring-2.0.2": {
         "runtime_dependencies": [
           {
-            "name": "serde",
-            "package_key": "serde-1.0.229",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
             "name": "static_assertions",
             "package_key": "static_assertions-1.1.0",
             "kind": "normal",
@@ -18415,8 +17122,6 @@
         "build_dependencies": [],
         "features": [
           "default",
-          "max_inline",
-          "serde",
           "std",
           "unsafe"
         ]
@@ -18737,11 +17442,6 @@
           "default",
           "hashbrown"
         ]
-      },
-      "lru-slab-0.1.3": {
-        "runtime_dependencies": [],
-        "build_dependencies": [],
-        "features": []
       },
       "lsm-tree-2.10.4": {
         "runtime_dependencies": [
@@ -19386,8 +18086,6 @@
         ],
         "features": [
           "feature",
-          "process",
-          "signal",
           "user"
         ]
       },
@@ -20503,24 +19201,6 @@
         "build_dependencies": [],
         "features": []
       },
-      "proc-macro-crate-3.5.0": {
-        "runtime_dependencies": [
-          {
-            "name": "toml_edit",
-            "package_key": "toml_edit-0.25.19+spec-1.1.0",
-            "kind": "normal",
-            "features": [
-              "parse"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": []
-      },
       "proc-macro2-1.0.107": {
         "runtime_dependencies": [
           {
@@ -20750,7 +19430,6 @@
         ],
         "build_dependencies": [],
         "features": [
-          "alloc",
           "bit-set",
           "default",
           "fork",
@@ -21508,339 +20187,6 @@
         "build_dependencies": [],
         "features": []
       },
-      "quinn-0.11.12": {
-        "runtime_dependencies": [
-          {
-            "name": "bytes",
-            "package_key": "bytes-1.12.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "pin_project_lite",
-            "package_key": "pin-project-lite-0.2.17",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "proto",
-            "package_key": "quinn-proto-0.11.19",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "udp",
-            "package_key": "quinn-udp-0.5.16",
-            "kind": "normal",
-            "features": [
-              "tracing"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "rustc_hash",
-            "package_key": "rustc-hash-2.1.3",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "rustls",
-            "package_key": "rustls-0.23.46",
-            "kind": "normal",
-            "features": [
-              "std"
-            ],
-            "uses_default_features": false,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "socket2",
-            "package_key": "socket2-0.6.5",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": "cfg(not(all(target_family = \"wasm\", target_os = \"unknown\")))",
-            "tree": "target"
-          },
-          {
-            "name": "thiserror",
-            "package_key": "thiserror-2.0.21",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "tokio",
-            "package_key": "tokio-1.54.1",
-            "kind": "normal",
-            "features": [
-              "sync"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "tracing",
-            "package_key": "tracing-0.1.44",
-            "kind": "normal",
-            "features": [
-              "std"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [
-          {
-            "name": "cfg_aliases",
-            "package_key": "cfg_aliases-0.2.2",
-            "kind": "build",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "host"
-          }
-        ],
-        "features": [
-          "aws-lc-rs",
-          "ring",
-          "runtime-tokio",
-          "rustls",
-          "rustls-aws-lc-rs",
-          "rustls-ring"
-        ]
-      },
-      "quinn-proto-0.11.19": {
-        "runtime_dependencies": [
-          {
-            "name": "aws_lc_rs",
-            "package_key": "aws-lc-rs-1.19.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "bytes",
-            "package_key": "bytes-1.12.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "lru_slab",
-            "package_key": "lru-slab-0.1.3",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "rand",
-            "package_key": "rand-0.10.3",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "rand_pcg",
-            "package_key": "rand_pcg-0.10.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "ring",
-            "package_key": "ring-0.17.14",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "ring",
-            "package_key": "ring-0.17.14",
-            "kind": "normal",
-            "features": [
-              "wasm32_unknown_unknown_js"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": "cfg(all(target_family = \"wasm\", target_os = \"unknown\"))",
-            "tree": "target"
-          },
-          {
-            "name": "rustc_hash",
-            "package_key": "rustc-hash-2.1.3",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "rustls",
-            "package_key": "rustls-0.23.46",
-            "kind": "normal",
-            "features": [
-              "std"
-            ],
-            "uses_default_features": false,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "slab",
-            "package_key": "slab-0.4.12",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "thiserror",
-            "package_key": "thiserror-2.0.21",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "tinyvec",
-            "package_key": "tinyvec-1.13.3",
-            "kind": "normal",
-            "features": [
-              "alloc",
-              "alloc"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "tracing",
-            "package_key": "tracing-0.1.44",
-            "kind": "normal",
-            "features": [
-              "std"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "aws-lc-rs",
-          "ring",
-          "rustls-aws-lc-rs",
-          "rustls-ring"
-        ]
-      },
-      "quinn-udp-0.5.16": {
-        "runtime_dependencies": [
-          {
-            "name": "libc",
-            "package_key": "libc-0.2.191",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "socket2",
-            "package_key": "socket2-0.6.5",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": "cfg(not(all(target_family = \"wasm\", target_os = \"unknown\")))",
-            "tree": "target"
-          },
-          {
-            "name": "tracing",
-            "package_key": "tracing-0.1.44",
-            "kind": "normal",
-            "features": [
-              "std"
-            ],
-            "uses_default_features": false,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [
-          {
-            "name": "cfg_aliases",
-            "package_key": "cfg_aliases-0.2.2",
-            "kind": "build",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "host"
-          }
-        ],
-        "features": [
-          "tracing"
-        ]
-      },
       "quote-1.0.47": {
         "runtime_dependencies": [
           {
@@ -21969,25 +20315,6 @@
           "std_rng"
         ]
       },
-      "rand-0.9.5": {
-        "runtime_dependencies": [
-          {
-            "name": "rand_core",
-            "package_key": "rand_core-0.9.5",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "alloc",
-          "std"
-        ]
-      },
       "rand_chacha-0.3.1": {
         "runtime_dependencies": [
           {
@@ -22005,36 +20332,6 @@
           {
             "name": "rand_core",
             "package_key": "rand_core-0.6.4",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "std"
-        ]
-      },
-      "rand_chacha-0.9.0": {
-        "runtime_dependencies": [
-          {
-            "name": "ppv_lite86",
-            "package_key": "ppv-lite86-0.2.21",
-            "kind": "normal",
-            "features": [
-              "simd"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "rand_core",
-            "package_key": "rand_core-0.9.5",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -22075,24 +20372,6 @@
       },
       "rand_core-0.9.5": {
         "runtime_dependencies": [],
-        "build_dependencies": [],
-        "features": [
-          "std"
-        ]
-      },
-      "rand_pcg-0.10.2": {
-        "runtime_dependencies": [
-          {
-            "name": "rand_core",
-            "package_key": "rand_core-0.10.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
         "build_dependencies": [],
         "features": []
       },
@@ -23825,13 +22104,6 @@
           "std"
         ]
       },
-      "rustc-demangle-0.1.28": {
-        "runtime_dependencies": [],
-        "build_dependencies": [],
-        "features": [
-          "std"
-        ]
-      },
       "rustc-hash-1.1.0": {
         "runtime_dependencies": [],
         "build_dependencies": [],
@@ -24051,9 +22323,7 @@
         "features": [
           "alloc",
           "default",
-          "std",
-          "web",
-          "web-time"
+          "std"
         ]
       },
       "rustls-webpki-0.103.17": {
@@ -25473,15 +23743,6 @@
           "std"
         ]
       },
-      "similar-2.7.0": {
-        "runtime_dependencies": [],
-        "build_dependencies": [],
-        "features": [
-          "default",
-          "inline",
-          "text"
-        ]
-      },
       "sized-chunks-0.6.5": {
         "runtime_dependencies": [
           {
@@ -25592,10 +23853,7 @@
       "stable_deref_trait-1.2.1": {
         "runtime_dependencies": [],
         "build_dependencies": [],
-        "features": [
-          "alloc",
-          "std"
-        ]
+        "features": []
       },
       "stacker-0.1.25": {
         "runtime_dependencies": [
@@ -27758,7 +26016,6 @@
         "build_dependencies": [],
         "features": [
           "default",
-          "fixtures",
           "runtime-wasmtime",
           "wasi-http"
         ]
@@ -28238,7 +26495,6 @@
           "signal-hook-registry",
           "socket2",
           "sync",
-          "test-util",
           "time",
           "tokio-macros",
           "windows-sys"
@@ -28573,15 +26829,6 @@
           "serde"
         ]
       },
-      "toml_datetime-1.1.3+spec-1.1.0": {
-        "runtime_dependencies": [],
-        "build_dependencies": [],
-        "features": [
-          "alloc",
-          "default",
-          "std"
-        ]
-      },
       "toml_edit-0.22.27": {
         "runtime_dependencies": [
           {
@@ -28654,76 +26901,6 @@
           "display",
           "parse",
           "serde"
-        ]
-      },
-      "toml_edit-0.25.19+spec-1.1.0": {
-        "runtime_dependencies": [
-          {
-            "name": "indexmap",
-            "package_key": "indexmap-2.14.2",
-            "kind": "normal",
-            "features": [
-              "std"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "toml_datetime",
-            "package_key": "toml_datetime-1.1.3+spec-1.1.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "toml_parser",
-            "package_key": "toml_parser-1.1.5+spec-1.1.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "winnow",
-            "package_key": "winnow-1.0.5",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "parse"
-        ]
-      },
-      "toml_parser-1.1.5+spec-1.1.0": {
-        "runtime_dependencies": [
-          {
-            "name": "winnow",
-            "package_key": "winnow-1.0.5",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "alloc",
-          "default",
-          "std"
         ]
       },
       "toml_write-0.1.2": {
@@ -30988,36 +29165,6 @@
           "validate"
         ]
       },
-      "wasmparser-0.263.0": {
-        "runtime_dependencies": [
-          {
-            "name": "bitflags",
-            "package_key": "bitflags-2.13.2",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "semver",
-            "package_key": "semver-1.0.28",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": false,
-            "optional": true,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [],
-        "features": [
-          "component-model",
-          "simd",
-          "std"
-        ]
-      },
       "wasmprinter-0.254.2": {
         "runtime_dependencies": [
           {
@@ -31694,45 +29841,6 @@
             "target": null,
             "tree": "target"
           },
-          {
-            "name": "wasmtime_versioned_export_macros",
-            "package_key": "wasmtime-internal-versioned-export-macros-48.0.10",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "host"
-          }
-        ],
-        "build_dependencies": [
-          {
-            "name": "cc",
-            "package_key": "cc-1.11.2",
-            "kind": "build",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "host"
-          },
-          {
-            "name": "wasmtime_versioned_export_macros",
-            "package_key": "wasmtime-internal-versioned-export-macros-48.0.10",
-            "kind": "build",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "host"
-          }
-        ],
-        "features": [
-          "std"
-        ]
-      },
-      "wasmtime-internal-jit-debug-48.0.10": {
-        "runtime_dependencies": [
           {
             "name": "wasmtime_versioned_export_macros",
             "package_key": "wasmtime-internal-versioned-export-macros-48.0.10",
@@ -32743,18 +30851,6 @@
         "features": [
           "alloc",
           "default",
-          "std"
-        ]
-      },
-      "winnow-1.0.5": {
-        "runtime_dependencies": [],
-        "build_dependencies": [],
-        "features": [
-          "alloc",
-          "ascii",
-          "binary",
-          "default",
-          "parser",
           "std"
         ]
       },
@@ -34993,8 +33089,7 @@
             "features": [
               "alloc",
               "default",
-              "dev_urandom_fallback",
-              "wasm32_unknown_unknown_js"
+              "dev_urandom_fallback"
             ]
           },
           "rustix-1.1.6": {
@@ -36802,8 +34897,7 @@
             "features": [
               "alloc",
               "default",
-              "dev_urandom_fallback",
-              "wasm32_unknown_unknown_js"
+              "dev_urandom_fallback"
             ]
           },
           "rustix-1.1.6": {
@@ -38490,8 +36584,7 @@
             "features": [
               "alloc",
               "default",
-              "dev_urandom_fallback",
-              "wasm32_unknown_unknown_js"
+              "dev_urandom_fallback"
             ]
           },
           "rustix-1.1.6": {
@@ -40224,8 +38317,7 @@
             "features": [
               "alloc",
               "default",
-              "dev_urandom_fallback",
-              "wasm32_unknown_unknown_js"
+              "dev_urandom_fallback"
             ]
           },
           "rustix-1.1.6": {
@@ -42038,8 +40130,7 @@
             "features": [
               "alloc",
               "default",
-              "dev_urandom_fallback",
-              "wasm32_unknown_unknown_js"
+              "dev_urandom_fallback"
             ]
           },
           "rustix-1.1.6": {
@@ -43731,8 +41822,7 @@
             "features": [
               "alloc",
               "default",
-              "dev_urandom_fallback",
-              "wasm32_unknown_unknown_js"
+              "dev_urandom_fallback"
             ]
           },
           "rustix-1.1.6": {
@@ -44448,9 +42538,6 @@
     "bit-vec-0.10.2": {
       "edition": "2021"
     },
-    "bitflags-1.3.2": {
-      "edition": "2018"
-    },
     "bitflags-2.13.2": {
       "edition": "2021"
     },
@@ -44507,20 +42594,6 @@
     },
     "blue-lang-waku-0.0.214": {
       "edition": "2021"
-    },
-    "borsh-1.8.1": {
-      "edition": "2018",
-      "build_script": "build.rs",
-      "binaries": [
-        {
-          "name": "generate_schema_schema",
-          "path": "src/generate_schema_schema.rs"
-        }
-      ]
-    },
-    "borsh-derive-1.8.1": {
-      "edition": "2018",
-      "proc_macro": true
     },
     "bstr-1.13.1": {
       "edition": "2021"
@@ -44628,9 +42701,6 @@
     "compare-0.0.6": {
       "edition": "2015"
     },
-    "console-0.16.6": {
-      "edition": "2021"
-    },
     "const-hex-1.19.3": {
       "edition": "2021"
     },
@@ -44657,16 +42727,6 @@
     },
     "countme-3.0.1": {
       "edition": "2018"
-    },
-    "cpp_demangle-0.5.1": {
-      "edition": "2018",
-      "build_script": "build.rs",
-      "binaries": [
-        {
-          "name": "afl_runner",
-          "path": "src/bin/afl_runner.rs"
-        }
-      ]
     },
     "cpufeatures-0.2.17": {
       "edition": "2018"
@@ -44777,22 +42837,6 @@
     "data-encoding-2.11.1": {
       "edition": "2018"
     },
-    "defmt-0.3.101": {
-      "edition": "2021"
-    },
-    "defmt-1.2.0": {
-      "edition": "2021",
-      "build_script": "build.rs",
-      "links": "defmt"
-    },
-    "defmt-macros-1.2.0": {
-      "edition": "2021",
-      "proc_macro": true,
-      "build_script": "build.rs"
-    },
-    "defmt-parser-1.1.0": {
-      "edition": "2021"
-    },
     "der-0.7.10": {
       "edition": "2021"
     },
@@ -44835,12 +42879,6 @@
       "edition": "2021"
     },
     "either-1.19.0": {
-      "edition": "2021"
-    },
-    "embedded-io-0.4.0": {
-      "edition": "2021"
-    },
-    "embedded-io-0.6.1": {
       "edition": "2021"
     },
     "encoding_rs-0.8.44": {
@@ -45261,17 +43299,11 @@
     "gix-actor-0.41.2": {
       "edition": "2024"
     },
-    "gix-archive-0.32.0": {
-      "edition": "2021"
-    },
     "gix-attributes-0.33.2": {
       "edition": "2024"
     },
     "gix-bitmap-0.3.3": {
       "edition": "2024"
-    },
-    "gix-blame-0.13.0": {
-      "edition": "2021"
     },
     "gix-chunk-0.7.3": {
       "edition": "2024"
@@ -45295,9 +43327,6 @@
       "edition": "2024"
     },
     "gix-diff-0.63.0": {
-      "edition": "2021"
-    },
-    "gix-dir-0.25.0": {
       "edition": "2021"
     },
     "gix-discover-0.51.0": {
@@ -45327,17 +43356,11 @@
     "gix-ignore-0.21.1": {
       "edition": "2024"
     },
-    "gix-imara-diff-0.2.5": {
-      "edition": "2024"
-    },
     "gix-index-0.51.0": {
       "edition": "2021"
     },
     "gix-lock-23.0.1": {
       "edition": "2024"
-    },
-    "gix-merge-0.16.0": {
-      "edition": "2021"
     },
     "gix-negotiate-0.31.0": {
       "edition": "2021"
@@ -45387,9 +43410,6 @@
     "gix-shallow-0.12.1": {
       "edition": "2024"
     },
-    "gix-status-0.30.0": {
-      "edition": "2021"
-    },
     "gix-submodule-0.30.0": {
       "edition": "2021"
     },
@@ -45418,9 +43438,6 @@
       "edition": "2021"
     },
     "gix-worktree-state-0.30.0": {
-      "edition": "2021"
-    },
-    "gix-worktree-stream-0.32.0": {
       "edition": "2021"
     },
     "guardian-1.3.0": {
@@ -45575,9 +43592,6 @@
     "inout-0.1.4": {
       "edition": "2021"
     },
-    "insta-1.49.0": {
-      "edition": "2021"
-    },
     "interval-heap-0.0.5": {
       "edition": "2015"
     },
@@ -45697,9 +43711,6 @@
     },
     "lru-0.18.5": {
       "edition": "2015"
-    },
-    "lru-slab-0.1.3": {
-      "edition": "2021"
     },
     "lsm-tree-2.10.4": {
       "edition": "2021"
@@ -45952,9 +43963,6 @@
       "build_script": "build.rs",
       "links": "prettyplease03"
     },
-    "proc-macro-crate-3.5.0": {
-      "edition": "2021"
-    },
     "proc-macro2-1.0.107": {
       "edition": "2021",
       "build_script": "build.rs"
@@ -46037,17 +44045,6 @@
     "quick_cache-0.6.24": {
       "edition": "2021"
     },
-    "quinn-0.11.12": {
-      "edition": "2021",
-      "build_script": "build.rs"
-    },
-    "quinn-proto-0.11.19": {
-      "edition": "2021"
-    },
-    "quinn-udp-0.5.16": {
-      "edition": "2021",
-      "build_script": "build.rs"
-    },
     "quote-1.0.47": {
       "edition": "2021",
       "build_script": "build.rs"
@@ -46061,14 +44058,8 @@
     "rand-0.8.8": {
       "edition": "2018"
     },
-    "rand-0.9.5": {
-      "edition": "2021"
-    },
     "rand_chacha-0.3.1": {
       "edition": "2018"
-    },
-    "rand_chacha-0.9.0": {
-      "edition": "2021"
     },
     "rand_core-0.10.1": {
       "edition": "2024"
@@ -46078,9 +44069,6 @@
     },
     "rand_core-0.9.5": {
       "edition": "2021"
-    },
-    "rand_pcg-0.10.2": {
-      "edition": "2024"
     },
     "rand_xorshift-0.5.0": {
       "edition": "2024"
@@ -46170,9 +44158,6 @@
     "rust_decimal-1.43.0": {
       "edition": "2021",
       "build_script": "build.rs"
-    },
-    "rustc-demangle-0.1.28": {
-      "edition": "2015"
     },
     "rustc-hash-1.1.0": {
       "edition": "2015"
@@ -46354,9 +44339,6 @@
       "edition": "2018"
     },
     "simdutf8-0.1.5": {
-      "edition": "2018"
-    },
-    "similar-2.7.0": {
       "edition": "2018"
     },
     "sized-chunks-0.6.5": {
@@ -46580,17 +44562,8 @@
     "toml_datetime-0.6.11": {
       "edition": "2021"
     },
-    "toml_datetime-1.1.3+spec-1.1.0": {
-      "edition": "2024"
-    },
     "toml_edit-0.22.27": {
       "edition": "2021"
-    },
-    "toml_edit-0.25.19+spec-1.1.0": {
-      "edition": "2024"
-    },
-    "toml_parser-1.1.5+spec-1.1.0": {
-      "edition": "2024"
     },
     "toml_write-0.1.2": {
       "edition": "2021"
@@ -46812,9 +44785,6 @@
     "wasmparser-0.254.2": {
       "edition": "2024"
     },
-    "wasmparser-0.263.0": {
-      "edition": "2024"
-    },
     "wasmprinter-0.254.2": {
       "edition": "2024"
     },
@@ -46842,10 +44812,6 @@
       "build_script": "build.rs"
     },
     "wasmtime-internal-fiber-48.0.10": {
-      "edition": "2024",
-      "build_script": "build.rs"
-    },
-    "wasmtime-internal-jit-debug-48.0.10": {
       "edition": "2024",
       "build_script": "build.rs"
     },
@@ -46899,9 +44865,6 @@
       "build_script": "build.rs"
     },
     "winnow-0.7.15": {
-      "edition": "2021"
-    },
-    "winnow-1.0.5": {
       "edition": "2021"
     },
     "wit-component-0.254.2": {
