@@ -221,6 +221,8 @@ spec:
                 - ruby
                 - lava
                 - json
+                - hcl
+                - go
                 type: string
               executor:
                 description: |-
@@ -283,6 +285,29 @@ spec:
                 - ephemeral
                 - persistent
                 type: string
+              modules:
+                description: 'Pins for nested module calls in an hcl template whose source is a registry address, a git URL or an archive URL: each entry names the call''s source as written, its version (the registry version, or the git ref), and the sha256 of the module tree. A remote call with no pin is refused; local ./ and ../ calls read the template bundle. Calls are flattened at compile time into module.<name>. addresses (dialects.hcl_modules).'
+                items:
+                  properties:
+                    sha256:
+                      description: 'sha256 of the module tree: the operator''s canonical digest of every file path and its bytes, reported in the refusal when it differs.'
+                      nullable: true
+                      type: string
+                    source:
+                      description: Registry module address, `<namespace>/<name>/<provider>`, optionally prefixed by a registry host.
+                      type: string
+                    subdir:
+                      description: Subdirectory of the module package to compile. Defaults to the package's own subdirectory, else its root.
+                      nullable: true
+                      type: string
+                    version:
+                      description: Exact module version.
+                      type: string
+                  required:
+                  - source
+                  - version
+                  type: object
+                type: array
               outputBindings:
                 description: |-
                   Publish selected `status.outputs` to user-defined K8s Secrets after every successful apply. Each binding picks a single output address and writes it to a named Secret/key in any namespace the operator has reach to.
@@ -331,6 +356,51 @@ spec:
               pangeaNamespace:
                 description: Pangea namespace for state isolation. This determines the PostgreSQL schema used for state storage.
                 type: string
+              parameters:
+                description: Variables read from ConfigMaps or Secrets, merged into the template's variables only where a key is not already set. Each entry names exactly one of configMapRef or secretRef; with `key` the value is a YAML or JSON map of variables, without it every data key is one variable. Later entries fill only keys earlier entries left unset.
+                items:
+                  properties:
+                    configMapRef:
+                      description: ConfigMap holding the parameters.
+                      nullable: true
+                      properties:
+                        key:
+                          description: A key holding a YAML or JSON map of variables. Without it every data key is one string variable.
+                          nullable: true
+                          type: string
+                        name:
+                          description: Name of the object.
+                          type: string
+                        namespace:
+                          description: Namespace. Defaults to the template's namespace.
+                          nullable: true
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    secretRef:
+                      description: Secret holding the parameters.
+                      nullable: true
+                      properties:
+                        key:
+                          description: A key holding a YAML or JSON map of variables. Without it every data key is one string variable.
+                          nullable: true
+                          type: string
+                        name:
+                          description: Name of the object.
+                          type: string
+                        namespace:
+                          description: Namespace. Defaults to the template's namespace.
+                          nullable: true
+                          type: string
+                      required:
+                      - name
+                      type: object
+                  type: object
+                  x-kubernetes-validations:
+                  - message: exactly one of configMapRef or secretRef must be set
+                    rule: '(has(self.configMapRef) ? 1 : 0) + (has(self.secretRef) ? 1 : 0) == 1'
+                type: array
               planPosture:
                 description: '`apply` (default) plans and applies as the policy decides. `proof` is magma-only: each Planning cycle imports the importHints/auto-import targets the Applying prepass would adopt into a scratch copy of state, refreshes it against the live world, plans, and records `status.proof` (imported, notImported, add, change, destroy, planHash, provedAt). The proof plan itself applies nothing and writes no state. A proof that only imports (add, change and destroy all 0, notImported 0) goes to Applying without approval when `cleanProofApplies` resolves true: the prepass adopts the imports into the real state and the apply changes nothing. Any other proof, or any proof when `cleanProofApplies` resolves false, parks the leaf at Planning until `approvedPlanHash` (spec or status) equals `status.proof.planHash`, or until this is set back to `apply`. A refuse decision still fails the leaf.'
                 enum:
@@ -416,10 +486,34 @@ spec:
                     required:
                     - secretRef
                     type: object
+                  alpaca:
+                    description: 'Alpaca brokerage credentials (magma executor, native provider). Operator-side authority: the referenced Secret holds an API key pair under `key_id` + `secret_key` (or `APCA_API_KEY_ID` + `APCA_API_SECRET_KEY`), resolved into the `alpaca` provider''s configure object. The Secret never chooses the environment: the rendered `provider.alpaca.environment` does, and an absent one is `paper`.'
+                    nullable: true
+                    properties:
+                      secretRef:
+                        description: Secret containing the Alpaca `key_id` + `secret_key` pair.
+                        properties:
+                          name:
+                            description: Name of the Secret.
+                            type: string
+                          namespace:
+                            description: Namespace of the Secret (defaults to same namespace as the resource).
+                            nullable: true
+                            type: string
+                        required:
+                        - name
+                        type: object
+                    required:
+                    - secretRef
+                    type: object
                   aws:
                     description: AWS credentials configuration.
                     nullable: true
                     properties:
+                      podIdentity:
+                        description: 'EKS Pod Identity source: the pod''s ambient container credentials. Mutually exclusive with the other sources.'
+                        nullable: true
+                        type: object
                       region:
                         description: Region to use for AWS operations.
                         nullable: true
@@ -429,7 +523,7 @@ spec:
                         nullable: true
                         type: string
                       rolesAnywhere:
-                        description: IAM Roles Anywhere session source. Mutually exclusive with `secretRef`.
+                        description: IAM Roles Anywhere session source. Mutually exclusive with `secretRef` and `webIdentity`.
                         nullable: true
                         properties:
                           certSecretRef:
@@ -467,7 +561,7 @@ spec:
                         - trustAnchorArn
                         type: object
                       secretRef:
-                        description: Secret containing static AWS credentials. Mutually exclusive with `rolesAnywhere`.
+                        description: Secret containing static AWS credentials. Mutually exclusive with `rolesAnywhere` and `webIdentity`.
                         nullable: true
                         properties:
                           name:
@@ -480,10 +574,28 @@ spec:
                         required:
                         - name
                         type: object
+                      webIdentity:
+                        description: Web-identity (IRSA) session source. Mutually exclusive with `secretRef` and `rolesAnywhere`.
+                        nullable: true
+                        properties:
+                          roleArn:
+                            description: IAM role ARN the session assumes, `arn:aws:iam::<account>:role/<name>`.
+                            type: string
+                          sessionName:
+                            description: STS session name, 2 to 64 characters of `[A-Za-z0-9+=,.@_-]`. Defaults to `pangea-operator`.
+                            nullable: true
+                            type: string
+                          tokenFile:
+                            description: Absolute path of the projected service-account token. Defaults to the IRSA path `/var/run/secrets/eks.amazonaws.com/serviceaccount/token`.
+                            nullable: true
+                            type: string
+                        required:
+                        - roleArn
+                        type: object
                     type: object
                     x-kubernetes-validations:
-                    - message: exactly one of secretRef or rolesAnywhere must be set
-                      rule: has(self.secretRef) != has(self.rolesAnywhere)
+                    - message: exactly one of secretRef, rolesAnywhere, webIdentity or podIdentity must be set
+                      rule: '(has(self.secretRef) ? 1 : 0) + (has(self.rolesAnywhere) ? 1 : 0) + (has(self.webIdentity) ? 1 : 0) + (has(self.podIdentity) ? 1 : 0) == 1'
                   cloudflare:
                     description: Cloudflare credentials configuration.
                     nullable: true
@@ -836,6 +948,26 @@ spec:
                 default: 5m
                 description: Interval for drift detection checks. Defaults to "5m" (5 minutes).
                 type: string
+              resourcePolicy:
+                description: 'Narrows the resource policy of this template''s PangeaNamespace and the operator floor. It can only restrict: a change must pass every layer, so a type or provider allowed here but refused by an outer layer stays refused.'
+                nullable: true
+                properties:
+                  allowedProviders:
+                    description: Provider local names a change may use, e.g. `aws`. The provider is the resource type's prefix before its first underscore. When set, a change on any other provider is refused.
+                    items:
+                      type: string
+                    type: array
+                  allowedResourceTypes:
+                    description: Resource type globs a change may target, e.g. `aws_db_*`. When set, a change whose type matches none is refused.
+                    items:
+                      type: string
+                    type: array
+                  deniedResourceTypes:
+                    description: Resource type globs no change may target. A deny wins over every allow.
+                    items:
+                      type: string
+                    type: array
+                type: object
               retryPolicy:
                 description: Retry policy for failed operations.
                 nullable: true
@@ -962,6 +1094,32 @@ spec:
                     - key
                     - name
                     type: object
+                  gcs:
+                    description: A GCS object holding the template body or a tar bundle, read with the template's providerCredentials.google.
+                    nullable: true
+                    properties:
+                      bucket:
+                        description: Bucket name.
+                        type: string
+                      entrypoint:
+                        description: Path of the entrypoint inside the bundle. Defaults by dialect.
+                        nullable: true
+                        type: string
+                      generation:
+                        description: Object generation. Pins the object on a versioned bucket.
+                        nullable: true
+                        type: string
+                      object:
+                        description: Object name.
+                        type: string
+                      sha256:
+                        description: sha256 of the object bytes.
+                        nullable: true
+                        type: string
+                    required:
+                    - bucket
+                    - object
+                    type: object
                   gitRepository:
                     description: Reference to a Git repository containing the template.
                     nullable: true
@@ -994,11 +1152,138 @@ spec:
                     - path
                     - url
                     type: object
+                  https:
+                    description: An HTTPS URL holding the template body or a tar bundle, verified against sha256.
+                    nullable: true
+                    properties:
+                      entrypoint:
+                        description: Path of the entrypoint inside the bundle. Defaults by dialect.
+                        nullable: true
+                        type: string
+                      sha256:
+                        description: sha256 of the fetched bytes, `<64 hex>` or `sha256:<64 hex>`.
+                        nullable: true
+                        type: string
+                      url:
+                        description: The https:// URL.
+                        type: string
+                    required:
+                    - url
+                    type: object
                   inline:
                     description: Inline Ruby DSL template content.
                     nullable: true
                     type: string
+                  ociArtifact:
+                    description: An OCI artifact holding the template body or a tar bundle, pulled by manifest digest; every layer is verified against its digest.
+                    nullable: true
+                    properties:
+                      digest:
+                        description: Manifest digest, `sha256:<64 hex>`.
+                        type: string
+                      entrypoint:
+                        description: Path of the entrypoint inside the bundle. Defaults by dialect.
+                        nullable: true
+                        type: string
+                      pullSecretRef:
+                        description: Secret of type kubernetes.io/dockerconfigjson used to authenticate the pull.
+                        nullable: true
+                        properties:
+                          name:
+                            description: Name of the Secret.
+                            type: string
+                          namespace:
+                            description: Namespace of the Secret (defaults to same namespace as the resource).
+                            nullable: true
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      ref:
+                        description: 'Repository reference, `registry/repository`, optionally with a tag that is ignored for resolution: the digest is the pin.'
+                        type: string
+                    required:
+                    - digest
+                    - ref
+                    type: object
+                  s3:
+                    description: An S3 object holding the template body or a tar bundle, read with the template's providerCredentials.aws.
+                    nullable: true
+                    properties:
+                      bucket:
+                        description: Bucket name.
+                        type: string
+                      endpoint:
+                        description: Endpoint override (an S3-compatible store), `https://host[:port]`. Path-style addressing is used.
+                        nullable: true
+                        type: string
+                      entrypoint:
+                        description: Path of the entrypoint inside the bundle. Defaults by dialect.
+                        nullable: true
+                        type: string
+                      key:
+                        description: Object key.
+                        type: string
+                      region:
+                        description: Bucket region. Defaults to providerCredentials.aws.region, then us-east-1.
+                        nullable: true
+                        type: string
+                      sha256:
+                        description: sha256 of the object bytes.
+                        nullable: true
+                        type: string
+                      versionId:
+                        description: Object version id. Pins the object on a versioned bucket.
+                        nullable: true
+                        type: string
+                    required:
+                    - bucket
+                    - key
+                    type: object
+                  secretRef:
+                    description: A Secret key holding the template body, for bodies that must not sit in a ConfigMap.
+                    nullable: true
+                    properties:
+                      key:
+                        description: Key within the Secret holding the template body.
+                        type: string
+                      name:
+                        description: Name of the Secret.
+                        type: string
+                      namespace:
+                        description: Namespace of the Secret. Defaults to the template's namespace.
+                        nullable: true
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                  terraformModule:
+                    description: A Terraform or OpenTofu registry module at a pinned version, compiled as the template body through the hcl dialect.
+                    nullable: true
+                    properties:
+                      sha256:
+                        description: 'sha256 of the module tree: the operator''s canonical digest of every file path and its bytes, reported in the refusal when it differs.'
+                        nullable: true
+                        type: string
+                      source:
+                        description: Registry module address, `<namespace>/<name>/<provider>`, optionally prefixed by a registry host.
+                        type: string
+                      subdir:
+                        description: Subdirectory of the module package to compile. Defaults to the package's own subdirectory, else its root.
+                        nullable: true
+                        type: string
+                      version:
+                        description: Exact module version.
+                        type: string
+                    required:
+                    - source
+                    - version
+                    type: object
                 type: object
+                x-kubernetes-validations:
+                - message: at most one template source may be set
+                  rule: '(has(self.inline) ? 1 : 0) + (has(self.configMapRef) ? 1 : 0) + (has(self.gitRepository) ? 1 : 0) + (has(self.secretRef) ? 1 : 0) + (has(self.ociArtifact) ? 1 : 0) + (has(self.https) ? 1 : 0) + (has(self.s3) ? 1 : 0) + (has(self.gcs) ? 1 : 0) + (has(self.terraformModule) ? 1 : 0) <= 1'
               suspend:
                 default: false
                 description: Suspend reconciliation for this template.
@@ -1217,6 +1502,55 @@ spec:
                 format: uint64
                 minimum: 0.0
                 type: integer
+              destroyLatch:
+                description: 'The destroy authorization this template''s destroy started under, written when the template enters `Destroying`. While it is held, expiry of `spec.destroyAuthorization.expiresAt` does not withdraw the destroy: it finishes or fails loudly. Any other change to the authorization withdraws it, and the finalizer stays held.'
+                nullable: true
+                properties:
+                  authorizedBy:
+                    type: string
+                  expiresAt:
+                    type: string
+                  latchedAt:
+                    format: date-time
+                    type: string
+                  reason:
+                    type: string
+                  template:
+                    type: string
+                required:
+                - authorizedBy
+                - expiresAt
+                - latchedAt
+                - reason
+                - template
+                type: object
+              destroyPlan:
+                description: What the destroy will remove, read from state before the first destroy call.
+                nullable: true
+                properties:
+                  count:
+                    format: uint32
+                    minimum: 0.0
+                    type: integer
+                  executor:
+                    type: string
+                  observed:
+                    description: False when the executor cannot list its state; `resources` is then empty and says nothing.
+                    type: boolean
+                  plannedAt:
+                    format: date-time
+                    type: string
+                  resources:
+                    items:
+                      type: string
+                    type: array
+                required:
+                - count
+                - executor
+                - observed
+                - plannedAt
+                - resources
+                type: object
               driftDetails:
                 default: []
                 description: |-

@@ -145,7 +145,14 @@ aws: the `InfrastructureTemplate.spec.providerCredentials.aws` shape. AWS creden
 
     aws?(aws(**unset.aws)) #=> true
 """
-record aws(region, role_arn, roles_anywhere, secret_ref)
+record aws(
+  pod_identity,
+  region,
+  role_arn,
+  roles_anywhere,
+  secret_ref,
+  web_identity
+)
 
 @doc """
 backend: the `PangeaNamespace.spec.backend` shape. State backend configuration.
@@ -153,6 +160,19 @@ backend: the `PangeaNamespace.spec.backend` shape. State backend configuration.
     backend?({}) #=> false
 """
 record backend(pg, s3, type: Str)
+
+@doc """
+backend_s3: the `PangeaNamespace.spec.backend.s3` shape. S3 backend configuration (legacy, for migration).
+
+    backend_s3?({}) #=> false
+"""
+record backend_s3(
+  bucket: Str,
+  dynamodb_table,
+  key_prefix,
+  region: Str,
+  secret_ref
+)
 
 @doc """
 blocked: the `WorkspaceCatalog.status.leaves.blocked[]` shape.
@@ -201,13 +221,6 @@ record compliance(
   skipped_controls: Int,
   status: Str
 )
-
-@doc """
-config_map_ref: the `InfrastructureTemplate.spec.source.configMapRef` shape. Reference to a ConfigMap containing the template.
-
-    config_map_ref?({}) #=> false
-"""
-record config_map_ref(key: Str, name: Str, namespace)
 
 @doc """
 rule: the `InfrastructureTemplate.spec.conflictPolicy.rules[]` shape. One typed conflict-resolution rule — the *specific* layer. Evaluated top-to-bottom; the first rule whose `resourceTypes` (empty = any) and `kinds` (empty = any) match the conflict wins.
@@ -263,6 +276,32 @@ record destroy_authorization(
 )
 
 @doc """
+destroy_latch: the `InfrastructureTemplate.status.destroyLatch` shape. The destroy authorization this template's destroy started under, written when the template enters `Destroying`. While it is held, expiry of `spec.destroyAuthorization.expiresAt` does not withdraw the destroy: it finishes or fails loudly. Any other change to the authorization withdraws it, and the finalizer stays held.
+
+    destroy_latch?({}) #=> false
+"""
+record destroy_latch(
+  authorized_by: Str,
+  expires_at: Str,
+  latched_at: Str,
+  reason: Str,
+  template: Str
+)
+
+@doc """
+destroy_plan: the `InfrastructureTemplate.status.destroyPlan` shape. What the destroy will remove, read from state before the first destroy call.
+
+    destroy_plan?({}) #=> false
+"""
+record destroy_plan(
+  count: Int,
+  executor: Str,
+  observed: Bool,
+  planned_at: Str,
+  resources: List(Str)
+)
+
+@doc """
 drift_detail: the `InfrastructureTemplate.status.driftDetails[]` shape. Per-resource drift / change detail from a plan.
 
     drift_detail?({}) #=> false
@@ -305,6 +344,13 @@ floor: the `InfrastructureTemplate.status.leaf.floor` shape.
 record floor(cycle_p95_ms, leaf_keys: Int)
 
 @doc """
+gcs: the `InfrastructureTemplate.spec.source.gcs` shape. A GCS object holding the template body or a tar bundle, read with the template's providerCredentials.google.
+
+    gcs?({}) #=> false
+"""
+record gcs(bucket: Str, entrypoint, generation, object: Str, sha256)
+
+@doc """
 git_repository: the `ArchitectureGem.spec.source.gitRepository` shape. Git repository — clone the gem at the given ref. Operator (embedded mode) clones into the gem cache + prepends to $LOAD_PATH (Ruby) or registers with the lisp/wasm evaluator per `kind`.
 
     git_repository?({}) #=> false
@@ -317,6 +363,13 @@ git_repository_secret_ref: the `ArchitectureGem.spec.dependencies[].gitRepositor
     git_repository_secret_ref?({}) #=> false
 """
 record git_repository_secret_ref(name: Str, namespace)
+
+@doc """
+https: the `InfrastructureTemplate.spec.source.https` shape. An HTTPS URL holding the template body or a tar bundle, verified against sha256.
+
+    https?({}) #=> false
+"""
+record https(entrypoint, sha256, url: Str)
 
 @doc """
 import_policy: the `InfrastructureTemplate.spec.importPolicy` shape. Automatic-import policy — when set with `autoOnConflict: true`, the operator runs `tofu import` for EVERY plan `create`-action whose resource-type has a natural-ID rule (declared in `naturalIds`, fallback to operator-bundled defaults), substituting against the planned attribute values from `tofu show -json plan`. Resources that already exist in the cloud provider get adopted into state instead of failing the apply with "already exists".
@@ -367,9 +420,22 @@ infrastructure_template_spec_source: the `InfrastructureTemplate.spec.source` sh
 """
 record infrastructure_template_spec_source(
   config_map_ref,
+  gcs,
   git_repository,
-  inline
+  https,
+  inline,
+  oci_artifact,
+  s3,
+  secret_ref,
+  terraform_module
 )
+
+@doc """
+module: the `InfrastructureTemplate.spec.modules[]` shape.
+
+    module?({}) #=> false
+"""
+record module(sha256, source: Str, subdir, version: Str)
 
 @doc """
 output_binding_secret_ref: the `InfrastructureTemplate.spec.outputBindings[].secretRef` shape. Where to write the value.
@@ -384,6 +450,13 @@ output_binding: the `InfrastructureTemplate.spec.outputBindings[]` shape. One bi
     output_binding?({}) #=> false
 """
 record output_binding(output: Str, secret_ref: output_binding_secret_ref)
+
+@doc """
+parameter: the `InfrastructureTemplate.spec.parameters[]` shape.
+
+    parameter?(parameter(**unset.parameter)) #=> true
+"""
+record parameter(config_map_ref, secret_ref)
 
 @doc """
 secret_file: the `InfrastructureTemplate.spec.secretFiles[]` shape. One named secret resolved into a workspace file. See `InfrastructureTemplateSpec::secret_files`.
@@ -433,14 +506,17 @@ record infrastructure_template_spec(
   import_hints: Map,
   import_policy,
   lifecycle,
+  modules: List(module),
   output_bindings: List(output_binding),
   output_publication,
   pangea_namespace: Str,
+  parameters: List(parameter),
   plan_posture,
   policies: List(infrastructure_template_spec_policy),
   provider_credentials,
   reactive_policy,
   refresh_interval,
+  resource_policy,
   retry_policy,
   secret_files: List(secret_file),
   secret_variables: List(secret_variable),
@@ -503,6 +579,8 @@ record infrastructure_template_status(
   consecutive_compile_failures,
   consecutive_drift_cycles,
   cycle_count,
+  destroy_latch,
+  destroy_plan,
   drift_details: List(drift_detail),
   drift_fingerprint,
   drift_total,
@@ -640,6 +718,13 @@ record leaves(
 )
 
 @doc """
+oci_artifact: the `InfrastructureTemplate.spec.source.ociArtifact` shape. An OCI artifact holding the template body or a tar bundle, pulled by manifest digest; every layer is verified against its digest.
+
+    oci_artifact?({}) #=> false
+"""
+record oci_artifact(digest: Str, entrypoint, pull_secret_ref, ref: Str)
+
+@doc """
 pangea_namespace_spec: the `PangeaNamespace.spec` shape. PangeaNamespace is a cluster-scoped resource that configures a Pangea namespace with backend and default settings.
 
     pangea_namespace_spec?({}) #=> false
@@ -651,6 +736,7 @@ record pangea_namespace_spec(
   default_tags: Map,
   default_variables,
   description,
+  resource_policy,
   suspend
 )
 
@@ -674,6 +760,13 @@ record pangea_namespace_status(
   schema_name,
   template_count
 )
+
+@doc """
+parameter_config_map_ref: the `InfrastructureTemplate.spec.parameters[].configMapRef` shape. ConfigMap holding the parameters.
+
+    parameter_config_map_ref?({}) #=> false
+"""
+record parameter_config_map_ref(key, name: Str, namespace)
 
 @doc """
 pass: the `InfrastructureTemplate.status.pass` shape.
@@ -816,6 +909,7 @@ provider_credentials: the `InfrastructureTemplate.spec.providerCredentials` shap
 """
 record provider_credentials(
   akeyless,
+  alpaca,
   aws,
   cloudflare,
   datadog,
@@ -851,6 +945,17 @@ refusal: the `InfrastructureTemplate.status.leaf.refusal` shape.
 record refusal(inputs: Str, reason: Str)
 
 @doc """
+resource_policy: the `InfrastructureTemplate.spec.resourcePolicy` shape. Narrows the resource policy of this template's PangeaNamespace and the operator floor. It can only restrict: a change must pass every layer, so a type or provider allowed here but refused by an outer layer stays refused.
+
+    resource_policy?(resource_policy(**unset.resource_policy)) #=> true
+"""
+record resource_policy(
+  allowed_providers: List(Str),
+  allowed_resource_types: List(Str),
+  denied_resource_types: List(Str)
+)
+
+@doc """
 resource_stats: the `PangeaNamespace.status.resourceStats` shape. Resource statistics.
 
     resource_stats?({}) #=> false
@@ -884,7 +989,7 @@ retry_policy: the `InfrastructureTemplate.spec.retryPolicy` shape. Retry policy 
 record retry_policy(backoff_seconds, max_retries)
 
 @doc """
-roles_anywhere: the `InfrastructureTemplate.spec.providerCredentials.aws.rolesAnywhere` shape. IAM Roles Anywhere session source. Mutually exclusive with `secretRef`.
+roles_anywhere: the `InfrastructureTemplate.spec.providerCredentials.aws.rolesAnywhere` shape. IAM Roles Anywhere session source. Mutually exclusive with `secretRef` and `webIdentity`.
 
     roles_anywhere?({}) #=> false
 """
@@ -904,13 +1009,6 @@ routing: the `ArchitectureGem.spec.policy.reactive.failureEscalation.routing` sh
 record routing(github_issue_template, ntfy_topic, slack_channel)
 
 @doc """
-s3: the `PangeaNamespace.spec.backend.s3` shape. S3 backend configuration (legacy, for migration).
-
-    s3?({}) #=> false
-"""
-record s3(bucket: Str, dynamodb_table, key_prefix, region: Str, secret_ref)
-
-@doc """
 settling_policy: the `ArchitectureGem.spec.policy.settlingPolicy` shape. Settling policy — what to do if the gem keeps drifting.
 
     settling_policy?(settling_policy(**unset.settling_policy)) #=> true
@@ -923,6 +1021,28 @@ severity_rollup: the `InfrastructureTemplate.status.lastCycle.severityRollup` sh
     severity_rollup?(severity_rollup(**unset.severity_rollup)) #=> true
 """
 record severity_rollup(breaking, cosmetic, functional)
+
+@doc """
+source_config_map_ref: the `InfrastructureTemplate.spec.source.configMapRef` shape. Reference to a ConfigMap containing the template.
+
+    source_config_map_ref?({}) #=> false
+"""
+record source_config_map_ref(key: Str, name: Str, namespace)
+
+@doc """
+source_s3: the `InfrastructureTemplate.spec.source.s3` shape. An S3 object holding the template body or a tar bundle, read with the template's providerCredentials.aws.
+
+    source_s3?({}) #=> false
+"""
+record source_s3(
+  bucket: Str,
+  endpoint,
+  entrypoint,
+  key: Str,
+  region,
+  sha256,
+  version_id
+)
 
 @doc """
 spec_settling_policy: the `InfrastructureTemplate.spec.settlingPolicy` shape. Bounds on how long the operator may keep cycling through drift→apply→drift loops before declaring the template stuck. State settling is the operator's primary success metric — when it can't reach a settled state after the configured number of cycles, this is escalated loudly via a `Settled=False` condition + Warning event.
@@ -947,6 +1067,13 @@ record summary(
 )
 
 @doc """
+terraform_module: the `InfrastructureTemplate.spec.source.terraformModule` shape. A Terraform or OpenTofu registry module at a pinned version, compiled as the template body through the hcl dialect.
+
+    terraform_module?({}) #=> false
+"""
+record terraform_module(sha256, source: Str, subdir, version: Str)
+
+@doc """
 variable_ref: the `InfrastructureTemplate.spec.variableRefs{}` shape. Cross-template variable reference. Fetches an output from another template.
 
     variable_ref?({}) #=> false
@@ -959,6 +1086,13 @@ verified_blocked: the `ArchitectureGem.spec.policy.reactive.verifiedBlocked` sha
     verified_blocked?(verified_blocked(**unset.verified_blocked)) #=> true
 """
 record verified_blocked(on_blocked, routing, timeout)
+
+@doc """
+web_identity: the `InfrastructureTemplate.spec.providerCredentials.aws.webIdentity` shape. Web-identity (IRSA) session source. Mutually exclusive with `secretRef` and `rolesAnywhere`.
+
+    web_identity?({}) #=> false
+"""
+record web_identity(role_arn: Str, session_name, token_file)
 
 @doc """
 workspace_catalog_spec_source: the `WorkspaceCatalog.spec.source` shape. Where the workspace lives.
@@ -1100,14 +1234,21 @@ def unset()
       phase: nil,
       smoke_status: nil
     },
-    aws: {region: nil, role_arn: nil, roles_anywhere: nil, secret_ref: nil},
+    aws: {
+      pod_identity: nil,
+      region: nil,
+      role_arn: nil,
+      roles_anywhere: nil,
+      secret_ref: nil,
+      web_identity: nil
+    },
     backend: {pg: nil, s3: nil},
+    backend_s3: {dynamodb_table: nil, key_prefix: nil, secret_ref: nil},
     blocked: {},
     bundle_ref: {},
     check: {message: nil, reason: nil},
     profile: {failed_control_ids: []},
     compliance: {profiles: []},
-    config_map_ref: {namespace: nil},
     rule: {kinds: [], resource_types: []},
     conflict_policy: {
       default_resolution: nil,
@@ -1122,6 +1263,8 @@ def unset()
       cloudflare_secret_ref: nil
     },
     destroy_authorization: {},
+    destroy_latch: {},
+    destroy_plan: {},
     drift_detail: {attributes: [], matched_policy: nil, policy_decision: nil},
     eks: {aws_secret_ref: nil},
     failed: {since: nil},
@@ -1131,8 +1274,10 @@ def unset()
       routing: nil
     },
     floor: {cycle_p95_ms: nil},
+    gcs: {entrypoint: nil, generation: nil, sha256: nil},
     git_repository: {ref: nil, secret_ref: nil},
     git_repository_secret_ref: {namespace: nil},
+    https: {entrypoint: nil, sha256: nil},
     import_policy: {
       adopt_on_already_exists: nil,
       auto_on_conflict: nil,
@@ -1149,11 +1294,19 @@ def unset()
     infrastructure_template_spec_policy: {},
     infrastructure_template_spec_source: {
       config_map_ref: nil,
+      gcs: nil,
       git_repository: nil,
-      inline: nil
+      https: nil,
+      inline: nil,
+      oci_artifact: nil,
+      s3: nil,
+      secret_ref: nil,
+      terraform_module: nil
     },
+    module: {sha256: nil, subdir: nil},
     output_binding_secret_ref: {sensitive: nil},
     output_binding: {},
+    parameter: {config_map_ref: nil, secret_ref: nil},
     secret_file: {},
     secret_key_ref: {},
     value_from: {},
@@ -1173,13 +1326,16 @@ def unset()
       import_hints: {},
       import_policy: nil,
       lifecycle: nil,
+      modules: [],
       output_bindings: [],
       output_publication: nil,
+      parameters: [],
       plan_posture: nil,
       policies: [],
       provider_credentials: nil,
       reactive_policy: nil,
       refresh_interval: nil,
+      resource_policy: nil,
       retry_policy: nil,
       secret_files: [],
       secret_variables: [],
@@ -1206,6 +1362,8 @@ def unset()
       consecutive_compile_failures: nil,
       consecutive_drift_cycles: nil,
       cycle_count: nil,
+      destroy_latch: nil,
+      destroy_plan: nil,
       drift_details: [],
       drift_fingerprint: nil,
       drift_total: nil,
@@ -1279,12 +1437,14 @@ def unset()
       stalled: [],
       truncated: nil
     },
+    oci_artifact: {entrypoint: nil, pull_secret_ref: nil},
     pangea_namespace_spec: {
       default_compliance_profiles: [],
       default_providers: nil,
       default_tags: {},
       default_variables: nil,
       description: nil,
+      resource_policy: nil,
       suspend: nil
     },
     pangea_namespace: {metadata: nil, status: nil},
@@ -1296,6 +1456,7 @@ def unset()
       schema_name: nil,
       template_count: nil
     },
+    parameter_config_map_ref: {key: nil, namespace: nil},
     pass: {
       heartbeat_at: nil,
       incarnation: nil,
@@ -1355,6 +1516,7 @@ def unset()
     proof: {not_imported_addresses: []},
     provider_credentials: {
       akeyless: nil,
+      alpaca: nil,
       aws: nil,
       cloudflare: nil,
       datadog: nil,
@@ -1374,15 +1536,27 @@ def unset()
       verified_blocked: nil
     },
     refusal: {},
+    resource_policy: {
+      allowed_providers: [],
+      allowed_resource_types: [],
+      denied_resource_types: []
+    },
     resource_stats: {},
     resources: {added: nil, changed: nil, destroyed: nil, total: nil},
     resumed: {previous_phase_started_at: nil, previous_pod: nil},
     retry_policy: {backoff_seconds: nil, max_retries: nil},
     roles_anywhere: {session_duration_seconds: nil},
     routing: {github_issue_template: nil, ntfy_topic: nil, slack_channel: nil},
-    s3: {dynamodb_table: nil, key_prefix: nil, secret_ref: nil},
     settling_policy: {max_consecutive_drift_cycles: nil, on_exhaustion: nil},
     severity_rollup: {breaking: nil, cosmetic: nil, functional: nil},
+    source_config_map_ref: {namespace: nil},
+    source_s3: {
+      endpoint: nil,
+      entrypoint: nil,
+      region: nil,
+      sha256: nil,
+      version_id: nil
+    },
     spec_settling_policy: {
       max_consecutive_drift_cycles: nil,
       on_exhaustion: nil
@@ -1396,8 +1570,10 @@ def unset()
       matched: nil,
       updated: nil
     },
+    terraform_module: {sha256: nil, subdir: nil},
     variable_ref: {mock_output: nil},
     verified_blocked: {on_blocked: nil, routing: nil, timeout: nil},
+    web_identity: {session_name: nil, token_file: nil},
     workspace_catalog_spec_source: {git_repository: nil, path: nil},
     workspace_catalog_spec: {
       max_concurrent_leaves: nil,
@@ -1440,6 +1616,8 @@ def wire_names()
     address_patterns: "addressPatterns",
     adopt_on_already_exists: "adoptOnAlreadyExists",
     age_seconds: "ageSeconds",
+    allowed_providers: "allowedProviders",
+    allowed_resource_types: "allowedResourceTypes",
     applied_count: "appliedCount",
     apply_cursor_advanced_at: "applyCursorAdvancedAt",
     apply_cursor_count: "applyCursorCount",
@@ -1479,7 +1657,10 @@ def wire_names()
     default_resolution: "defaultResolution",
     default_tags: "defaultTags",
     default_variables: "defaultVariables",
+    denied_resource_types: "deniedResourceTypes",
     destroy_authorization: "destroyAuthorization",
+    destroy_latch: "destroyLatch",
+    destroy_plan: "destroyPlan",
     destroy_protection: "destroyProtection",
     destroy_protection_policy_consent: "destroyProtectionPolicyConsent",
     drift_details: "driftDetails",
@@ -1528,6 +1709,7 @@ def wire_names()
     last_run: "lastRun",
     last_transition_time: "lastTransitionTime",
     last_verified_at: "lastVerifiedAt",
+    latched_at: "latchedAt",
     leaf_keys: "leafKeys",
     lifecycle_phase: "lifecyclePhase",
     loaded_class_count: "loadedClassCount",
@@ -1551,6 +1733,7 @@ def wire_names()
     observed_head_revision: "observedHeadRevision",
     observed_spec_digest: "observedSpecDigest",
     observed_version: "observedVersion",
+    oci_artifact: "ociArtifact",
     on_blocked: "onBlocked",
     on_exhaustion: "onExhaustion",
     on_timeout: "onTimeout",
@@ -1570,6 +1753,8 @@ def wire_names()
     plan_hash: "planHash",
     plan_posture: "planPosture",
     plan_summary: "planSummary",
+    planned_at: "plannedAt",
+    pod_identity: "podIdentity",
     policy_decision: "policyDecision",
     policy_evaluation: "policyEvaluation",
     previous_phase_started_at: "previousPhaseStartedAt",
@@ -1577,6 +1762,7 @@ def wire_names()
     profile_arn: "profileArn",
     proved_at: "provedAt",
     provider_credentials: "providerCredentials",
+    pull_secret_ref: "pullSecretRef",
     queued_generation: "queuedGeneration",
     queued_since: "queuedSince",
     rate_limited: "rateLimited",
@@ -1590,6 +1776,7 @@ def wire_names()
     refused_addresses: "refusedAddresses",
     require_approval_count: "requireApprovalCount",
     required_gems: "requiredGems",
+    resource_policy: "resourcePolicy",
     resource_stats: "resourceStats",
     resource_types: "resourceTypes",
     resources_done: "resourcesDone",
@@ -1605,6 +1792,7 @@ def wire_names()
     secret_ref: "secretRef",
     secret_variables: "secretVariables",
     session_duration_seconds: "sessionDurationSeconds",
+    session_name: "sessionName",
     settling_policy: "settlingPolicy",
     severity_rollup: "severityRollup",
     size_bytes: "sizeBytes",
@@ -1621,6 +1809,8 @@ def wire_names()
     template_count: "templateCount",
     template_name: "templateName",
     template_ref: "templateRef",
+    terraform_module: "terraformModule",
+    token_file: "tokenFile",
     tolerance_percent: "tolerancePercent",
     total_resources: "totalResources",
     trust_anchor_arn: "trustAnchorArn",
@@ -1628,7 +1818,9 @@ def wire_names()
     value_from: "valueFrom",
     variable_refs: "variableRefs",
     verified_blocked: "verifiedBlocked",
-    verified_blocked_since: "verifiedBlockedSince"
+    verified_blocked_since: "verifiedBlockedSince",
+    version_id: "versionId",
+    web_identity: "webIdentity"
   }
 end
 
@@ -1720,6 +1912,10 @@ test "backend builds from unset and its required fields"
   assert backend?(backend(**unset.backend, type: "x"))
 end
 
+test "backend_s3 builds from unset and its required fields"
+  assert backend_s3?(backend_s3(**unset.backend_s3, bucket: "x", region: "x"))
+end
+
 test "blocked builds from unset and its required fields"
   assert blocked?(blocked(**unset.blocked, by: [], leaf: "x"))
 end
@@ -1751,12 +1947,6 @@ test "compliance builds from unset and its required fields"
       skipped_controls: 1,
       status: "x"
     )
-  )
-end
-
-test "config_map_ref builds from unset and its required fields"
-  assert config_map_ref?(
-    config_map_ref(**unset.config_map_ref, key: "x", name: "x")
   )
 end
 
@@ -1799,6 +1989,32 @@ test "destroy_authorization builds from unset and its required fields"
   )
 end
 
+test "destroy_latch builds from unset and its required fields"
+  assert destroy_latch?(
+    destroy_latch(
+      **unset.destroy_latch,
+      authorized_by: "x",
+      expires_at: "x",
+      latched_at: "x",
+      reason: "x",
+      template: "x"
+    )
+  )
+end
+
+test "destroy_plan builds from unset and its required fields"
+  assert destroy_plan?(
+    destroy_plan(
+      **unset.destroy_plan,
+      count: 1,
+      executor: "x",
+      observed: true,
+      planned_at: "x",
+      resources: []
+    )
+  )
+end
+
 test "drift_detail builds from unset and its required fields"
   assert drift_detail?(
     drift_detail(**unset.drift_detail, action: "x", address: "x", risk: "x")
@@ -1821,6 +2037,10 @@ test "floor builds from unset and its required fields"
   assert floor?(floor(**unset.floor, leaf_keys: 1))
 end
 
+test "gcs builds from unset and its required fields"
+  assert gcs?(gcs(**unset.gcs, bucket: "x", object: "x"))
+end
+
 test "git_repository builds from unset and its required fields"
   assert git_repository?(
     git_repository(**unset.git_repository, path: "x", url: "x")
@@ -1831,6 +2051,10 @@ test "git_repository_secret_ref builds from unset and its required fields"
   assert git_repository_secret_ref?(
     git_repository_secret_ref(**unset.git_repository_secret_ref, name: "x")
   )
+end
+
+test "https builds from unset and its required fields"
+  assert https?(https(**unset.https, url: "x"))
 end
 
 test "import_policy builds from unset"
@@ -1857,6 +2081,10 @@ test "infrastructure_template_spec_source builds from unset"
   )
 end
 
+test "module builds from unset and its required fields"
+  assert module?(module(**unset.module, source: "x", version: "x"))
+end
+
 test "output_binding_secret_ref builds from unset and its required fields"
   assert output_binding_secret_ref?(
     output_binding_secret_ref(
@@ -1870,6 +2098,10 @@ end
 
 test "output_binding is not an empty map"
   assert not output_binding?({})
+end
+
+test "parameter builds from unset"
+  assert parameter?(parameter(**unset.parameter))
 end
 
 test "secret_file is not an empty map"
@@ -1971,6 +2203,12 @@ test "leaves is not an empty map"
   assert not leaves?({})
 end
 
+test "oci_artifact builds from unset and its required fields"
+  assert oci_artifact?(
+    oci_artifact(**unset.oci_artifact, digest: "x", ref: "x")
+  )
+end
+
 test "pangea_namespace_spec is not an empty map"
   assert not pangea_namespace_spec?({})
 end
@@ -1982,6 +2220,12 @@ end
 test "pangea_namespace_status builds from unset"
   assert pangea_namespace_status?(
     pangea_namespace_status(**unset.pangea_namespace_status)
+  )
+end
+
+test "parameter_config_map_ref builds from unset and its required fields"
+  assert parameter_config_map_ref?(
+    parameter_config_map_ref(**unset.parameter_config_map_ref, name: "x")
   )
 end
 
@@ -2065,6 +2309,10 @@ test "refusal builds from unset and its required fields"
   assert refusal?(refusal(**unset.refusal, inputs: "x", reason: "x"))
 end
 
+test "resource_policy builds from unset"
+  assert resource_policy?(resource_policy(**unset.resource_policy))
+end
+
 test "resource_stats builds from unset and its required fields"
   assert resource_stats?(
     resource_stats(
@@ -2097,16 +2345,22 @@ test "routing builds from unset"
   assert routing?(routing(**unset.routing))
 end
 
-test "s3 builds from unset and its required fields"
-  assert s3?(s3(**unset.s3, bucket: "x", region: "x"))
-end
-
 test "settling_policy builds from unset"
   assert settling_policy?(settling_policy(**unset.settling_policy))
 end
 
 test "severity_rollup builds from unset"
   assert severity_rollup?(severity_rollup(**unset.severity_rollup))
+end
+
+test "source_config_map_ref builds from unset and its required fields"
+  assert source_config_map_ref?(
+    source_config_map_ref(**unset.source_config_map_ref, key: "x", name: "x")
+  )
+end
+
+test "source_s3 builds from unset and its required fields"
+  assert source_s3?(source_s3(**unset.source_s3, bucket: "x", key: "x"))
 end
 
 test "spec_settling_policy builds from unset"
@@ -2119,12 +2373,22 @@ test "summary builds from unset"
   assert summary?(summary(**unset.summary))
 end
 
+test "terraform_module builds from unset and its required fields"
+  assert terraform_module?(
+    terraform_module(**unset.terraform_module, source: "x", version: "x")
+  )
+end
+
 test "variable_ref is not an empty map"
   assert not variable_ref?({})
 end
 
 test "verified_blocked builds from unset"
   assert verified_blocked?(verified_blocked(**unset.verified_blocked))
+end
+
+test "web_identity builds from unset and its required fields"
+  assert web_identity?(web_identity(**unset.web_identity, role_arn: "x"))
 end
 
 test "workspace_catalog_spec_source builds from unset"
