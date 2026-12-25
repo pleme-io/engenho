@@ -19,6 +19,7 @@ The list is `claims` in the spec, checked against the source each time.
 | Choice | Rests on | |
 |---|---|---|
 | Every machine in a system is an equal member; systems gossip at borders | The operator, 2026-12-25: autonomous systems | 🟢 decided |
+| Where a system ends is declared; it joins any number of others, each with its own id and type | The operator, 2026-12-25 | 🟢 decided |
 | Equal members, few votes at a time | A voter that comes and goes puts the majority at risk, so voters are elected, and a short-lived machine scores low ([EVERY-NODE §4](../docs/EVERY-NODE-ONE-CLUSTER.md)) | 📖 |
 | ⚠️ The price of equality | Every machine holds the whole history, so its disk and its traffic grow with the system. Not measured | ⚠️ |
 | Decisions in raft, news on the mesh | A lost claim buys a machine twice; a lost price costs one more question | 📖 |

@@ -60,23 +60,45 @@ def rings()
 end
 
 @doc """
-systems: how machines are grouped. An autonomous system is one engenho cluster in one place, and every machine in it is an equal member. Systems are neighbours, never one cluster: they meet at a border and gossip there.
+systems: how machines are grouped. An autonomous system is one engenho cluster with one history, and every machine in it is an equal member. Where it ends is declared, never assumed: a site, a region, a tenant, a rack or anything else. A system may have any number of neighbours, of any kind; they meet at a border and gossip there.
 
-    systems[:inside][:is] #=> "one site or one cloud region, with one history"
+    systems[:inside][:is] #=> "the machines that share one history, wherever its owner draws the edge"
 """
 def systems()
   {
     inside: {
-      is: "one site or one cloud region, with one history",
+      is: "the machines that share one history, wherever its owner draws the edge",
       members: "equal: each holds the history, serves the API and may be elected to anything",
       decides: "a majority of the voters its members elect",
-      never: "a machine that is less than the others because of where it was bought"
+      never: "a machine that is less than the others because of where it was bought, or an edge engenho guessed"
     },
     border: {
       is: "where two systems that agreed to be neighbours meet",
       members: "speakers, elected on each side, so any member can be one",
       decides: "nothing; each side tells, and the other chooses what to believe",
-      never: "a vote, a key or a secret"
+      never: "a vote, a private key or a secret, or a limit on how many neighbours there are"
+    }
+  }
+end
+
+@doc """
+identity: how one system is told from every other. A system says these of itself, signed by its own key, to each neighbour.
+
+    identity[:name][:is] #=> "what people call it"
+"""
+def identity()
+  {
+    id: {
+      is: "a number made from the system's own public key, so nobody hands numbers out and two never meet",
+      changes: "never; a system with another key is another system"
+    },
+    type: {
+      is: "a declared word for what kind of system it is, such as site, region, tenant, edge or lab; the list is open",
+      changes: "by a commit; a policy may match on it, and a type a neighbour does not know gets that neighbour's default"
+    },
+    name: {
+      is: "what people call it",
+      changes: "freely; nothing is decided by it"
     }
   }
 end
@@ -840,15 +862,42 @@ def owed()
       ],
       [
         :border,
+        "a system is known by an id made from its key and a type it declares",
+        "Nobody hands out numbers, and the list of types is open.",
+        ["a machine joins without holding the cluster key"]
+      ],
+      [
+        :border,
+        "where a system ends is declared and never guessed",
+        "Two systems may share a site, and one may span several.",
+        ["a system is known by an id made from its key and a type it declares"]
+      ],
+      [
+        :border,
         "two systems are neighbours only when both say so",
         "Each names the other and knows it by its key.",
-        ["any member can be elected a voter and none is named one"]
+        [
+          "any member can be elected a voter and none is named one",
+          "a system is known by an id made from its key and a type it declares"
+        ]
+      ],
+      [
+        :border,
+        "what a neighbour costs does not grow with how many systems there are",
+        "A system holds its own neighbours and what they offer, never a list of every system, so there may be any number.",
+        ["two systems are neighbours only when both say so"]
       ],
       [
         :border,
         "a system tells its neighbour only what its policy lets out",
         "What is let in is chosen the same way, on the other side.",
         ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :border,
+        "a policy may name a type and a type nobody knows gets the default",
+        "A new kind of system can join old ones that have never heard of it.",
+        ["a system tells its neighbour only what its policy lets out"]
       ],
       [
         :border,
@@ -879,7 +928,7 @@ end
 @doc """
 decided: what the operator has settled, newest last.
 
-    length(decided) #=> 7
+    length(decided) #=> 8
 """
 def decided()
   [
@@ -889,21 +938,16 @@ def decided()
     "Karpenter's kinds are the face, and we add to them where we want more",
     "a system may own the network around it, or live in one that others own",
     "the rules of growing are blue inside engenho, set in memory by what git declares",
-    "a machine being taken back is left without downtime, by default, with breathe"
+    "a machine being taken back is left without downtime, by default, with breathe",
+    "where a system ends is declared, not fixed; a system joins any number of others, each with its own id and type"
   ]
 end
 
 @doc """
 questions: what the operator has not decided. `built_as` is what this spec assumes until then, `against` what else says otherwise.
 
-    length(questions) #=> 1
+    questions #=> []
 """
 def questions()
-  [
-    {
-      asks: "Where is the edge of a system?",
-      built_as: "one site or one cloud region is one system",
-      against: "docs/EVERY-NODE-ONE-CLUSTER.md puts the whole fleet in one cluster"
-    }
-  ]
+  []
 end

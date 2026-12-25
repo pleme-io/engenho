@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 14 | 45 | 11 | 1 |
+| 14 | 49 | 11 | 0 |
 
 ```mermaid
 flowchart LR
@@ -92,8 +92,12 @@ In building order. The name is the test that will hold it.
 
 ### border: clusters in two places use each other and need each other for nothing
 
+- ⚪ **a system is known by an id made from its key and a type it declares**. Nobody hands out numbers, and the list of types is open.
+- ⚪ **where a system ends is declared and never guessed**. Two systems may share a site, and one may span several.
 - ⚪ **two systems are neighbours only when both say so**. Each names the other and knows it by its key.
+- ⚪ **what a neighbour costs does not grow with how many systems there are**. A system holds its own neighbours and what they offer, never a list of every system, so there may be any number.
 - ⚪ **a system tells its neighbour only what its policy lets out**. What is let in is chosen the same way, on the other side.
+- ⚪ **a policy may name a type and a type nobody knows gets the default**. A new kind of system can join old ones that have never heard of it.
 - ⚪ **news that has passed through a system is not believed there again**. News carries the path it took, so nothing goes round for ever.
 - ⚪ **a silent neighbour is withdrawn and nothing inside stops**. No quorum ever spans a border.
 - ⚪ **a pod reaches a service that a neighbour offers**. The offer is a name here and a path to there.
@@ -127,14 +131,7 @@ By the operator, 2026-12-25.
 - a system may own the network around it, or live in one that others own
 - the rules of growing are blue inside engenho, set in memory by what git declares
 - a machine being taken back is left without downtime, by default, with breathe
-
-## For the operator
-
-Built as written until answered.
-
-| ❓ | built as | against |
-|---|---|---|
-| Where is the edge of a system? | one site or one cloud region is one system | docs/EVERY-NODE-ONE-CLUSTER.md puts the whole fleet in one cluster |
+- where a system ends is declared, not fixed; a system joins any number of others, each with its own id and type
 
 ## Rings
 
@@ -155,19 +152,34 @@ Every machine in a system is an equal member. Systems gossip only at their borde
 
 ```mermaid
 flowchart LR
-  subgraph one["one system: a cloud region"]
+  subgraph one["one system, type region"]
     a((member)) --- b((member)) --- c((speaker)) --- a
   end
-  subgraph two["another system: a site"]
+  subgraph two["another system, type site"]
     d((speaker)) --- e((member)) --- f((member)) --- d
   end
+  subgraph more["any number more, of any type"]
+    g((speaker))
+  end
   c <-. gossip at the border .-> d
+  c <-.-> g
+  d <-.-> g
 ```
 
 |  | is | members | decides | never |
 |---|---|---|---|---|
-| border | where two systems that agreed to be neighbours meet | speakers, elected on each side, so any member can be one | nothing; each side tells, and the other chooses what to believe | a vote, a key or a secret |
-| inside | one site or one cloud region, with one history | equal: each holds the history, serves the API and may be elected to anything | a majority of the voters its members elect | a machine that is less than the others because of where it was bought |
+| border | where two systems that agreed to be neighbours meet | speakers, elected on each side, so any member can be one | nothing; each side tells, and the other chooses what to believe | a vote, a private key or a secret, or a limit on how many neighbours there are |
+| inside | the machines that share one history, wherever its owner draws the edge | equal: each holds the history, serves the API and may be elected to anything | a majority of the voters its members elect | a machine that is less than the others because of where it was bought, or an edge engenho guessed |
+
+## Who a system is
+
+Its owner declares where it ends. It says these to each neighbour.
+
+|  | is | changes |
+|---|---|---|
+| id | a number made from the system's own public key, so nobody hands numbers out and two never meet | never; a system with another key is another system |
+| name | what people call it | freely; nothing is decided by it |
+| type | a declared word for what kind of system it is, such as site, region, tenant, edge or lab; the list is open | by a commit; a policy may match on it, and a type a neighbour does not know gets that neighbour's default |
 
 ## Grounds
 

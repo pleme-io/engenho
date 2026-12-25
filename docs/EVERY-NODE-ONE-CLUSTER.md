@@ -11,7 +11,7 @@ binary does not have; §1 is the state of its day. What is owed now:
 second node).
 
 > **Decided 2026-12-25:** machines are equal members of an *autonomous system*
-> (one site or cloud region, one history). Systems are neighbours that gossip at
+> (one history; its edge is declared, not fixed). Systems are neighbours that gossip at
 > their borders; no quorum spans two. Where this page says one cluster for the
 > whole fleet, read one system. [The spec](../spec/MAP.md) § Systems.
 

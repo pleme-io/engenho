@@ -18,6 +18,7 @@ use(
     decided
     faces
     grounds
+    identity
     image
     laws
     machine
@@ -100,13 +101,18 @@ def systems_drawn()
   drawn(
     [
       "flowchart LR",
-      "  subgraph one[\"one system: a cloud region\"]",
+      "  subgraph one[\"one system, type region\"]",
       "    a((member)) --- b((member)) --- c((speaker)) --- a",
       "  end",
-      "  subgraph two[\"another system: a site\"]",
+      "  subgraph two[\"another system, type site\"]",
       "    d((speaker)) --- e((member)) --- f((member)) --- d",
       "  end",
-      "  c <-. gossip at the border .-> d"
+      "  subgraph more[\"any number more, of any type\"]",
+      "    g((speaker))",
+      "  end",
+      "  c <-. gossip at the border .-> d",
+      "  c <-.-> g",
+      "  d <-.-> g"
     ]
   )
 end
@@ -141,6 +147,25 @@ def top()
   )
 end
 
+@doc """
+asked: the section of open questions, or nothing when there is none.
+
+    asked([]) #=> []
+"""
+def asked(open)
+  if open == []
+    []
+  else
+    append(
+      section("For the operator", "Built as written until answered."),
+      table(
+        ["❓", "built as", "against"],
+        map((q) -> [q[:asks], q[:built_as], q[:against]], open)
+      )
+    )
+  end
+end
+
 def scaling()
   append(
     section(
@@ -164,6 +189,20 @@ def scaling()
           [to_s(k), s[:is], s[:members], s[:decides], s[:never]]
         end,
         keys(systems)
+      )
+    ),
+    section(
+      "Who a system is",
+      "Its owner declares where it ends. It says these to each neighbour."
+    ),
+    table(
+      ["", "is", "changes"],
+      map(
+        fn(k)
+          i = get(identity, k)
+          [to_s(k), i[:is], i[:changes]]
+        end,
+        keys(identity)
       )
     ),
     section(
@@ -305,11 +344,7 @@ def work()
     ),
     section("Decided", "By the operator, 2026-12-25."),
     bullets(decided),
-    section("For the operator", "Built as written until answered."),
-    table(
-      ["❓", "built as", "against"],
-      map((q) -> [q[:asks], q[:built_as], q[:against]], questions)
-    )
+    asked(questions)
   )
 end
 
