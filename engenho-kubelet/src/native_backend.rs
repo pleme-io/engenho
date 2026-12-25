@@ -774,6 +774,15 @@ type OpenedLog = (
     Vec<tokio::sync::watch::Receiver<bool>>,
 );
 
+fn start_log(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(".previous");
+    match std::fs::rename(path, &aside) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => std::fs::File::create(path),
+    }
+}
+
 fn append_log(path: &Path) -> std::io::Result<OpenedLog> {
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -1632,7 +1641,7 @@ impl ContainerRuntime for NativeBackend {
         // start in between. A previous run under this id that has not been
         // reaped is still — as far as anyone may assume — running, and a
         // start beside it is two copies of the workload. Checked before the
-        // log is opened, because opening it truncates that run's log.
+        // log is opened, because opening it sets that run's log aside.
         let mut state = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
         if let Some(claimed) = claim(&mut state, &id, spec, &verdict)? {
             return Ok(claimed);
@@ -1646,7 +1655,7 @@ impl ContainerRuntime for NativeBackend {
             detail: e.to_string(),
         })?;
         let log_path = self.log_dir.join(&id);
-        let file = std::fs::File::create(&log_path).map_err(|e| NativeError::Log {
+        let file = start_log(&log_path).map_err(|e| NativeError::Log {
             path: log_path.clone(),
             detail: e.to_string(),
         })?;
@@ -2960,6 +2969,29 @@ mod tests {
         assert_eq!(b.resource_enforcement(), Cgroups::Off.enforcement());
         let b = NativeBackend::new(Isolation::HostProcess, "/tmp/nb-test-logs", undelegated());
         assert_eq!(b.resource_enforcement(), undelegated().enforcement());
+    }
+
+    #[test]
+    fn a_new_run_sets_the_last_words_of_the_one_before_aside() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pod_app");
+        start_log(&path).unwrap().write_all(b"first\n").unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+        start_log(&path).unwrap().write_all(b"second\n").unwrap();
+        let mut heard = String::new();
+        reader.read_to_string(&mut heard).unwrap();
+        assert_eq!(heard, "first\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("pod_app.previous")).unwrap(),
+            "first\n"
+        );
+        start_log(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("pod_app.previous")).unwrap(),
+            "second\n"
+        );
     }
 
     #[tokio::test]
