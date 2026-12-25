@@ -11,7 +11,19 @@ use("shiyou", %i[chapters claims layers promises standings])
 
 use(
   "shiyou/scale",
-  %i[carriers cloud clouds ends machine owed rings rungs sources]
+  %i[
+    carriers
+    cloud
+    clouds
+    ends
+    machine
+    owed
+    rings
+    rungs
+    settings
+    sources
+    triggers
+  ]
 )
 
 use(
@@ -203,6 +215,13 @@ def scale_drift()
     apart("state class", carried, classes),
     unanswered("source", "cloud verb", sources, :verbs, keys(cloud)),
     unanswered("cloud", "cloud verb", clouds, :lacks, keys(cloud)),
+    unanswered(
+      "setting",
+      "moving part",
+      settings,
+      :moves,
+      map((x) -> x[:name], append(triggers, sources, machine))
+    ),
     unanswered("debt", "rung", listed(owed, :rung), :rung, rung_names),
     unanswered(
       "claim",

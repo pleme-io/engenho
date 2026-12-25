@@ -4,11 +4,11 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 14 | 29 | 11 | 6 |
+| 14 | 45 | 11 | 1 |
 
 ```mermaid
 flowchart LR
-  ether["ether<br/>account, network, roles, the voters' own machines, the image catalog"]
+  ether["ether<br/>account, network, roles, the first machines, the image catalog"]
   image["image<br/>the NixOS floor and one engenho, with no name and no secret in it"]
   birth["birth<br/>who this machine is and which claim it answers"]
   cluster["cluster<br/>the committed history, claims, membership, the elastic machines"]
@@ -39,8 +39,8 @@ In building order. The name is the test that will hold it.
 
 - ⚪ **the shipped binary can join a cluster**. The mesh is in the binary we ship, not behind a feature.
 - ⚪ **a machine joins without holding the cluster key**. A machine makes its own key and is admitted once, against one claim.
-- ⚪ **a leaf holds only what its own pods need**. An elastic machine has no copy of the cluster's history or secrets.
-- ⚪ **a service account token is good on every node**. One signing key for the cluster, held by the voters.
+- ⚪ **every member holds the history and serves the API**. An elastic machine is a full peer from the moment it is admitted.
+- ⚪ **a service account token is good on every node**. One signing key for the system, usable through any member.
 
 ### reach: pods on two machines are one cluster to each other
 
@@ -53,6 +53,7 @@ In building order. The name is the test that will hold it.
 - ⚪ **a machine that leaves is drained first and forgotten after**. Its pods move, then its membership ends, then the machine does.
 - ⚪ **a machine that vanishes gives its pods back**. Its pods are placed elsewhere, and it cannot come back and run them twice.
 - ⚪ **three voters outlive any one of them**. A learner is made a voter when one is missing, and never by itself.
+- ⚪ **any member can be elected a voter and none is named one**. Members are scored on what is seen of them; a short life counts against.
 - ⚪ **a store comes back from its copy outside the cluster**. Losing every voter loses minutes, not the cluster.
 - ⚪ **a rule of placement is obeyed or refused, never ignored**. Affinity and spread are judged, or the pod says they cannot be.
 - ⚪ **a volume follows its pod to another machine**. Attach and detach are called, and one machine at a time holds a disk.
@@ -66,18 +67,36 @@ In building order. The name is the test that will hold it.
 - ⚪ **a ceiling stops buying and tells a person**. The last machine allowed is the last one bought.
 - ⚪ **growing goes on without the mesh**. News lost is asked for again; only a lost majority stops a claim.
 - ⚪ **a karpenter pool written elsewhere works here**. NodePool and NodeClaim are served in process and mean the same.
+- ⚪ **breathe asks for machines here as it does on karpenter**. It mints NodeClaims already; it must need no word changed.
+- ⚪ **with no spot to be had a pod waits and a person is told**. On-demand is off until somebody turns it on.
+- ⚪ **a changed setting is one new generation and no restart**. Declared in git, held in memory, taken whole or refused whole.
+- ⚪ **a setting tells what it will move before it moves it**. The machines and pods it reaches are listed, then it acts.
+- ⚪ **a reclaimed machine leaves no gap in any service that can move**. The default of every pool: votes and leases go first, new pods are ready, then old ones end.
+- ⚪ **room for moved pods is breathed out of the machines already here**. Breathe shrinks what is oversized in place, which is quicker than a new machine.
+- ⚪ **a pod that cannot move without a gap says so before it is placed on spot**. One copy on one disk has a gap; the owner reads it at the start, not at the reclaim.
 
 ### warm: room is ready before it is needed
 
 - ⚪ **room kept free covers what arrives while a machine comes**. The floor is sized from the measured time and the measured arrivals.
 - ⚪ **a stocked machine wakes on the image its pool names**. Old stock is replaced while it sleeps.
-- ⚪ **a machine being taken back is replaced before it is drained**. Two minutes are enough only if the next one is already coming.
+- ⚪ **spare room outlives the largest machine that may be taken back**. Two minutes are less than a new machine takes, so the room must be there first.
+- ⚪ **an auction in the background keeps the next offer ready**. Its own system, behind breathe's auction seam. Until it exists the cloud's own choice is taken.
 
 ### renew: a chart changes what machines are made of
 
 - ⚪ **nothing writes a ring outside its own**. A chart can ask for another image; it can never edit a running floor.
+- ⚪ **every ground a system can stand on starts and ends cleanly**. Given, tended and own are each raised and taken down on the simulated cloud.
+- ⚪ **a system on its own ground cannot remove what it stands on**. To delete or replace the ground takes a hand from outside.
 - ⚪ **a new image takes one machine before it takes the rest**. The first must be ready and stay ready; the image before it is kept.
 - ⚪ **a spec edit rebuilds no daemon**. The spec is read by people and checks, so it is no input of the binary.
+
+### border: clusters in two places use each other and need each other for nothing
+
+- ⚪ **two systems are neighbours only when both say so**. Each names the other and knows it by its key.
+- ⚪ **a system tells its neighbour only what its policy lets out**. What is let in is chosen the same way, on the other side.
+- ⚪ **news that has passed through a system is not believed there again**. News carries the path it took, so nothing goes round for ever.
+- ⚪ **a silent neighbour is withdrawn and nothing inside stops**. No quorum ever spans a border.
+- ⚪ **a pod reaches a service that a neighbour offers**. The offer is a name here and a path to there.
 
 ## In the way today
 
@@ -97,18 +116,25 @@ Read from the code. When the code changes, the check says so.
 | a volume is never attached to a machine | `engenho-runtime/src` | a volume follows its pod to another machine |
 | nothing here asks a cloud for a machine | `engenho-runtime/src` | a second try at one claim buys one machine |
 
+## Decided
+
+By the operator, 2026-12-25.
+
+- a machine is an equal member of its system; systems gossip at their borders
+- engenho may ask any cloud for what it needs, directly
+- spot alone is the default; an auction in the background comes later, as its own system
+- Karpenter's kinds are the face, and we add to them where we want more
+- a system may own the network around it, or live in one that others own
+- the rules of growing are blue inside engenho, set in memory by what git declares
+- a machine being taken back is left without downtime, by default, with breathe
+
 ## For the operator
 
 Built as written until answered.
 
 | ❓ | built as | against |
 |---|---|---|
-| Is an elastic machine a full peer, or a leaf that holds only its own? | a leaf; the voters are few and named | docs/FLEET-DESIGN.md and docs/EVERY-NODE-ONE-CLUSTER.md make every node a full peer |
-| May engenho ask EC2 directly for elastic machines? | yes, under a committed claim; standing things stay declared | the house rule that infrastructure is declared to pangea-operator |
-| Are Karpenter's kinds the face? | yes, with one kind of our own for the image and network | nothing |
-| Which cluster owns the ether of a cloud cluster? | a cluster that does not run on it | nothing |
-| May a pool pay the full price when no cheaper source answers in time? | yes, up to its ceiling | the house default of spot only |
-| Where do the laws of growing live? | in blue inside engenho, held to breathe's own answers by shared cases | breathe has them in Rust |
+| Where is the edge of a system? | one site or one cloud region is one system | docs/EVERY-NODE-ONE-CLUSTER.md puts the whole fleet in one cluster |
 
 ## Rings
 
@@ -116,12 +142,42 @@ One writer each, never from further in. An inner ring asks; it does not write ou
 
 | ring | written by | changed by asking for |
 |---|---|---|
-| ether | another cluster, through declared infrastructure | a commit that the other cluster applies |
+| ether | whoever the system's ground names, through declared infrastructure | a commit that the ground's owner applies |
 | image | the image build, from one Nix module | a pool names another image; machines are replaced, never edited |
 | birth | the cloud, once, when the machine starts | a new machine |
-| cluster | the voters, through one leader | a write to the API |
+| cluster | the elected voters, through one leader | a write to the API |
 | release | a node release object, applied by the node itself | a chart that names the release |
 | workload | Helm and git | nothing; it is the innermost |
+
+## Systems
+
+Every machine in a system is an equal member. Systems gossip only at their borders.
+
+```mermaid
+flowchart LR
+  subgraph one["one system: a cloud region"]
+    a((member)) --- b((member)) --- c((speaker)) --- a
+  end
+  subgraph two["another system: a site"]
+    d((speaker)) --- e((member)) --- f((member)) --- d
+  end
+  c <-. gossip at the border .-> d
+```
+
+|  | is | members | decides | never |
+|---|---|---|---|---|
+| border | where two systems that agreed to be neighbours meet | speakers, elected on each side, so any member can be one | nothing; each side tells, and the other chooses what to believe | a vote, a key or a secret |
+| inside | one site or one cloud region, with one history | equal: each holds the history, serves the API and may be elected to anything | a majority of the voters its members elect | a machine that is less than the others because of where it was bought |
+
+## Grounds
+
+Who owns the network a system stands on. All three are valid.
+
+| ground | is | applied by | engenho may | starts | ends |
+|---|---|---|---|---|---|
+| given | somebody else owns the network, and we are guests in it | their own tools | read it, and start machines where it is told to | the names of the network and the role are handed in | its machines are ended; the ground is not ours to end |
+| tended | a neighbouring system owns it for us | pangea-operator on the neighbour | ask by commit; the neighbour applies | the neighbour makes the ground, then the first machines | the neighbour ends both |
+| own | the system controls the network around itself | pangea-operator inside it | add and change; to remove or replace takes a hand outside | a seed makes the ground and the first machines, then the system adopts both by import, with nothing to change as the proof | it is handed back to a seed or a neighbour first |
 
 ## The image
 
@@ -147,8 +203,9 @@ Only the quorum may stop a decision. Every other loss only slows things.
 
 | carrier | is | carries | if it is lost |
 |---|---|---|---|
-| quorum | raft among the voters | Declared, ConsensusMetadata, IdentityAndSecrets | no new decision until a majority is back; pods run on |
+| quorum | raft among the voters the members elect | Declared, ConsensusMetadata, IdentityAndSecrets | no new decision until a majority is back; pods run on |
 | mesh | QUIC gossip inside the one binary | Observed, Derived, Ephemeral | growing slows to asking again; it never stops |
+| border | gossip between neighbouring systems, through their speakers | Observed, Derived | the neighbour's offers are withdrawn; nothing inside stops |
 | content | closures and images by hash, from any peer that has them | Content | the cloud's store or a cache is asked instead |
 | disk | a volume, held by one machine at a time | WorkloadData | the pod waits for its volume, or for the copy of it |
 | outer | NATS, Vector and change capture, delivered by Helm, off until asked for | Observed, Derived | nothing inside the cluster notices |
@@ -207,7 +264,7 @@ Seven causes, one solver.
 | trend | use climbing towards the limit | claims before a pod has to wait |
 | clock | a schedule a person wrote | raises the floor for a known hour |
 | buffer | room asked to be kept free | keeps that room, and refills it when it is used |
-| notice | the cloud taking a machine back | claims a replacement first, then drains |
+| notice | the cloud taking a machine back, or saying that it soon may | moves its pods with no gap: room first, the new pod ready, then the old one ended |
 | drift | a machine on an older image than its pool names | replaces a few at a time, the first one alone |
 | idle | a machine whose pods fit elsewhere | drains it, after waiting longer than a machine takes to come |
 
@@ -222,7 +279,22 @@ The cheapest that is ready in time wins. ⚠️ is a guess, 📏 a measurement.
 | asleep | machines stopped with their memory saved | ⚠️ 30s | the disk and the saved memory | ➖ |
 | reserved | capacity already paid for | ⚠️ 60s | the whole price, used or not | ✅ |
 | spot | spare capacity, cheap, taken back at two minutes' notice | ⚠️ 60s | nothing | ✅ |
-| on_demand | the full price, kept as long as wanted | ⚠️ 60s | nothing | ✅ |
+| on_demand | the full price, kept as long as wanted | ⚠️ 60s | nothing | ➖ |
+
+## Settings
+
+Declared in git, held in memory. Each names everything a change is felt in.
+
+| setting | says | starts as | moves |
+|---|---|---|---|
+| buying | which sources may be used | spot | spot, reserved, on_demand, asked |
+| ceiling | the most a pool may hold | none: a pool without one buys nothing | waiting, trend, asked |
+| band | grow at, shrink at, aim at | 85, 70, 80 | trend, idle, asked, draining |
+| room | how much is kept free | 0 | buffer, room, stocked, asked |
+| stock | how many machines sleep ready | 0 | buffer, stocked, waking, leaving |
+| age | how old a machine may grow | 14d | drift, ready, draining |
+| pace | how many machines may change at once | 1, then a tenth | drift, notice, idle, draining |
+| patience | how long a pod waits before a dearer source that is on | 2m | waiting, asked |
 
 ## Laws of growing
 
@@ -231,7 +303,9 @@ In the order they win.
 - a machine is claimed in the committed history before it is bought
 - a machine no claim explains is ended, and a claim no machine answers is asked again
 - no pool passes its ceiling; a ceiling reached is told to a person
-- pods that must run are never refused to save money
+- only a source that is on is bought from; spot alone is on until a person says more
+- a pod that no source can hold waits, and a person is told; it is never paid for in silence
+- a machine to be taken back is left with no gap: the new pod is ready before the old one ends
 - the cheapest source that is ready within the pool's wait is taken
 - need younger than a machine takes to come may already be answered; it buys nothing twice
 - a pool grows at 85 percent of use, shrinks at 70, and aims at 80

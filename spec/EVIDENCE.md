@@ -18,7 +18,9 @@ The list is `claims` in the spec, checked against the source each time.
 
 | Choice | Rests on | |
 |---|---|---|
-| An elastic machine is a leaf | A voter that comes and goes puts the majority at risk; spot machines go at two minutes' notice | 📖 |
+| Every machine in a system is an equal member; systems gossip at borders | The operator, 2026-12-25: autonomous systems | 🟢 decided |
+| Equal members, few votes at a time | A voter that comes and goes puts the majority at risk, so voters are elected, and a short-lived machine scores low ([EVERY-NODE §4](../docs/EVERY-NODE-ONE-CLUSTER.md)) | 📖 |
+| ⚠️ The price of equality | Every machine holds the whole history, so its disk and its traffic grow with the system. Not measured | ⚠️ |
 | Decisions in raft, news on the mesh | A lost claim buys a machine twice; a lost price costs one more question | 📖 |
 | NATS and Vector outside, optional | A server every node needs is a second daemon (IMPROVEMENT-PLAN §5.1) | 📖 |
 | Our own stopped machines, not a warm pool | A [warm pool](https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html) takes no spot and no weights, and gives an Auto Scaling group a say beside our solver | 📖 |
@@ -27,6 +29,9 @@ The list is `claims` in the spec, checked against the source each time.
 | Proof of the image is possible | [Attestable AMIs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/attestable-ami.html) support NixOS on both architectures | 📖 |
 | Notices are hints | AWS sends the interruption notice on a best-effort basis | 📖 |
 | Ask in batches, and wait between | [RunInstances and StartInstances: 5 at once, then 2 a second](https://docs.aws.amazon.com/ec2/latest/devguide/ec2-api-throttling.html) | 📖 |
+| Breathe works here unchanged | It already [mints `NodeClaim`s](https://github.com/pleme-io/breathe) on Karpenter; its auction crate has the seam and no general implementation | 🟢 read in its code |
+| No gap needs spare room first | Two minutes' notice against about 45 s for a k3s node to be ready, before any pod starts; the rebalance signal may come earlier, or not at all | 📖 |
+| ⚠️ One copy on one disk has a gap | The disk must leave one machine before it joins another | 📖 |
 | Karpenter's kinds as the face | Pools written for it exist already, and [CapacityBuffer](https://karpenter.sh/docs/concepts/capacitybuffers/) is shared by several scalers | 📖 |
 | Need younger than a machine's arrival buys nothing twice | On another cluster, 42 machines were started in 3 hours to hold 4 | 🟢 |
 

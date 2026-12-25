@@ -16,10 +16,10 @@ def rings()
   [
     {
       name: :ether,
-      holds: "account, network, roles, the voters' own machines, the image catalog",
+      holds: "account, network, roles, the first machines, the image catalog",
       writer: :ether,
-      by: "another cluster, through declared infrastructure",
-      asks: "a commit that the other cluster applies"
+      by: "whoever the system's ground names, through declared infrastructure",
+      asks: "a commit that the ground's owner applies"
     },
     {
       name: :image,
@@ -39,7 +39,7 @@ def rings()
       name: :cluster,
       holds: "the committed history, claims, membership, the elastic machines",
       writer: :cluster,
-      by: "the voters, through one leader",
+      by: "the elected voters, through one leader",
       asks: "a write to the API"
     },
     {
@@ -57,6 +57,113 @@ def rings()
       asks: "nothing; it is the innermost"
     }
   ]
+end
+
+@doc """
+systems: how machines are grouped. An autonomous system is one engenho cluster in one place, and every machine in it is an equal member. Systems are neighbours, never one cluster: they meet at a border and gossip there.
+
+    systems[:inside][:is] #=> "one site or one cloud region, with one history"
+"""
+def systems()
+  {
+    inside: {
+      is: "one site or one cloud region, with one history",
+      members: "equal: each holds the history, serves the API and may be elected to anything",
+      decides: "a majority of the voters its members elect",
+      never: "a machine that is less than the others because of where it was bought"
+    },
+    border: {
+      is: "where two systems that agreed to be neighbours meet",
+      members: "speakers, elected on each side, so any member can be one",
+      decides: "nothing; each side tells, and the other chooses what to believe",
+      never: "a vote, a key or a secret"
+    }
+  }
+end
+
+@doc """
+grounds: who owns what a system stands on: the account, the network, the roles. Every arrangement here is valid, and a system says which one it is in. `may` is all engenho does to that ground, through pangea-operator, which refuses to delete or replace by default.
+
+    map((g) -> g[:name], grounds) #=> [:given, :tended, :own]
+"""
+def grounds()
+  [
+    {
+      name: :given,
+      is: "somebody else owns the network, and we are guests in it",
+      by: "their own tools",
+      may: "read it, and start machines where it is told to",
+      starts: "the names of the network and the role are handed in",
+      ends: "its machines are ended; the ground is not ours to end"
+    },
+    {
+      name: :tended,
+      is: "a neighbouring system owns it for us",
+      by: "pangea-operator on the neighbour",
+      may: "ask by commit; the neighbour applies",
+      starts: "the neighbour makes the ground, then the first machines",
+      ends: "the neighbour ends both"
+    },
+    {
+      name: :own,
+      is: "the system controls the network around itself",
+      by: "pangea-operator inside it",
+      may: "add and change; to remove or replace takes a hand outside",
+      starts: "a seed makes the ground and the first machines, then the system adopts both by import, with nothing to change as the proof",
+      ends: "it is handed back to a seed or a neighbour first"
+    }
+  ]
+end
+
+@doc """
+settings: what a person may turn, each with where it lands. They are declared in git, delivered by Helm, and held in memory as one value: a change is one new generation, taken whole or not at all, without a restart. `moves` names every trigger, source and machine state a change is felt in, so what follows from it is known before it is made.
+
+    first(map((k) -> k[:name], settings)) #=> :buying
+"""
+def settings()
+  map(
+    (k) -> {name: k[0], says: k[1], starts_as: k[2], moves: k[3]},
+    [
+      [
+        :buying,
+        "which sources may be used",
+        "spot",
+        %i[spot reserved on_demand asked]
+      ],
+      [
+        :ceiling,
+        "the most a pool may hold",
+        "none: a pool without one buys nothing",
+        %i[waiting trend asked]
+      ],
+      [
+        :band,
+        "grow at, shrink at, aim at",
+        "85, 70, 80",
+        %i[trend idle asked draining]
+      ],
+      [:room, "how much is kept free", "0", %i[buffer room stocked asked]],
+      [
+        :stock,
+        "how many machines sleep ready",
+        "0",
+        %i[buffer stocked waking leaving]
+      ],
+      [:age, "how old a machine may grow", "14d", %i[drift ready draining]],
+      [
+        :pace,
+        "how many machines may change at once",
+        "1, then a tenth",
+        %i[drift notice idle draining]
+      ],
+      [
+        :patience,
+        "how long a pod waits before a dearer source that is on",
+        "2m",
+        %i[waiting asked]
+      ]
+    ]
+  )
 end
 
 @doc """
@@ -111,13 +218,13 @@ end
 @doc """
 carriers: what moves state between machines, and the classes of state each may carry. The classes are the ones `StateClass` names in engenho-types. `loss` is what happens when the carrier is gone: only the quorum may stop a decision.
 
-    map((c) -> c[:name], carriers) #=> [:quorum, :mesh, :content, :disk, :outer]
+    map((c) -> c[:name], carriers) #=> [:quorum, :mesh, :border, :content, :disk, :outer]
 """
 def carriers()
   [
     {
       name: :quorum,
-      is: "raft among the voters",
+      is: "raft among the voters the members elect",
       carries: %i[Declared ConsensusMetadata IdentityAndSecrets],
       says: "what changes who may act or what is bought",
       loss: "no new decision until a majority is back; pods run on"
@@ -128,6 +235,13 @@ def carriers()
       carries: %i[Observed Derived Ephemeral],
       says: "what only tells: load, notices, prices, refused offers",
       loss: "growing slows to asking again; it never stops"
+    },
+    {
+      name: :border,
+      is: "gossip between neighbouring systems, through their speakers",
+      carries: %i[Observed Derived],
+      says: "what one system offers another: services, room, health, and the path the news took",
+      loss: "the neighbour's offers are withdrawn; nothing inside stops"
     },
     {
       name: :content,
@@ -269,8 +383,8 @@ def triggers()
     },
     {
       name: :notice,
-      hears: "the cloud taking a machine back",
-      does: "claims a replacement first, then drains"
+      hears: "the cloud taking a machine back, or saying that it soon may",
+      does: "moves its pods with no gap: room first, the new pod ready, then the old one ended"
     },
     {
       name: :drift,
@@ -344,7 +458,7 @@ def sources()
       measured: false,
       costs: "nothing",
       verbs: %i[offers launch terminate list],
-      on: true
+      on: false
     }
   ]
 end
@@ -397,7 +511,9 @@ def laws()
     "a machine is claimed in the committed history before it is bought",
     "a machine no claim explains is ended, and a claim no machine answers is asked again",
     "no pool passes its ceiling; a ceiling reached is told to a person",
-    "pods that must run are never refused to save money",
+    "only a source that is on is bought from; spot alone is on until a person says more",
+    "a pod that no source can hold waits, and a person is told; it is never paid for in silence",
+    "a machine to be taken back is left with no gap: the new pod is ready before the old one ends",
     "the cheapest source that is ready within the pool's wait is taken",
     "need younger than a machine takes to come may already be answered; it buys nothing twice",
     "a pool grows at 85 percent of use, shrinks at 70, and aims at 80",
@@ -408,7 +524,7 @@ def laws()
 end
 
 @doc """
-faces: the kinds a person writes. They are kinds the world already knows, served by engenho itself, so a chart written for them works here unchanged.
+faces: the kinds a person writes. They are kinds the world already knows, served by engenho itself, so a chart written for them works here unchanged. What Karpenter does not say, engenho adds in its own kind or its own annotations, never by changing what theirs mean.
 
     map((f) -> f[:kind], faces) #=> ["NodePool", "NodeClaim", "CapacityBuffer", "NodeClass"]
 """
@@ -436,7 +552,7 @@ end
 @doc """
 rungs: the steps in the order they are built, each with what a person can do after it.
 
-    length(rungs) #=> 7
+    length(rungs) #=> 8
 """
 def rungs()
   [
@@ -449,7 +565,11 @@ def rungs()
     {name: :leave, gives: "machines come and go and nothing is lost"},
     {name: :breathe, gives: "the cluster buys and returns its own machines"},
     {name: :warm, gives: "room is ready before it is needed"},
-    {name: :renew, gives: "a chart changes what machines are made of"}
+    {name: :renew, gives: "a chart changes what machines are made of"},
+    {
+      name: :border,
+      gives: "clusters in two places use each other and need each other for nothing"
+    }
   ]
 end
 
@@ -494,14 +614,14 @@ def owed()
       ],
       [
         :join,
-        "a leaf holds only what its own pods need",
-        "An elastic machine has no copy of the cluster's history or secrets.",
+        "every member holds the history and serves the API",
+        "An elastic machine is a full peer from the moment it is admitted.",
         ["a machine joins without holding the cluster key"]
       ],
       [
         :join,
         "a service account token is good on every node",
-        "One signing key for the cluster, held by the voters.",
+        "One signing key for the system, usable through any member.",
         ["the shipped binary can join a cluster"]
       ],
       [
@@ -539,6 +659,15 @@ def owed()
         "three voters outlive any one of them",
         "A learner is made a voter when one is missing, and never by itself.",
         ["a machine that leaves is drained first and forgotten after"]
+      ],
+      [
+        :leave,
+        "any member can be elected a voter and none is named one",
+        "Members are scored on what is seen of them; a short life counts against.",
+        [
+          "every member holds the history and serves the API",
+          "three voters outlive any one of them"
+        ]
       ],
       [
         :leave,
@@ -601,6 +730,51 @@ def owed()
         ["a second try at one claim buys one machine"]
       ],
       [
+        :breathe,
+        "breathe asks for machines here as it does on karpenter",
+        "It mints NodeClaims already; it must need no word changed.",
+        ["a karpenter pool written elsewhere works here"]
+      ],
+      [
+        :breathe,
+        "with no spot to be had a pod waits and a person is told",
+        "On-demand is off until somebody turns it on.",
+        ["a second try at one claim buys one machine"]
+      ],
+      [
+        :breathe,
+        "a changed setting is one new generation and no restart",
+        "Declared in git, held in memory, taken whole or refused whole.",
+        ["a second try at one claim buys one machine"]
+      ],
+      [
+        :breathe,
+        "a setting tells what it will move before it moves it",
+        "The machines and pods it reaches are listed, then it acts.",
+        ["a changed setting is one new generation and no restart"]
+      ],
+      [
+        :breathe,
+        "a reclaimed machine leaves no gap in any service that can move",
+        "The default of every pool: votes and leases go first, new pods are ready, then old ones end.",
+        [
+          "a machine that leaves is drained first and forgotten after",
+          "a second try at one claim buys one machine"
+        ]
+      ],
+      [
+        :breathe,
+        "room for moved pods is breathed out of the machines already here",
+        "Breathe shrinks what is oversized in place, which is quicker than a new machine.",
+        ["a reclaimed machine leaves no gap in any service that can move"]
+      ],
+      [
+        :breathe,
+        "a pod that cannot move without a gap says so before it is placed on spot",
+        "One copy on one disk has a gap; the owner reads it at the start, not at the reclaim.",
+        ["a reclaimed machine leaves no gap in any service that can move"]
+      ],
+      [
         :warm,
         "room kept free covers what arrives while a machine comes",
         "The floor is sized from the measured time and the measured arrivals.",
@@ -620,18 +794,33 @@ def owed()
       ],
       [
         :warm,
-        "a machine being taken back is replaced before it is drained",
-        "Two minutes are enough only if the next one is already coming.",
-        [
-          "a machine that leaves is drained first and forgotten after",
-          "a second try at one claim buys one machine"
-        ]
+        "spare room outlives the largest machine that may be taken back",
+        "Two minutes are less than a new machine takes, so the room must be there first.",
+        ["a reclaimed machine leaves no gap in any service that can move"]
+      ],
+      [
+        :warm,
+        "an auction in the background keeps the next offer ready",
+        "Its own system, behind breathe's auction seam. Until it exists the cloud's own choice is taken.",
+        ["both clouds answer the same tests"]
       ],
       [
         :renew,
         "nothing writes a ring outside its own",
         "A chart can ask for another image; it can never edit a running floor.",
         []
+      ],
+      [
+        :renew,
+        "every ground a system can stand on starts and ends cleanly",
+        "Given, tended and own are each raised and taken down on the simulated cloud.",
+        ["both clouds answer the same tests"]
+      ],
+      [
+        :renew,
+        "a system on its own ground cannot remove what it stands on",
+        "To delete or replace the ground takes a hand from outside.",
+        ["every ground a system can stand on starts and ends cleanly"]
       ],
       [
         :renew,
@@ -648,47 +837,73 @@ def owed()
         "a spec edit rebuilds no daemon",
         "The spec is read by people and checks, so it is no input of the binary.",
         []
+      ],
+      [
+        :border,
+        "two systems are neighbours only when both say so",
+        "Each names the other and knows it by its key.",
+        ["any member can be elected a voter and none is named one"]
+      ],
+      [
+        :border,
+        "a system tells its neighbour only what its policy lets out",
+        "What is let in is chosen the same way, on the other side.",
+        ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :border,
+        "news that has passed through a system is not believed there again",
+        "News carries the path it took, so nothing goes round for ever.",
+        ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :border,
+        "a silent neighbour is withdrawn and nothing inside stops",
+        "No quorum ever spans a border.",
+        ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :border,
+        "a pod reaches a service that a neighbour offers",
+        "The offer is a name here and a path to there.",
+        [
+          "a pod on one machine reaches a pod on another",
+          "a system tells its neighbour only what its policy lets out",
+          "a silent neighbour is withdrawn and nothing inside stops"
+        ]
       ]
     ]
   )
 end
 
 @doc """
+decided: what the operator has settled, newest last.
+
+    length(decided) #=> 7
+"""
+def decided()
+  [
+    "a machine is an equal member of its system; systems gossip at their borders",
+    "engenho may ask any cloud for what it needs, directly",
+    "spot alone is the default; an auction in the background comes later, as its own system",
+    "Karpenter's kinds are the face, and we add to them where we want more",
+    "a system may own the network around it, or live in one that others own",
+    "the rules of growing are blue inside engenho, set in memory by what git declares",
+    "a machine being taken back is left without downtime, by default, with breathe"
+  ]
+end
+
+@doc """
 questions: what the operator has not decided. `built_as` is what this spec assumes until then, `against` what else says otherwise.
 
-    length(questions) #=> 6
+    length(questions) #=> 1
 """
 def questions()
   [
     {
-      asks: "Is an elastic machine a full peer, or a leaf that holds only its own?",
-      built_as: "a leaf; the voters are few and named",
-      against: "docs/FLEET-DESIGN.md and docs/EVERY-NODE-ONE-CLUSTER.md make every node a full peer"
-    },
-    {
-      asks: "May engenho ask EC2 directly for elastic machines?",
-      built_as: "yes, under a committed claim; standing things stay declared",
-      against: "the house rule that infrastructure is declared to pangea-operator"
-    },
-    {
-      asks: "Are Karpenter's kinds the face?",
-      built_as: "yes, with one kind of our own for the image and network",
-      against: "nothing"
-    },
-    {
-      asks: "Which cluster owns the ether of a cloud cluster?",
-      built_as: "a cluster that does not run on it",
-      against: "nothing"
-    },
-    {
-      asks: "May a pool pay the full price when no cheaper source answers in time?",
-      built_as: "yes, up to its ceiling",
-      against: "the house default of spot only"
-    },
-    {
-      asks: "Where do the laws of growing live?",
-      built_as: "in blue inside engenho, held to breathe's own answers by shared cases",
-      against: "breathe has them in Rust"
+      asks: "Where is the edge of a system?",
+      built_as: "one site or one cloud region is one system",
+      against: "docs/EVERY-NODE-ONE-CLUSTER.md puts the whole fleet in one cluster"
     }
   ]
 end

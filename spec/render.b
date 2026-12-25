@@ -15,7 +15,9 @@ use(
     carriers
     cloud
     clouds
+    decided
     faces
+    grounds
     image
     laws
     machine
@@ -23,7 +25,9 @@ use(
     questions
     rings
     rungs
+    settings
     sources
+    systems
     triggers
   ]
 )
@@ -92,6 +96,21 @@ def rings_drawn()
   )
 end
 
+def systems_drawn()
+  drawn(
+    [
+      "flowchart LR",
+      "  subgraph one[\"one system: a cloud region\"]",
+      "    a((member)) --- b((member)) --- c((speaker)) --- a",
+      "  end",
+      "  subgraph two[\"another system: a site\"]",
+      "    d((speaker)) --- e((member)) --- f((member)) --- d",
+      "  end",
+      "  c <-. gossip at the border .-> d"
+    ]
+  )
+end
+
 def machine_drawn()
   drawn(
     append(
@@ -131,6 +150,32 @@ def scaling()
     table(
       ["ring", "written by", "changed by asking for"],
       map((r) -> [to_s(r[:name]), r[:by], r[:asks]], rings)
+    ),
+    section(
+      "Systems",
+      "Every machine in a system is an equal member. Systems gossip only at their borders."
+    ),
+    systems_drawn,
+    table(
+      ["", "is", "members", "decides", "never"],
+      map(
+        fn(k)
+          s = get(systems, k)
+          [to_s(k), s[:is], s[:members], s[:decides], s[:never]]
+        end,
+        keys(systems)
+      )
+    ),
+    section(
+      "Grounds",
+      "Who owns the network a system stands on. All three are valid."
+    ),
+    table(
+      ["ground", "is", "applied by", "engenho may", "starts", "ends"],
+      map(
+        (g) -> [to_s(g[:name]), g[:is], g[:by], g[:may], g[:starts], g[:ends]],
+        grounds
+      )
     ),
     section("The image", image[:source]),
     table(
@@ -208,6 +253,17 @@ def scaling()
         sources
       )
     ),
+    section(
+      "Settings",
+      "Declared in git, held in memory. Each names everything a change is felt in."
+    ),
+    table(
+      ["setting", "says", "starts as", "moves"],
+      map(
+        (k) -> [to_s(k[:name]), k[:says], k[:starts_as], words(k[:moves])],
+        settings
+      )
+    ),
     section("Laws of growing", "In the order they win."),
     bullets(laws),
     section(
@@ -247,6 +303,8 @@ def work()
       ["🔴 today", "where", "ended by"],
       map((c) -> [c[:says], "`#{c[:file]}`", c[:ends]], claims)
     ),
+    section("Decided", "By the operator, 2026-12-25."),
+    bullets(decided),
     section("For the operator", "Built as written until answered."),
     table(
       ["❓", "built as", "against"],

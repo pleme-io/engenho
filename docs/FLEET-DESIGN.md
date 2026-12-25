@@ -13,6 +13,11 @@
 > The consensus seals (durable votes, quorum-gated promotion, fencing, and the
 > tier of each) live in [RECOVERABLE-STATE.md](RECOVERABLE-STATE.md).
 
+> **Decided 2026-12-25:** machines are equal members of an *autonomous system*
+> (one site or cloud region, one history). Systems are neighbours that gossip at
+> their borders; no quorum spans two. Where this page says one cluster for the
+> whole fleet, read one system. [The spec](../spec/MAP.md) § Systems.
+
 ## 0. The destination
 
 1. **engenho runs on every node, and every node is a full peer.** No node is
