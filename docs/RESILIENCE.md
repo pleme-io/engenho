@@ -28,7 +28,9 @@
 > such to signal and never get stuck and go online and learn of any
 > tests we can run to prove resiliency I think jepsen comes to mind"*
 
-## What's typed + shipping today
+## What is typed and tested, in no shipped binary
+
+These formations live in `engenho-revoada`, which the daemon does not link.
 
 ### 1. The typed strategy interface
 

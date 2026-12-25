@@ -1,0 +1,400 @@
+@moduledoc """
+shiyou (仕様, a specification): what engenho is, written once: the layers its crates belong to, what it promises, what is true of the code today, what is owed, and which document speaks for what.
+
+A change to engenho starts here, and the code is then brought to agree.
+`shiyou/scale` is the part about growing and shrinking by machines. What is
+wanted and not built is in `owed`, so nothing here reads as done before it is.
+
+    name #=> "engenho"
+"""
+
+@doc """
+name: what this spec is of.
+
+    name #=> "engenho"
+"""
+def name()
+  "engenho"
+end
+
+@doc """
+law: the few sentences every change to engenho is judged by.
+
+    length(law) #=> 7
+"""
+def law()
+  [
+    "engenho is one binary; a second daemon is a fact about the world, never a need",
+    "the Kubernetes API is the contract, and everything under it is ours",
+    "blue decides from facts and reaches nothing; Rust gathers the facts and applies the verdict",
+    "what changes who may act is committed by a quorum; what only tells travels on the fabric",
+    "not seen is its own answer, never read as healthy, absent or zero",
+    "every byte has a class, and every class has a way back",
+    "a thing has one writer, and the writer stands outside it"
+  ]
+end
+
+@doc """
+layers: the crates by the layer they belong to, in the order a request falls through them. `parts` are workspace members, `hears` the layers a crate's normal dependencies may reach besides its own, `gives` what the layer hands on. A crate belongs to one layer.
+
+    map((l) -> l[:name], take(2, layers)) #=> [:ground, :settings]
+"""
+def layers()
+  [
+    {
+      name: :ground,
+      gives: "kinds, wire formats, content addresses and the blue engine, as plain values",
+      parts: %w[
+        engenho-types
+        engenho-substrate
+        engenho-substrate-core
+        engenho-kube-proto
+        engenho-control-types
+        engenho-serve
+        engenho-blue
+      ],
+      hears: []
+    },
+    {
+      name: :settings,
+      gives: "what a node was told to be, typed and checked before anything opens",
+      parts: %w[
+        engenho-config
+        engenho-cluster-config
+        engenho-cluster-config-render
+      ],
+      hears: [:ground]
+    },
+    {
+      name: :truth,
+      gives: "one ordered history of every object, and how nodes agree on it",
+      parts: %w[engenho-store engenho-etcd engenho-teia engenho-revoada],
+      hears: %i[ground settings]
+    },
+    {
+      name: :seams,
+      gives: "the contracts others plug into: network, volumes, units, a client",
+      parts: %w[engenho-cni engenho-csi engenho-unit engenho-kube-client],
+      hears: [:ground]
+    },
+    {
+      name: :judgement,
+      gives: "what should happen next: placement, reconciliation, git",
+      parts: %w[engenho-scheduler engenho-controllers engenho-gitops],
+      hears: %i[ground settings truth seams]
+    },
+    {
+      name: :hands,
+      gives: "pods running on this machine",
+      parts: ["engenho-kubelet"],
+      hears: %i[ground settings truth seams judgement]
+    },
+    {
+      name: :faces,
+      gives: "every way to ask: the Kubernetes API, the control API, MCP",
+      parts: %w[
+        engenho-apiserver
+        engenho-control-server
+        engenho-control-client
+        engenho-mcp
+      ],
+      hears: %i[ground settings truth seams judgement]
+    },
+    {
+      name: :whole,
+      gives: "the daemon: every part constructed, started, watched and stopped",
+      parts: %w[engenho-runtime engenho],
+      hears: %i[ground settings truth seams judgement hands faces]
+    },
+    {
+      name: :bench,
+      gives: "oracles, generators and drafts that ship in no daemon",
+      parts: %w[
+        engenho-diff
+        engenho-oracle
+        engenho-kube-codegen
+        engenho-substrate-props
+        engenho-substrate-incubator
+        engenho-sui-typescape
+        engenho-fonte
+        engenho-fonte-cli
+      ],
+      hears: %i[ground settings truth seams judgement hands faces whole]
+    }
+  ]
+end
+
+@doc """
+promises: what engenho already keeps, each held by the test whose name it carries. This is the start of the list, not all engenho does: a promise joins when someone needs to rely on it.
+
+    promises[0][:layer] #=> :truth
+"""
+def promises()
+  map(
+    (p) -> {layer: p[0], name: p[1], says: p[2]},
+    [
+      [
+        :truth,
+        "an identical put keeps its resource version and commits nothing",
+        "A write that changes nothing makes no history."
+      ],
+      [
+        :truth,
+        "every catalog kind has a class",
+        "Every stored kind says how it comes back after a loss."
+      ],
+      [
+        :truth,
+        "a node with seeds boots as a learner serves what the leader wrote and its own writes reach the leader",
+        "A second node can join, follow and write through the leader, in a build that has the mesh."
+      ],
+      [
+        :truth,
+        "a quic fabric is refused at parse by a build without it",
+        "A build with no mesh says so instead of running alone in silence."
+      ],
+      [
+        :judgement,
+        "a cluster controller stands by on a learner and runs on the leader",
+        "One copy of each cluster loop acts at a time."
+      ],
+      [
+        :judgement,
+        "the unschedulable condition is pod scheduled false",
+        "A pod no node can take says so, in the condition a scaler reads."
+      ],
+      [
+        :judgement,
+        "a cordoned node is rejected as cordoned not as tainted",
+        "A cordoned node takes no new pod, and the reason is the true one."
+      ],
+      [
+        :judgement,
+        "a nix image needs the native runtime and any other image needs oci",
+        "What a pod needs is read from its image, never written by hand."
+      ],
+      [
+        :judgement,
+        "a stale lease moves the stored node to unknown with a new revision and an event",
+        "A silent node is told as unknown, once, where everyone can see it."
+      ],
+      [
+        :faces,
+        "a spent budget is a 429 naming it",
+        "A disruption budget stops an eviction and is named in the refusal."
+      ],
+      [
+        :faces,
+        "the api returns a decrypted secret after a restart",
+        "Secrets are sealed on disk and still readable after a restart."
+      ],
+      [
+        :hands,
+        "an outliving backend adopts running workloads",
+        "The daemon can be replaced while its pods run on, where a node asks for that."
+      ],
+      [
+        :hands,
+        "a missing closure with a broken store is unavailable naming the path",
+        "A closure that cannot be had is named, never waited for in silence."
+      ],
+      [
+        :whole,
+        "the closure reaches through the runtime and stops at revoada",
+        "What ships is known by name, and drafts stay out of it."
+      ]
+    ]
+  )
+end
+
+@doc """
+claims: what is true of the code today and stands between engenho and more than one machine. Each is seen as a text that is there or gone, so the day the code changes the check asks for this list to be settled. `ends` names the debt that will end it.
+
+    map((c) -> c[:stands], take(1, claims)) #=> [:gone]
+"""
+def claims()
+  map(
+    (c) -> {says: c[0], file: c[1], text: c[2], stands: c[3], ends: c[4]},
+    [
+      [
+        "the shipped binary has no mesh, so it can only be a cluster of one",
+        "engenho/Cargo.toml",
+        "mesh-quic",
+        :gone,
+        "the shipped binary can join a cluster"
+      ],
+      [
+        "joining needs the cluster's own private key",
+        "engenho-runtime/src/membership.rs",
+        "JoinKey::derive(&ca_key_pem)",
+        :there,
+        "a machine joins without holding the cluster key"
+      ],
+      [
+        "a node that joined is never made a voter",
+        "engenho-runtime/src",
+        ".promote_voter(",
+        :gone,
+        "three voters outlive any one of them"
+      ],
+      [
+        "a node that left stays a member",
+        "engenho-store/src",
+        "RemoveNodes",
+        :gone,
+        "a machine that leaves is drained first and forgotten after"
+      ],
+      [
+        "pods on a node that died stay bound to it",
+        "engenho-runtime/src",
+        "node.kubernetes.io/unreachable",
+        :gone,
+        "a machine that vanishes gives its pods back"
+      ],
+      [
+        "no node has its own range of pod addresses",
+        "engenho-runtime/src",
+        "podCIDR",
+        :gone,
+        "a pod on one machine reaches a pod on another"
+      ],
+      [
+        "a native pod says its address is loopback",
+        "engenho-kubelet/src/native_backend.rs",
+        "HOST_NETWORK_POD_IP: &str = \"127.0.0.1\"",
+        :there,
+        "a pod on one machine reaches a pod on another"
+      ],
+      [
+        "the scheduler ignores affinity and spread, and says nothing",
+        "engenho-scheduler/src/filter.rs",
+        "check_affinity(",
+        :gone,
+        "a rule of placement is obeyed or refused, never ignored"
+      ],
+      [
+        "a node cannot say which cloud machine it is",
+        "engenho-runtime/src",
+        "providerID",
+        :gone,
+        "a machine joins without holding the cluster key"
+      ],
+      [
+        "a volume is never attached to a machine",
+        "engenho-runtime/src",
+        "controller_publish",
+        :gone,
+        "a volume follows its pod to another machine"
+      ],
+      [
+        "nothing here asks a cloud for a machine",
+        "engenho-runtime/src",
+        "NodeClaim",
+        :gone,
+        "a second try at one claim buys one machine"
+      ]
+    ]
+  )
+end
+
+@doc """
+chapters: every document, and how far to believe it. `:current` says what the code does, `:plan` what is wanted, `:record` what was measured on a day, `:draft` is fenced off, and `:mixed` states wishes as facts in places; `why` says where. A document speaks for its reasons; this spec speaks for what is so.
+
+    chapters["docs/FABRIC.md"][0] #=> :draft
+"""
+def chapters()
+  {
+    "README.md" => [
+      :mixed,
+      "the front page; its contract table is dated row by row"
+    ],
+    "CLAUDE.md" => [:current, "how to build, test and change engenho"],
+    "M0-ROADMAP.md" => [:record, "the first road to one node, from June"],
+    "M0.1-PLAN.md" => [:record, "the first single node, step by step"],
+    "docs/API-SURFACE.md" => [:plan, "more faces from one model"],
+    "docs/CI-PIPELINE.md" => [:current, "what runs on a push and on a tag"],
+    "docs/CNI-CSI-PROGRAMME.md" => [
+      :record,
+      "both plugin contracts built; attaching a pod or a volume is not called"
+    ],
+    "docs/CONSISTENCY-FABRIC.md" => [
+      :plan,
+      "a tier for each resource; only the strong one runs"
+    ],
+    "docs/CONTROL-PLANE.md" => [:current, "managing the daemon itself"],
+    "docs/DISTRIBUTED.md" => [
+      :plan,
+      "revoada: roles that move; linked by no shipped binary"
+    ],
+    "docs/ENGENHO-LOCAL-FAST-BRINGUP.md" => [
+      :record,
+      "why an early local cluster was slow to start"
+    ],
+    "docs/EVERY-NODE-ONE-CLUSTER.md" => [
+      :plan,
+      "one cluster of every node; the mesh and the learner's join are built behind a feature"
+    ],
+    "docs/FABRIC.md" => [
+      :draft,
+      "NATS as engenho's own fabric, decided against"
+    ],
+    "docs/FLEET-DESIGN.md" => [
+      :plan,
+      "classes of state, leased roles, placement, and the node as a release"
+    ],
+    "docs/IMPROVEMENT-DELTA.md" => [:record, "what changed against the plan"],
+    "docs/IMPROVEMENT-PLAN.md" => [
+      :record,
+      "defects by class at one commit, and the order to end them"
+    ],
+    "docs/K9S-CONFORMANCE.md" => [:current, "what k9s asks and what answers"],
+    "docs/LEAN.md" => [:plan, "what engenho owns and what it composes"],
+    "docs/LOCAL-BRINGUP.md" => [:current, "one node on this machine"],
+    "docs/M0-ROADMAP.md" => [:record, "the kinds, generated"],
+    "docs/MANY-FACES.md" => [:plan, "one truth under several APIs"],
+    "docs/NATIVE-GITOPS.md" => [
+      :current,
+      "the Flux kinds served, and which are reconciled"
+    ],
+    "docs/PITR-READINESS.md" => [
+      :record,
+      "what a database restore needs of engenho"
+    ],
+    "docs/QUALIFICATION.md" => [
+      :current,
+      "the gaps found by running real manifests"
+    ],
+    "docs/RECOVERABLE-STATE.md" => [
+      :plan,
+      "votes, fencing, and what comes back"
+    ],
+    "docs/RESILIENCE.md" => [
+      :plan,
+      "formations that survive losses; typed in a crate no daemon links"
+    ],
+    "docs/SECURITY.md" => [:current, "what a pod gets by saying nothing"],
+    "docs/STATE-MACHINES.md" => [:current, "each machine and its source"],
+    "docs/STRATEGY.md" => [:plan, "one truth, many faces, attested bits"],
+    "docs/TESTING-A-RUNTIME.md" => [
+      :current,
+      "how a container runtime is proven"
+    ],
+    "docs/TYPESCAPE.md" => [:current, "the typed universe, by source"],
+    "docs/WHY-ENGENHO.md" => [:current, "the case for it"]
+  }
+end
+
+@doc """
+standings: what each standing of a chapter means.
+
+    standings[:draft] #=> "is fenced off"
+"""
+def standings()
+  {
+    current: "says what the code does",
+    plan: "says what is wanted",
+    record: "says what was measured on its day",
+    draft: "is fenced off",
+    mixed: "states a wish as a fact in places"
+  }
+end

@@ -11,9 +11,13 @@
       url = "github:pleme-io/blue";
       inputs.substrate.follows = "substrate";
     };
+    bidama-tsukiawase = {
+      url = "github:pleme-io/bidama-tsukiawase";
+      flake = false;
+    };
   };
 
-  outputs = { self, substrate, nixpkgs, blue, ... }:
+  outputs = { self, substrate, nixpkgs, blue, bidama-tsukiawase, ... }:
     let
       inherit (nixpkgs) lib;
 
@@ -363,6 +367,14 @@
         env = { ENGENHO_CRI_COMMAND = command; };
       };
 
+      specPrograms = { spec-check = "check.b"; spec-render = "render.b"; };
+      specPath = "${bidama-tsukiawase}/bidamas:${./spec}";
+      specApp = system: name: program:
+        (pkgsFor system).runCommand name { nativeBuildInputs = [ (pkgsFor system).makeWrapper ]; } ''
+          makeWrapper ${(bluePkgsFor system).blue-with-bidamas}/bin/blue $out/bin/${name} \
+            --set BLUE_PATH ${specPath} --add-flags "run --quiet ${./spec}/${program}"
+        '';
+
       # ── One merge for every output layer ───────────────────────────────
       # The layers used to be joined with a plain `//`, which replaces an
       # output that both sides declare. The module-trio layer declared
@@ -405,7 +417,7 @@
       #      it) carries every check below on this system.
       # Put a plain `//` back between the layers and (2) fails evaluation,
       # naming the checks that went missing.
-      requiredChecks = [ "build" "gen-confirm" "tests" "typed-config" ];
+      requiredChecks = [ "build" "gen-confirm" "spec" "tests" "typed-config" ];
       mergeKeepsBoth =
         (mergeOutputs { checks.s = { a = 1; }; } { checks.s = { b = 2; }; }).checks.s == { a = 1; b = 2; };
       mergeRefusesClash =
@@ -433,10 +445,22 @@
         apps = lib.genAttrs mcpSystems (system: lib.mapAttrs (name: command: {
           type = "app";
           program = "${criApp system name command}/bin/${name}";
-        }) criEntryPoints);
+        }) criEntryPoints // lib.mapAttrs (name: program: {
+          type = "app";
+          program = "${specApp system name program}/bin/${name}";
+        }) specPrograms);
         checks = lib.genAttrs mcpSystems (system: {
           cri-tool = (pkgsFor system).runCommand "engenho-cri-tool-tests" { } ''
             ${(bluePkgsFor system).blue-with-bidamas}/bin/blue test ${./tools/cri.b} > $out
+          '';
+          spec = (pkgsFor system).runCommand "engenho-spec" {
+            BLUE_PATH = specPath;
+          } ''
+            cd ${./.}
+            for program in shiyou/shiyou.b shiyou/scale/scale.b check.b render.b; do
+              ${(bluePkgsFor system).blue-with-bidamas}/bin/blue test ${./spec}/$program
+            done
+            ${(bluePkgsFor system).blue-with-bidamas}/bin/blue run ${./spec}/check.b > $out
           '';
         });
       }

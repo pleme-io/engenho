@@ -1,7 +1,9 @@
 # CNI + CSI — the plugin-contract programme
 
-**Status: IMPLEMENTED, 2026-08-30 — with one honest limit, stated in
-"What is NOT done" at the end.** The measurements below were taken before
+**Status: both contracts are implemented (2026-08-30); neither is fully
+called.** No node runs a CNI chain to attach a pod, and no volume is attached
+to a machine (CSI ControllerPublish), so a driver that needs attach, the AWS
+EBS one included, does not work yet: [the spec](../spec/MAP.md). The measurements below were taken before
 the work; they are kept as the starting position because they explain why
 each piece is shaped the way it is.
 

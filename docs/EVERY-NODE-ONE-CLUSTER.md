@@ -1,6 +1,9 @@
 # aldeia: every node, one cluster, eventually consistent behind the Kubernetes face
 
-Status: **plan** (2026-10-08, revision 3). Nothing here is built. Companion docs:
+Status: **plan** (2026-10-08, revision 3). Since then the QUIC mesh and a
+learner's join were built behind the `mesh-quic` feature, which the shipped
+binary does not have; §1 is the state of its day. What is owed now:
+[the spec](../spec/MAP.md). Companion docs:
 [FLEET-DESIGN.md](FLEET-DESIGN.md) (the whole-fleet design this adjusts),
 [RECOVERABLE-STATE.md](RECOVERABLE-STATE.md) (the guarantees and their seals),
 [CONSISTENCY-FABRIC.md](CONSISTENCY-FABRIC.md), [DISTRIBUTED.md](DISTRIBUTED.md),

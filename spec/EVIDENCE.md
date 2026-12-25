@@ -1,0 +1,44 @@
+# Why the spec says what it says
+
+What was measured, what was read, and what is a guess. Read on 2026-12-25.
+
+🟢 measured here · 📖 read in the source or the cloud's own pages · ⚠️ guess, to be measured
+
+## Where engenho stands
+
+```mermaid
+flowchart LR
+  one["🟢 one node<br/>serves, schedules, runs pods"] --> two["🔴 two nodes<br/>built behind a feature, not shipped"]
+  two --> cloud["🔴 cloud machines<br/>nothing asks for one"]
+```
+
+The list is `claims` in the spec, checked against the source each time.
+
+## Choices, and what each rests on
+
+| Choice | Rests on | |
+|---|---|---|
+| An elastic machine is a leaf | A voter that comes and goes puts the majority at risk; spot machines go at two minutes' notice | 📖 |
+| Decisions in raft, news on the mesh | A lost claim buys a machine twice; a lost price costs one more question | 📖 |
+| NATS and Vector outside, optional | A server every node needs is a second daemon (IMPROVEMENT-PLAN §5.1) | 📖 |
+| Our own stopped machines, not a warm pool | A [warm pool](https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html) takes no spot and no weights, and gives an Auto Scaling group a say beside our solver | 📖 |
+| Instant fleets for buying | [One attempt, and an answer for each machine](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instant-fleet.html). ⚠️ Deleting the fleet ends its machines | 📖 |
+| Sleeping with memory saved is off | [Hibernation](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/hibernating-prerequisites.html) needs under 150 GiB and an encrypted root, and does not list NixOS | 📖 |
+| Proof of the image is possible | [Attestable AMIs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/attestable-ami.html) support NixOS on both architectures | 📖 |
+| Notices are hints | AWS sends the interruption notice on a best-effort basis | 📖 |
+| Ask in batches, and wait between | [RunInstances and StartInstances: 5 at once, then 2 a second](https://docs.aws.amazon.com/ec2/latest/devguide/ec2-api-throttling.html) | 📖 |
+| Karpenter's kinds as the face | Pools written for it exist already, and [CapacityBuffer](https://karpenter.sh/docs/concepts/capacitybuffers/) is shared by several scalers | 📖 |
+| Need younger than a machine's arrival buys nothing twice | On another cluster, 42 machines were started in 3 hours to hold 4 | 🟢 |
+
+## Numbers
+
+| What | Value | |
+|---|---|---|
+| A k3s node on EC2, from start to ready | 43 to 48 s | 🟢 not engenho |
+| engenho on EC2, from launch to first pod | unknown | 🔴 first debt after the image |
+| Ready times in `sources`, limits in `machine` | first settings | ⚠️ |
+| Grow at 85, shrink at 70, aim at 80 | breathe's settings, in use | 📖 |
+
+## Beside this
+
+[FLEET-DESIGN](../docs/FLEET-DESIGN.md) · [EVERY-NODE-ONE-CLUSTER](../docs/EVERY-NODE-ONE-CLUSTER.md) · [IMPROVEMENT-PLAN](../docs/IMPROVEMENT-PLAN.md) · back to [the spec](README.md)

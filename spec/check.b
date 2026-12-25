@@ -1,0 +1,306 @@
+@moduledoc """
+engenho's spec held against engenho's code, both ways. `blue run spec/check.b` says where they part, one sentence each, and ends with status 1 when they do. `spec/render.b` writes what is read here as `spec/MAP.md`.
+
+    root #=> "."
+"""
+
+use("jisho", [:keys])
+use("retsu", %i[first flat_map index_of is_empty size])
+
+use("shiyou", %i[chapters claims layers promises standings])
+
+use(
+  "shiyou/scale",
+  %i[carriers cloud clouds ends machine owed rings rungs sources]
+)
+
+use(
+  "tsukiawase",
+  %i[
+    apart
+    crossed
+    disordered
+    misshapen
+    moved
+    paid
+    parts_of
+    stuck
+    tests_in
+    unheld
+    verdict
+  ]
+)
+
+@doc """
+root: the checkout that is read; `SPEC_ROOT` names another.
+
+    root #=> "."
+"""
+def root()
+  getenv("SPEC_ROOT", ".")
+end
+
+def at(path)
+  path_join(root, path)
+end
+
+def quoted_in(text)
+  parts = split(text, "\"")
+  map((i) -> parts[i], filter((i) -> i % 2 == 1, range(0, size(parts))))
+end
+
+@doc """
+members_in: the workspace members a root Cargo.toml lists.
+
+    members_in("members = []") #=> []
+"""
+def members_in(text)
+  quoted_in(first(split(split(text, "members = [")[1], "]")))
+end
+
+@doc """
+uses_in: the engenho crates a manifest names as normal dependencies; the ones for tests and builds are not counted.
+
+    uses_in("[package]") #=> []
+"""
+def uses_in(text)
+  step = fn(acc, line)
+    if starts_with?(line, "[")
+      {
+        on: ends_with?(line, "dependencies]") and
+          not contains?(line, "dev-dep") and
+          not contains?(line, "build-dep"),
+        found: acc[:found]
+      }
+    elsif acc[:on] and starts_with?(line, "engenho")
+      name = first(split(first(split(first(split(line, "=")), ".")), " "))
+      {on: true, found: append(acc[:found], [name])}
+    else
+      acc
+    end
+  end
+  distinct(
+    reduce(step, {on: false, found: []}, split(text, line_break))[:found]
+  )
+end
+
+def manifests(names)
+  map((n) -> [n, read_file(at("#{n}/Cargo.toml"))], names)
+end
+
+def sources_of(dir)
+  filter((p) -> ends_with?(p, ".rs") or ends_with?(p, ".b"), walk_dir(at(dir)))
+end
+
+def tests_of(names)
+  distinct(
+    flat_map(
+      append(names, %w[spec tools]),
+      (n) -> flat_map(sources_of(n), (p) -> tests_in(p, read_file(p)))
+    )
+  )
+end
+
+def read_at(path)
+  if ends_with?(path, ".rs") or ends_with?(path, ".toml")
+    read_file(at(path))
+  else
+    join(map((p) -> read_file(p), sources_of(path)), line_break)
+  end
+end
+
+def texts_for(said)
+  reduce(
+    (acc, f) -> assoc(acc, f, read_at(f)),
+    {},
+    distinct(map((c) -> c[:file], said))
+  )
+end
+
+def under_docs(name)
+  starts_with?(name, "docs/")
+end
+
+def documents(written)
+  append(
+    filter((n) -> not under_docs(n) and path_exists(at(n)), written),
+    map(
+      (p) -> "docs/#{split(p, "/docs/")[1]}",
+      filter((p) -> ends_with?(p, ".md"), walk_dir(at("docs")))
+    )
+  )
+end
+
+@doc """
+classes_in: the variants of `StateClass`, read from its Rust source.
+
+    classes_in("pub enum StateClass {}") #=> []
+"""
+def classes_in(text)
+  body = first(
+    split(split(text, "pub enum StateClass {")[1], join_lines(["", "}"]))
+  )
+  map(
+    (l) -> replace(replace(l, " ", ""), ",", ""),
+    filter(
+      fn(l)
+        ends_with?(l, ",") and not contains?(l, "//") and not contains?(l, "#")
+      end,
+      split(body, line_break)
+    )
+  )
+end
+
+@doc """
+outside: the rings written from further in than they are.
+
+    outside([{name: :a, writer: :b}, {name: :b, writer: :b}]) #=> ["ring a is written by b, which stands inside it"]
+"""
+def outside(all)
+  names = map((r) -> r[:name], all)
+  place = (n) -> index_of(names, n)
+  map(
+    fn(r)
+      "ring #{to_s(r[:name])} is written by #{to_s(r[:writer])}, which stands inside it"
+    end,
+    filter((r) -> place(r[:writer]) > place(r[:name]), all)
+  )
+end
+
+@doc """
+unanswered: what names a thing that nothing declares.
+
+    unanswered("source", "cloud verb", [{name: :spot, verbs: [:fly]}], :verbs, [:launch]) #=> ["source spot names the cloud verb fly, which is not declared"]
+"""
+def unanswered(kind, what, all, field, declared)
+  flat_map(
+    all,
+    fn(x)
+      map(
+        fn(v)
+          "#{kind} #{to_s(x[:name])} names the #{what} #{to_s(v)}, which is not declared"
+        end,
+        filter((v) -> not member?(v, declared), get(x, field))
+      )
+    end
+  )
+end
+
+def listed(all, field)
+  map((x) -> assoc(x, field, [get(x, field)]), all)
+end
+
+def scale_drift()
+  rung_names = map((r) -> r[:name], rungs)
+  classes = classes_in(read_file(at("engenho-types/src/state_class.rs")))
+  carried = distinct(
+    flat_map(carriers, (c) -> map((k) -> to_s(k), c[:carries]))
+  )
+  owed_names = map((o) -> o[:name], owed)
+  append(
+    outside(rings),
+    stuck(machine, ends),
+    apart("state class", carried, classes),
+    unanswered("source", "cloud verb", sources, :verbs, keys(cloud)),
+    unanswered("cloud", "cloud verb", clouds, :lacks, keys(cloud)),
+    unanswered("debt", "rung", listed(owed, :rung), :rung, rung_names),
+    unanswered(
+      "claim",
+      "debt",
+      map((c) -> {name: c[:says], ends: [c[:ends]]}, claims),
+      :ends,
+      owed_names
+    )
+  )
+end
+
+@doc """
+drift: every place the spec and the code part, as sentences.
+
+    drift #=> []
+"""
+def drift()
+  names = members_in(read_file(at("Cargo.toml")))
+  uses = flat_map(manifests(names), (m) -> map((d) -> [m[0], d], uses_in(m[1])))
+  tests = tests_of(names)
+  written = keys(chapters)
+  append(
+    apart("crate", parts_of(layers), names),
+    misshapen(layers),
+    crossed(layers, uses, []),
+    unheld(promises, tests),
+    paid(owed, tests),
+    disordered(owed),
+    moved(claims, texts_for(claims)),
+    apart("document", written, documents(written)),
+    unanswered(
+      "document",
+      "standing",
+      map((d) -> {name: d, is: [first(get(chapters, d))]}, written),
+      :is,
+      keys(standings)
+    ),
+    scale_drift
+  )
+end
+
+test "members are read from the root manifest"
+  assert members_in(
+    join_lines(["members = [", "  \"a\",", "  \"b\",", "]", "x = \"c\""])
+  ) == %w[a b]
+end
+
+test "a dependency for tests is no use of a crate"
+  text = join_lines(
+    [
+      "[dependencies]",
+      "engenho-a.workspace = true",
+      "serde = \"1\"",
+      "[dev-dependencies]",
+      "engenho-b = 1"
+    ]
+  )
+  assert uses_in(text) == ["engenho-a"]
+end
+
+test "classes are read without their comments"
+  text = join_lines(
+    [
+      "pub enum StateClass {",
+      "    /// A, b,",
+      "    Declared,",
+      "    Observed,",
+      "}",
+      "x,"
+    ]
+  )
+  assert classes_in(text) == %w[Declared Observed]
+end
+
+test "a writer that stands inside its own ring is found"
+  assert outside([{name: :a, writer: :a}, {name: :b, writer: :a}]) == []
+  assert size(outside([{name: :a, writer: :b}, {name: :b, writer: :b}])) == 1
+end
+
+test "the spec and the code agree"
+  assert drift == []
+end
+
+@doc """
+status: what the check ends with: 0 when there is nothing to say.
+
+    status([]) #=> 0
+"""
+def status(found)
+  if is_empty(found)
+    0
+  else
+    1
+  end
+end
+
+def main()
+  found = drift
+  write_stdout(unlines(verdict(found, owed)))
+  exit_with(status(found))
+end

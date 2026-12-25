@@ -1,5 +1,21 @@
 {
   "nodes": {
+    "bidama-tsukiawase": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798206388,
+        "narHash": "sha256-wW4mWvkkOdjAYlpY+ChBTeKSYi/lovv4kB2EyXmnSxo=",
+        "owner": "pleme-io",
+        "repo": "bidama-tsukiawase",
+        "rev": "3a3f4e6a789343f0ba2bc6720672eaaecc469306",
+        "type": "github"
+      },
+      "original": {
+        "owner": "pleme-io",
+        "repo": "bidama-tsukiawase",
+        "type": "github"
+      }
+    },
     "blue": {
       "inputs": {
         "crate2nix": "crate2nix",
@@ -2669,6 +2685,7 @@
     },
     "root": {
       "inputs": {
+        "bidama-tsukiawase": "bidama-tsukiawase",
         "blue": "blue",
         "nixpkgs": [
           "substrate",

@@ -237,14 +237,14 @@ clears? Reproduce by leaving a controller attached for hours, then plot
 | CRI (`runtime.v1`) | runtime substitutability | **SHIPPED** — `kubelet_backend: cri` drives containerd or CRI-O over the CRI socket: volumes, pod IP, securityContext, workingDir, stdio, grace, logs, namespaces, hostPort, DNS, sysctls and imagePullSecrets reach the runtime, each held by a typed `CriGap` that refuses the backend if it reopens. Streamed exec/attach, usage (`kubectl top`), readoption across a restart and a runtime handler per class (youki) work too. Oracle: `checks.x86_64-linux.cri-vm` and `cri-vm-crio`; how to test a runtime and every fix it depends on: [docs/TESTING-A-RUNTIME.md](docs/TESTING-A-RUNTIME.md#prerequisites) |
 | CNI / CSI | network + storage plugins | **PARTIAL** — `engenho-cni` and `engenho-csi` implement both plugin contracts (CNI file+exec+JSON with chain ordering and `prevResult` threading; CSI Identity/Controller/Node over gRPC with the two-socket registration handshake), each differentially tested against a foreign reference plugin. Both differentials found real defects. The kubelet reaches CSI through a materializer with refusing defaults; the CNI side computes but does not install on darwin. Corrected 2026-08-30 — this row read ABSENT |
 | Validating admission webhooks | policy engines (Kyverno, Gatekeeper) | **SHIPPED** — run after mutation, may not mutate |
-| ServiceAccount tokens | every in-cluster client | **ABSENT (implementation exists, nothing calls it)** — `sa_token.rs` is 397 lines of ed25519 issue/verify with 11 passing tests and **zero non-test callers**; `authn.rs` still answers any SA-shaped bearer with `ServiceAccountUnsupported` → 401, there is no `serviceaccounts/token` subresource, and nothing projects a token into a pod. Corrected 2026-08-30 — this row read SHIPPED, which counted the code existing as the contract being met |
+| ServiceAccount tokens | every in-cluster client | **PARTIAL** — tokens are issued (`POST serviceaccounts/<name>/token`), projected into pods and verified, on one node. Each node makes its own signing key, so a token is not good on another node (owed in [the spec](spec/MAP.md)). Corrected 2026-12-25 — this row read ABSENT |
 | CRD conversion | multi-version CRDs | **SHIPPED** — `None` strategy relabels; a webhook strategy fails the read rather than falling back |
 | Audit logging | compliance, incident response | **SHIPPED** — upstream's four levels; secrets capped at `Metadata` by a first-match rule |
 | API validation (core kinds) | every client, every controller below it | **SHIPPED** — Pod + Service |
-| Scheduler placement rules | HA guarantees an operator writes | **SHIPPED** — cordon, `nodeSelector`, `nodeName`, taints/tolerations, pod affinity/anti-affinity, topology spread. **Preemption absent** |
+| Scheduler placement rules | HA guarantees an operator writes | **PARTIAL** — cordon, `nodeSelector`, `nodeName`, taints/tolerations. Pod affinity, anti-affinity, topology spread and preemption are written and tested, and the scheduler does not call them: such a rule is ignored in silence (owed in [the spec](spec/MAP.md)). Corrected 2026-12-25 — this row read SHIPPED |
 | DNS SRV | port-discovering clients (StatefulSet peers, etcd, Kafka) | **SHIPPED** — derived from a Service's named ports |
 | `CrashLoopBackOff` | `kubectl get pods`, every alerting rule | **SHIPPED** (decision function; not yet called from the sync loop) |
-| Node lease heartbeats | NotReady detection, autoscalers | **SHIPPED** (readiness derived; renew loop not yet wired) |
+| Node lease heartbeats | NotReady detection, autoscalers | **SHIPPED** — the lease is renewed while the kubelet is alive, and a stale one turns the node to Unknown |
 
 Ports measured on the live node: only `6443` listens. `10250` (kubelet),
 `10248`, `10256`, `10257`, `10259`, `2379`/`2381` (etcd) are all closed.
@@ -259,7 +259,7 @@ contracts; only the first is realised.**
 | Kubernetes REST API | HTTPS :6443; JSON / protobuf; v1.34 schema | upstream `kubernetes/api/openapi-spec/v3/` | **SHIPPED** |
 | etcd v3 gRPC | Range/Put/Txn/Watch/Lease over UDS | upstream `etcd-io/etcd@v3.5/api/etcdserverpb/` | **PARTIAL** — `KV.Range` served; writes refused by design; Watch/Lease/Maintenance absent |
 | CRI v1 | gRPC client to containerd / CRI-O | upstream `kubernetes/cri-api/v1` | **SHIPPED** — client, with a streaming client for the runtime's exec/attach server; foreign-oracle tested against containerd and CRI-O ([docs/TESTING-A-RUNTIME.md](docs/TESTING-A-RUNTIME.md)) |
-| CNI v1 | stdin JSON + ADD/DEL/CHECK/VERSION | `containernetworking/cni` spec | **ABSENT** |
+| CNI v1 | stdin JSON + ADD/DEL/CHECK/VERSION | `containernetworking/cni` spec | **PARTIAL** — `engenho-cni` runs plugin chains and is tested against foreign plugins; no node calls it to attach a pod yet |
 | Gateway API | v1.1 GA — GatewayClass/Gateway/HTTPRoute (M3+) | sigs.k8s.io/gateway-api | **ABSENT** |
 
 ## CNCF Certified Kubernetes target — M4

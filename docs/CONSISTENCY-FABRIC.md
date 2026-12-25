@@ -8,6 +8,9 @@
 > memory and disk... different protocols and transports... a
 > system that is extremely performant and well designed."*
 >
+> **Status: plan.** Only the strong tier runs; `ConsistencyTier` has no
+> caller. Which class of state travels how: [the spec](../spec/MAP.md).
+>
 > Companion docs:
 >   * [FABRIC.md](FABRIC.md) — NATS+Vector teia layer (this doc
 >     defines the data tier teia carries)

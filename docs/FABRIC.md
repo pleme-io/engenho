@@ -7,7 +7,8 @@
 > The decision is [`IMPROVEMENT-PLAN.md`](IMPROVEMENT-PLAN.md) §5.1: a
 > NATS server is a second process every node would need, which is a
 > sidecar under another name. engenho's fabric is `fabric: in_binary`
-> — `engenho-config`'s `Fabric`, which has exactly one arm, so
+> — `engenho-config`'s `Fabric`, whose only other arm is `quic`, behind
+> the `mesh-quic` feature, so
 > `fabric: nats` has no representation and is refused at parse. The
 > retired `teia:` config section is accepted for one release as an
 > inert `LegacyTeiaSection` (private fields, no accessor) and reported

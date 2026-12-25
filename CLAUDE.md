@@ -18,31 +18,19 @@ The runtime layer of pleme-io's Pillar 7 (Kubernetes control). Pangea
 declares; magma realizes (cloud); **engenho runs the land** (containers
 on real hardware). Sibling primitive to magma; never duplicates scope.
 
+## The spec comes first
+
+[`spec/`](./spec/README.md) says what engenho is, promises and owes. Change
+`spec/shiyou/` first, then bring the code to agree; `blue run spec/check.b`
+says where they part. A difference is a question for the operator: never edit
+either side only to silence it. A commit that moves a crate, keeps a promise,
+pays a debt or adds a document changes the spec with it. Scaling to machines in
+a cloud is `spec/shiyou/scale`.
+
 ## Architecture
 
-See [`README.md`](./README.md) for the target workspace shape. Today
-(M0.0 + M0.0.2):
-
-  - `engenho-types` — typed K8s resource catalog. 18 kinds scaffolded;
-    Pod has the **M0.0.2 typed bullseye** (PodSpec + PodStatus +
-    Container + ContainerPort + EnvVar + PodCondition + ContainerStatus
-    + PodPhase). Other kinds carry opaque spec/status pending M0.0.3
-    codegen catching up.
-  - `engenho-cluster-config` + `engenho-cluster-config-render` —
-    typed k3s/engenho cluster bootstrap config. Renders config.yaml +
-    server-args.txt + manifests.
-  - `engenho-kube-client` — reqwest+rustls impl of the KubeClient
-    trait. **Live-validated against the engenho-local cluster's
-    podinfo replicas via `tests/live_engenho_local.rs`.**
-  - `engenho-kube-codegen` — codegen scaffold for M0.0.3 typed
-    spec/status expansion across the catalog.
-  - `engenho-mcp` — MCP server (5 tools: cluster_status, cluster_config,
-    cluster_kubeconfig, cluster_snapshot_meta, **cluster_pods** — the
-    last goes through the typed Pod catalog + engenho-kube-client to
-    the live cluster). Operator surface exposed to Claude Code /
-    Cursor / OpenCode / Gemini via anvil.
-  - `engenho` — placeholder binary; composes apiserver + datastore at
-    M0.1.
+Every crate, the layer it belongs to and what it may use: [`spec/MAP.md`](./spec/MAP.md)
+§ Layers, held to the code. [`README.md`](./README.md) has the front page.
 
 ## The non-negotiable rule
 
@@ -391,12 +379,8 @@ every leg over it blind.
   (`core_v1`, `apps_v1`, `rbac_v1`, `networking_v1`, `storage_v1`,
   `coordination_v1`, `apiextensions_v1`, …). Every kind generated, none
   hand-authored.
-- **engenho** is the placeholder binary that today prints the destination
-  pointer. At M0.1 it composes apiserver + datastore; later milestones
-  add controllers / scheduler / kubelet / kube-proxy / DNS / local-path
-  / CA. The binary's main loop is
-  `tatara_reconciler::run(processes)` — engenho describes the cluster
-  as typed processes, tatara runs them.
+- **engenho** is the daemon: `engenho-runtime` constructs, starts and watches
+  every part.
 
 ## Determinism contract (§VI)
 
