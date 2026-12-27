@@ -25,7 +25,7 @@ the fact. The two are not rounded together anywhere in this document.
 
 ## 1. Not possible here — the precondition is a machine, a release or a decision this session does not have
 
-Fourteen items. Each names what would unblock it, so none of them is a mystery;
+Thirteen items. Each names what would unblock it, so none of them is a mystery;
 none can be closed from this checkout.
 
 ### Needs a live node (rio / ryn / plo)
@@ -47,7 +47,6 @@ none can be closed from this checkout.
 
 | Item | What is waiting | What unblocks it |
 |---|---|---|
-| sui-01 | engenho still links C TLS. Its own reqwest is rustls-only and `ci/no-c-tls.tlisp` bans new C-TLS sources, but `sui-store` asks reqwest for **default** features, and Cargo unifies features across one workspace resolve — so `default-tls` pulls `native-tls` -> `openssl-sys` into the Nix-built binaries. | A sui release published **after** `66a289f`. Re-measured 2026-09-19 against crates.io, and a plain version bump does NOT fix it: engenho pins `sui-store 0.1.153`, the latest published is **0.1.219** (2026-08-19), and 0.1.219's manifest still declares `reqwest ^0.12` with `default_features = true` (it adds `rustls-tls` to the feature list, which does not turn the default off). So the row is not "engenho is behind" — every published version has the defect. Once a fixed version exists: `cargo update -p sui-eval -p sui-store`, `gen build`, then delete the three `tls:ATTRIBUTION` rows in `ci/no-c-tls.tlisp` so the check becomes a plain ban. **This is not only hardening debt — it is why the release path is red.** Measured 2026-09-20 on `f743984`: `auto-release`'s Test gate fails building `openssl-sys v0.9.116` (`fatal error: openssl/opensslconf.h: No such file or directory`), and the dependency edge is `reqwest v0.12.28 -> hyper-tls -> native-tls -> openssl-sys`, confirmed with `cargo tree -i native-tls`. The `test` workflow passes the same tree (5057/5057) because its environment differs; the release job's resolved devshell provides no OpenSSL headers. **Do not fix it by adding OpenSSL to the devshell** — that would make the gate green by supplying the very C TLS the gate exists to remove. Note the repo already recorded the version fact itself: `ci/no-c-tls.tlisp`'s attribution row for `sui-store 0.1.153` reads "fixed in pleme-io/sui 66a289f, not in any release as of 0.1.219". |
 | rel-03 | No `v*` tag has yet run the new `release.yml`. | The first tag — it should show `publish-release` creating the release with every checked file and `promote-latest` running after it. |
 
 ### Needs an operator decision, not work

@@ -229,14 +229,10 @@ push + helm chart push would fail with `unauthorized`.
     attribution table names. It reads `Cargo.lock` because that is
     resolved for every target at once: a host-only
     `cargo tree -i openssl-sys` prints nothing on darwin, where
-    native-tls uses Security.framework. **Not closed yet:** sui-store
-    0.1.153 (through `engenho-fonte-cli`'s `with-sui-eval`) still asks
-    reqwest for its defaults, so feature unification turns `default-tls`
-    on in every workspace build, and `Cargo.gen.lock`'s resolve, which
-    Nix builds the daemon from, carries it. The fix is sui 66a289f; no
-    published sui release has it as of 0.1.219. Once one does, move the
-    lock to it and delete the attribution rows; the check then fails
-    until every row is gone, and from then on it is a plain ban.
+    native-tls uses Security.framework. **Closed** by the lock
+    bump to sui-store 0.1.243 (37f9109), the first locked release with
+    sui 66a289f: no OpenSSL or native-tls crate is in `Cargo.lock`, the
+    attribution table is empty, and the check is a plain ban.
   * `ci/release-contract.tlisp` (test.yml, job `release-contract`)
     checks that release.yml creates the GitHub Release only in
     `publish-release` and moves `:latest` only in `promote-latest`,
