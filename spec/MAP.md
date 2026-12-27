@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 14 | 117 | 20 | 4 |
+| 14 | 136 | 20 | 1 |
 
 ```mermaid
 flowchart LR
@@ -27,7 +27,7 @@ flowchart LR
 
 ## Inception
 
-From nothing to two engenhos that know each other. A step leans on nothing a later one brings.
+From nothing to two systems that know each other. A step leans on nothing a later one brings.
 
 ```mermaid
 flowchart LR
@@ -37,13 +37,13 @@ flowchart LR
 | step | does | needs | proof |
 |---|---|---|---|
 | seal | a founding key is made and kept away from every machine | a person | it signs a working key, and is put away |
-| first | one engenho starts on an empty disk and serves | the binary and its working key | it answers, and says it has no bus and no neighbour |
+| first | one engenho starts on an empty disk, makes a system of one and serves | the binary and its working key | it answers, and says it has no bus and no neighbour |
 | carried | it applies what it carries and runs its first pod | its own store of closures; no network | a pod is ready with the network off |
 | declared | it takes the rest from git | git, and the key that opens secrets | what git says and what is here are the same |
-| copied | its store is copied outside and the copy is opened once | a place outside it | a second engenho started from the copy says the same, then is thrown away |
+| copied | its store is copied outside and the copy is opened once | a place outside it | another engenho started from the copy, shut off from the rest, says the same, then is thrown away |
 | bus | NATS, Vector and change capture come up on it as pods | what it carries | a change made here is read from the bus, then the bus is emptied and it is read again |
-| second | another engenho takes the same steps alone, and each names the other | one commit on each side | each sees the other's offer, and neither holds the other's key |
-| lost | the bus is ended, then one engenho, then all of them at once | nothing new | nothing inside the others stops, and all come back in any order |
+| second | another system takes the same steps alone, and each names the other | one commit on each side | each sees the other's offer, and neither holds the other's key |
+| lost | the bus is ended, then one system, then all of them at once | nothing new | nothing inside the others stops, and all come back in any order |
 
 ## Owed
 
@@ -53,19 +53,20 @@ In building order. The name is the test that will hold it. An arrow means a step
 flowchart TD
   measure["measure · 2<br/>the size and speed of one store are known"]
   light["light · 10<br/>news stops waiting in line behind decisions"]
-  keep["keep · 8<br/>one engenho holds far more than its memory, and comes back from a copy"]
+  keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 7<br/>a program written for Kubernetes finds what it was promised"]
-  inception["inception · 9<br/>an engenho starts from nothing, and a second is introduced to it"]
-  bind["bind · 17<br/>engenhos hear each other over packaged NATS, Vector and change capture"]
+  inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
+  bind["bind · 22<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
-  join["join · 8<br/>a second machine joins with the binary we ship"]
+  join["join · 10<br/>a second machine joins with the binary we ship"]
   reach["reach · 3<br/>pods on two machines are one cluster to each other"]
   leave["leave · 9<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the cluster buys and returns its own machines"]
   warm["warm · 4<br/>room is ready before it is needed"]
   renew["renew · 5<br/>a chart changes what machines are made of"]
-  span["span · 12<br/>many engenhos answer as one, and growing is adding another"]
-  split["split · 4<br/>one engenho writes faster than one log allows"]
+  span["span · 16<br/>many systems answer as one, and a namespace can move between them"]
+  reshape["reshape · 8<br/>a system is split, joined to another or redrawn while it serves"]
+  split["split · 4<br/>one system writes faster than one log allows"]
   etcd_face["etcd_face · 2<br/>someone else's control plane keeps its state here"]
   measure --> keep
   light --> keep
@@ -89,6 +90,12 @@ flowchart TD
   keep --> span
   join --> span
   reach --> span
+  measure --> reshape
+  inception --> reshape
+  join --> reshape
+  leave --> reshape
+  span --> reshape
+  bind --> reshape
   measure --> split
   leave --> split
   light --> etcd_face
@@ -112,7 +119,7 @@ flowchart TD
 - ⚪ **a custom kind says how its state may travel**. Strict until its owner says otherwise, so a controller we never met is safe.
 - ⚪ **a setting puts any class back on the strict log**. The light way can be turned off without a new binary.
 
-### keep: one engenho holds far more than its memory, and comes back from a copy
+### keep: a store holds far more than its memory, and comes back from a copy
 
 - ⚪ **one change writes one change to disk**. Today the whole state is written again and again, so a write costs more as the cluster grows.
 - ⚪ **what is stored may be larger than memory**. Memory is a cache with a size, not the store.
@@ -133,19 +140,19 @@ flowchart TD
 - ⚪ **a namespace given a share is refused past it**. The quota kinds are stored today, and nothing obeys them.
 - ⚪ **one busy caller cannot starve the rest**. Callers wait in their own lines, and leases and nodes go first.
 
-### inception: an engenho starts from nothing, and a second is introduced to it
+### inception: a system starts from nothing, and a second is introduced to it
 
-- ⚪ **the first engenho starts with nothing else running**. No bus, no registry, no other engenho: it holds what it needs to serve and to run its first pod.
-- ⚪ **what binds engenhos is carried and needs no network to start**. The bus comes by hash, its charts already rendered, since engenho has no Helm engine of its own yet.
-- ⚪ **an engenho is made again from git and one sealed key**. Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.
+- ⚪ **the first engenho starts with nothing else running**. No bus, no registry, no other machine: it holds what it needs to serve and to run its first pod.
+- ⚪ **what binds systems is carried and needs no network to start**. The bus comes by hash, its charts already rendered, since engenho has no Helm engine of its own yet.
+- ⚪ **a system is made again from git and one sealed key**. Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.
 - ⚪ **a system is known by an id made from its key and a type it declares**. Nobody hands out numbers, and the list of types is open.
 - ⚪ **where a system ends is declared and never guessed**. Two systems may share a site, and one may span several.
 - ⚪ **two systems are neighbours only when both say so**. Each names the other and knows it by its key.
 - ⚪ **a system changes its signing key and keeps its id**. The id comes from a founding key kept away, which signs the one in use.
 - ⚪ **a store that came back never gives a number or a uid twice**. It starts above every number it may have given, and a uid names the system that made it.
-- ⚪ **an engenho taken out leaves nothing behind in the others**. Its offers, its key and its place are withdrawn.
+- ⚪ **a system taken out leaves nothing behind in the others**. Its offers, its key and its place are withdrawn.
 
-### bind: engenhos hear each other over packaged NATS, Vector and change capture
+### bind: systems hear each other over packaged NATS, Vector and change capture
 
 - ⚪ **the bus hears engenho only through its api**. A packaged pod watches and writes as any client does, with its own account. No bus code enters the binary.
 - ⚪ **a slow bus never slows a write**. The bus reads behind the store and is never waited for.
@@ -155,15 +162,20 @@ flowchart TD
 - ⚪ **the bus can be emptied and engenho says it all again**. The bus keeps news, never truth. Its default settings can lose what it said it stored.
 - ⚪ **engenho signs and checks news and the bus never holds the key**. Neighbours and their offers are kinds of ours, and what the bus wrote is not captured again.
 - ⚪ **news is believed for its signature and not for its road**. Each system signs what it says, so any road will do.
+- ⚪ **a hello that does not fit is refused with its reason**. The id, the shapes each can read and the policy are compared before any news is told.
+- ⚪ **each message is held by a recorded example**. The bytes are kept, so a change of shape is seen before a neighbour sees it.
+- ⚪ **one neighbour cannot drown the rest**. Each has its own share of what may be told and what may be asked.
+- ⚪ **each system has its own bus and none is the middle of all**. Neighbours link their buses; there is nothing everyone depends on.
+- ⚪ **a bench runs many systems and breaks any road between them**. Lost, late, twice, out of order, or one way only: every later promise between systems is tested on it.
 - ⚪ **a system tells its neighbour only what its policy lets out**. What is let in is chosen the same way, on the other side.
 - ⚪ **a secret never leaves by the bus**. The class of a thing decides it, before any policy is asked.
 - ⚪ **a policy may name a type and a type nobody knows gets the default**. A new kind of system can join old ones that have never heard of it.
 - ⚪ **news that has passed through a system is not believed there again**. News carries the path it took, so nothing goes round for ever.
 - ⚪ **what a neighbour costs does not grow with how many systems there are**. A system holds its own neighbours and what they offer, never a list of every system, so there may be any number.
 - ⚪ **a silent neighbour is withdrawn and nothing inside stops**. No quorum ever spans a border.
-- ⚪ **an older engenho reads the news of a newer one**. News says its shape, and what is not known is passed over, never guessed.
+- ⚪ **an older system reads the news of a newer one**. News says its shape, and what is not known is passed over, never guessed.
 - ⚪ **logs and numbers leave by vector and never enter the store**. They are the most bytes and the least truth.
-- ⚪ **engenhos all started cold at once find each other in any order**. None waits for another to be first.
+- ⚪ **systems all started cold at once find each other in any order**. None waits for another to be first.
 
 ### boot: one engenho starts on EC2 from our image, and how long it took is known
 
@@ -175,6 +187,8 @@ flowchart TD
 
 - ⚪ **the shipped binary can join a cluster**. The mesh is in the binary we ship, not behind a feature.
 - ⚪ **a machine joins without holding the cluster key**. A machine makes its own key and is admitted once, against one claim.
+- ⚪ **an engenho belongs to one system or to none**. It is let go by one before it asks another, and what it ran is given back first.
+- ⚪ **an engenho with an old history is emptied before it is let in**. A store from another system is never read as this one's.
 - ⚪ **an address is given once whichever member is asked**. What one member gave and has not yet written is known to it alone today.
 - ⚪ **a reader is told how old its answer is**. A member that fell behind says so; a strict read asks the majority.
 - ⚪ **every member holds the history and serves the API**. An elastic machine is a full peer from the moment it is admitted.
@@ -232,22 +246,37 @@ flowchart TD
 - ⚪ **a new image takes one machine before it takes the rest**. The first must be ready and stay ready; the image before it is kept.
 - ⚪ **a spec edit rebuilds no daemon**. The spec is read by people and checks, so it is no input of the binary.
 
-### span: many engenhos answer as one, and growing is adding another
+### span: many systems answer as one, and a namespace can move between them
 
-- ⚪ **every namespace has one home and any engenho can name it**. One engenho decides about it, so nothing is agreed across a border.
-- ⚪ **a person is the same person at every engenho**. One source of names, and each engenho still decides what the name may do.
-- ⚪ **a request is answered by the home of what it asks for**. Any engenho takes the request and hands it to the one that decides.
-- ⚪ **a list over many engenhos names the ones that did not answer**. Part of an answer is never shown as the whole.
-- ⚪ **a new namespace goes where there is room**. Growing is adding an engenho, and this is what fills it.
+- ⚪ **every namespace has one home and any system can name it**. It is known by the system that made it and its name, so no two systems ever have to agree on a name.
+- ⚪ **a person is the same person in every system**. One source of names, and each system still decides what the name may do.
+- ⚪ **a request is answered by the home of what it asks for**. Any system takes the request and hands it to the one that decides.
+- ⚪ **a list over many systems names the ones that did not answer**. Part of an answer is never shown as the whole.
+- ⚪ **a new namespace goes where there is room**. Room is what the systems tell each other, and this is what uses it.
 - ⚪ **what belongs to no namespace is the same at every home or the move is refused**. Custom kinds, classes, roles and webhooks: a namespace rests on them.
 - ⚪ **a move is its own sealed road, opened by both sides**. A move carries secrets and what was declared, which no border does.
 - ⚪ **a namespace moves home and loses no change**. Copied, stopped, caught up, handed over; watchers list again, and a volume moves with it or stops the move.
+- ⚪ **a handover cut at any point leaves one home**. The model in the spec tries every order; this tries it with real stores and a power cut.
+- ⚪ **a short name is the one here and a long name says which system**. Nothing here changes its meaning because a neighbour came.
+- ⚪ **two systems may use the same addresses and still meet**. They meet at a gate that each side owns, so nobody hands out ranges.
 - ⚪ **a lost home is opened again elsewhere and the old one cannot come back**. From its last copy, by a person's word, and what was lost since is told.
-- ⚪ **what is declared for all engenhos says which ones have it**. One commit, and a list of who is behind.
+- ⚪ **what is declared for all systems says which ones have it**. One commit, and a list of who is behind.
+- ⚪ **one work is shared over several systems and each knows its share**. This is how something grows past one system: declared once, with a share for each.
 - ⚪ **the road between systems is changed by a setting**. NATS first; the mesh in the binary can carry the same news.
 - ⚪ **a pod reaches a service that a neighbour offers**. The offer is a name here and a path to there.
 
-### split: one engenho writes faster than one log allows
+### reshape: a system is split, joined to another or redrawn while it serves
+
+- ⚪ **a system says it is full before it is**. Its members, its store and its writes each have a measured limit, and a person is told at the band.
+- ⚪ **an edge that is redrawn says what will move before it moves**. The engenhos and namespaces it reaches are listed, then it acts.
+- ⚪ **an engenho moves to another system and brings no history**. Released here, emptied, admitted there: three steps that each stand alone.
+- ⚪ **a system is split by handing over and its quorum is never cut**. A new system is made, namespaces are handed over one by one, and engenhos follow.
+- ⚪ **a name held on both sides stops a merge before it starts**. All of them are listed, and nothing is renamed or overwritten.
+- ⚪ **two systems become one by handing over and the emptied one is ended**. The same steps as a split, the other way; two histories are never mixed.
+- ⚪ **a system that ended is never believed again**. Its neighbours remember the end, signed by it or by its founding key.
+- ⚪ **every change of systems is run on real engenhos while roads break**. Each row of changes in the spec, on the bench, stopped at each step.
+
+### split: one system writes faster than one log allows
 
 - ⚪ **each kind is ordered apart and compared only with its own**. Kubernetes compares versions inside one kind, so a kind is the smallest thing with an order of its own.
 - ⚪ **a change across two orders is whole or not at all**. A volume and its claim are bound in one step today, and they are two kinds.
@@ -257,7 +286,7 @@ flowchart TD
 ### etcd_face: someone else's control plane keeps its state here
 
 - ⚪ **the etcd door knows who is asking**. It answers anyone on the machine today, secrets and all.
-- ⚪ **a kube apiserver we did not write runs on engenho**. Transactions, leases, compaction and copies. It needs one number for all keys, so it lives on an engenho that is not split.
+- ⚪ **a kube apiserver we did not write runs on engenho**. Transactions, leases, compaction and copies. It needs one number for all keys, so it lives in a system that is not split.
 
 ## In the way today
 
@@ -298,7 +327,10 @@ By the operator, newest last.
 - the rules of growing are blue inside engenho, set in memory by what git declares
 - a machine being taken back is left without downtime, by default, with breathe
 - where a system ends is declared, not fixed; a system joins any number of others, each with its own id and type
-- engenhos may be bound together by packaged change capture, NATS and Vector; it need not all be built in
+- systems may be bound together by packaged change capture, NATS and Vector; it need not all be built in
+- an engenho is one machine that runs the software; what shares one history is an autonomous system
+- we grow by more engenhos, and how systems form, change their edges, join and speak is designed here, locked and tested
+- this spec is about the engenho system; the clusters that run today are not weighed in it
 
 ## For the operator
 
@@ -306,10 +338,7 @@ Built as written until answered.
 
 | ❓ | built as | against |
 |---|---|---|
-| Who orders what is declared: a quorum for each kind, or one owner for each object? | a quorum. Status leaves the quorum anyway, so a machine out of reach loses little, and a kind keeps one line of numbers, which Kubernetes 1.35 tests for | docs/EVERY-NODE-ONE-CLUSTER.md sections 2 and 3, where each object has an owner and its number names that owner |
-| How does the whole grow: more engenhos, or a larger one? | more engenhos first. Every member holds the whole history, so one system is as large as its smallest member; splitting comes after a measured need | docs/FLEET-DESIGN.md section 3, which splits one system's log |
-| What has a home: a namespace, or something smaller? | a namespace, since names, accounts and quotas already end there | nothing yet; a namespace too large for one engenho would have no way to grow |
-| Do the five clusters we run stay five systems? | yes, bound as neighbours, with nothing merged or moved | docs/EVERY-NODE-ONE-CLUSTER.md section 10, which joins them into one, one node at a time |
+| Who orders what is declared: a quorum of the system's voters, or one owner for each object? | the quorum, which is what we recommend. News leaves it anyway, so a machine out of reach loses little; one loss of a machine never stops a write; and a kind keeps one line of numbers, which Kubernetes 1.35 tests for | docs/EVERY-NODE-ONE-CLUSTER.md sections 2 and 3, where each object has an owner and its number names that owner |
 
 ## Rings
 
@@ -527,7 +556,154 @@ Kinds the world knows.
 | NodePool | Karpenter | what may be bought, and how much |
 | NodeClaim | Karpenter | one machine, wanted or here |
 | CapacityBuffer | Kubernetes autoscaling | room to keep free |
+| System | engenho | who this system is, where it ends and how large it may be |
+| Neighbour | engenho | another system, its key, what is told to it and believed from it |
+| Offer | engenho | what a neighbour lets us use; written by engenho, never by hand |
+| Handover | engenho | a namespace on its way to another home, and how far it is |
 | NodeClass | engenho | which image, network and proof a cloud's machines start with |
+
+## What lives where
+
+Changed in one place only. A neighbour learns no more than the third column.
+
+| what | changed in | a neighbour may learn | goes to another system |
+|---|---|---|---|
+| running pods, caches | engenho | nothing | never; made again |
+| an engenho's own key | engenho | nothing | never |
+| members, voters, claims, leases | system | how much room there is | never; made again |
+| nodes, pod and service addresses | system | the gate | never; made again |
+| a namespace and all in it | system | its name and home | handed over whole |
+| secrets | system | nothing, not even a name | with their namespace, by the sealed road |
+| volumes | system | nothing | with their namespace, or they stop the move |
+| custom kinds, classes, cluster roles, webhooks | system | which version it has | never; each system takes its own copy from git |
+| who may do what | system | nothing | never; a person's name comes from outside, rights are given here |
+| offers, health, room | system | what policy lets out | never; told again |
+| events, logs, numbers | engenho | what policy lets out | never; they leave by the outer carrier |
+| what is declared for all | git | everything | each system takes it when it can, and says so |
+
+## The edge
+
+Where a system ends is what it declares here, and nothing else.
+
+|  | says | starts as | when it is changed |
+|---|---|---|---|
+| id | which system | made from the founding key | never |
+| admits | which engenhos may ask to join, by claim and by what they prove | none but the first | those now outside are listed, then released one by one |
+| most | how many engenhos it may hold | none: measured first | no more are let in; none is put out |
+| full | how much store and how many writes it may reach before it says so | none: measured first | it says it is full, and new namespaces go elsewhere |
+| homes | which namespaces may be made here | all | those now outside are listed, and handed over when a person says |
+
+## An engenho towards systems
+
+It is in one system or in none.
+
+```mermaid
+stateDiagram-v2
+  [*] --> none
+  none --> asking
+  asking --> admitted
+  asking --> none
+  admitted --> learning
+  admitted --> leaving
+  learning --> full
+  learning --> leaving
+  full --> silent
+  full --> leaving
+  silent --> full
+  silent --> leaving
+  leaving --> barred
+  barred --> none
+```
+
+| state | means | within | then |
+|---|---|---|---|
+| none | in no system, with an empty store | for good |  |
+| asking | it showed its own key and one claim | 2m | none |
+| admitted | it has a certificate of this system and nothing else yet | 2m | leaving |
+| learning | it takes the history; it answers nothing and votes on nothing | 30m | leaving |
+| full | an equal member: it serves, runs pods and may be elected | for good |  |
+| silent | not heard; its votes are moved, then its pods are placed again | 5m | leaving |
+| leaving | votes first, then leases, then pods, then its place in the list | 15m | barred |
+| barred | its certificate is refused by all; it empties its store | 1m | none |
+
+## What may be done to systems
+
+The large changes are made of the small ones, so a split or a merge has no rule of its own.
+
+| change | does | made of | refused when | stopped half way |
+|---|---|---|---|---|
+| found | an engenho in no system makes one, of which it is all |  | it is in a system already | there is a system with no name yet |
+| admit | an engenho becomes a member |  | the edge does not admit it, or its store is not empty | it is in none, and asks again |
+| release | a member becomes an engenho in no system |  | it is the last voter, or the last copy of a volume | it is still a member, and takes no new pods |
+| hand_over | a namespace gets another home |  | the other side lacks a kind it rests on, holds the name, or a volume cannot go | one home or, for a moment, none; never two |
+| meet | two systems become neighbours |  | only one of them says so | each waits, and says for whom |
+| part | two systems stop being neighbours |  | a handover between them is under way | one side has withdrawn; the other finds it quiet |
+| rekey | a system signs with another key |  | the founding key did not sign it | both keys are believed for a declared time |
+| end | a system stops for good |  | it is home to a namespace, or has more than one member | it is silent, and its id is not free |
+| move | an engenho goes to another system | release, admit | either part is refused | it is in none, and holds nothing |
+| redraw | the edge is declared anew | move, hand_over | what would move was not seen by a person | the new edge holds for all who ask; the old members leave one by one |
+| split | one system becomes two | found, meet, hand_over, move | either side would be left with no voter | two neighbours, and each namespace has one home |
+| merge | two systems become one | hand_over, move, end | a name is held on both sides | two neighbours, one of them smaller |
+
+## How two systems meet
+
+Each side keeps its own view of the other.
+
+```mermaid
+stateDiagram-v2
+  [*] --> named
+  named --> greeting
+  named --> ended
+  greeting --> open
+  greeting --> refused
+  refused --> greeting
+  refused --> ended
+  open --> quiet
+  open --> refused
+  open --> ended
+  quiet --> open
+  quiet --> withdrawn
+  withdrawn --> greeting
+  withdrawn --> ended
+```
+
+| state | means | within | then |
+|---|---|---|---|
+| named | we named it, and wait for its hello | for good |  |
+| greeting | ids, keys, shapes and policy are compared | 30s | named |
+| refused | they do not fit; the reason is shown on both sides | 10m | named |
+| open | each tells what its policy lets out | for good |  |
+| quiet | nothing heard for three beats; its offers stay, marked old | 2m | withdrawn |
+| withdrawn | its offers are taken away; its hello is still listened for | for good |  |
+| ended | a person took the name away, or the system ended; its id is remembered | for good |  |
+
+## What they say
+
+News goes by the bus or the mesh; what is sealed goes straight from one to the other.
+
+| message | says | road | lost |
+|---|---|---|---|
+| hello | who I am, which shapes I read, what I ask for | news | said again until it is answered |
+| beat | I am here, and my last count in each stream | news | after three the neighbour is quiet |
+| offer | a service, a home, room or health, as it is now | news | the count shows a hole, and all is asked for |
+| withdraw | an offer is no more | news | as for an offer; and it falls away when the maker goes quiet |
+| ask | tell me all of this stream from the start | news | asked again |
+| whole | all of a stream, with the count it stands at | news | asked again |
+| farewell | this system has ended; signed for good | news | it is only silent, until its founding key says so |
+| request | a call on something whose home is there, with who is asking | sealed | the caller is told that nobody answered |
+| copy | a namespace as it stands at one number | sealed | sent again |
+| held | I have the copy at that number | sealed | said again |
+| release | it is yours from that number on; said to one system, once, for good | sealed | said again; nobody serves it until it comes |
+
+| every message carries |  |
+|---|---|
+| class | what kind of state it is; a road refuses a class it may not carry |
+| count | one more than the last in this stream, so a hole is seen |
+| from | the id of the system that made it |
+| path | the systems it has passed; one that finds itself there drops it |
+| shape | which form it has; an unknown part is passed over and said |
+| sign | the maker's signature over all of the above and the body |
+| term | how often that system has started its count again; an older one is dropped |
 
 ## Kept
 
@@ -584,7 +760,7 @@ How far to believe each one.
 | [docs/DISTRIBUTED.md](../docs/DISTRIBUTED.md) | says what is wanted | revoada: roles that move; linked by no shipped binary |
 | [docs/ENGENHO-LOCAL-FAST-BRINGUP.md](../docs/ENGENHO-LOCAL-FAST-BRINGUP.md) | says what was measured on its day | why an early local cluster was slow to start |
 | [docs/EVERY-NODE-ONE-CLUSTER.md](../docs/EVERY-NODE-ONE-CLUSTER.md) | says what is wanted | one cluster of every node; the mesh and the learner's join are built behind a feature |
-| [docs/FABRIC.md](../docs/FABRIC.md) | is fenced off | NATS inside one engenho, decided against; between engenhos it is packaged, see the spec |
+| [docs/FABRIC.md](../docs/FABRIC.md) | is fenced off | NATS inside one system, decided against; between systems it is packaged, see the spec |
 | [docs/FLEET-DESIGN.md](../docs/FLEET-DESIGN.md) | says what is wanted | classes of state, leased roles, placement, and the node as a release |
 | [docs/IMPROVEMENT-DELTA.md](../docs/IMPROVEMENT-DELTA.md) | says what was measured on its day | what changed against the plan |
 | [docs/IMPROVEMENT-PLAN.md](../docs/IMPROVEMENT-PLAN.md) | says what was measured on its day | defects by class at one commit, and the order to end them |

@@ -16,8 +16,8 @@ second node).
 > whole fleet, read one system. [The spec](../spec/MAP.md) § Systems.
 >
 > **Open since 2026-12-27:** the spec is built with a quorum for each kind, not
-> an owner for each object (§2, §3), and keeps today's clusters apart (§10.2).
-> [The spec](../spec/MAP.md) § For the operator holds both questions.
+> an owner for each object (§2, §3); see § For the operator. How systems form,
+> split, join and speak is `spec/shiyou/system`; the join in §10.2 is set aside.
 
 **aldeia** (Brazilian-Portuguese *village*: many houses, one settlement) is the
 name of the one cluster: its `cluster.name` and its kube context

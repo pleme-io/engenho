@@ -18,9 +18,7 @@ use(
     decided
     faces
     grounds
-    identity
     image
-    inception
     laws
     machine
     owed
@@ -29,8 +27,23 @@ use(
     rungs
     settings
     sources
-    systems
     triggers
+  ]
+)
+
+use(
+  "shiyou/system",
+  %i[
+    changes
+    edge
+    envelope
+    identity
+    inception
+    lives
+    meeting
+    member
+    speech
+    systems
   ]
 )
 
@@ -163,7 +176,7 @@ def begun()
   append(
     section(
       "Inception",
-      "From nothing to two engenhos that know each other. A step leans on nothing a later one brings."
+      "From nothing to two systems that know each other. A step leans on nothing a later one brings."
     ),
     drawn(
       [
@@ -212,6 +225,93 @@ def asked(open)
       )
     )
   end
+end
+
+def life_drawn(states, start)
+  drawn(
+    append(
+      ["stateDiagram-v2", "  [*] --> #{to_s(start)}"],
+      flat_map(
+        states,
+        (s) -> map((n) -> "  #{to_s(s[:name])} --> #{to_s(n)}", s[:next])
+      )
+    )
+  )
+end
+
+def life_told(states)
+  table(
+    %w[state means within then],
+    map(
+      fn(s)
+        [
+          to_s(s[:name]),
+          s[:says],
+          s[:within] or "for good",
+          to_s(s[:late] or "")
+        ]
+      end,
+      states
+    )
+  )
+end
+
+def system_told()
+  append(
+    section(
+      "What lives where",
+      "Changed in one place only. A neighbour learns no more than the third column."
+    ),
+    table(
+      ["what", "changed in", "a neighbour may learn", "goes to another system"],
+      map((l) -> [l[:what], to_s(l[:in]), l[:told], l[:moves]], lives)
+    ),
+    section(
+      "The edge",
+      "Where a system ends is what it declares here, and nothing else."
+    ),
+    table(
+      ["", "says", "starts as", "when it is changed"],
+      map(
+        (e) -> [to_s(e[:name]), e[:says], e[:starts_as], e[:when_changed]],
+        edge
+      )
+    ),
+    section("An engenho towards systems", "It is in one system or in none."),
+    life_drawn(member, :none),
+    life_told(member),
+    section(
+      "What may be done to systems",
+      "The large changes are made of the small ones, so a split or a merge has no rule of its own."
+    ),
+    table(
+      ["change", "does", "made of", "refused when", "stopped half way"],
+      map(
+        fn(c)
+          [to_s(c[:name]), c[:does], words(c[:made_of]), c[:refused], c[:half]]
+        end,
+        changes
+      )
+    ),
+    section(
+      "How two systems meet",
+      "Each side keeps its own view of the other."
+    ),
+    life_drawn(meeting, :named),
+    life_told(meeting),
+    section(
+      "What they say",
+      "News goes by the bus or the mesh; what is sealed goes straight from one to the other."
+    ),
+    table(
+      %w[message says road lost],
+      map((m) -> [to_s(m[:name]), m[:says], to_s(m[:road]), m[:lost]], speech)
+    ),
+    table(
+      ["every message carries", ""],
+      map((k) -> [to_s(k), get(envelope, k)], keys(envelope))
+    )
+  )
 end
 
 def scaling()
@@ -433,7 +533,7 @@ page: the whole map as text.
     starts_with?(page, "# engenho") #=> true
 """
 def page()
-  "#{join(append(top, work, scaling, whole), line_break)}"
+  "#{join(append(top, work, scaling, system_told, whole), line_break)}"
 end
 
 def main()

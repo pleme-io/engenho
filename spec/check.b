@@ -26,6 +26,8 @@ use(
   ]
 )
 
+use("shiyou/system", %i[changes meeting meeting_ends member member_ends speech])
+
 use(
   "tsukiawase",
   %i[
@@ -212,6 +214,22 @@ def scale_drift()
   append(
     outside(rings),
     stuck(machine, ends),
+    stuck(member, member_ends),
+    stuck(meeting, meeting_ends),
+    unanswered(
+      "change",
+      "test",
+      changes,
+      :held,
+      append(owed_names, map((p) -> p[:name], promises))
+    ),
+    unanswered(
+      "message",
+      "test",
+      speech,
+      :held,
+      append(owed_names, map((p) -> p[:name], promises))
+    ),
     apart("state class", carried, classes),
     unanswered("source", "cloud verb", sources, :verbs, keys(cloud)),
     unanswered("cloud", "cloud verb", clouds, :lacks, keys(cloud)),

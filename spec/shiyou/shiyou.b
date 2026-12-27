@@ -399,7 +399,7 @@ def chapters()
     ],
     "docs/FABRIC.md" => [
       :draft,
-      "NATS inside one engenho, decided against; between engenhos it is packaged, see the spec"
+      "NATS inside one system, decided against; between systems it is packaged, see the spec"
     ],
     "docs/FLEET-DESIGN.md" => [
       :plan,

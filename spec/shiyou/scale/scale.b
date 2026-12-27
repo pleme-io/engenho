@@ -1,5 +1,5 @@
 @moduledoc """
-shiyou/scale: how engenho grows: what one store can hold, how many engenhos are bound together, and how each grows and shrinks by whole machines, in any cloud, AWS first.
+shiyou/scale: how engenho grows: what one store can hold, what must be built and in which order, and how a system grows and shrinks by whole machines, in any cloud, AWS first.
 
 Nothing here is built. What the code does today is in shiyou's `claims`; the
 work that closes the gap is `owed`, in the order it can be built.
@@ -57,50 +57,6 @@ def rings()
       asks: "nothing; it is the innermost"
     }
   ]
-end
-
-@doc """
-systems: how machines are grouped. An autonomous system is one engenho cluster with one history, and every machine in it is an equal member. Where it ends is declared, never assumed: a site, a region, a tenant, a rack or anything else. A system may have any number of neighbours, of any kind; they meet at a border and gossip there.
-
-    systems[:inside][:is] #=> "the machines that share one history, wherever its owner draws the edge"
-"""
-def systems()
-  {
-    inside: {
-      is: "the machines that share one history, wherever its owner draws the edge",
-      members: "equal: each holds the history, serves the API and may be elected to anything",
-      decides: "a majority of the voters its members elect",
-      never: "a machine that is less than the others because of where it was bought, or an edge engenho guessed"
-    },
-    border: {
-      is: "where two systems that agreed to be neighbours meet",
-      members: "speakers, elected on each side, so any member can be one",
-      decides: "nothing; each side tells, and the other chooses what to believe",
-      never: "a vote, a private key or a secret, or a limit on how many neighbours there are"
-    }
-  }
-end
-
-@doc """
-identity: how one system is told from every other. A system says these of itself, signed by its own key, to each neighbour.
-
-    identity[:name][:is] #=> "what people call it"
-"""
-def identity()
-  {
-    id: {
-      is: "a number made from the system's own public key, so nobody hands numbers out and two never meet",
-      changes: "never; a system with another key is another system"
-    },
-    type: {
-      is: "a declared word for what kind of system it is, such as site, region, tenant, edge or lab; the list is open",
-      changes: "by a commit; a policy may match on it, and a type a neighbour does not know gets that neighbour's default"
-    },
-    name: {
-      is: "what people call it",
-      changes: "freely; nothing is decided by it"
-    }
-  }
 end
 
 @doc """
@@ -548,7 +504,7 @@ end
 @doc """
 faces: the kinds a person writes. They are kinds the world already knows, served by engenho itself, so a chart written for them works here unchanged. What Karpenter does not say, engenho adds in its own kind or its own annotations, never by changing what theirs mean.
 
-    map((f) -> f[:kind], faces) #=> ["NodePool", "NodeClaim", "CapacityBuffer", "NodeClass"]
+    map((f) -> f[:kind], faces) #=> %w[NodePool NodeClaim CapacityBuffer System Neighbour Offer Handover NodeClass]
 """
 def faces()
   [
@@ -564,6 +520,26 @@ def faces()
       says: "room to keep free"
     },
     {
+      kind: "System",
+      from: "engenho",
+      says: "who this system is, where it ends and how large it may be"
+    },
+    {
+      kind: "Neighbour",
+      from: "engenho",
+      says: "another system, its key, what is told to it and believed from it"
+    },
+    {
+      kind: "Offer",
+      from: "engenho",
+      says: "what a neighbour lets us use; written by engenho, never by hand"
+    },
+    {
+      kind: "Handover",
+      from: "engenho",
+      says: "a namespace on its way to another home, and how far it is"
+    },
+    {
       kind: "NodeClass",
       from: "engenho",
       says: "which image, network and proof a cloud's machines start with"
@@ -572,70 +548,9 @@ def faces()
 end
 
 @doc """
-inception: how a set of engenhos starts from nothing, in order. `needs` is all a step may lean on, so no step waits for something a later one brings. `proof` is what is seen before the next step is taken.
-
-    first(map((i) -> i[:name], inception)) #=> :seal
-"""
-def inception()
-  map(
-    (i) -> {name: i[0], does: i[1], needs: i[2], proof: i[3]},
-    [
-      [
-        :seal,
-        "a founding key is made and kept away from every machine",
-        "a person",
-        "it signs a working key, and is put away"
-      ],
-      [
-        :first,
-        "one engenho starts on an empty disk and serves",
-        "the binary and its working key",
-        "it answers, and says it has no bus and no neighbour"
-      ],
-      [
-        :carried,
-        "it applies what it carries and runs its first pod",
-        "its own store of closures; no network",
-        "a pod is ready with the network off"
-      ],
-      [
-        :declared,
-        "it takes the rest from git",
-        "git, and the key that opens secrets",
-        "what git says and what is here are the same"
-      ],
-      [
-        :copied,
-        "its store is copied outside and the copy is opened once",
-        "a place outside it",
-        "a second engenho started from the copy says the same, then is thrown away"
-      ],
-      [
-        :bus,
-        "NATS, Vector and change capture come up on it as pods",
-        "what it carries",
-        "a change made here is read from the bus, then the bus is emptied and it is read again"
-      ],
-      [
-        :second,
-        "another engenho takes the same steps alone, and each names the other",
-        "one commit on each side",
-        "each sees the other's offer, and neither holds the other's key"
-      ],
-      [
-        :lost,
-        "the bus is ended, then one engenho, then all of them at once",
-        "nothing new",
-        "nothing inside the others stops, and all come back in any order"
-      ]
-    ]
-  )
-end
-
-@doc """
 rungs: the steps in the order they are built, each with what a person can do after it.
 
-    length(rungs) #=> 16
+    length(rungs) #=> 17
 """
 def rungs()
   [
@@ -643,7 +558,7 @@ def rungs()
     {name: :light, gives: "news stops waiting in line behind decisions"},
     {
       name: :keep,
-      gives: "one engenho holds far more than its memory, and comes back from a copy"
+      gives: "a store holds far more than its memory, and comes back from a copy"
     },
     {
       name: :face,
@@ -651,11 +566,11 @@ def rungs()
     },
     {
       name: :inception,
-      gives: "an engenho starts from nothing, and a second is introduced to it"
+      gives: "a system starts from nothing, and a second is introduced to it"
     },
     {
       name: :bind,
-      gives: "engenhos hear each other over packaged NATS, Vector and change capture"
+      gives: "systems hear each other over packaged NATS, Vector and change capture"
     },
     {
       name: :boot,
@@ -669,9 +584,13 @@ def rungs()
     {name: :renew, gives: "a chart changes what machines are made of"},
     {
       name: :span,
-      gives: "many engenhos answer as one, and growing is adding another"
+      gives: "many systems answer as one, and a namespace can move between them"
     },
-    {name: :split, gives: "one engenho writes faster than one log allows"},
+    {
+      name: :reshape,
+      gives: "a system is split, joined to another or redrawn while it serves"
+    },
+    {name: :split, gives: "one system writes faster than one log allows"},
     {
       name: :etcd_face,
       gives: "someone else's control plane keeps its state here"
@@ -862,18 +781,18 @@ def owed()
       [
         :inception,
         "the first engenho starts with nothing else running",
-        "No bus, no registry, no other engenho: it holds what it needs to serve and to run its first pod.",
+        "No bus, no registry, no other machine: it holds what it needs to serve and to run its first pod.",
         []
       ],
       [
         :inception,
-        "what binds engenhos is carried and needs no network to start",
+        "what binds systems is carried and needs no network to start",
         "The bus comes by hash, its charts already rendered, since engenho has no Helm engine of its own yet.",
         ["the first engenho starts with nothing else running"]
       ],
       [
         :inception,
-        "an engenho is made again from git and one sealed key",
+        "a system is made again from git and one sealed key",
         "Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.",
         [
           "the first engenho starts with nothing else running",
@@ -916,7 +835,7 @@ def owed()
       ],
       [
         :inception,
-        "an engenho taken out leaves nothing behind in the others",
+        "a system taken out leaves nothing behind in the others",
         "Its offers, its key and its place are withdrawn.",
         ["two systems are neighbours only when both say so"]
       ],
@@ -979,6 +898,39 @@ def owed()
       ],
       [
         :bind,
+        "a hello that does not fit is refused with its reason",
+        "The id, the shapes each can read and the policy are compared before any news is told.",
+        ["news is believed for its signature and not for its road"]
+      ],
+      [
+        :bind,
+        "each message is held by a recorded example",
+        "The bytes are kept, so a change of shape is seen before a neighbour sees it.",
+        ["news is believed for its signature and not for its road"]
+      ],
+      [
+        :bind,
+        "one neighbour cannot drown the rest",
+        "Each has its own share of what may be told and what may be asked.",
+        ["news is believed for its signature and not for its road"]
+      ],
+      [
+        :bind,
+        "each system has its own bus and none is the middle of all",
+        "Neighbours link their buses; there is nothing everyone depends on.",
+        [
+          "the bus hears engenho only through its api",
+          "two systems are neighbours only when both say so"
+        ]
+      ],
+      [
+        :bind,
+        "a bench runs many systems and breaks any road between them",
+        "Lost, late, twice, out of order, or one way only: every later promise between systems is tested on it.",
+        ["news is believed for its signature and not for its road"]
+      ],
+      [
+        :bind,
         "a system tells its neighbour only what its policy lets out",
         "What is let in is chosen the same way, on the other side.",
         ["two systems are neighbours only when both say so"]
@@ -1015,7 +967,7 @@ def owed()
       ],
       [
         :bind,
-        "an older engenho reads the news of a newer one",
+        "an older system reads the news of a newer one",
         "News says its shape, and what is not known is passed over, never guessed.",
         ["news is believed for its signature and not for its road"]
       ],
@@ -1027,7 +979,7 @@ def owed()
       ],
       [
         :bind,
-        "engenhos all started cold at once find each other in any order",
+        "systems all started cold at once find each other in any order",
         "None waits for another to be first.",
         [
           "news that was missed is noticed and asked for",
@@ -1063,6 +1015,18 @@ def owed()
         "a machine joins without holding the cluster key",
         "A machine makes its own key and is admitted once, against one claim.",
         ["the shipped binary can join a cluster"]
+      ],
+      [
+        :join,
+        "an engenho belongs to one system or to none",
+        "It is let go by one before it asks another, and what it ran is given back first.",
+        ["a machine joins without holding the cluster key"]
+      ],
+      [
+        :join,
+        "an engenho with an old history is emptied before it is let in",
+        "A store from another system is never read as this one's.",
+        ["an engenho belongs to one system or to none"]
       ],
       [
         :join,
@@ -1335,8 +1299,8 @@ def owed()
       ],
       [
         :span,
-        "every namespace has one home and any engenho can name it",
-        "One engenho decides about it, so nothing is agreed across a border.",
+        "every namespace has one home and any system can name it",
+        "It is known by the system that made it and its name, so no two systems ever have to agree on a name.",
         [
           "two systems are neighbours only when both say so",
           "what a neighbour costs does not grow with how many systems there are"
@@ -1344,36 +1308,36 @@ def owed()
       ],
       [
         :span,
-        "a person is the same person at every engenho",
-        "One source of names, and each engenho still decides what the name may do.",
+        "a person is the same person in every system",
+        "One source of names, and each system still decides what the name may do.",
         ["two systems are neighbours only when both say so"]
       ],
       [
         :span,
         "a request is answered by the home of what it asks for",
-        "Any engenho takes the request and hands it to the one that decides.",
+        "Any system takes the request and hands it to the one that decides.",
         [
-          "every namespace has one home and any engenho can name it",
-          "a person is the same person at every engenho"
+          "every namespace has one home and any system can name it",
+          "a person is the same person in every system"
         ]
       ],
       [
         :span,
-        "a list over many engenhos names the ones that did not answer",
+        "a list over many systems names the ones that did not answer",
         "Part of an answer is never shown as the whole.",
         ["a request is answered by the home of what it asks for"]
       ],
       [
         :span,
         "a new namespace goes where there is room",
-        "Growing is adding an engenho, and this is what fills it.",
-        ["every namespace has one home and any engenho can name it"]
+        "Room is what the systems tell each other, and this is what uses it.",
+        ["every namespace has one home and any system can name it"]
       ],
       [
         :span,
         "what belongs to no namespace is the same at every home or the move is refused",
         "Custom kinds, classes, roles and webhooks: a namespace rests on them.",
-        ["every namespace has one home and any engenho can name it"]
+        ["every namespace has one home and any system can name it"]
       ],
       [
         :span,
@@ -1394,18 +1358,45 @@ def owed()
       ],
       [
         :span,
+        "a handover cut at any point leaves one home",
+        "The model in the spec tries every order; this tries it with real stores and a power cut.",
+        [
+          "a namespace moves home and loses no change",
+          "a bench runs many systems and breaks any road between them"
+        ]
+      ],
+      [
+        :span,
+        "a short name is the one here and a long name says which system",
+        "Nothing here changes its meaning because a neighbour came.",
+        ["every namespace has one home and any system can name it"]
+      ],
+      [
+        :span,
+        "two systems may use the same addresses and still meet",
+        "They meet at a gate that each side owns, so nobody hands out ranges.",
+        ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :span,
         "a lost home is opened again elsewhere and the old one cannot come back",
         "From its last copy, by a person's word, and what was lost since is told.",
         [
-          "every namespace has one home and any engenho can name it",
+          "every namespace has one home and any system can name it",
           "a store comes back from its copy outside the cluster"
         ]
       ],
       [
         :span,
-        "what is declared for all engenhos says which ones have it",
+        "what is declared for all systems says which ones have it",
         "One commit, and a list of who is behind.",
         ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :span,
+        "one work is shared over several systems and each knows its share",
+        "This is how something grows past one system: declared once, with a share for each.",
+        ["what is declared for all systems says which ones have it"]
       ],
       [
         :span,
@@ -1424,6 +1415,71 @@ def owed()
           "a pod on one machine reaches a pod on another",
           "a system tells its neighbour only what its policy lets out",
           "a silent neighbour is withdrawn and nothing inside stops"
+        ]
+      ],
+      [
+        :reshape,
+        "a system says it is full before it is",
+        "Its members, its store and its writes each have a measured limit, and a person is told at the band.",
+        ["the store says how fast and how large it can be"]
+      ],
+      [
+        :reshape,
+        "an edge that is redrawn says what will move before it moves",
+        "The engenhos and namespaces it reaches are listed, then it acts.",
+        ["where a system ends is declared and never guessed"]
+      ],
+      [
+        :reshape,
+        "an engenho moves to another system and brings no history",
+        "Released here, emptied, admitted there: three steps that each stand alone.",
+        [
+          "an engenho belongs to one system or to none",
+          "a machine that leaves is drained first and forgotten after"
+        ]
+      ],
+      [
+        :reshape,
+        "a system is split by handing over and its quorum is never cut",
+        "A new system is made, namespaces are handed over one by one, and engenhos follow.",
+        [
+          "an engenho moves to another system and brings no history",
+          "a handover cut at any point leaves one home",
+          "an edge that is redrawn says what will move before it moves"
+        ]
+      ],
+      [
+        :reshape,
+        "a name held on both sides stops a merge before it starts",
+        "All of them are listed, and nothing is renamed or overwritten.",
+        ["every namespace has one home and any system can name it"]
+      ],
+      [
+        :reshape,
+        "two systems become one by handing over and the emptied one is ended",
+        "The same steps as a split, the other way; two histories are never mixed.",
+        [
+          "a system is split by handing over and its quorum is never cut",
+          "a name held on both sides stops a merge before it starts"
+        ]
+      ],
+      [
+        :reshape,
+        "a system that ended is never believed again",
+        "Its neighbours remember the end, signed by it or by its founding key.",
+        [
+          "a system changes its signing key and keeps its id",
+          "news is believed for its signature and not for its road"
+        ]
+      ],
+      [
+        :reshape,
+        "every change of systems is run on real engenhos while roads break",
+        "Each row of changes in the spec, on the bench, stopped at each step.",
+        [
+          "a bench runs many systems and breaks any road between them",
+          "a system is split by handing over and its quorum is never cut",
+          "two systems become one by handing over and the emptied one is ended"
         ]
       ],
       [
@@ -1462,7 +1518,7 @@ def owed()
       [
         :etcd_face,
         "a kube apiserver we did not write runs on engenho",
-        "Transactions, leases, compaction and copies. It needs one number for all keys, so it lives on an engenho that is not split.",
+        "Transactions, leases, compaction and copies. It needs one number for all keys, so it lives in a system that is not split.",
         [
           "the etcd door knows who is asking",
           "a version number never goes back though light writes are lost"
@@ -1475,7 +1531,7 @@ end
 @doc """
 decided: what the operator has settled, newest last.
 
-    length(decided) #=> 9
+    length(decided) #=> 12
 """
 def decided()
   [
@@ -1487,36 +1543,24 @@ def decided()
     "the rules of growing are blue inside engenho, set in memory by what git declares",
     "a machine being taken back is left without downtime, by default, with breathe",
     "where a system ends is declared, not fixed; a system joins any number of others, each with its own id and type",
-    "engenhos may be bound together by packaged change capture, NATS and Vector; it need not all be built in"
+    "systems may be bound together by packaged change capture, NATS and Vector; it need not all be built in",
+    "an engenho is one machine that runs the software; what shares one history is an autonomous system",
+    "we grow by more engenhos, and how systems form, change their edges, join and speak is designed here, locked and tested",
+    "this spec is about the engenho system; the clusters that run today are not weighed in it"
   ]
 end
 
 @doc """
 questions: what the operator has not decided. `built_as` is what this spec assumes until then, `against` what else says otherwise.
 
-    length(questions) #=> 4
+    length(questions) #=> 1
 """
 def questions()
   [
     {
-      asks: "Who orders what is declared: a quorum for each kind, or one owner for each object?",
-      built_as: "a quorum. Status leaves the quorum anyway, so a machine out of reach loses little, and a kind keeps one line of numbers, which Kubernetes 1.35 tests for",
+      asks: "Who orders what is declared: a quorum of the system's voters, or one owner for each object?",
+      built_as: "the quorum, which is what we recommend. News leaves it anyway, so a machine out of reach loses little; one loss of a machine never stops a write; and a kind keeps one line of numbers, which Kubernetes 1.35 tests for",
       against: "docs/EVERY-NODE-ONE-CLUSTER.md sections 2 and 3, where each object has an owner and its number names that owner"
-    },
-    {
-      asks: "How does the whole grow: more engenhos, or a larger one?",
-      built_as: "more engenhos first. Every member holds the whole history, so one system is as large as its smallest member; splitting comes after a measured need",
-      against: "docs/FLEET-DESIGN.md section 3, which splits one system's log"
-    },
-    {
-      asks: "What has a home: a namespace, or something smaller?",
-      built_as: "a namespace, since names, accounts and quotas already end there",
-      against: "nothing yet; a namespace too large for one engenho would have no way to grow"
-    },
-    {
-      asks: "Do the five clusters we run stay five systems?",
-      built_as: "yes, bound as neighbours, with nothing merged or moved",
-      against: "docs/EVERY-NODE-ONE-CLUSTER.md section 10, which joins them into one, one node at a time"
     }
   ]
 end
