@@ -78,6 +78,20 @@ state, written again on every 64th apply under the lock every write needs
 a second is the 61 writes a second measured. The cause is read from the code and
 fits that number; it is not profiled.
 
+The image now rests nineteen times what it cost to write. Same check, same
+machine, same day, one run each, at 100,000 objects:
+
+| | Every 64 writes | Resting |
+|---|---|---|
+| Writes a second, 64 writers | 61 | 🟢 650 |
+| One write, slowest of a hundred | 1,082 ms | 🟢 8 ms |
+| One write, slowest of all 256 | 1,618 ms | 🔴 1,685 ms |
+| Memory, at its peak | 4,497 MiB | 🔴 4,248 MiB |
+
+The stall is rarer, not shorter: it ends when one change writes one change to
+disk. The time to start is after a clean stop; after a crash a large store has
+more of its log to apply again, and that is not measured.
+
 ## Beside this
 
 [FLEET-DESIGN](../docs/FLEET-DESIGN.md) · [EVERY-NODE-ONE-CLUSTER](../docs/EVERY-NODE-ONE-CLUSTER.md) · [IMPROVEMENT-PLAN](../docs/IMPROVEMENT-PLAN.md) · back to [the spec](README.md)
