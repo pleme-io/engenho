@@ -678,7 +678,7 @@ dependencies = [
  "blue-lang-syntax 0.0.214",
  "blue-lang-waku",
  "chacha20poly1305",
- "ed25519-dalek",
+ "ed25519-dalek 2.2.0",
  "hmac",
  "quick-xml 0.42.0",
  "rnix",
@@ -1415,6 +1415,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
 
 [[package]]
+name = "crossbeam"
+version = "0.8.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e71406cd8807725f7ac2f999a4cdd32e98f829fdf65f528343cebf945e41df1e"
+dependencies = [
+ "crossbeam-channel",
+ "crossbeam-deque",
+ "crossbeam-epoch",
+ "crossbeam-queue",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-channel"
 version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1438,6 +1451,15 @@ name = "crossbeam-epoch"
 version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-queue"
+version = "0.3.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03e8bd762f7479489c70ed6c768ddca99d7296857de437a68dcb2a94365b3fae"
 dependencies = [
  "crossbeam-utils",
 ]
@@ -1494,8 +1516,24 @@ dependencies = [
  "cpufeatures 0.2.17",
  "curve25519-dalek-derive",
  "digest 0.10.7",
- "fiat-crypto",
+ "fiat-crypto 0.2.9",
  "rand_core 0.6.4",
+ "rustc_version",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "curve25519-dalek"
+version = "5.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c9d0676e79dd3ef3a892be92b0f85c903a7a26b8ddd51f6af3eee884bfcdb57"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "curve25519-dalek-derive",
+ "digest 0.11.3",
+ "fiat-crypto 0.3.0",
  "rustc_version",
  "subtle",
  "zeroize",
@@ -1721,6 +1759,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c0d05e1c0dbad51b52c38bda7adceef61b9efc2baf04acfe8726a8c4630a6f57"
 
 [[package]]
+name = "dua-core"
+version = "4.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d687862f3206e7c660daeb6ab0200c65e58fccd7e508819e4bd9949304c640a8"
+dependencies = [
+ "crossbeam",
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1740,7 +1789,16 @@ checksum = "115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53"
 dependencies = [
  "pkcs8",
  "serde",
- "signature",
+ "signature 2.2.0",
+]
+
+[[package]]
+name = "ed25519"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
+dependencies = [
+ "signature 3.0.0",
 ]
 
 [[package]]
@@ -1749,12 +1807,25 @@ version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
 dependencies = [
- "curve25519-dalek",
- "ed25519",
+ "curve25519-dalek 4.1.3",
+ "ed25519 2.2.3",
  "rand_core 0.6.4",
  "serde",
  "sha2 0.10.9",
- "signature",
+ "signature 2.2.0",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "ed25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
+dependencies = [
+ "curve25519-dalek 5.1.1",
+ "ed25519 3.0.0",
+ "sha2 0.11.1",
  "subtle",
  "zeroize",
 ]
@@ -1836,7 +1907,7 @@ dependencies = [
  "blake3",
  "bytes",
  "chrono",
- "ed25519-dalek",
+ "ed25519-dalek 2.2.0",
  "engenho-blue",
  "engenho-control-types",
  "engenho-controllers",
@@ -2150,7 +2221,7 @@ version = "0.53.197"
 dependencies = [
  "base64 0.22.1",
  "blake3",
- "gix 0.90.0",
+ "gix",
  "regex",
  "serde",
  "serde_json",
@@ -2223,7 +2294,7 @@ dependencies = [
  "axum 0.7.9",
  "base64 0.22.1",
  "blake3",
- "ed25519-dalek",
+ "ed25519-dalek 2.2.0",
  "engenho-blue",
  "engenho-config",
  "engenho-controllers",
@@ -2300,7 +2371,7 @@ dependencies = [
  "blake3",
  "chitchat",
  "ciborium",
- "ed25519-dalek",
+ "ed25519-dalek 2.2.0",
  "engenho-config",
  "engenho-substrate",
  "engenho-substrate-props",
@@ -2332,7 +2403,7 @@ dependencies = [
  "blake3",
  "chrono",
  "cofre-fs",
- "ed25519-dalek",
+ "ed25519-dalek 2.2.0",
  "engenho-apiserver",
  "engenho-cni",
  "engenho-config",
@@ -2619,6 +2690,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
+name = "fiat-crypto"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
+
+[[package]]
 name = "figment"
 version = "0.10.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2744,7 +2821,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df345f704e41812a3ab238331a393126f76996c176d204296e289efe946c57f0"
 dependencies = [
- "curve25519-dalek",
+ "curve25519-dalek 4.1.3",
  "document-features",
  "frost-core",
  "frost-rerandomized",
@@ -2993,129 +3070,61 @@ dependencies = [
 
 [[package]]
 name = "gix"
-version = "0.83.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ce52001b946a6249d5d0d3011df0a042ac3f8a4d013460db6476577b0b9c567"
-dependencies = [
- "gix-actor 0.41.2",
- "gix-archive",
- "gix-attributes 0.33.2",
- "gix-blame",
- "gix-command 0.9.2",
- "gix-commitgraph 0.37.1",
- "gix-config 0.56.0",
- "gix-credentials 0.38.2",
- "gix-date 0.15.6",
- "gix-diff 0.63.0",
- "gix-dir",
- "gix-discover 0.51.0",
- "gix-error 0.2.5",
- "gix-features",
- "gix-filter 0.30.0",
- "gix-fs 0.21.2",
- "gix-glob 0.26.1",
- "gix-hash 0.25.1",
- "gix-hashtable 0.15.2",
- "gix-ignore 0.21.1",
- "gix-index 0.51.0",
- "gix-lock 23.0.1",
- "gix-merge",
- "gix-negotiate 0.31.0",
- "gix-object 0.60.0",
- "gix-odb 0.80.0",
- "gix-pack 0.70.0",
- "gix-path 0.12.6",
- "gix-pathspec 0.18.1",
- "gix-prompt 0.15.1",
- "gix-protocol 0.61.0",
- "gix-ref 0.63.0",
- "gix-refspec 0.41.0",
- "gix-revision 0.45.0",
- "gix-revwalk 0.31.0",
- "gix-sec 0.14.2",
- "gix-shallow 0.12.1",
- "gix-status",
- "gix-submodule 0.30.0",
- "gix-tempfile 23.0.2",
- "gix-trace 0.1.21",
- "gix-transport 0.57.2",
- "gix-traverse 0.57.0",
- "gix-url 0.36.2",
- "gix-utils 0.3.6",
- "gix-validate 0.11.4",
- "gix-worktree 0.52.0",
- "gix-worktree-state",
- "gix-worktree-stream 0.32.0",
- "nonempty",
- "smallvec",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "gix"
 version = "0.90.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b92b20c1560511a9014b16e29db2f3c6f0580d4fe289b70f41131277b065a3b0"
 dependencies = [
- "gix-actor 0.44.1",
- "gix-attributes 0.37.1",
- "gix-command 0.12.2",
- "gix-commitgraph 0.42.0",
- "gix-config 0.62.2",
- "gix-credentials 0.42.1",
- "gix-date 0.18.1",
- "gix-diff 0.70.0",
- "gix-discover 0.57.1",
- "gix-error 0.5.3",
- "gix-filter 0.36.1",
- "gix-fs 0.24.1",
- "gix-glob 0.29.1",
- "gix-hash 0.28.1",
- "gix-hashtable 0.18.1",
- "gix-ignore 0.24.1",
- "gix-index 0.58.0",
- "gix-lock 26.0.1",
- "gix-negotiate 0.38.0",
+ "gix-actor",
+ "gix-attributes",
+ "gix-command",
+ "gix-commitgraph",
+ "gix-config",
+ "gix-credentials",
+ "gix-date",
+ "gix-diff",
+ "gix-dir",
+ "gix-discover",
+ "gix-error",
+ "gix-filter",
+ "gix-fs",
+ "gix-glob",
+ "gix-hash",
+ "gix-hashtable",
+ "gix-ignore",
+ "gix-index",
+ "gix-lock",
+ "gix-negotiate",
  "gix-note",
- "gix-object 0.66.1",
- "gix-odb 0.87.0",
- "gix-pack 0.77.0",
+ "gix-object",
+ "gix-odb",
+ "gix-pack",
  "gix-parallel",
- "gix-path 0.14.2",
- "gix-pathspec 0.22.1",
- "gix-prompt 0.19.2",
- "gix-protocol 0.68.0",
- "gix-quote 0.10.2",
- "gix-ref 0.69.1",
- "gix-refspec 0.47.1",
- "gix-revision 0.52.0",
- "gix-revwalk 0.38.0",
- "gix-sec 0.16.1",
- "gix-shallow 0.15.1",
- "gix-submodule 0.36.1",
- "gix-tempfile 26.0.1",
- "gix-trace 0.3.2",
- "gix-transport 0.62.0",
- "gix-traverse 0.64.0",
- "gix-url 0.40.1",
- "gix-utils 0.5.3",
- "gix-validate 0.13.2",
- "gix-worktree 0.59.0",
- "gix-worktree-stream 0.39.0",
+ "gix-path",
+ "gix-pathspec",
+ "gix-prompt",
+ "gix-protocol",
+ "gix-quote",
+ "gix-ref",
+ "gix-refspec",
+ "gix-revision",
+ "gix-revwalk",
+ "gix-sec",
+ "gix-shallow",
+ "gix-status",
+ "gix-submodule",
+ "gix-tempfile",
+ "gix-trace",
+ "gix-transport",
+ "gix-traverse",
+ "gix-url",
+ "gix-utils",
+ "gix-validate",
+ "gix-worktree",
+ "gix-worktree-state",
+ "gix-worktree-stream",
  "gix-zlib",
  "nonempty",
  "smallvec",
-]
-
-[[package]]
-name = "gix-actor"
-version = "0.41.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33f9308ad6fd35b2a865cbe4117ac61b2be59e4a9ef1621c7a9794f7c8e52c5b"
-dependencies = [
- "bstr",
- "gix-date 0.15.6",
- "gix-error 0.2.5",
 ]
 
 [[package]]
@@ -3125,38 +3134,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78243d3371019288a40a75ba1a58de2815c32591fc87b9f7cb01918bce364ca8"
 dependencies = [
  "bstr",
- "gix-date 0.18.1",
- "gix-error 0.5.3",
-]
-
-[[package]]
-name = "gix-archive"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a20ec244b733338d4cb60e5e05eac700dab7fcc689647b1d1daa9396b119342"
-dependencies = [
- "bstr",
- "gix-date 0.15.6",
- "gix-error 0.2.5",
- "gix-object 0.60.0",
- "gix-worktree-stream 0.32.0",
-]
-
-[[package]]
-name = "gix-attributes"
-version = "0.33.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39b40888d0ed415c0744a6cdc61eebf0304c9d26ab726725b718443c322e5ba4"
-dependencies = [
- "bstr",
- "gix-glob 0.26.1",
- "gix-path 0.12.6",
- "gix-quote 0.7.2",
- "gix-trace 0.1.21",
- "kstring",
- "smallvec",
- "thiserror 2.0.21",
- "unicode-bom",
+ "gix-date",
+ "gix-error",
 ]
 
 [[package]]
@@ -3166,23 +3145,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b9947d93a94d41ddde66ac655674269121cbebaf6cdee30d8d0e7dbe85edb4c"
 dependencies = [
  "bstr",
- "gix-error 0.5.3",
- "gix-glob 0.29.1",
+ "gix-error",
+ "gix-glob",
  "gix-parallel",
- "gix-path 0.14.2",
- "gix-quote 0.10.2",
- "gix-trace 0.3.2",
+ "gix-path",
+ "gix-quote",
+ "gix-trace",
  "smallvec",
  "unicode-bom",
-]
-
-[[package]]
-name = "gix-bitmap"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7cd1d118d0f5d88b96e6f6e13b566475fef4797ead4a02c26fed36c1375066f7"
-dependencies = [
- "gix-error 0.2.5",
 ]
 
 [[package]]
@@ -3191,36 +3161,7 @@ version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9543567ee22142c81fdf75b2811160bec749a5b9f48665e4763f88b1789b8612"
 dependencies = [
- "gix-error 0.5.3",
-]
-
-[[package]]
-name = "gix-blame"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14dab9a942ab54a9661ded7397c3bf927274e7afa94494db0d75cfcbde02ca0a"
-dependencies = [
- "gix-commitgraph 0.37.1",
- "gix-date 0.15.6",
- "gix-diff 0.63.0",
- "gix-error 0.2.5",
- "gix-hash 0.25.1",
- "gix-object 0.60.0",
- "gix-revwalk 0.31.0",
- "gix-trace 0.1.21",
- "gix-traverse 0.57.0",
- "gix-worktree 0.52.0",
- "smallvec",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "gix-chunk"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2a871e5cab12ba568845714473505deefffb3c04eb47f4708ce344cd459c1cc"
-dependencies = [
- "gix-error 0.2.5",
+ "gix-error",
 ]
 
 [[package]]
@@ -3229,20 +3170,7 @@ version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60cd5f0e47ffae98bad241ccbc031693765004fb4c2a419f7fda2963232af1e3"
 dependencies = [
- "gix-error 0.5.3",
-]
-
-[[package]]
-name = "gix-command"
-version = "0.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf4363accdf6ef7ba861871d2d521ab7418a04aaaed919fadb022af71d379b12"
-dependencies = [
- "bstr",
- "gix-path 0.12.6",
- "gix-quote 0.7.2",
- "gix-trace 0.1.21",
- "shell-words",
+ "gix-error",
 ]
 
 [[package]]
@@ -3252,24 +3180,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2986e78ebad43510ccd7dd18bd9f22e9afd52f2de791e2979b9c715bacb6f0a8"
 dependencies = [
  "bstr",
- "gix-error 0.5.3",
- "gix-path 0.14.2",
- "gix-quote 0.10.2",
- "gix-trace 0.3.2",
-]
-
-[[package]]
-name = "gix-commitgraph"
-version = "0.37.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f675d0df484a7f6a47e64bd6f311af489d947c0323b0564f36d14f3d7762abb"
-dependencies = [
- "bstr",
- "gix-chunk 0.7.3",
- "gix-error 0.2.5",
- "gix-hash 0.25.1",
- "memmap2",
- "nonempty",
+ "gix-error",
+ "gix-path",
+ "gix-quote",
+ "gix-trace",
 ]
 
 [[package]]
@@ -3279,29 +3193,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60b53b700d2a506cf98075099df1fcc0558265cbb47fd86bc6d03c231e4bd72a"
 dependencies = [
  "bstr",
- "gix-chunk 0.10.2",
- "gix-error 0.5.3",
- "gix-hash 0.28.1",
+ "gix-chunk",
+ "gix-error",
+ "gix-hash",
  "memmap2",
  "nonempty",
-]
-
-[[package]]
-name = "gix-config"
-version = "0.56.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c01848aebd21c67f6ba41f1de8efd46ae96df21f001954a3c9e1517e514d410"
-dependencies = [
- "bstr",
- "gix-config-value 0.18.1",
- "gix-features",
- "gix-glob 0.26.1",
- "gix-path 0.12.6",
- "gix-ref 0.63.0",
- "gix-sec 0.14.2",
- "smallvec",
- "thiserror 2.0.21",
- "unicode-bom",
 ]
 
 [[package]]
@@ -3311,30 +3207,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e11ccf82e9630c4e7befbae07cbe90e79de61dc73a34448c2dec70a13da9ebf"
 dependencies = [
  "bstr",
- "gix-config-value 0.21.2",
- "gix-error 0.5.3",
- "gix-glob 0.29.1",
+ "gix-config-value",
+ "gix-error",
+ "gix-glob",
  "gix-parallel",
- "gix-path 0.14.2",
- "gix-ref 0.69.1",
- "gix-sec 0.16.1",
- "gix-trace 0.3.2",
- "gix-utils 0.5.3",
+ "gix-path",
+ "gix-ref",
+ "gix-sec",
+ "gix-trace",
+ "gix-utils",
  "smallvec",
  "unicode-bom",
-]
-
-[[package]]
-name = "gix-config-value"
-version = "0.18.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed42168329552f6c2e5df09665c104199d45d84bedb53683738a49b57fe1baab"
-dependencies = [
- "bitflags 2.13.2",
- "bstr",
- "gix-path 0.12.6",
- "libc",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3345,28 +3228,10 @@ checksum = "d7666081ef0ecc5e1dc54bc6ce16dac9d7b9490780f6c130393ef9e50c909d4a"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
- "gix-error 0.5.3",
- "gix-path 0.14.2",
- "gix-utils 0.5.3",
+ "gix-error",
+ "gix-path",
+ "gix-utils",
  "libc",
-]
-
-[[package]]
-name = "gix-credentials"
-version = "0.38.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8a0fcfcd73229d1a9c34e04edd05dbcb80364ec6f3788d24c546de2916671eb"
-dependencies = [
- "bstr",
- "gix-command 0.9.2",
- "gix-config-value 0.18.1",
- "gix-date 0.15.6",
- "gix-path 0.12.6",
- "gix-prompt 0.15.1",
- "gix-sec 0.14.2",
- "gix-trace 0.1.21",
- "gix-url 0.36.2",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3376,29 +3241,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8487f709886267337ee39231a5e68f3c6a4e28fd59e056fc9e66e9638941c633"
 dependencies = [
  "bstr",
- "gix-command 0.12.2",
- "gix-config-value 0.21.2",
- "gix-date 0.18.1",
- "gix-error 0.5.3",
- "gix-path 0.14.2",
- "gix-prompt 0.19.2",
- "gix-quote 0.10.2",
- "gix-sec 0.16.1",
- "gix-trace 0.3.2",
- "gix-url 0.40.1",
+ "gix-command",
+ "gix-config-value",
+ "gix-date",
+ "gix-error",
+ "gix-path",
+ "gix-prompt",
+ "gix-quote",
+ "gix-sec",
+ "gix-trace",
+ "gix-url",
  "percent-encoding",
-]
-
-[[package]]
-name = "gix-date"
-version = "0.15.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e47b9e8cdc688296609b706428de570f88b1e0eed7156dde7b4a89d26fa4567"
-dependencies = [
- "bstr",
- "gix-error 0.2.5",
- "itoa",
- "jiff",
 ]
 
 [[package]]
@@ -3408,30 +3261,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c538190012dbb536df54734ec38cc1109270c73f2f76585c011dd5b0c9f087c"
 dependencies = [
  "bstr",
- "gix-error 0.5.3",
+ "gix-error",
  "itoa",
  "jiff",
-]
-
-[[package]]
-name = "gix-diff"
-version = "0.63.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc08e0fa1a91ff5f24affeab052f198056645e1de004910bde7b82b50ea5982a"
-dependencies = [
- "bstr",
- "gix-command 0.9.2",
- "gix-filter 0.30.0",
- "gix-fs 0.21.2",
- "gix-hash 0.25.1",
- "gix-imara-diff",
- "gix-object 0.60.0",
- "gix-path 0.12.6",
- "gix-tempfile 23.0.2",
- "gix-trace 0.1.21",
- "gix-traverse 0.57.0",
- "gix-worktree 0.52.0",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3441,44 +3273,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2c794988335792f85c3ca79c385c950b3a921a71ba3df361cb1f9e5b6bd4a6e4"
 dependencies = [
  "bstr",
- "gix-error 0.5.3",
- "gix-hash 0.28.1",
- "gix-object 0.66.1",
+ "gix-attributes",
+ "gix-command",
+ "gix-error",
+ "gix-filter",
+ "gix-fs",
+ "gix-hash",
+ "gix-imara-diff",
+ "gix-index",
+ "gix-object",
+ "gix-path",
+ "gix-pathspec",
+ "gix-tempfile",
+ "gix-trace",
+ "gix-traverse",
+ "gix-worktree",
 ]
 
 [[package]]
 name = "gix-dir"
-version = "0.25.0"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32a0fc06e9e1e430cbf0a313666976d90f822f461a6525320427aa9b8af5236c"
+checksum = "af939f21c65d4f15457c72d08c874d454893185c51a3596e3c2bd3d9c567618d"
 dependencies = [
  "bstr",
- "gix-discover 0.51.0",
- "gix-fs 0.21.2",
- "gix-ignore 0.21.1",
- "gix-index 0.51.0",
- "gix-object 0.60.0",
- "gix-path 0.12.6",
- "gix-pathspec 0.18.1",
- "gix-trace 0.1.21",
- "gix-utils 0.3.6",
- "gix-worktree 0.52.0",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "gix-discover"
-version = "0.51.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17852e6a501e688a1702b24ebe5b3761d4719455bc869fd29f38b0b859bcad34"
-dependencies = [
- "bstr",
- "dunce",
- "gix-fs 0.21.2",
- "gix-path 0.12.6",
- "gix-ref 0.63.0",
- "gix-sec 0.14.2",
- "thiserror 2.0.21",
+ "gix-discover",
+ "gix-error",
+ "gix-fs",
+ "gix-ignore",
+ "gix-index",
+ "gix-object",
+ "gix-path",
+ "gix-pathspec",
+ "gix-trace",
+ "gix-utils",
+ "gix-worktree",
 ]
 
 [[package]]
@@ -3489,20 +3318,11 @@ checksum = "4a0875f4e5408713fcf92265973cc38bf9dc5a93384ce218beba0572b7785a03"
 dependencies = [
  "bstr",
  "dunce",
- "gix-error 0.5.3",
- "gix-fs 0.24.1",
- "gix-path 0.14.2",
- "gix-ref 0.69.1",
- "gix-sec 0.16.1",
-]
-
-[[package]]
-name = "gix-error"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a9292309fd944e71b2a3c96d3c03a6feb8852db646febdde7cbb9f79cb5f329"
-dependencies = [
- "bstr",
+ "gix-error",
+ "gix-fs",
+ "gix-path",
+ "gix-ref",
+ "gix-sec",
 ]
 
 [[package]]
@@ -3515,46 +3335,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gix-features"
-version = "0.48.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1849ae154d38bc403185be14fa871e38e3c93ee606875d94e207fdb9fba52dbc"
-dependencies = [
- "bytes",
- "crc32fast",
- "gix-path 0.12.6",
- "gix-trace 0.1.21",
- "gix-utils 0.3.6",
- "libc",
- "once_cell",
- "prodash",
- "thiserror 2.0.21",
- "walkdir",
- "zlib-rs",
-]
-
-[[package]]
-name = "gix-filter"
-version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dac917dbe9653c9b615d248db91907a365bd779750c9e1b457a9d9fdeece3a08"
-dependencies = [
- "bstr",
- "encoding_rs",
- "gix-attributes 0.33.2",
- "gix-command 0.9.2",
- "gix-hash 0.25.1",
- "gix-object 0.60.0",
- "gix-packetline 0.21.5",
- "gix-path 0.12.6",
- "gix-quote 0.7.2",
- "gix-trace 0.1.21",
- "gix-utils 0.3.6",
- "smallvec",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "gix-filter"
 version = "0.36.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3562,31 +3342,17 @@ checksum = "f8df8d50fda4684c6ec366f75e4082ab6fc3d437d3deec30ff88462710b68d17"
 dependencies = [
  "bstr",
  "encoding_rs",
- "gix-attributes 0.37.1",
- "gix-command 0.12.2",
- "gix-error 0.5.3",
- "gix-hash 0.28.1",
- "gix-object 0.66.1",
- "gix-packetline 0.24.2",
- "gix-path 0.14.2",
- "gix-quote 0.10.2",
- "gix-trace 0.3.2",
- "gix-utils 0.5.3",
+ "gix-attributes",
+ "gix-command",
+ "gix-error",
+ "gix-hash",
+ "gix-object",
+ "gix-packetline",
+ "gix-path",
+ "gix-quote",
+ "gix-trace",
+ "gix-utils",
  "smallvec",
-]
-
-[[package]]
-name = "gix-fs"
-version = "0.21.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cdff46db8798e47e2f727d84b9379aac5add3dd3d9d0b07bb4d7d5d640771fe"
-dependencies = [
- "bstr",
- "fastrand",
- "gix-features",
- "gix-path 0.12.6",
- "gix-utils 0.3.6",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3596,24 +3362,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "808f23d897ddfe847d9b7206bda947901885be623bdf96b226a2dccf87f018c7"
 dependencies = [
  "bstr",
- "gix-error 0.5.3",
+ "gix-error",
  "gix-parallel",
- "gix-path 0.14.2",
- "gix-utils 0.5.3",
+ "gix-path",
+ "gix-utils",
  "libc",
  "walkdir",
-]
-
-[[package]]
-name = "gix-glob"
-version = "0.26.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1fcb8ef5b16bcf874abe9b68d8abb3c0493c876d367ab824151f30a0f3f3756"
-dependencies = [
- "bitflags 2.13.2",
- "bstr",
- "gix-features",
- "gix-path 0.12.6",
 ]
 
 [[package]]
@@ -3624,22 +3378,10 @@ checksum = "7a12789fa68a150293ad8834d267b31044240532b5ccf2734d228fe985cba2be"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
- "gix-fs 0.24.1",
- "gix-path 0.14.2",
- "gix-trace 0.3.2",
- "gix-utils 0.5.3",
-]
-
-[[package]]
-name = "gix-hash"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb0926d3819c837750b4e03c7754901e73f68b8c9b690753a6372a1bed4eedce"
-dependencies = [
- "faster-hex 0.10.1",
- "gix-features",
- "sha1-checked",
- "thiserror 2.0.21",
+ "gix-fs",
+ "gix-path",
+ "gix-trace",
+ "gix-utils",
 ]
 
 [[package]]
@@ -3649,20 +3391,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4802ffb87e051795822bfdaa8ab9075b23e316684f7054e6ce4a246b2b76f4e"
 dependencies = [
  "faster-hex 0.10.1",
- "gix-error 0.5.3",
- "gix-utils 0.5.3",
+ "gix-error",
+ "gix-utils",
  "sha1dc",
-]
-
-[[package]]
-name = "gix-hashtable"
-version = "0.15.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e261d54091f0d1c729bc83f54548c071bdec60a697de1e58e88bdfd7a99d24e"
-dependencies = [
- "gix-hash 0.25.1",
- "hashbrown 0.17.1",
- "parking_lot 0.12.5",
 ]
 
 [[package]]
@@ -3671,22 +3402,9 @@ version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2f66822aee11ccb28d6a2e63b587254e578fb52a138bd5806b58d8560125592b"
 dependencies = [
- "gix-hash 0.28.1",
+ "gix-hash",
  "hashbrown 0.17.1",
  "parking_lot 0.12.5",
-]
-
-[[package]]
-name = "gix-ignore"
-version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d491bab9bf2c9f341dc754f425c31d5d3f63aca615312167b82e1deeaca97d8d"
-dependencies = [
- "bstr",
- "gix-glob 0.26.1",
- "gix-path 0.12.6",
- "gix-trace 0.1.21",
- "unicode-bom",
 ]
 
 [[package]]
@@ -3696,48 +3414,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "968f12fe42896873504f46127cd5bf0f9a34fc1479a781f43cf94b5d8d760a15"
 dependencies = [
  "bstr",
- "gix-glob 0.29.1",
- "gix-path 0.14.2",
- "gix-trace 0.3.2",
+ "gix-glob",
+ "gix-path",
+ "gix-trace",
  "unicode-bom",
 ]
 
 [[package]]
 name = "gix-imara-diff"
-version = "0.2.5"
+version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c91d8cffac8849493a82233811bd02b2b183b8cf39bf704de0fa0841b737595"
+checksum = "23347fa4a29a440eebf045d0bc21da465c0dc70434c2a4bcdfcc658f16c9e27e"
 dependencies = [
  "bstr",
- "hashbrown 0.17.1",
-]
-
-[[package]]
-name = "gix-index"
-version = "0.51.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54c3ef97ad08121e4327a6226bd63fed6b9e3c6b976d48bddd4356d9d41191db"
-dependencies = [
- "bitflags 2.13.2",
- "bstr",
- "filetime",
- "fnv",
- "gix-bitmap 0.3.3",
- "gix-features",
- "gix-fs 0.21.2",
- "gix-hash 0.25.1",
- "gix-lock 23.0.1",
- "gix-object 0.60.0",
- "gix-traverse 0.57.0",
- "gix-utils 0.3.6",
- "gix-validate 0.11.4",
- "hashbrown 0.16.1",
- "itoa",
- "libc",
- "memmap2",
- "rustix",
- "smallvec",
- "thiserror 2.0.21",
+ "hashbrown 0.15.5",
 ]
 
 [[package]]
@@ -3750,17 +3440,17 @@ dependencies = [
  "bstr",
  "filetime",
  "fnv",
- "gix-bitmap 0.6.2",
- "gix-error 0.5.3",
- "gix-fs 0.24.1",
- "gix-hash 0.28.1",
- "gix-lock 26.0.1",
- "gix-object 0.66.1",
+ "gix-bitmap",
+ "gix-error",
+ "gix-fs",
+ "gix-hash",
+ "gix-lock",
+ "gix-object",
  "gix-parallel",
- "gix-trace 0.3.2",
- "gix-traverse 0.64.0",
- "gix-utils 0.5.3",
- "gix-validate 0.13.2",
+ "gix-trace",
+ "gix-traverse",
+ "gix-utils",
+ "gix-validate",
  "hashbrown 0.17.1",
  "itoa",
  "libc",
@@ -3771,25 +3461,14 @@ dependencies = [
 
 [[package]]
 name = "gix-lock"
-version = "23.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65c9dedd9e90b0d47624d2ed241d394e09294118364e87b9b7e5f1fe755f3c2c"
-dependencies = [
- "gix-tempfile 23.0.2",
- "gix-utils 0.3.6",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "gix-lock"
 version = "26.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64783de116c477c5ea4a7f3b56e18ab363dabfdae2724291ea0587b642cadb3d"
 dependencies = [
- "gix-error 0.5.3",
- "gix-fs 0.24.1",
- "gix-tempfile 26.0.1",
- "gix-utils 0.5.3",
+ "gix-error",
+ "gix-fs",
+ "gix-tempfile",
+ "gix-utils",
 ]
 
 [[package]]
@@ -3804,58 +3483,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "gix-merge"
-version = "0.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74bbcdcc52b70a32f0a151b024dff9d0fcf56ee48f00d9503e735af9d99ea881"
-dependencies = [
- "bstr",
- "gix-command 0.9.2",
- "gix-diff 0.63.0",
- "gix-filter 0.30.0",
- "gix-fs 0.21.2",
- "gix-hash 0.25.1",
- "gix-imara-diff",
- "gix-index 0.51.0",
- "gix-object 0.60.0",
- "gix-path 0.12.6",
- "gix-quote 0.7.2",
- "gix-revision 0.45.0",
- "gix-revwalk 0.31.0",
- "gix-tempfile 23.0.2",
- "gix-trace 0.1.21",
- "gix-worktree 0.52.0",
- "nonempty",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "gix-negotiate"
-version = "0.31.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "103d42bfade1b8a96ca5005933127bdad461ce588d92422b2c2daa3ff20d780c"
-dependencies = [
- "bitflags 2.13.2",
- "gix-commitgraph 0.37.1",
- "gix-date 0.15.6",
- "gix-hash 0.25.1",
- "gix-object 0.60.0",
- "gix-revwalk 0.31.0",
-]
-
-[[package]]
 name = "gix-negotiate"
 version = "0.38.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "148bee10394df68d44c245e05b4c0747edf19144405c6c36a9eee29db9bb250d"
 dependencies = [
  "bitflags 2.13.2",
- "gix-commitgraph 0.42.0",
- "gix-date 0.18.1",
- "gix-error 0.5.3",
- "gix-hash 0.28.1",
- "gix-object 0.66.1",
- "gix-revwalk 0.38.0",
+ "gix-commitgraph",
+ "gix-date",
+ "gix-error",
+ "gix-hash",
+ "gix-object",
+ "gix-revwalk",
 ]
 
 [[package]]
@@ -3864,28 +3503,9 @@ version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8473688f2262f4364f521b39ce2a5dbe94494f327fc19c945318d7aff580952e"
 dependencies = [
- "gix-error 0.5.3",
- "gix-hash 0.28.1",
- "gix-object 0.66.1",
-]
-
-[[package]]
-name = "gix-object"
-version = "0.60.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a38075a95d7cc5df8afd38e72c617026c1456952207a4120a7f55a3fbf93b4d7"
-dependencies = [
- "bstr",
- "gix-actor 0.41.2",
- "gix-date 0.15.6",
- "gix-features",
- "gix-hash 0.25.1",
- "gix-hashtable 0.15.2",
- "gix-utils 0.3.6",
- "gix-validate 0.11.4",
- "itoa",
- "smallvec",
- "thiserror 2.0.21",
+ "gix-error",
+ "gix-hash",
+ "gix-object",
 ]
 
 [[package]]
@@ -3895,39 +3515,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "beaf9086dd00b9d2a177ca3ae83210ce926cee7c0faa112e053851221cd8f94d"
 dependencies = [
  "bstr",
- "gix-actor 0.44.1",
- "gix-command 0.12.2",
- "gix-date 0.18.1",
- "gix-error 0.5.3",
- "gix-hash 0.28.1",
- "gix-hashtable 0.18.1",
- "gix-path 0.14.2",
- "gix-tempfile 26.0.1",
- "gix-utils 0.5.3",
- "gix-validate 0.13.2",
+ "gix-actor",
+ "gix-command",
+ "gix-date",
+ "gix-error",
+ "gix-hash",
+ "gix-hashtable",
+ "gix-path",
+ "gix-tempfile",
+ "gix-utils",
+ "gix-validate",
  "itoa",
  "smallvec",
-]
-
-[[package]]
-name = "gix-odb"
-version = "0.80.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aeeda12a9663120418735ecdc1250d06eeab0be75700e47b3402a981331716ba"
-dependencies = [
- "arc-swap",
- "gix-features",
- "gix-fs 0.21.2",
- "gix-hash 0.25.1",
- "gix-hashtable 0.15.2",
- "gix-object 0.60.0",
- "gix-pack 0.70.0",
- "gix-path 0.12.6",
- "gix-quote 0.7.2",
- "memmap2",
- "parking_lot 0.12.5",
- "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3938,42 +3537,21 @@ checksum = "941b5b99fed282a5b05b54ea486c36c76b558afe151e6804c3acdd5c8f3c3459"
 dependencies = [
  "arc-swap",
  "crc32fast",
- "gix-error 0.5.3",
- "gix-fs 0.24.1",
- "gix-hash 0.28.1",
- "gix-hashtable 0.18.1",
- "gix-object 0.66.1",
- "gix-pack 0.77.0",
+ "gix-error",
+ "gix-fs",
+ "gix-hash",
+ "gix-hashtable",
+ "gix-object",
+ "gix-pack",
  "gix-parallel",
- "gix-path 0.14.2",
- "gix-quote 0.10.2",
- "gix-trace 0.3.2",
- "gix-utils 0.5.3",
+ "gix-path",
+ "gix-quote",
+ "gix-trace",
+ "gix-utils",
  "gix-zlib",
  "memmap2",
  "parking_lot 0.12.5",
  "tempfile",
-]
-
-[[package]]
-name = "gix-pack"
-version = "0.70.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "daf02e6f5c8f07a069c9ea5245f40d9b14856ada4086091dc99941b49002b4fa"
-dependencies = [
- "clru",
- "gix-chunk 0.7.3",
- "gix-error 0.2.5",
- "gix-features",
- "gix-hash 0.25.1",
- "gix-hashtable 0.15.2",
- "gix-object 0.60.0",
- "gix-path 0.12.6",
- "gix-tempfile 23.0.2",
- "memmap2",
- "parking_lot 0.12.5",
- "smallvec",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3984,32 +3562,20 @@ checksum = "e2ef461798b1e6cb652192c69dfc9658dfc1bab457ef812dd1ab85d75104cbef"
 dependencies = [
  "clru",
  "crc32fast",
- "gix-chunk 0.10.2",
- "gix-error 0.5.3",
- "gix-hash 0.28.1",
- "gix-hashtable 0.18.1",
- "gix-object 0.66.1",
+ "gix-chunk",
+ "gix-error",
+ "gix-hash",
+ "gix-hashtable",
+ "gix-object",
  "gix-parallel",
- "gix-path 0.14.2",
- "gix-tempfile 26.0.1",
- "gix-trace 0.3.2",
- "gix-utils 0.5.3",
+ "gix-path",
+ "gix-tempfile",
+ "gix-trace",
+ "gix-utils",
  "gix-zlib",
  "memmap2",
  "parking_lot 0.12.5",
  "smallvec",
-]
-
-[[package]]
-name = "gix-packetline"
-version = "0.21.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b217dd0ee0c4021ecf169a4a519b1b4f80d15e3f3765f3dc466223dc0ac891d7"
-dependencies = [
- "bstr",
- "faster-hex 0.10.1",
- "gix-trace 0.1.21",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4020,8 +3586,8 @@ checksum = "6e198121152a397ad1007e3334931b04b393fa17f6af34f17b33e376b15bf5ea"
 dependencies = [
  "bstr",
  "faster-hex 2.2.0",
- "gix-error 0.5.3",
- "gix-trace 0.3.2",
+ "gix-error",
+ "gix-trace",
 ]
 
 [[package]]
@@ -4031,21 +3597,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3a5c86eeec0194a3444611b4762ba05cc5029408a617348b4f6a74a34c222cd"
 dependencies = [
  "crossbeam-channel",
- "gix-trace 0.3.2",
+ "gix-trace",
  "once_cell",
  "parking_lot 0.13.0",
-]
-
-[[package]]
-name = "gix-path"
-version = "0.12.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38fc6f029ea67de83cbcbd33fd98c05a48360d2932b39d9fdacbc6eae802d475"
-dependencies = [
- "bstr",
- "gix-trace 0.1.21",
- "gix-validate 0.11.4",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4055,25 +3609,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "615e3ff75800c67022ec8065b67e0846420a88c5f484e6c4fd81c78472e4c77a"
 dependencies = [
  "bstr",
- "gix-error 0.5.3",
- "gix-trace 0.3.2",
- "gix-validate 0.13.2",
+ "gix-error",
+ "gix-trace",
+ "gix-validate",
  "winreg",
-]
-
-[[package]]
-name = "gix-pathspec"
-version = "0.18.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3050783b41ee11511e1e8fb35623df81806194f4030395f14f48ea37c2798c9f"
-dependencies = [
- "bitflags 2.13.2",
- "bstr",
- "gix-attributes 0.33.2",
- "gix-config-value 0.18.1",
- "gix-glob 0.26.1",
- "gix-path 0.12.6",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4084,24 +3623,11 @@ checksum = "490aa03a11e0cbb998a0a593b75e27ea2e30df4ebd8f84f60e0641b9b72270e8"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
- "gix-attributes 0.37.1",
- "gix-config-value 0.21.2",
- "gix-error 0.5.3",
- "gix-glob 0.29.1",
- "gix-path 0.14.2",
-]
-
-[[package]]
-name = "gix-prompt"
-version = "0.15.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ee604d7746080ae7e1023bf47204bcc2c5f307bfbe2306a3c90b1bfd1a2c6d8"
-dependencies = [
- "gix-command 0.9.2",
- "gix-config-value 0.18.1",
- "parking_lot 0.12.5",
- "rustix",
- "thiserror 2.0.21",
+ "gix-attributes",
+ "gix-config-value",
+ "gix-error",
+ "gix-glob",
+ "gix-path",
 ]
 
 [[package]]
@@ -4110,37 +3636,11 @@ version = "0.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e090a9a8faea3a6ba8b341aa7f209a7d889f53663aa504b7f4b0151c8dfcbf68"
 dependencies = [
- "gix-command 0.12.2",
- "gix-config-value 0.21.2",
- "gix-error 0.5.3",
+ "gix-command",
+ "gix-config-value",
+ "gix-error",
  "parking_lot 0.13.0",
  "rustix",
-]
-
-[[package]]
-name = "gix-protocol"
-version = "0.61.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa4bee82db63ec635996b96efae71cf467c155fa3f34a556184373224a26c4fd"
-dependencies = [
- "bstr",
- "gix-credentials 0.38.2",
- "gix-date 0.15.6",
- "gix-features",
- "gix-hash 0.25.1",
- "gix-lock 23.0.1",
- "gix-negotiate 0.31.0",
- "gix-object 0.60.0",
- "gix-ref 0.63.0",
- "gix-refspec 0.41.0",
- "gix-revwalk 0.31.0",
- "gix-shallow 0.12.1",
- "gix-trace 0.1.21",
- "gix-transport 0.57.2",
- "gix-utils 0.3.6",
- "maybe-async",
- "nonempty",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4150,33 +3650,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "83677ebae6a1a09dc07f2435b5ebe68470dc51afb74052135e98fd7c11f85ba9"
 dependencies = [
  "bstr",
- "gix-credentials 0.42.1",
- "gix-date 0.18.1",
- "gix-error 0.5.3",
- "gix-hash 0.28.1",
- "gix-lock 26.0.1",
+ "gix-credentials",
+ "gix-date",
+ "gix-error",
+ "gix-hash",
+ "gix-lock",
  "gix-macros",
- "gix-negotiate 0.38.0",
- "gix-object 0.66.1",
- "gix-ref 0.69.1",
- "gix-refspec 0.47.1",
- "gix-revwalk 0.38.0",
- "gix-shallow 0.15.1",
- "gix-trace 0.3.2",
- "gix-transport 0.62.0",
- "gix-utils 0.5.3",
+ "gix-negotiate",
+ "gix-object",
+ "gix-ref",
+ "gix-refspec",
+ "gix-revwalk",
+ "gix-shallow",
+ "gix-trace",
+ "gix-transport",
+ "gix-utils",
  "nonempty",
-]
-
-[[package]]
-name = "gix-quote"
-version = "0.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6e541fc33cc2b783b7979040d445a0c86a2eca747c8faea4ca84230d06ae6ef"
-dependencies = [
- "bstr",
- "gix-error 0.2.5",
- "gix-utils 0.3.6",
 ]
 
 [[package]]
@@ -4186,28 +3675,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5069a7ec021bb47abe9f12dcc075d292e8cf4a9dff5fffd38595b39c6b419aaa"
 dependencies = [
  "bstr",
- "gix-error 0.5.3",
- "gix-utils 0.5.3",
-]
-
-[[package]]
-name = "gix-ref"
-version = "0.63.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8ba9cc15f558b274c99349b83130f5ec83459660828fde9718bbbb43a726167"
-dependencies = [
- "gix-actor 0.41.2",
- "gix-features",
- "gix-fs 0.21.2",
- "gix-hash 0.25.1",
- "gix-lock 23.0.1",
- "gix-object 0.60.0",
- "gix-path 0.12.6",
- "gix-tempfile 23.0.2",
- "gix-utils 0.3.6",
- "gix-validate 0.11.4",
- "memmap2",
- "thiserror 2.0.21",
+ "gix-error",
+ "gix-utils",
 ]
 
 [[package]]
@@ -4216,34 +3685,18 @@ version = "0.69.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68686e4697b9cd15d1b152ef51df870513210ed22938eacc13b3672b76035f13"
 dependencies = [
- "gix-actor 0.44.1",
- "gix-error 0.5.3",
- "gix-fs 0.24.1",
- "gix-hash 0.28.1",
- "gix-lock 26.0.1",
- "gix-object 0.66.1",
+ "gix-actor",
+ "gix-error",
+ "gix-fs",
+ "gix-hash",
+ "gix-lock",
+ "gix-object",
  "gix-parallel",
- "gix-path 0.14.2",
- "gix-tempfile 26.0.1",
- "gix-utils 0.5.3",
- "gix-validate 0.13.2",
+ "gix-path",
+ "gix-tempfile",
+ "gix-utils",
+ "gix-validate",
  "memmap2",
-]
-
-[[package]]
-name = "gix-refspec"
-version = "0.41.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61755b27d57edc8940a1b1593c8c61548ca8e4c02da1ed8d5bfeda9eb2a6b761"
-dependencies = [
- "bstr",
- "gix-error 0.2.5",
- "gix-glob 0.26.1",
- "gix-hash 0.25.1",
- "gix-revision 0.45.0",
- "gix-validate 0.11.4",
- "smallvec",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4253,29 +3706,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2569309da6fdc230973cf5b846508154c0e813fda60f2b2da768cc5655ed312c"
 dependencies = [
  "bstr",
- "gix-error 0.5.3",
- "gix-hash 0.28.1",
- "gix-validate 0.13.2",
+ "gix-error",
+ "gix-hash",
+ "gix-validate",
  "smallvec",
-]
-
-[[package]]
-name = "gix-revision"
-version = "0.45.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fb5288fac706d3ea3e4e2ba9ec38b78743b8c02f422e18cb342299cfd6ab7e8"
-dependencies = [
- "bitflags 2.13.2",
- "bstr",
- "gix-commitgraph 0.37.1",
- "gix-date 0.15.6",
- "gix-error 0.2.5",
- "gix-hash 0.25.1",
- "gix-hashtable 0.15.2",
- "gix-object 0.60.0",
- "gix-revwalk 0.31.0",
- "gix-trace 0.1.21",
- "nonempty",
 ]
 
 [[package]]
@@ -4284,30 +3718,17 @@ version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "241465fc73530f41d0a1c18320c5e291365b7c2c2a3dfd07afe2a5d6265085c8"
 dependencies = [
+ "bitflags 2.13.2",
  "bstr",
- "gix-commitgraph 0.42.0",
- "gix-date 0.18.1",
- "gix-error 0.5.3",
- "gix-hash 0.28.1",
- "gix-object 0.66.1",
- "gix-revwalk 0.38.0",
+ "gix-commitgraph",
+ "gix-date",
+ "gix-error",
+ "gix-hash",
+ "gix-hashtable",
+ "gix-object",
+ "gix-revwalk",
+ "gix-trace",
  "nonempty",
-]
-
-[[package]]
-name = "gix-revwalk"
-version = "0.31.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "313813706b073a12ff7f9b2896bf3e6504cdac7cfbc97b1920114724705069f0"
-dependencies = [
- "gix-commitgraph 0.37.1",
- "gix-date 0.15.6",
- "gix-error 0.2.5",
- "gix-hash 0.25.1",
- "gix-hashtable 0.15.2",
- "gix-object 0.60.0",
- "smallvec",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4316,25 +3737,13 @@ version = "0.38.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b46edeacd25d9d3131941ae6bc91002bf7ba10e130393b7e9bc23d528625447"
 dependencies = [
- "gix-commitgraph 0.42.0",
- "gix-date 0.18.1",
- "gix-error 0.5.3",
- "gix-hash 0.28.1",
- "gix-hashtable 0.18.1",
- "gix-object 0.66.1",
+ "gix-commitgraph",
+ "gix-date",
+ "gix-error",
+ "gix-hash",
+ "gix-hashtable",
+ "gix-object",
  "smallvec",
-]
-
-[[package]]
-name = "gix-sec"
-version = "0.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af4fe6c152c1d50aea36f299825702cd37e303307832fec1d0fdd5844e47ce2f"
-dependencies = [
- "bitflags 2.13.2",
- "gix-path 0.12.6",
- "libc",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4344,22 +3753,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9598d1f35baec7038c2d278bfcc18f1d8951f41dcc3f51ab6175661dfe5a6137"
 dependencies = [
  "bitflags 2.13.2",
- "gix-path 0.14.2",
+ "gix-path",
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "gix-shallow"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a292fc2fe548c5dfa575479d16b445b0ddf1dd2f56f1fec6aed386f82553cd97"
-dependencies = [
- "bstr",
- "gix-hash 0.25.1",
- "gix-lock 23.0.1",
- "nonempty",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4369,48 +3765,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d805949578724b5164c90ec6d19567832ccaa5ba8a3fe26f7befc52007e2407"
 dependencies = [
  "bstr",
- "gix-error 0.5.3",
- "gix-hash 0.28.1",
- "gix-lock 26.0.1",
+ "gix-error",
+ "gix-hash",
+ "gix-lock",
  "nonempty",
 ]
 
 [[package]]
 name = "gix-status"
-version = "0.30.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68c6d2a8c521ffa205fe7e268c82e6d1378ba37cd826ca10ab6129fdc29a4b65"
+checksum = "31b00c359278210e3cc0803d057db1d61c5d6694c21ed9ad0b8f8f862157247a"
 dependencies = [
  "bstr",
  "filetime",
- "gix-diff 0.63.0",
+ "gix-diff",
  "gix-dir",
- "gix-features",
- "gix-filter 0.30.0",
- "gix-fs 0.21.2",
- "gix-hash 0.25.1",
- "gix-index 0.51.0",
- "gix-object 0.60.0",
- "gix-path 0.12.6",
- "gix-pathspec 0.18.1",
- "gix-worktree 0.52.0",
+ "gix-error",
+ "gix-filter",
+ "gix-fs",
+ "gix-hash",
+ "gix-index",
+ "gix-object",
+ "gix-parallel",
+ "gix-path",
+ "gix-pathspec",
+ "gix-trace",
+ "gix-utils",
+ "gix-worktree",
+ "hashbrown 0.16.1",
  "portable-atomic",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "gix-submodule"
-version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fd5fc8692890bd71a596e540fd4c364f8460eaa82c4eaaedebde6e1e3eb4d91"
-dependencies = [
- "bstr",
- "gix-config 0.56.0",
- "gix-path 0.12.6",
- "gix-pathspec 0.18.1",
- "gix-refspec 0.41.0",
- "gix-url 0.36.2",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4420,25 +3804,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d558a1307b6f3de2a92bd91d0570c53952d4f2329e6860813007508c8ed413dc"
 dependencies = [
  "bstr",
- "gix-config 0.62.2",
- "gix-error 0.5.3",
- "gix-path 0.14.2",
- "gix-pathspec 0.22.1",
- "gix-refspec 0.47.1",
- "gix-url 0.40.1",
-]
-
-[[package]]
-name = "gix-tempfile"
-version = "23.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ef60812443484e67bf84e444cc71b4c78ae62deb822221774a4fa0c57fdb17f"
-dependencies = [
- "dashmap",
- "gix-fs 0.21.2",
- "libc",
- "parking_lot 0.12.5",
- "tempfile",
+ "gix-config",
+ "gix-error",
+ "gix-path",
+ "gix-pathspec",
+ "gix-refspec",
+ "gix-url",
 ]
 
 [[package]]
@@ -4448,18 +3819,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8fdb135a043d6106b59bc58d59a326b277e495ec26fb9e02a1e2b6354bf4b5a"
 dependencies = [
  "dashmap",
- "gix-fs 0.24.1",
+ "gix-fs",
  "libc",
  "parking_lot 0.12.5",
  "tempfile",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "gix-trace"
-version = "0.1.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be3eb81d9dc914335923e50d52829c551feefd6a72d176c4130c546b67a60814"
 
 [[package]]
 name = "gix-trace"
@@ -4469,60 +3834,24 @@ checksum = "1c96f84d731a96780e6a7ad5ee70b4ecc398499946b62617945fbaeb6ab878f8"
 
 [[package]]
 name = "gix-transport"
-version = "0.57.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "186874f7ad1fb2f9a2f2aa9c2dabc7f9dd087bef74c1a0eee2b4a9cf0248fcb3"
-dependencies = [
- "base64 0.22.1",
- "bstr",
- "gix-command 0.9.2",
- "gix-credentials 0.38.2",
- "gix-features",
- "gix-packetline 0.21.5",
- "gix-quote 0.7.2",
- "gix-sec 0.14.2",
- "gix-url 0.36.2",
- "reqwest 0.13.5",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "gix-transport"
 version = "0.62.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdcd9cdfd8745aa38f926a4a380c13d76b200d7338de57fc492982cd5a6652ba"
 dependencies = [
  "base64 0.22.1",
  "bstr",
- "gix-command 0.12.2",
- "gix-credentials 0.42.1",
- "gix-error 0.5.3",
- "gix-packetline 0.24.2",
- "gix-path 0.14.2",
- "gix-quote 0.10.2",
- "gix-sec 0.16.1",
- "gix-trace 0.3.2",
- "gix-url 0.40.1",
- "gix-utils 0.5.3",
+ "gix-command",
+ "gix-credentials",
+ "gix-error",
+ "gix-packetline",
+ "gix-path",
+ "gix-quote",
+ "gix-sec",
+ "gix-trace",
+ "gix-url",
+ "gix-utils",
  "parking_lot 0.12.5",
  "reqwest 0.13.5",
-]
-
-[[package]]
-name = "gix-traverse"
-version = "0.57.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a14b7052c0786676c03e71fcfde7d7f0f8e8316e642b5cec6bb3998719b2ce5c"
-dependencies = [
- "bitflags 2.13.2",
- "gix-commitgraph 0.37.1",
- "gix-date 0.15.6",
- "gix-hash 0.25.1",
- "gix-hashtable 0.15.2",
- "gix-object 0.60.0",
- "gix-revwalk 0.31.0",
- "smallvec",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4532,26 +3861,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00171e00e91508300d0361072c4eb110ec0f1322d8b95ed36887231702a38ebc"
 dependencies = [
  "bitflags 2.13.2",
- "gix-commitgraph 0.42.0",
- "gix-date 0.18.1",
- "gix-error 0.5.3",
- "gix-hash 0.28.1",
- "gix-hashtable 0.18.1",
- "gix-object 0.66.1",
- "gix-revwalk 0.38.0",
+ "gix-commitgraph",
+ "gix-date",
+ "gix-error",
+ "gix-hash",
+ "gix-hashtable",
+ "gix-object",
+ "gix-revwalk",
  "smallvec",
-]
-
-[[package]]
-name = "gix-url"
-version = "0.36.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57d68e70e96da0e5f9c871f1566349e0fd0e1a20bb483c7f54af1dd0b85b4b29"
-dependencies = [
- "bstr",
- "gix-path 0.12.6",
- "percent-encoding",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4561,22 +3878,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "def12e1016b872f1094442882f627905c59bd73480435291a4958cf373a8f28d"
 dependencies = [
  "bstr",
- "gix-error 0.5.3",
- "gix-path 0.14.2",
- "gix-utils 0.5.3",
+ "gix-error",
+ "gix-path",
+ "gix-utils",
  "percent-encoding",
-]
-
-[[package]]
-name = "gix-utils"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0da1c46491b49458a446cc76f0085860f8164c2290742e0aa8c653ce67240a97"
-dependencies = [
- "bstr",
- "fastrand",
- "getrandom 0.4.3",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -4589,18 +3894,9 @@ dependencies = [
  "bytes",
  "fastrand",
  "getrandom 0.4.3",
- "gix-error 0.5.3",
+ "gix-error",
  "prodash",
  "unicode-normalization",
-]
-
-[[package]]
-name = "gix-validate"
-version = "0.11.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dae8780f63ed8a803b8bdabbd7aa5f5c5d74592c8b50eed875c1bb4f6545a6a"
-dependencies = [
- "bstr",
 ]
 
 [[package]]
@@ -4610,25 +3906,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d6f293fd8abd9bd9bc1e0a23541f73607e932b5a2bde2246320da38edde5726"
 dependencies = [
  "bstr",
- "gix-error 0.5.3",
-]
-
-[[package]]
-name = "gix-worktree"
-version = "0.52.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d69955eb5e2910832f88d041964b809eee01dadd579237e0b55efec58fd406fd"
-dependencies = [
- "bstr",
- "gix-attributes 0.33.2",
- "gix-fs 0.21.2",
- "gix-glob 0.26.1",
- "gix-hash 0.25.1",
- "gix-ignore 0.21.1",
- "gix-index 0.51.0",
- "gix-object 0.60.0",
- "gix-path 0.12.6",
- "gix-validate 0.11.4",
+ "gix-error",
 ]
 
 [[package]]
@@ -4638,52 +3916,39 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fe92aec0a25cf073394492a6ee2aa4d27632acde91a653d34de0e4da6afb485d"
 dependencies = [
  "bstr",
- "gix-attributes 0.37.1",
- "gix-error 0.5.3",
- "gix-fs 0.24.1",
- "gix-glob 0.29.1",
- "gix-hash 0.28.1",
- "gix-ignore 0.24.1",
- "gix-index 0.58.0",
- "gix-object 0.66.1",
- "gix-path 0.14.2",
- "gix-validate 0.13.2",
+ "dua-core",
+ "gix-attributes",
+ "gix-error",
+ "gix-fs",
+ "gix-glob",
+ "gix-hash",
+ "gix-ignore",
+ "gix-index",
+ "gix-object",
+ "gix-path",
+ "gix-trace",
+ "gix-utils",
+ "gix-validate",
 ]
 
 [[package]]
 name = "gix-worktree-state"
-version = "0.30.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a96dccbcf9e8fe0291c55f06e08da93ebb2e691c1311276f541eefcc6d70800"
+checksum = "18abf655ef8b8467657ac64b337171a9f4612ca6a421858a765857584beec9e8"
 dependencies = [
  "bstr",
- "gix-features",
- "gix-filter 0.30.0",
- "gix-fs 0.21.2",
- "gix-index 0.51.0",
- "gix-object 0.60.0",
- "gix-path 0.12.6",
- "gix-worktree 0.52.0",
+ "gix-error",
+ "gix-filter",
+ "gix-fs",
+ "gix-index",
+ "gix-object",
+ "gix-parallel",
+ "gix-path",
+ "gix-trace",
+ "gix-utils",
+ "gix-worktree",
  "io-close",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "gix-worktree-stream"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a8444b8ed4662e1a0c97f3eceda29630001a1bbb2632201e50312623e594213"
-dependencies = [
- "gix-attributes 0.33.2",
- "gix-error 0.2.5",
- "gix-features",
- "gix-filter 0.30.0",
- "gix-fs 0.21.2",
- "gix-hash 0.25.1",
- "gix-object 0.60.0",
- "gix-path 0.12.6",
- "gix-traverse 0.57.0",
- "parking_lot 0.12.5",
 ]
 
 [[package]]
@@ -4692,17 +3957,17 @@ version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3fe5d65793848ffb596f6c5596fd120b132038736525628227e2388ca454f64d"
 dependencies = [
- "gix-attributes 0.37.1",
- "gix-error 0.5.3",
- "gix-filter 0.36.1",
- "gix-fs 0.24.1",
- "gix-hash 0.28.1",
- "gix-object 0.66.1",
+ "gix-attributes",
+ "gix-error",
+ "gix-filter",
+ "gix-fs",
+ "gix-hash",
+ "gix-object",
  "gix-parallel",
- "gix-path 0.14.2",
- "gix-trace 0.3.2",
- "gix-traverse 0.64.0",
- "gix-utils 0.5.3",
+ "gix-path",
+ "gix-trace",
+ "gix-traverse",
+ "gix-utils",
  "parking_lot 0.12.5",
 ]
 
@@ -4712,7 +3977,7 @@ version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "81a49a8b263d2a140f1c178ff93375b8d4cc7b1d3252cd87ce1ca88bce62b9b9"
 dependencies = [
- "gix-error 0.5.3",
+ "gix-error",
  "zlib-rs",
 ]
 
@@ -5785,17 +5050,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
-name = "maybe-async"
-version = "0.2.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "746873a384ad60adc5db74471dfaba74bd278afbdcfd81db93fafcdfc8b5ca0c"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "maybe-owned"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5991,8 +5245,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879011babc47a1c7fdf5a935ae3cfe94f34645ca0cac1c7f6424b36fc743d1bf"
 dependencies = [
  "data-encoding",
- "ed25519",
- "ed25519-dalek",
+ "ed25519 2.2.3",
+ "ed25519-dalek 2.2.0",
  "getrandom 0.2.17",
  "log",
  "rand 0.8.8",
@@ -7846,16 +7100,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sha1-checked"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89f599ac0c323ebb1c6082821a54962b839832b03984598375bff3975b804423"
-dependencies = [
- "digest 0.10.7",
- "sha1",
-]
-
-[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7907,12 +7151,6 @@ checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
 dependencies = [
  "lazy_static",
 ]
-
-[[package]]
-name = "shell-words"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
 
 [[package]]
 name = "shigoto-budget"
@@ -8009,7 +7247,7 @@ checksum = "c1e303f8205714074f6068773f0e29527e0453937fe837c9717d066635b65f31"
 dependencies = [
  "pkcs8",
  "rand_core 0.6.4",
- "signature",
+ "signature 2.2.0",
  "zeroize",
 ]
 
@@ -8022,6 +7260,12 @@ dependencies = [
  "digest 0.10.7",
  "rand_core 0.6.4",
 ]
+
+[[package]]
+name = "signature"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 
 [[package]]
 name = "simd-adler32"
@@ -8166,9 +7410,9 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "sui-bytecode"
-version = "0.1.243"
+version = "0.1.246"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ca02d2352da0ccdf84ed6c4284325a3880fa2bf3c9c77251170fd62e9a1cbe4"
+checksum = "083eb744617ca3d0914568699b5648351323c2d45f639c84dc25b40062064139"
 dependencies = [
  "rnix",
  "rowan",
@@ -8184,12 +7428,12 @@ dependencies = [
 
 [[package]]
 name = "sui-compat"
-version = "0.1.243"
+version = "0.1.246"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf0d6e904cb2c081093b969ea72b27e8346ef85ec0f59b84178a588290e97f4e"
+checksum = "c8efd72e79125de439c89d2c8d668229453b2d4eeaf5b1c9a6fd509bd1389c5e"
 dependencies = [
  "base64 0.22.1",
- "ed25519-dalek",
+ "ed25519-dalek 3.0.0",
  "md-5 0.10.6",
  "memchr",
  "nix-nar",
@@ -8205,15 +7449,15 @@ dependencies = [
 
 [[package]]
 name = "sui-eval"
-version = "0.1.243"
+version = "0.1.246"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5637ca8f3d2ccd5d94ca096a82e299eff289fa6fe9bd37b6f94fd8223669fe16"
+checksum = "680969565966e4f92efa7971336c6630124b8c54374f3c2d39c2fa1e217d5a31"
 dependencies = [
  "base64 0.22.1",
  "blake3",
  "data-encoding",
  "flate2",
- "gix 0.83.0",
+ "gix",
  "im-rc",
  "libc",
  "md-5 0.10.6",
@@ -8250,9 +7494,9 @@ dependencies = [
 
 [[package]]
 name = "sui-graph-store"
-version = "0.1.243"
+version = "0.1.246"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9c9b25a9e61e87e2cb8a918ec01be218e2d298da1cb7ab528cc728a6b4a31bb"
+checksum = "de69ad0f4aa500ce0abbfdb86df3846120178288b5bcfcac235ff6ed2fd86685"
 dependencies = [
  "blake3",
  "bytecheck",
@@ -8266,9 +7510,9 @@ dependencies = [
 
 [[package]]
 name = "sui-intern"
-version = "0.1.243"
+version = "0.1.246"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37caf323c1a9b46a60104320e17cc361ccf413825dba842f2f2680c4ee87cda6"
+checksum = "93cd29455d57d896a2f1b5fe2ed544f7db5ce98a6eaeced1bc7f923b89279530"
 dependencies = [
  "blake3",
  "rustc-hash 2.1.3",
@@ -8276,9 +7520,9 @@ dependencies = [
 
 [[package]]
 name = "sui-normalize"
-version = "0.1.243"
+version = "0.1.246"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d691639d9491b411caced287b6932e5ba06e9b5acdf87b88898e77ae58a4861"
+checksum = "ef5c5333d34045e1f1b591d70b532181f6739b21de725800695a8224346f115d"
 dependencies = [
  "rnix",
  "rowan",
@@ -8288,9 +7532,9 @@ dependencies = [
 
 [[package]]
 name = "sui-resolve"
-version = "0.1.243"
+version = "0.1.246"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edaf5f04cf5ec23772e93988bfc24adacd4006f111d476c9639cff61a67d5598"
+checksum = "1c448f0fcef16992c1e59c71b1bd374a2bfcfb3a78297e16453272e770525ea3"
 dependencies = [
  "rnix",
  "rowan",
@@ -8300,9 +7544,9 @@ dependencies = [
 
 [[package]]
 name = "sui-spec"
-version = "0.1.243"
+version = "0.1.246"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2081728af5b54299f2040e0bd58cee6806ed607160896e13a5dc3b541080d371"
+checksum = "fc1b1beaf8abd4b51e1d4f20e9e4e0bfd38c59d50e8539fdd87f6517d85a9c6d"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -8329,13 +7573,13 @@ dependencies = [
 
 [[package]]
 name = "sui-store"
-version = "0.1.243"
+version = "0.1.246"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64adb6609f44e4b34cad9f79eaa457ee8b1bdcf85cb8452ba68ad34e8c5f5f9b"
+checksum = "114286632d57ea3ea512b79edf3d52d1e78175415b2c3faa2b5a02a41a7e474c"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
- "ed25519-dalek",
+ "ed25519-dalek 3.0.0",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -8441,7 +7685,7 @@ dependencies = [
  "chrono",
  "clap",
  "const-hex",
- "ed25519-dalek",
+ "ed25519-dalek 2.2.0",
  "ff",
  "frost-ed25519",
  "futures",
@@ -8613,7 +7857,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -10332,7 +9576,7 @@ version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7e468321c81fb07fa7f4c636c3972b9100f0346e5b6a9f2bd0603a52f7ed277"
 dependencies = [
- "curve25519-dalek",
+ "curve25519-dalek 4.1.3",
  "rand_core 0.6.4",
  "zeroize",
 ]

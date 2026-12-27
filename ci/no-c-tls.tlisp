@@ -70,9 +70,9 @@
 ;;                          `object_store` (features = [aws]), and
 ;;                          `cargo tree -i object_store` matches no package.
 ;;   The one root that turns rustls's `aws_lc_rs` on:
-;;     sui-eval 0.1.243 (default)
+;;     sui-eval 0.1.246 (default)
 ;;       -> gix `blocking-http-transport-reqwest-rust-tls`
-;;       -> gix-transport 0.57.2 `http-client-reqwest-rust-tls`
+;;       -> gix-transport 0.62.0 `http-client-reqwest-rust-tls`
 ;;       -> reqwest 0.13.5 `rustls` = `__rustls-aws-lc-rs`
 ;;       -> rustls/aws-lc-rs + tokio-rustls/aws-lc-rs + hyper-rustls/aws-lc-rs
 ;;   Two traps in that chain. reqwest 0.13 renamed its backends: `default-tls`
@@ -228,7 +228,7 @@
 (define tls:CARRIERS
   (list
     (list "rustls" "0.23.46" "aws-lc-rs"
-      "feature `aws_lc_rs` (one of rustls's defaults, and implied by `prefer-post-quantum`), turned on here by reqwest 0.13.5's `__rustls-aws-lc-rs` <- gix-transport 0.57.2 `http-client-reqwest-rust-tls` <- gix <- sui-eval 0.1.243")
+      "feature `aws_lc_rs` (one of rustls's defaults, and implied by `prefer-post-quantum`), turned on here by reqwest 0.13.5's `__rustls-aws-lc-rs` <- gix-transport 0.62.0 `http-client-reqwest-rust-tls` <- gix <- sui-eval 0.1.246")
     (list "rustls-webpki" "0.103.17" "aws-lc-rs"
       "feature `aws-lc-rs`, which rustls's `aws_lc_rs` enables as `webpki/aws-lc-rs`")
     (list "quinn-proto" "0.11.19" "aws-lc-rs"
