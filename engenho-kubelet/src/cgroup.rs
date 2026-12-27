@@ -15,6 +15,7 @@ pub const CGROUP_MOUNT: &str = "/sys/fs/cgroup";
 pub const SELF_CGROUP: &str = "/proc/self/cgroup";
 pub const SUPERVISOR: &str = "supervisor";
 pub const WORKLOADS: &str = "workloads";
+pub const WORKLOADS_UNIT: &str = "engenho-workloads.service";
 pub const PROCS: &str = "cgroup.procs";
 pub const KILL: &str = "cgroup.kill";
 pub const CONTROLLERS: &str = "cgroup.controllers";
@@ -91,6 +92,20 @@ impl fmt::Display for SliceName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.name)
     }
+}
+
+/// The cgroup the workload leaves are made under.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorkloadsHome {
+    /// The daemon's own delegated unit: the leaves end with the daemon.
+    #[default]
+    DaemonUnit,
+    /// [`WORKLOADS_UNIT`], a delegated unit beside the daemon's. systemd
+    /// starts a service in the unit's own cgroup, and the kernel refuses a
+    /// process (`EBUSY`) in a cgroup that has controllers enabled for its
+    /// children, so a leaf that survives the daemon under the daemon's unit
+    /// keeps the daemon from ever starting again.
+    OwnUnit,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -356,6 +371,9 @@ pub enum CgroupError {
         slice: String,
         path: PathBuf,
     },
+    WorkloadsUnitAbsent {
+        path: PathBuf,
+    },
 }
 
 impl CgroupError {
@@ -376,11 +394,9 @@ impl fmt::Display for CgroupError {
                 "{SELF_CGROUP} names no cgroup v2 (0::) membership, so there \
                  is no unified hierarchy to bound a workload in"
             ),
-            Self::NotDelegated { cgroup, why } => write!(
-                f,
-                "the daemon's cgroup {} is not delegated: {why}",
-                cgroup.display()
-            ),
+            Self::NotDelegated { cgroup, why } => {
+                write!(f, "the cgroup {} is not delegated: {why}", cgroup.display())
+            }
             Self::Io { op, path, detail } => {
                 write!(f, "cannot {op} {}: {detail}", path.display())
             }
@@ -394,6 +410,13 @@ impl fmt::Display for CgroupError {
             Self::Readback { path, wrote, read } => write!(
                 f,
                 "wrote {wrote:?} to {} and the kernel reads back {read:?}",
+                path.display()
+            ),
+            Self::WorkloadsUnitAbsent { path } => write!(
+                f,
+                "{WORKLOADS_UNIT} has no cgroup at {}: workloads that outlive the \
+                 daemon are bounded in a delegated unit of their own, beside the \
+                 daemon's and in its slice, and it must be active before the daemon",
                 path.display()
             ),
             Self::SliceAbsent { slice, path } => write!(
@@ -553,7 +576,48 @@ pub struct CgroupTree {
 
 impl CgroupTree {
     pub fn adopt(fs: Box<dyn CgroupFs>) -> Result<Self, CgroupError> {
-        let unit = unit_cgroup(fs.as_ref())?;
+        Self::adopt_at(fs, WorkloadsHome::DaemonUnit)
+    }
+
+    /// [`Self::adopt`], with the leaves under `home`. Under
+    /// [`WorkloadsHome::OwnUnit`] nothing is written in the daemon's unit, and
+    /// a slice leaf that holds a process is kept and listed by
+    /// [`Self::leaves`], so the backend ends it only when no record names it.
+    pub fn adopt_at(fs: Box<dyn CgroupFs>, home: WorkloadsHome) -> Result<Self, CgroupError> {
+        let daemon = unit_cgroup(fs.as_ref())?;
+        match home {
+            WorkloadsHome::DaemonUnit => Self::adopt_daemon_unit(fs, daemon),
+            WorkloadsHome::OwnUnit => Self::adopt_own_unit(fs, &daemon),
+        }
+    }
+
+    fn adopt_own_unit(fs: Box<dyn CgroupFs>, daemon: &Path) -> Result<Self, CgroupError> {
+        let unit = daemon.with_file_name(WORKLOADS_UNIT);
+        let seen = fs.read(&unit.join(CONTROLLERS));
+        if seen.is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+            return Err(CgroupError::WorkloadsUnitAbsent { path: unit });
+        }
+        let controllers = delegated_controllers(fs.as_ref(), &unit)?;
+        let enable = controllers.to_string();
+        let workloads = unit.join(WORKLOADS);
+        write(fs.as_ref(), &unit.join(SUBTREE_CONTROL), &enable)?;
+        ensure_dir(fs.as_ref(), &workloads)?;
+        write(fs.as_ref(), &workloads.join(SUBTREE_CONTROL), &enable)?;
+        let placed = placed_leaves(fs.as_ref())
+            .into_iter()
+            .filter(|(_, path)| fs.remove_dir(path).is_err())
+            .collect();
+        let tree = Self {
+            fs,
+            unit,
+            controllers: controllers.0,
+            placed: std::sync::Mutex::new(placed),
+        };
+        tree.sweep()?;
+        Ok(tree)
+    }
+
+    fn adopt_daemon_unit(fs: Box<dyn CgroupFs>, unit: PathBuf) -> Result<Self, CgroupError> {
         let controllers = delegated_controllers(fs.as_ref(), &unit)?;
         let enable = controllers.to_string();
         let supervisor = unit.join(SUPERVISOR);
@@ -662,23 +726,12 @@ impl CgroupTree {
     }
 
     fn sweep_placed(&self) {
-        let mut stack = vec![(PathBuf::from(CGROUP_MOUNT), 0_usize)];
-        while let Some((dir, depth)) = stack.pop() {
-            let Ok(children) = self.fs.subdirs(&dir) else {
-                continue;
-            };
-            for child in children {
-                let path = dir.join(&child);
-                if child.starts_with(PLACED_PREFIX) {
-                    if let Err(e) = write(self.fs.as_ref(), &path.join(KILL), "1") {
-                        tracing::warn!(leaf = %path.display(), error = %e, "a previous daemon's slice leaf could not be killed");
-                    }
-                    if let Err(e) = self.fs.remove_dir(&path) {
-                        tracing::info!(leaf = %path.display(), error = %e, "a previous daemon's slice leaf is still emptying; the next start sweeps it");
-                    }
-                } else if child.ends_with(".slice") && depth < SLICE_DEPTH {
-                    stack.push((path, depth + 1));
-                }
+        for path in placed_leaves(self.fs.as_ref()).into_values() {
+            if let Err(e) = write(self.fs.as_ref(), &path.join(KILL), "1") {
+                tracing::warn!(leaf = %path.display(), error = %e, "a previous daemon's slice leaf could not be killed");
+            }
+            if let Err(e) = self.fs.remove_dir(&path) {
+                tracing::info!(leaf = %path.display(), error = %e, "a previous daemon's slice leaf is still emptying; the next start sweeps it");
             }
         }
     }
@@ -736,7 +789,11 @@ impl CgroupTree {
     }
 
     pub fn leaves(&self) -> Result<Vec<String>, CgroupError> {
-        subdirs(self.fs.as_ref(), &self.workloads())
+        let mut leaves = subdirs(self.fs.as_ref(), &self.workloads())?;
+        if let Ok(placed) = self.placed.lock() {
+            leaves.extend(placed.keys().cloned());
+        }
+        Ok(leaves)
     }
 
     pub fn occupants(&self, name: &str) -> Result<Vec<u32>, CgroupError> {
@@ -819,16 +876,16 @@ pub enum Cgroups {
 
 impl Cgroups {
     #[must_use]
-    pub fn select(mode: NativeCgroups) -> Self {
+    pub fn select(mode: NativeCgroups, home: WorkloadsHome) -> Self {
         match mode {
             NativeCgroups::Off => Self::Off,
-            NativeCgroups::Delegated => Self::on_this_host(),
+            NativeCgroups::Delegated => Self::on_this_host(home),
         }
     }
 
-    fn on_this_host() -> Self {
+    fn on_this_host(home: WorkloadsHome) -> Self {
         if cfg!(target_os = "linux") {
-            Self::adopt(Box::new(HostFs::system()))
+            Self::adopt_at(Box::new(HostFs::system()), home)
         } else {
             Self::Unsupported
         }
@@ -836,11 +893,16 @@ impl Cgroups {
 
     #[must_use]
     pub fn adopt(fs: Box<dyn CgroupFs>) -> Self {
-        match CgroupTree::adopt(fs) {
+        Self::adopt_at(fs, WorkloadsHome::DaemonUnit)
+    }
+
+    #[must_use]
+    pub fn adopt_at(fs: Box<dyn CgroupFs>, home: WorkloadsHome) -> Self {
+        match CgroupTree::adopt_at(fs, home) {
             Ok(tree) => {
                 tracing::info!(
                     unit = %tree.unit().display(),
-                    "native workloads are bounded in the daemon's delegated cgroup v2 subtree"
+                    "native workloads are bounded in a delegated cgroup v2 subtree"
                 );
                 Self::Delegated(Arc::new(tree))
             }
@@ -872,6 +934,26 @@ impl Cgroups {
             Self::Unsupported => ResourceEnforcement::NotEnforced(NotEnforced::PlatformUnsupported),
         }
     }
+}
+
+/// Every leaf a daemon placed in a systemd slice, by its leaf name.
+fn placed_leaves(fs: &dyn CgroupFs) -> std::collections::BTreeMap<String, PathBuf> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut stack = vec![(PathBuf::from(CGROUP_MOUNT), 0_usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(children) = fs.subdirs(&dir) else {
+            continue;
+        };
+        for child in children {
+            let path = dir.join(&child);
+            if let Some(name) = child.strip_prefix(PLACED_PREFIX) {
+                found.insert(name.to_string(), path);
+            } else if child.ends_with(".slice") && depth < SLICE_DEPTH {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    found
 }
 
 fn unit_cgroup(fs: &dyn CgroupFs) -> Result<PathBuf, CgroupError> {
@@ -1004,6 +1086,9 @@ mod tests {
         root: PathBuf,
         log: Arc<Mutex<Vec<Op>>>,
         lie: Option<(&'static str, &'static str)>,
+        /// Report every cgroup delegated, for a host whose filesystem takes
+        /// no `user.` attribute (the Nix build sandbox).
+        marked: bool,
     }
 
     impl Kernel {
@@ -1032,6 +1117,7 @@ mod tests {
                     root: root.to_path_buf(),
                     log: Arc::clone(&log),
                     lie: None,
+                    marked: false,
                 },
                 log,
             )
@@ -1173,6 +1259,9 @@ mod tests {
         }
 
         fn delegation_marked(&self, path: &Path) -> io::Result<bool> {
+            if self.marked {
+                return Ok(true);
+            }
             self.host.delegation_marked(path)
         }
 
@@ -1658,10 +1747,12 @@ mod tests {
         let tree = node.adopt().0.unwrap();
         let slice = SliceName::parse("system-build-lab.slice").unwrap();
         let declared = serde_json::json!({ "limits": { "memory": "64Mi" } });
-        tree.prepare_in(&slice, "default_a_a", &plan(&declared)).unwrap();
+        tree.prepare_in(&slice, "default_a_a", &plan(&declared))
+            .unwrap();
         tree.release("default_a_a").unwrap();
         std::fs::write(slice_dir.join(SUBTREE_CONTROL), "").unwrap();
-        tree.prepare_in(&slice, "default_b_b", &plan(&declared)).unwrap();
+        tree.prepare_in(&slice, "default_b_b", &plan(&declared))
+            .unwrap();
         let leaf = "/sys/fs/cgroup/system.slice/system-build.slice/system-build-lab.slice/engenho-workload-default_b_b";
         assert_eq!(node.read(&format!("{leaf}/memory.max")), "67108864");
     }
@@ -1697,6 +1788,90 @@ mod tests {
         );
         assert!(log.contains(&Op::RemoveDir(stale_host)), "{log:?}");
         assert!(kept.exists());
+    }
+
+    const OWN: &str = "/sys/fs/cgroup/system.slice/engenho-workloads.service";
+
+    fn beside_its_workloads_unit() -> Node {
+        let node = Node::new(
+            "0::/system.slice/engenho-daemon.service\n",
+            "cpuset cpu io memory hugetlb pids",
+            &me(),
+            None,
+        );
+        let own = node.path(OWN);
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join(CONTROLLERS), "cpu io memory pids").unwrap();
+        std::fs::write(own.join(SUBTREE_CONTROL), "").unwrap();
+        std::fs::write(own.join(PROCS), "").unwrap();
+        node
+    }
+
+    fn adopt_beside(node: &Node) -> (Result<CgroupTree, CgroupError>, Arc<Mutex<Vec<Op>>>) {
+        let (mut kernel, log) = Kernel::on(node.dir.path());
+        kernel.marked = true;
+        (
+            CgroupTree::adopt_at(Box::new(kernel), WorkloadsHome::OwnUnit),
+            log,
+        )
+    }
+
+    #[test]
+    fn workloads_that_outlive_the_daemon_leave_its_unit_untouched() {
+        let node = beside_its_workloads_unit();
+        let (tree, log) = adopt_beside(&node);
+        let tree = tree.expect("adopted");
+        assert_eq!(tree.unit(), Path::new(OWN));
+        let declared = serde_json::json!({ "limits": { "memory": "64Mi" } });
+        tree.prepare("default_a_a", &plan(&declared)).unwrap();
+        assert_eq!(
+            node.read(&format!("{OWN}/{WORKLOADS}/default_a_a/memory.max")),
+            "67108864"
+        );
+        assert_eq!(
+            node.read(&format!("{UNIT}/{SUBTREE_CONTROL}")),
+            "",
+            "systemd starts the next daemon in this cgroup, so it enables nothing"
+        );
+        for op in log.lock().unwrap().iter() {
+            let (Op::Write(path, _) | Op::CreateDir(path) | Op::RemoveDir(path)) = op;
+            assert!(!path.starts_with(UNIT), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn workloads_that_outlive_the_daemon_are_refused_without_their_unit() {
+        let node = beside_its_workloads_unit();
+        std::fs::remove_dir_all(node.path(OWN)).unwrap();
+        let (refused, log) = adopt_beside(&node);
+        assert_eq!(
+            refused.expect_err("refused"),
+            CgroupError::WorkloadsUnitAbsent {
+                path: PathBuf::from(OWN)
+            }
+        );
+        assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_slice_leaf_that_outlived_the_daemon_is_listed_and_not_killed() {
+        let node = beside_its_workloads_unit();
+        let slice = "/sys/fs/cgroup/system.slice/system-build.slice";
+        for (name, procs) in [("busy", "777\n"), ("idle", "")] {
+            let leaf = node.path(&format!("{slice}/{PLACED_PREFIX}{name}"));
+            std::fs::create_dir_all(&leaf).unwrap();
+            std::fs::write(leaf.join(PROCS), procs).unwrap();
+        }
+        let (tree, log) = adopt_beside(&node);
+        let tree = tree.expect("adopted");
+        assert_eq!(tree.leaves().unwrap(), vec!["busy".to_string()]);
+        assert_eq!(tree.occupants("busy").unwrap(), vec![777]);
+        assert!(
+            !log.lock()
+                .unwrap()
+                .iter()
+                .any(|op| matches!(op, Op::Write(p, _) if p.ends_with(KILL)))
+        );
     }
 
     #[test]
@@ -1881,10 +2056,13 @@ mod tests {
             Cgroups::adopt(fs).enforcement(),
             ResourceEnforcement::Enforced
         );
-        assert!(matches!(Cgroups::select(NativeCgroups::Off), Cgroups::Off));
+        assert!(matches!(
+            Cgroups::select(NativeCgroups::Off, WorkloadsHome::DaemonUnit),
+            Cgroups::Off
+        ));
         if !cfg!(target_os = "linux") {
             assert!(matches!(
-                Cgroups::select(NativeCgroups::Delegated),
+                Cgroups::select(NativeCgroups::Delegated, WorkloadsHome::DaemonUnit),
                 Cgroups::Unsupported
             ));
         }

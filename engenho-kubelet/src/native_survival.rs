@@ -43,6 +43,17 @@ pub enum WorkloadLifetime {
     },
 }
 
+impl WorkloadLifetime {
+    /// Where workloads of this lifetime are bounded.
+    #[must_use]
+    pub const fn home(&self) -> crate::cgroup::WorkloadsHome {
+        match self {
+            Self::Bound => crate::cgroup::WorkloadsHome::DaemonUnit,
+            Self::Outlive { .. } => crate::cgroup::WorkloadsHome::OwnUnit,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Projection {
     image: String,

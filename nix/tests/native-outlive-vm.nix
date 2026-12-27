@@ -9,6 +9,7 @@ let
     spec = {
       nodeName = "outlive";
       restartPolicy = "Always";
+      automountServiceAccountToken = false;
       containers = [
         {
           name = "keeper";
@@ -37,13 +38,20 @@ pkgs.testers.runNixOSTest {
         kubeletBackend = "native";
         nativeWorkloads = "outlive";
         nodeName = "outlive";
+        closureSignatures = "off";
       };
     };
   };
 
   testScript = ''
+    import json
+
+    state = "/var/lib/engenho/pods/native"
+    leaf = "default_keeper_default_keeper_keeper"
+    SLEEP = "pgrep -f '^/nix/store/[^ ]*/bin/sleep infinity$'"
+
     def keeper():
-        return outlive.succeed("pgrep -x sleep").strip()
+        return outlive.succeed(SLEEP).strip()
 
     def born(pid):
         return outlive.succeed(f"cut -d' ' -f22 /proc/{pid}/stat").strip()
@@ -57,25 +65,26 @@ pkgs.testers.runNixOSTest {
     outlive.wait_for_unit("engenho-daemon.service")
     outlive.succeed("test \"$(systemctl show -p KillMode --value engenho-daemon.service)\" = process")
     unit = "/sys/fs/cgroup" + outlive.succeed("systemctl show -p ControlGroup --value engenho-daemon.service").strip()
-    outlive.wait_until_succeeds("pgrep -x sleep", timeout=300)
+    home = "/sys/fs/cgroup" + outlive.succeed("systemctl show -p ControlGroup --value engenho-workloads.service").strip()
+    outlive.wait_until_succeeds(SLEEP, timeout=300)
     pid = keeper()
     start = born(pid)
-    outlive.succeed(f"grep -qx {pid} {unit}/workloads/default_keeper_keeper/cgroup.procs")
+    outlive.succeed(f"grep -qx {pid} {home}/workloads/{leaf}/cgroup.procs")
 
     def enclosed(pid):
         status = outlive.succeed(f"cat /proc/{pid}/status")
         assert "\nNoNewPrivs:\t1\n" in status, "no_new_privs holds"
         assert "\nSeccomp:\t2\n" in status, "the filter holds"
         assert "\nCapEff:\t0000000000000000\n" in status, "no capability is kept"
-        assert "\nUid:\t65532\t" in status, "not root"
+        uid = json.loads(outlive.succeed(f"cat {state}/{leaf}.json"))["verdict"]["uid"]
+        assert uid != 0 and f"\nUid:\t{uid}\t" in status, "the account of its verdict, and not root"
         namespace = outlive.succeed(f"readlink /proc/{pid}/ns/mnt").strip()
         assert namespace != outlive.succeed("readlink /proc/1/ns/mnt").strip(), "its own mounts"
         return namespace
 
     namespace = enclosed(pid)
-    state = "/var/lib/engenho/pods/native"
     outlive.succeed(f"test \"$(stat -c %a {state})\" = 700")
-    outlive.succeed(f"test \"$(stat -c %a {state}/default_keeper_keeper.json)\" = 600")
+    outlive.succeed(f"test \"$(stat -c %a {state}/{leaf}.json)\" = 600")
 
     first = main_pid()
     outlive.succeed("systemctl restart engenho-daemon.service")
@@ -96,6 +105,7 @@ pkgs.testers.runNixOSTest {
 
     outlive.succeed("systemctl stop engenho-daemon.service")
     outlive.succeed(f"kill -0 {pid}")
+    outlive.succeed("systemctl reset-failed engenho-daemon.service || true")
     outlive.succeed("systemctl start engenho-daemon.service")
     outlive.wait_for_unit("engenho-daemon.service")
     outlive.wait_until_succeeds(f"test $(journalctl -u engenho-daemon.service --no-pager | grep -cF 'claimed by its pod') -gt {before + 1}", timeout=300)

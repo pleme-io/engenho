@@ -311,7 +311,7 @@
         withShikumiConfig = true;
         shikumiDefaults = { };
 
-        extraNixosConfigFn = { cfg, lib, config, ... }:
+        extraNixosConfigFn = { cfg, lib, config, pkgs, ... }:
           let
             runtime = cfg.config.runtime;
             native = runtime.kubeletBackend == "native";
@@ -328,6 +328,23 @@
               Delegate = lib.mkIf nativeDelegated "yes";
               KillMode = lib.mkIf outlive (lib.mkOverride 90 "process");
               DelegateSubgroup = lib.mkIf (outlive && nativeDelegated) "supervisor";
+            };
+            systemd.services.engenho-daemon.wants = lib.mkIf (outlive && nativeDelegated) [ "engenho-workloads.service" ];
+            systemd.services.engenho-workloads = lib.mkIf (outlive && nativeDelegated) {
+              description = "engenho native workloads: the cgroup they run in, which a stop of the daemon leaves alone";
+              before = [ "engenho-daemon.service" ];
+              restartIfChanged = false;
+              stopIfChanged = false;
+              serviceConfig = {
+                Type = "exec";
+                ExecStart = "${pkgs.coreutils}/bin/tail -f /dev/null";
+                DelegateSubgroup = "anchor";
+                OOMScoreAdjust = -1000;
+                Delegate = "yes";
+                KillMode = "control-group";
+                OOMPolicy = "continue";
+                TasksMax = "infinity";
+              } // lib.optionalAttrs (serviceConfig ? Slice) { inherit (serviceConfig) Slice; };
             };
             assertions = [
               {

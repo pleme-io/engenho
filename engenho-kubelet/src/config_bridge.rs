@@ -360,7 +360,7 @@ fn make_one_runtime(
                 // nothing yet. See native_backend's module docs.
                 crate::native_backend::Isolation::HostProcess,
                 native_log_dir(),
-                crate::cgroup::Cgroups::select(native_cgroups),
+                crate::cgroup::Cgroups::select(native_cgroups, native_lifetime.home()),
             )
             .with_security(native_security)
             .with_mounts(native_mounts)

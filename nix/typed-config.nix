@@ -452,7 +452,10 @@ in
         workload, and the next daemon starts each one again.
 
         `outlive` (Linux only): this module sets `KillMode=process` (and
-        `DelegateSubgroup=supervisor` with delegated cgroups), so a stop,
+        `DelegateSubgroup=supervisor` with delegated cgroups, whose workloads
+        then run in a unit of their own, `engenho-workloads.service`, in the
+        daemon's slice, held open by one idle process: stopping that
+        unit ends every one of them), so a stop,
         restart or crash of the daemon ends only the daemon. Each workload is
         recorded under `<dataDir>/pods/native` with its pid, the kernel's start
         time for it and the boot it ran in; the next daemon adopts every
