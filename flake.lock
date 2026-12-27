@@ -18,6 +18,7 @@
     },
     "blue": {
       "inputs": {
+        "blue-stage0": "blue-stage0",
         "crate2nix": "crate2nix",
         "engenho": "engenho",
         "flake-utils": "flake-utils",
@@ -34,15 +35,32 @@
         "tatara-rust-ast": "tatara-rust-ast"
       },
       "locked": {
-        "lastModified": 1796282093,
-        "narHash": "sha256-RQ0IrlXiUyFvydtDnv/bK6qnO4A0ItiPdD2mPULWX1Y=",
+        "lastModified": 1798301598,
+        "narHash": "sha256-nyYAaas79ty9V6Fl+mgMsNifgQyKRtj07BBiqWgTaf0=",
         "owner": "pleme-io",
         "repo": "blue",
-        "rev": "d0b68776baa1f2ce0846de745793a047092829d7",
+        "rev": "e69a60e1fc88af2f846017a744b5ece8080a2806",
         "type": "github"
       },
       "original": {
         "owner": "pleme-io",
+        "repo": "blue",
+        "type": "github"
+      }
+    },
+    "blue-stage0": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797840147,
+        "narHash": "sha256-jYxvzozi9gDeY/vsbDssD135Q54j3Vb+LpHpQCaWtoE=",
+        "owner": "pleme-io",
+        "repo": "blue",
+        "rev": "faa51bb597f31e587ee9ce7b2698adc7d5fb61d7",
+        "type": "github"
+      },
+      "original": {
+        "owner": "pleme-io",
+        "ref": "v0.0.309",
         "repo": "blue",
         "type": "github"
       }
