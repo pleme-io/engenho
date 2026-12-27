@@ -2,6 +2,7 @@
 //!
 //!   * a response that never ends is severed at the grace, and when `serve`
 //!     returns nothing its service captured is alive;
+//!   * the same over HTTP/2, where each stream is a task of its own;
 //!   * an in-flight request that ends within the grace finishes normally;
 //!   * dropping the `StopHandle` stops the server like `stop()` does;
 //!   * after a stop the listener is gone: a new connection is refused;
@@ -22,7 +23,7 @@ use engenho_serve::{Plain, ServeReport, StopHandle, serve, stop_channel};
 use futures::StreamExt;
 use http_body_util::{BodyExt, Empty};
 use hyper::body::Incoming;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task::JoinHandle;
 
@@ -44,6 +45,28 @@ async fn forever(State(held): State<Held>) -> Body {
     Body::from_stream(stream)
 }
 
+/// State that takes a moment to let go, so a stop that does not wait for the
+/// task holding it returns first, every time.
+struct SlowToDrop(Held);
+
+impl Drop for SlowToDrop {
+    fn drop(&mut self) {
+        std::thread::sleep(Duration::from_millis(500));
+        std::hint::black_box(&self.0.0);
+    }
+}
+
+/// [`forever`], whose body is slow to drop.
+async fn forever_slow_to_drop(State(held): State<Held>) -> Body {
+    let held = SlowToDrop(held);
+    let stream = futures::stream::iter([Ok::<Bytes, Infallible>(Bytes::from_static(b"first\n"))])
+        .chain(futures::stream::pending())
+        .inspect(move |_| {
+            std::hint::black_box(&held);
+        });
+    Body::from_stream(stream)
+}
+
 /// A request that takes a moment, then ends.
 async fn slow() -> &'static str {
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -53,6 +76,7 @@ async fn slow() -> &'static str {
 fn router(held: Held) -> Router {
     Router::new()
         .route("/forever", get(forever))
+        .route("/forever-slow-to-drop", get(forever_slow_to_drop))
         .route("/slow", get(slow))
         .with_state(held)
 }
@@ -125,6 +149,43 @@ async fn a_response_that_never_ends_is_severed_and_releases_what_it_captured() {
         Arc::strong_count(&marker),
         1,
         "a severed connection still holds the router's state"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_http2_stream_that_never_ends_is_awaited_before_serve_returns() {
+    let marker = Arc::new(());
+    let (addr, handle, task) = serve_tcp(router(Held(marker.clone()))).await;
+
+    let io = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let (mut sender, conn) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(io))
+            .await
+            .unwrap();
+    tokio::spawn(conn);
+    let resp = sender
+        .send_request(
+            hyper::Request::get(format!("http://{addr}/forever-slow-to-drop"))
+                .body(Empty::<Bytes>::new())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.version(), hyper::Version::HTTP_2);
+    let mut body = resp.into_body();
+    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert_eq!(&first[..], b"first\n");
+
+    handle.stop();
+    let report = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("serve returns within the grace plus the abort")
+        .unwrap();
+    assert_eq!(report.severed, 1);
+    assert_eq!(
+        Arc::strong_count(&marker),
+        1,
+        "an HTTP/2 stream task outlived the serve loop"
     );
 }
 

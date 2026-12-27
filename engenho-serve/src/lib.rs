@@ -21,7 +21,8 @@
 //! 3. waits a bounded grace for them to close on their own;
 //! 4. **aborts every connection still open and awaits it**, so when
 //!    [`serve`] returns, no connection task — and nothing it captured — is
-//!    alive.
+//!    alive. HTTP/2 runs each stream in a task of its own; those are owned,
+//!    aborted and awaited the same way ([`Streams`]).
 //!
 //! A long-poll that never ends is therefore *severed* at the grace, which is
 //! what a Kubernetes apiserver does on shutdown: the client sees the
@@ -48,11 +49,11 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hyper::body::Incoming;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::TokioIo;
 use hyper_util::server::conn::auto;
 use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -234,7 +235,8 @@ pub struct ServeReport {
 /// and the peer address; it is where per-connection facts (a verified client
 /// certificate, a Unix peer credential) are read and attached to requests.
 ///
-/// Returns only when every connection task has ended.
+/// Returns only when every connection task, and every HTTP/2 stream task it
+/// spawned, has ended.
 pub async fn serve<L, H, F, S, B>(
     mut listener: L,
     handshake: H,
@@ -259,6 +261,7 @@ where
     B::Error: Into<Box<dyn StdError + Send + Sync>>,
 {
     let mut conns: JoinSet<()> = JoinSet::new();
+    let streams = OwnedStreams(Streams::new());
 
     loop {
         tokio::select! {
@@ -276,6 +279,7 @@ where
                         handshake.clone(),
                         make.clone(),
                         stop.clone(),
+                        streams.0.clone(),
                     ));
                 }
                 Err(err) if is_per_connection(&err) => {
@@ -312,6 +316,7 @@ where
     // service captured is still alive.
     let severed = conns.len();
     conns.shutdown().await;
+    streams.0.shutdown().await;
 
     ServeReport {
         open_at_stop,
@@ -320,9 +325,72 @@ where
     }
 }
 
-/// One connection, from handshake to close.
-async fn connection<Io, A, H, F, S, B>(io: Io, addr: A, handshake: H, make: F, mut stop: StopSignal)
+/// The tasks HTTP/2 spawns, one per stream, owned by the serve loop.
+///
+/// hyper's own `TokioExecutor` detaches them: aborting a connection then only
+/// wakes its streams, and one that has not run yet still holds the service
+/// and the body, so whoever stops the server finds them alive (measured
+/// 2026-12-26: `StoreStillShared { strong_count: 3, after: ApiserverStopped }`
+/// with a TLS watch open). `None` once the server has stopped: a task handed
+/// over after that is dropped, not run.
+#[derive(Clone)]
+struct Streams(Arc<Mutex<Option<JoinSet<()>>>>);
+
+impl Streams {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(Some(JoinSet::new()))))
+    }
+
+    fn close(&self) -> Option<JoinSet<()>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// Abort every stream task still running and await it.
+    async fn shutdown(&self) {
+        let open = self.close();
+        if let Some(mut open) = open {
+            open.shutdown().await;
+        }
+    }
+}
+
+impl<Fut> hyper::rt::Executor<Fut> for Streams
 where
+    Fut: Future + Send + 'static,
+    Fut::Output: Send + 'static,
+{
+    fn execute(&self, fut: Fut) {
+        let mut open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(tasks) = open.as_mut() {
+            while let Some(done) = tasks.try_join_next() {
+                reap(done);
+            }
+            tasks.spawn(async move {
+                fut.await;
+            });
+        }
+    }
+}
+
+/// The serve loop's hold on [`Streams`]: a [`serve`] future dropped before it
+/// finishes aborts the streams with the connections.
+struct OwnedStreams(Streams);
+
+impl Drop for OwnedStreams {
+    fn drop(&mut self) {
+        drop(self.0.close());
+    }
+}
+
+/// One connection, from handshake to close.
+async fn connection<Io, A, H, F, S, B>(
+    io: Io,
+    addr: A,
+    handshake: H,
+    make: F,
+    mut stop: StopSignal,
+    streams: Streams,
+) where
     A: fmt::Debug,
     H: Handshake<Io>,
     F: Fn(&H::Stream, &A) -> S,
@@ -352,7 +420,7 @@ where
     };
 
     let service = TowerToHyperService::new(make(&stream, &addr));
-    let builder = auto::Builder::new(TokioExecutor::new());
+    let builder = auto::Builder::new(streams);
     let conn = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
     tokio::pin!(conn);
 
