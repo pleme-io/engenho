@@ -278,6 +278,12 @@ codegen-units = 16
 strip = false
 debug = false
 
+[profile.measure]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
+
 [workspace.metadata.substrate.tests.reads]
 engenho-controllers = ["."]
 engenho-kube-codegen = ["engenho-types"]
