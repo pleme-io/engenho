@@ -72,9 +72,11 @@ of about 1.2 KB, 32 threads, a ZFS disk that honours a flush, one run each.
 | Disk | 129 MiB | 296 MiB | 278 MiB |
 | Time to start | 0.05 s | 0.4 s | 4.2 s |
 
-A single write stays quick, and the waits come from writing the whole state
-again under the lock every write needs (`engenho-store/src/fjall_store.rs`,
-`build_snapshot`). That cause is read from the code, not profiled.
+A single write stays quick. The waits come from the applied image: the whole
+state, written again on every 64th apply under the lock every write needs
+(`engenho-store/src/fjall_store.rs`, `apply`). 64 writes for each stall of about
+a second is the 61 writes a second measured. The cause is read from the code and
+fits that number; it is not profiled.
 
 ## Beside this
 

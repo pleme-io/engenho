@@ -301,7 +301,7 @@ def claims()
       [
         "the whole state is written to disk again and again",
         "engenho-store/src/fjall_store.rs",
-        "const CATALOG_PERSIST_EVERY",
+        "const IMAGE_CADENCE",
         :there,
         "one change writes one change to disk"
       ],

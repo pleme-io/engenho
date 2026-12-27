@@ -345,7 +345,7 @@ fn case1_drop_mid_persist_window_keeps_every_ack_and_never_replays_a_subset() {
 
 // ── case 2: snapshot + purge past a stale catalog blob ─────────────────────
 
-/// Applies in the persist window. Below `CATALOG_PERSIST_EVERY` (64), so only
+/// Applies in the persist window. Below `IMAGE_CADENCE.applies` (64), so only
 /// the first apply of the process lands the blob.
 const C2_APPLIES: usize = 40;
 /// Entries per apply. The plan's production shape is 40 × 50 with

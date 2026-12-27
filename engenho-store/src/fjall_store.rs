@@ -47,7 +47,7 @@
 //!   * `apply` persists the APPLIED IMAGE — the catalog blob,
 //!     `last_applied` and `last_membership` — as ONE atomic, fsynced
 //!     fjall batch, on a count/time cadence (see
-//!     `CATALOG_PERSIST_EVERY`). Watch events are fanned only after
+//!     `IMAGE_CADENCE`). Watch events are fanned only after
 //!     the entry is durable in the log — a watcher never observes an
 //!     event that didn't survive to disk.
 //!   * [`FjallStore::flush`] writes the same image through the same
@@ -84,6 +84,7 @@ use tokio::sync::Mutex;
 
 use crate::at_rest::{EntryRefused, SealFault, SealWrites, SecretSealer, is_sealed_kind};
 use crate::command::ResourceCommand;
+use crate::image_cadence::ImageCadence;
 use crate::mesh::StoreError;
 use crate::owned_task::TaskStop;
 use crate::state::ResourceCatalog;
@@ -160,12 +161,17 @@ const CATALOG_KEY: &[u8] = b"catalog";
 /// without the blob or `last_applied`, and `install_snapshot` wrote the pair as
 /// separate inserts. Images written then are why `open` still checks both
 /// (see [`ImageInconsistency`]).
-const CATALOG_PERSIST_EVERY: usize = 64;
-
-/// Wall-clock bound on the same decision, so a cluster that writes rarely
-/// still lands its catalog promptly instead of waiting for a 64th entry that
-/// may be hours away. A crash then costs a bounded replay, not a long one.
-const CATALOG_PERSIST_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+///
+/// `applies` and `interval` say when a write is owed; `rest_per_cost` holds it
+/// back until that many times the last one's cost has passed. The image is the
+/// whole state, so its cost grows with the store: at 100,000 objects one took
+/// about a second and came every 64 writes, which left 61 writes a second
+/// (spec/EVIDENCE.md).
+const IMAGE_CADENCE: ImageCadence = ImageCadence {
+    applies: 64,
+    interval: std::time::Duration::from_secs(5),
+    rest_per_cost: 19,
+};
 
 type RNodeId = RaftNodeId;
 type RMembership = StoredMembership<RaftNodeId, openraft::BasicNode>;
@@ -187,7 +193,7 @@ engenho_substrate::closed_enum! {
     /// with zero hits on every node.
     ///
     /// This release cannot WRITE any of them: every writer lands the image and
-    /// the snapshot through one batch (see [`CATALOG_PERSIST_EVERY`]). A hit means
+    /// the snapshot through one batch (see [`IMAGE_CADENCE`]). A hit means
     /// an image an earlier release wrote, or a disk that lost part of a batch.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum ImageInconsistency {
@@ -411,12 +417,13 @@ struct MaterializedState {
     /// identical to the in-memory store.
     watchers: WatcherRegistry,
     /// Applied entries since the catalog blob was last written to disk.
-    /// See [`CATALOG_PERSIST_EVERY`].
+    /// See [`IMAGE_CADENCE`].
     applies_since_catalog_persist: usize,
     /// When the catalog blob was last written. `None` == never this process,
     /// which forces the first apply to persist — so a node that takes one
     /// write and then idles still lands its state.
     last_catalog_persist: Option<std::time::Instant>,
+    last_image_cost: std::time::Duration,
     /// Every way the durable image was found disagreeing with itself — at
     /// `open`, and by `apply` skipping entries the image already held.
     tripwire: ImageTripwire,
@@ -991,9 +998,9 @@ impl FjallStore {
     /// Bring the durable image up to the applied state, so the next boot
     /// replays nothing that was applied before this call.
     ///
-    /// `apply` batches the image write (see `CATALOG_PERSIST_EVERY`), so
-    /// between writes the image lags the applied state by up to 63 apply
-    /// calls or 5 s. That is correct — the log holds those entries and a boot
+    /// `apply` batches the image write (see `IMAGE_CADENCE`), so
+    /// between writes the image lags the applied state by 63 apply calls or
+    /// 5 s, or longer when the image is dear to write. That is correct — the log holds those entries and a boot
     /// replays them — but it means every stop leaves a replay behind, and a
     /// replay is exactly what makes rolling back across a change to apply
     /// semantics unsafe. A clean stop calls this after the writers are gone
@@ -1039,9 +1046,12 @@ impl FjallStore {
         &self,
         state: &mut MaterializedState,
     ) -> Result<(), StorageError<RNodeId>> {
+        let started = std::time::Instant::now();
         self.write_image(state, &ImageWrite::Applied, |e| {
             write_sm_err(&io_to_anyerror_dyn(e))
-        })
+        })?;
+        state.last_image_cost = started.elapsed();
+        Ok(())
     }
 
     /// ★ THE ONE WRITER OF THE DURABLE IMAGE — `apply`, [`Self::flush`],
@@ -1492,7 +1502,7 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         // source: every entry was already fsynced into the `log` partition
         // BEFORE it reached this function, so a crash replays rather than
         // loses. Rewriting the whole blob per apply is what made writes take
-        // seconds — see CATALOG_PERSIST_EVERY for the measurement and why
+        // seconds — see IMAGE_CADENCE for the measurement and why
         // replay is safe.
         //
         // ★ The catalog and `last_applied` move TOGETHER. Advancing the
@@ -1502,11 +1512,14 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         // A membership change always forces a write — raft's own consistency
         // rests on it, and it is far too rare to be worth batching.
         state.applies_since_catalog_persist += 1;
-        let due_by_count = state.applies_since_catalog_persist >= CATALOG_PERSIST_EVERY;
-        let due_by_time = state
-            .last_catalog_persist
-            .is_none_or(|t| t.elapsed() >= CATALOG_PERSIST_INTERVAL);
-        if membership_changed || due_by_count || due_by_time {
+        let due = state.last_catalog_persist.is_none_or(|written| {
+            IMAGE_CADENCE.due(
+                state.applies_since_catalog_persist,
+                written.elapsed(),
+                state.last_image_cost,
+            )
+        });
+        if membership_changed || due {
             self.persist_applied_image(&mut state)?;
         }
 
@@ -2098,6 +2111,27 @@ mod tests {
     /// last written or loaded, and always names the position the image stands
     /// at: a fresh store, a second flush in a row and a reopened store all
     /// answer `AlreadyDurable`.
+    #[tokio::test]
+    async fn an_image_dear_to_write_is_not_written_every_sixty_four_applies() {
+        let dir = temp_dir("dear-image");
+        let mut s = FjallStore::open(&dir).unwrap();
+        s.apply([put_entry(1, "first")]).await.unwrap();
+        assert!(s.inner.state.lock().await.last_image_cost > std::time::Duration::ZERO);
+
+        s.inner.state.lock().await.last_image_cost = std::time::Duration::from_secs(3600);
+        for idx in 2..=201 {
+            s.apply([put_entry(idx, "again")]).await.unwrap();
+        }
+        assert_eq!(
+            s.inner.state.lock().await.applies_since_catalog_persist,
+            200
+        );
+
+        s.inner.state.lock().await.last_image_cost = std::time::Duration::ZERO;
+        s.apply([put_entry(202, "again")]).await.unwrap();
+        assert_eq!(s.inner.state.lock().await.applies_since_catalog_persist, 0);
+    }
+
     #[tokio::test]
     async fn flush_is_idempotent_and_names_the_position_it_left() {
         let tmp = tempfile::tempdir().unwrap();
