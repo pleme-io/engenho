@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 15 | 156 | 20 | 0 |
+| 16 | 156 | 20 | 0 |
 
 ```mermaid
 flowchart LR
@@ -775,6 +775,7 @@ Each is held by a test of the same name.
 | truth | A second node can join, follow and write through the leader, in a build that has the mesh. |
 | truth | A build with no mesh says so instead of running alone in silence. |
 | truth | Writes a second, delay, memory, disk and time to start, at a thousand, ten thousand and a hundred thousand objects. Every later size is chosen from these. |
+| truth | Where a node asks for it, each object is its own record on disk. The whole state in one piece is still the default. |
 | judgement | One copy of each cluster loop acts at a time. |
 | judgement | A pod no node can take says so, in the condition a scaler reads. |
 | judgement | A cordoned node takes no new pod, and the reason is the true one. |

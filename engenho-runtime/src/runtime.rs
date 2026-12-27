@@ -2342,7 +2342,12 @@ async fn open_store(
             engenho_config::SecretsAtRest::Encrypt => engenho_store::SealWrites::Seal,
             engenho_config::SecretsAtRest::Off => engenho_store::SealWrites::Plain,
         };
-        let mesh = StoreMesh::start_durable_with(node_id, listen, router, cfg, store_path, writes)
+        let shape = match boot.store_shape {
+            engenho_config::StoreShape::Image => engenho_store::StoreShape::Image,
+            engenho_config::StoreShape::Records => engenho_store::StoreShape::Records,
+        };
+        let options = engenho_store::StoreOptions { writes, shape };
+        let mesh = StoreMesh::start_durable_with(node_id, listen, router, cfg, store_path, options)
             .await?
             .with_deletion_generation(deletion_generation);
         let fresh = !mesh.is_initialized().await;

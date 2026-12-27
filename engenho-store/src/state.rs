@@ -505,6 +505,20 @@ pub(crate) enum RestImageError {
     Encode(#[from] serde_json::Error),
 }
 
+pub(crate) type RestRecord = (ResourceKey, (ResourceValue, VersionMeta));
+
+fn render_at_rest<'a>(
+    sealer: &SecretSealer,
+    key: &ResourceKey,
+    value: &'a ResourceValue,
+) -> Result<Cow<'a, ResourceValue>, SealFault> {
+    if sealer.seals() && is_sealed_kind(key) {
+        sealer.seal_value(key, value).map(Cow::Owned)
+    } else {
+        Ok(Cow::Borrowed(value))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Unreadable {
     sealed: (ResourceValue, VersionMeta),
@@ -606,9 +620,26 @@ impl<'de> Deserialize<'de> for ResourceCatalog {
             _stale_floor: Revision,
         }
         let h = Helper::deserialize(de)?;
+        Ok(Self::at_rest(
+            h.resources,
+            h.last_applied_term,
+            h.last_applied_index,
+            h.current_revision,
+        ))
+    }
+}
+
+impl ResourceCatalog {
+    /// The catalog these stored values are, with every sealed one unopened.
+    pub(crate) fn at_rest(
+        stored: impl IntoIterator<Item = RestRecord>,
+        last_applied_term: u64,
+        last_applied_index: u64,
+        current_revision: Revision,
+    ) -> Self {
         let mut resources = BTreeMap::new();
         let mut unreadable = BTreeMap::new();
-        for (key, sealed) in h.resources {
+        for (key, sealed) in stored {
             if is_envelope(&sealed.0) {
                 unreadable.insert(
                     key,
@@ -636,18 +667,36 @@ impl<'de> Deserialize<'de> for ResourceCatalog {
         // after the load lands in the ring above the floor.
         // `WatchHistory::loaded_at` is the only constructor that starts
         // above revision 0, and it takes no floor to believe.
-        Ok(Self {
+        Self {
             resources,
-            last_applied_term: h.last_applied_term,
-            last_applied_index: h.last_applied_index,
-            history: WatchHistory::loaded_at(h.current_revision, watch_history::DEFAULT_CAPACITY),
+            last_applied_term,
+            last_applied_index,
+            history: WatchHistory::loaded_at(current_revision, watch_history::DEFAULT_CAPACITY),
             unreadable,
             patch_env: default_patch_env(),
-        })
+        }
     }
-}
 
-impl ResourceCatalog {
+    /// One object as it is stored on this node; `None` when there is none.
+    pub(crate) fn record(
+        &self,
+        key: &ResourceKey,
+        sealer: &SecretSealer,
+    ) -> Result<Option<Vec<u8>>, RestImageError> {
+        let (value, meta) = if let Some((value, meta)) = self.resources.get(key) {
+            (render_at_rest(sealer, key, value)?, *meta)
+        } else if let Some(entry) = self.unreadable.get(key) {
+            (Cow::Borrowed(&entry.sealed.0), entry.sealed.1)
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::to_vec(&(key, (value, meta)))?))
+    }
+
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &ResourceKey> {
+        self.resources.keys().chain(self.unreadable.keys())
+    }
+
     fn repr<'a, E>(
         &'a self,
         mut render: impl FnMut(&'a ResourceKey, &'a ResourceValue) -> Result<Cow<'a, ResourceValue>, E>,
@@ -674,14 +723,7 @@ impl ResourceCatalog {
     /// The catalog as it is stored on this node: sealed kinds encrypted when
     /// `sealer` seals. Identical to the plain serialization when it holds none.
     pub(crate) fn to_rest_bytes(&self, sealer: &SecretSealer) -> Result<Vec<u8>, RestImageError> {
-        let seals = sealer.seals();
-        let repr = self.repr(|key, value| {
-            if seals && is_sealed_kind(key) {
-                sealer.seal_value(key, value).map(Cow::Owned)
-            } else {
-                Ok(Cow::Borrowed(value))
-            }
-        })?;
+        let repr = self.repr(|key, value| render_at_rest(sealer, key, value))?;
         Ok(serde_json::to_vec(&repr)?)
     }
 

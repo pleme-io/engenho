@@ -338,6 +338,22 @@ pub enum SecretsAtRest {
     Off,
 }
 
+/// The form a node's store keeps its applied state in.
+///
+/// `Image`, the default: the whole state as one value, written again on a
+/// cadence. `Records`: one record for each object, so a change writes what it
+/// changed. The store converts as it opens, either way. An engenho that does
+/// not know `Records` refuses to open such a store: set `Image` and start once
+/// before going back to one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum StoreShape {
+    #[default]
+    Image,
+    Records,
+}
+
 /// Whether a `native` workload's process outlives the daemon that started it.
 ///
 /// `Bound`: a workload ends with the daemon (its unit's `KillMode=control-group`
@@ -654,6 +670,9 @@ pub struct RuntimeConfig {
     pub secrets_at_rest: SecretsAtRest,
     #[allow(missing_docs)]
     #[serde(default)]
+    pub store_shape: StoreShape,
+    #[allow(missing_docs)]
+    #[serde(default)]
     pub kubelet_auth: KubeletAuth,
     #[allow(missing_docs)]
     #[serde(default)]
@@ -753,6 +772,7 @@ impl TieredConfig for RuntimeConfig {
             closure_trusted_keys: Vec::new(),
             closure_local_builds: ClosureLocalBuilds::Trust,
             secrets_at_rest: SecretsAtRest::Encrypt,
+            store_shape: StoreShape::Image,
             kubelet_auth: KubeletAuth::Required,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
@@ -834,6 +854,7 @@ impl TieredConfig for RuntimeConfig {
             closure_trusted_keys: Vec::new(),
             closure_local_builds: ClosureLocalBuilds::Trust,
             secrets_at_rest: SecretsAtRest::Encrypt,
+            store_shape: StoreShape::Image,
             kubelet_auth: KubeletAuth::Required,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
@@ -913,6 +934,7 @@ impl TieredConfig for RuntimeConfig {
             closure_trusted_keys: self.closure_trusted_keys.clone(),
             closure_local_builds: self.closure_local_builds,
             secrets_at_rest: self.secrets_at_rest,
+            store_shape: self.store_shape,
             kubelet_auth: self.kubelet_auth,
             api_audit: self.api_audit,
             cert_rotation: self.cert_rotation,
@@ -1240,6 +1262,7 @@ mod tests {
             closure_trusted_keys: Vec::new(),
             closure_local_builds: ClosureLocalBuilds::Trust,
             secrets_at_rest: SecretsAtRest::Encrypt,
+            store_shape: StoreShape::Image,
             kubelet_auth: KubeletAuth::Required,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,

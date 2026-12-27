@@ -151,13 +151,23 @@
         };
       }).checks.${system}.tests;
       storeSizes = [ 1000 10000 100000 ];
-      storeSizeTests = system: (substrate.rust.workspace {
+      storeTests = system: (substrate.rust.workspace {
+        src = ./.;
+        inherit prose;
+        member = "engenho";
+        tests.cargo = {
+          runs = [{ args = [ "-p" "engenho-store" "--no-fail-fast" ]; }];
+          inherit (testsCargo) nativeBuildInputs buildInputs;
+        };
+      }).checks.${system}.tests;
+      storeSizeTests = shape: system: (substrate.rust.workspace {
         src = ./.;
         inherit prose;
         member = "engenho";
         tests.cargo = {
           runs = [{ args = [ "-p" "engenho-store" "--profile" "measure" "--test" "store_size" "--" "--nocapture" ]; }];
           env.ENGENHO_STORE_SIZES = lib.concatMapStringsSep "," toString storeSizes;
+          env.ENGENHO_STORE_SHAPE = shape;
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
       }).checks.${system}.tests;
@@ -517,7 +527,9 @@
           property-stress = propertyStressTests system;
           gitops = gitopsTests system;
           cri = criTests system;
-          store-size = storeSizeTests system;
+          store = storeTests system;
+          store-size = storeSizeTests "image" system;
+          store-size-records = storeSizeTests "records" system;
         } // lib.optionalAttrs (lib.hasSuffix "-linux" system) {
           crd-schema-oracle = crdSchemaOracleTests system;
         } // lib.optionalAttrs (builtins.elem system blueComponentSystems) {

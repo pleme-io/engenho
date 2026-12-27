@@ -308,6 +308,7 @@ fn build() -> Vec<LeafSpec> {
         closure_trusted_keys => restart,
         closure_local_builds => restart,
         secrets_at_rest => restart,
+        store_shape => restart,
         kubelet_auth => restart,
         api_audit => restart,
         cert_rotation => restart,

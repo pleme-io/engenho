@@ -36,7 +36,15 @@
 //!     The history ring is not persisted, so on load the compaction
 //!     floor is set to current_revision and the stored floor is
 //!     ignored (T3.3); the ring refills from the replay above it. One
-//!     value = all of item-1's durable revision state.
+//!     value = all of item-1's durable revision state. That is
+//!     [`StoreShape::Image`], the default. Under [`StoreShape::Records`]
+//!     the same key holds only the applied position and the revision.
+//!   * `records` partition — [`StoreShape::Records`] only: one value for
+//!     each object, `serde_json::to_vec(&(key, (value, meta)))`, sealed as
+//!     in the image. `apply` writes the objects it changed, the head and
+//!     `last_applied` in one batch, after their log entries in the same
+//!     journal, so a crash leaves a state the log goes on from. A snapshot
+//!     is made from the applied state when asked for and never stored.
 //!
 //! ## Durability discipline
 //!
@@ -82,12 +90,16 @@ use openraft::{
 };
 use tokio::sync::Mutex;
 
-use crate::at_rest::{EntryRefused, SealFault, SealWrites, SecretSealer, is_sealed_kind};
+use crate::at_rest::{
+    EntryRefused, SealFault, SealWrites, SecretSealer, is_envelope, is_sealed_kind,
+};
 use crate::command::ResourceCommand;
 use crate::image_cadence::ImageCadence;
 use crate::mesh::StoreError;
 use crate::owned_task::TaskStop;
-use crate::state::ResourceCatalog;
+use crate::records::{RecordsHead, StoreOptions, StoreShape, record_key};
+use crate::revision::Change;
+use crate::state::{ResourceCatalog, RestRecord};
 use crate::type_config::{ApplyResult, RaftNodeId, TypeConfig};
 use crate::watch_backend::{
     BookmarkTickable, BookmarkTicker, WatchGone, WatchOpts, WatchStream, WatcherRegistry,
@@ -100,6 +112,7 @@ const WATCH_CHANNEL_CAPACITY: usize = crate::watch_backend::WATCH_CHANNEL_CAPACI
 const LOG_PARTITION: &str = "log";
 const META_PARTITION: &str = "meta";
 const CATALOG_PARTITION: &str = "catalog";
+const RECORDS_PARTITION: &str = "records";
 
 /// `meta` partition fixed keys.
 const META_VOTE: &[u8] = b"vote";
@@ -380,6 +393,8 @@ struct FjallInner {
     log: fjall::PartitionHandle,
     meta: fjall::PartitionHandle,
     catalog: fjall::PartitionHandle,
+    /// `Some` when this store keeps one record for each object.
+    records: Option<fjall::PartitionHandle>,
     sealer: SecretSealer,
     /// In-RAM mirror of the state machine — hydrated on open,
     /// kept in lockstep with the disk partitions under one lock.
@@ -424,6 +439,8 @@ struct MaterializedState {
     /// write and then idles still lands its state.
     last_catalog_persist: Option<std::time::Instant>,
     last_image_cost: std::time::Duration,
+    /// An `apply` changed this state and did not land its records.
+    records_behind: bool,
     /// Every way the durable image was found disagreeing with itself — at
     /// `open`, and by `apply` skipping entries the image already held.
     tripwire: ImageTripwire,
@@ -658,6 +675,228 @@ impl ReleaseWitness {
     }
 }
 
+type WriteFailed = Box<dyn std::error::Error + Send + Sync>;
+
+fn open_records(keyspace: &fjall::Keyspace) -> Result<fjall::PartitionHandle, StoreError> {
+    keyspace
+        .open_partition(RECORDS_PARTITION, fjall::PartitionCreateOptions::default())
+        .map_err(|e| StoreError::Fatal(format!("open partition {RECORDS_PARTITION}: {e}")))
+}
+
+fn read_records(records: &fjall::PartitionHandle) -> Result<Vec<RestRecord>, StoreError> {
+    records
+        .iter()
+        .map(|kv| {
+            let (key, bytes) =
+                kv.map_err(|e| StoreError::Fatal(format!("read the records: {e}")))?;
+            serde_json::from_slice(&bytes).map_err(|e| {
+                StoreError::Fatal(format!(
+                    "decode the record {:?}: {e}",
+                    String::from_utf8_lossy(&key)
+                ))
+            })
+        })
+        .collect()
+}
+
+/// The snapshot the records are: the applied state, named by its position.
+/// openraft reads only the meta of a snapshot it asks to have built; the one
+/// it sends is read by `get_current_snapshot`.
+fn snapshot_of_records(state: &MaterializedState) -> RSnapshotMeta {
+    SnapshotMeta {
+        last_log_id: state.last_applied,
+        last_membership: state.last_membership.clone(),
+        snapshot_id: state
+            .last_applied
+            .map_or_else(|| "records".into(), |at| format!("records-{at}")),
+    }
+}
+
+impl FjallInner {
+    /// Bring what `open` found on disk to the form and seals it was asked for.
+    fn settle(
+        &self,
+        state: &mut MaterializedState,
+        found: Option<StoreShape>,
+        stale_seals: &[crate::resource::ResourceKey],
+    ) -> Result<(), StoreError> {
+        let failed = |e: WriteFailed| StoreError::Fatal(format!("convert the store: {e}"));
+        match (&self.records, found) {
+            (Some(records), None | Some(StoreShape::Image))
+                if found.is_some() || state.last_applied.is_some() =>
+            {
+                self.write_records(
+                    records,
+                    &state.catalog,
+                    state.last_applied,
+                    &state.last_membership,
+                )
+                .map_err(failed)?;
+                state.mark_image_written();
+                tracing::info!(objects = state.catalog.len(), "the store now keeps records");
+            }
+            (Some(records), Some(StoreShape::Records)) if self.sealer.write_fault().is_none() => {
+                self.write_keys(records, state, stale_seals)
+                    .map_err(failed)?;
+            }
+            (None, Some(StoreShape::Records)) => {
+                self.write_image_over_records(state).map_err(failed)?;
+                state.mark_image_written();
+                tracing::info!(
+                    objects = state.catalog.len(),
+                    "the store now keeps an image"
+                );
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn put_head(
+        &self,
+        batch: &mut fjall::Batch,
+        catalog: &ResourceCatalog,
+        last_applied: Option<LogId<RNodeId>>,
+    ) -> Result<(), serde_json::Error> {
+        let head = RecordsHead::new(
+            catalog.last_applied_term,
+            catalog.last_applied_index,
+            catalog.revision(),
+        );
+        batch.insert(&self.catalog, CATALOG_KEY, serde_json::to_vec(&head)?);
+        batch.insert(
+            &self.meta,
+            META_LAST_APPLIED,
+            serde_json::to_vec(&last_applied)?,
+        );
+        Ok(())
+    }
+
+    /// Land what one `apply` changed. Not flushed to the device: each entry it
+    /// came from was, earlier in the same journal, and a journal is recovered
+    /// as a prefix, so what a crash takes the log gives back.
+    fn persist_changes(
+        &self,
+        records: &fjall::PartitionHandle,
+        state: &MaterializedState,
+        committed: &[Arc<Change>],
+        membership_changed: bool,
+    ) -> Result<(), StorageError<RNodeId>> {
+        let changed: std::collections::BTreeSet<_> = committed.iter().map(|c| &c.key).collect();
+        let mut batch = self
+            .keyspace
+            .batch()
+            .durability(Some(fjall::PersistMode::Buffer));
+        for key in changed {
+            match state
+                .catalog
+                .record(key, &self.sealer)
+                .map_err(|e| write_sm_err(&e))?
+            {
+                Some(record) => batch.insert(records, record_key(key), record),
+                None => batch.remove(records, record_key(key)),
+            }
+        }
+        self.put_head(&mut batch, &state.catalog, state.last_applied)
+            .map_err(|e| write_sm_err(&e))?;
+        if membership_changed {
+            batch.insert(
+                &self.meta,
+                META_LAST_MEMBERSHIP,
+                serde_json::to_vec(&state.last_membership).map_err(|e| write_sm_err(&e))?,
+            );
+        }
+        batch.commit().map_err(|e| write_sm_err(&e))
+    }
+
+    fn write_keys(
+        &self,
+        records: &fjall::PartitionHandle,
+        state: &MaterializedState,
+        keys: &[crate::resource::ResourceKey],
+    ) -> Result<(), WriteFailed> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let mut batch = self
+            .keyspace
+            .batch()
+            .durability(Some(fjall::PersistMode::SyncAll));
+        for key in keys {
+            if let Some(record) = state.catalog.record(key, &self.sealer)? {
+                batch.insert(records, record_key(key), record);
+            }
+        }
+        Ok(batch.commit()?)
+    }
+
+    /// Make the records exactly `catalog`, in one batch flushed to the device.
+    fn write_records(
+        &self,
+        records: &fjall::PartitionHandle,
+        catalog: &ResourceCatalog,
+        last_applied: Option<LogId<RNodeId>>,
+        last_membership: &RMembership,
+    ) -> Result<(), WriteFailed> {
+        let mut batch = self
+            .keyspace
+            .batch()
+            .durability(Some(fjall::PersistMode::SyncAll));
+        let kept: std::collections::BTreeSet<_> = catalog.keys().map(record_key).collect();
+        for key in records.keys() {
+            let key = key?;
+            if !kept.contains(key.as_ref()) {
+                batch.remove(records, key);
+            }
+        }
+        for key in catalog.keys() {
+            if let Some(record) = catalog.record(key, &self.sealer)? {
+                batch.insert(records, record_key(key), record);
+            }
+        }
+        self.put_head(&mut batch, catalog, last_applied)?;
+        batch.insert(
+            &self.meta,
+            META_LAST_MEMBERSHIP,
+            serde_json::to_vec(last_membership)?,
+        );
+        batch.remove(&self.meta, META_SNAPSHOT_META);
+        batch.remove(&self.meta, META_SNAPSHOT_DATA);
+        Ok(batch.commit()?)
+    }
+
+    /// The way back: the image, the snapshot it is, and no record, in one batch.
+    fn write_image_over_records(&self, state: &mut MaterializedState) -> Result<(), WriteFailed> {
+        let records = open_records(&self.keyspace)?;
+        let image = state.catalog.to_rest_bytes(&self.sealer)?;
+        let mut batch = self
+            .keyspace
+            .batch()
+            .durability(Some(fjall::PersistMode::SyncAll));
+        for key in records.keys() {
+            batch.remove(&records, key?);
+        }
+        if state.last_applied.is_some() {
+            let minted = state.snapshot_index + 1;
+            let meta = SnapshotMeta {
+                last_log_id: state.last_applied,
+                last_membership: state.last_membership.clone(),
+                snapshot_id: format!("snap-{minted}"),
+            };
+            batch.insert(&self.meta, META_SNAPSHOT_META, serde_json::to_vec(&meta)?);
+            batch.insert(&self.meta, META_SNAPSHOT_DATA, image.as_slice());
+            batch.insert(
+                &self.meta,
+                META_SNAPSHOT_INDEX,
+                serde_json::to_vec(&minted)?,
+            );
+            state.snapshot_index = minted;
+        }
+        batch.insert(&self.catalog, CATALOG_KEY, image);
+        Ok(batch.commit()?)
+    }
+}
+
 impl FjallStore {
     pub(crate) fn release_witness(&self) -> ReleaseWitness {
         ReleaseWitness(Arc::downgrade(&self.inner))
@@ -681,15 +920,21 @@ impl FjallStore {
         Self::open_with(path, SealWrites::default())
     }
 
-    /// [`Self::open`] with an explicit write policy for sealed kinds.
+    /// [`Self::open`] with an explicit write policy for sealed kinds and form
+    /// for the applied state. A store kept in the other form is converted, in
+    /// one batch, before it is served.
     ///
     /// # Errors
     ///
     /// As [`Self::open`], and [`StoreError::SecretUnreadable`] when the entries
     /// a boot must replay are sealed under a key this node cannot use. Nothing
     /// is written or lost; the boot succeeds once the key is restored.
-    pub fn open_with(path: impl Into<PathBuf>, writes: SealWrites) -> Result<Self, StoreError> {
+    pub fn open_with(
+        path: impl Into<PathBuf>,
+        options: impl Into<StoreOptions>,
+    ) -> Result<Self, StoreError> {
         let path = path.into();
+        let StoreOptions { writes, shape } = options.into();
         // ── ★ TAKE THE DIRECTORY BEFORE READING A BYTE OF IT ──────────────
         // fjall will happily open a directory a live process is already
         // writing, and the result is an unrecoverable store rather than an
@@ -720,12 +965,35 @@ impl FjallStore {
 
         // ── hydrate the in-RAM working copy from disk ──────────────
         let mut state = MaterializedState::default();
+        let mut found = None;
+        let mut stale_seals = Vec::new();
         if let Some(bytes) = catalog
             .get(CATALOG_KEY)
             .map_err(|e| StoreError::Fatal(format!("read catalog: {e}")))?
         {
-            state.catalog = serde_json::from_slice(&bytes)
-                .map_err(|e| StoreError::Fatal(format!("decode catalog: {e}")))?;
+            if let Some(head) =
+                RecordsHead::read(&bytes).map_err(|e| StoreError::Fatal(e.to_string()))?
+            {
+                found = Some(StoreShape::Records);
+                let stored = read_records(&open_records(&keyspace)?)?;
+                stale_seals = stored
+                    .iter()
+                    .filter(|(key, (value, _))| {
+                        is_sealed_kind(key) && is_envelope(value) != sealer.seals()
+                    })
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                state.catalog = ResourceCatalog::at_rest(
+                    stored,
+                    head.last_applied_term,
+                    head.last_applied_index,
+                    head.current_revision,
+                );
+            } else {
+                found = Some(StoreShape::Image);
+                state.catalog = serde_json::from_slice(&bytes)
+                    .map_err(|e| StoreError::Fatal(format!("decode catalog: {e}")))?;
+            }
             state.catalog.open_sealed(&sealer);
         }
         state.vote = meta_get_json(&meta, META_VOTE)?;
@@ -748,15 +1016,23 @@ impl FjallStore {
             state.last_applied.map(|applied| applied.index),
         )?;
 
-        let inner = Arc::new(FjallInner {
+        let records = match shape {
+            StoreShape::Records => Some(open_records(&keyspace)?),
+            StoreShape::Image => None,
+        };
+        let mut inner = FjallInner {
             _dir_lock: dir_lock,
             keyspace,
             log,
             meta,
             catalog,
+            records,
             sealer,
-            state: Mutex::new(state),
-        });
+            state: Mutex::new(MaterializedState::default()),
+        };
+        inner.settle(&mut state, found, &stale_seals)?;
+        inner.state = Mutex::new(state);
+        let inner = Arc::new(inner);
         // The ticker holds a Weak<FjallInner> so it never keeps the
         // store alive; it exits when the last store clone drops.
         let ticker = BookmarkTicker::spawn(Arc::downgrade(&inner));
@@ -1022,6 +1298,9 @@ impl FjallStore {
     /// again, and the log still holds every applied entry.
     pub async fn flush(&self) -> Result<Flushed, StorageError<RNodeId>> {
         let mut state = self.inner.state.lock().await;
+        if self.inner.records.is_some() {
+            self.persist(write_sm_err)?;
+        }
         if state.applies_since_catalog_persist == 0 {
             return Ok(Flushed::AlreadyDurable {
                 last_applied: state.last_applied,
@@ -1360,6 +1639,12 @@ impl RaftSnapshotBuilder<TypeConfig> for FjallSnapshotBuilder {
         // Held across the write: the snapshot is exactly the applied state,
         // and no apply or flush lands between reading it and writing it.
         let mut state = self.store.inner.state.lock().await;
+        if self.store.inner.records.is_some() {
+            return Ok(Snapshot {
+                meta: snapshot_of_records(&state),
+                snapshot: Box::new(Cursor::new(Vec::new())),
+            });
+        }
         // Byte-identical to InMemorySnapshotBuilder: serde_json over
         // the materialized catalog (carries the full revision state).
         let catalog_bytes =
@@ -1427,6 +1712,8 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         let mut membership_changed = false;
         // Indexes skipped because the image already held them (T3.4).
         let mut skipped: Vec<u64> = Vec::new();
+
+        let records_were_behind = std::mem::replace(&mut state.records_behind, true);
 
         for entry in entries {
             let log_id = entry.log_id;
@@ -1511,16 +1798,33 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         // `persist_applied_image`, which lands both in one atomic batch.
         // A membership change always forces a write — raft's own consistency
         // rests on it, and it is far too rare to be worth batching.
-        state.applies_since_catalog_persist += 1;
-        let due = state.last_catalog_persist.is_none_or(|written| {
-            IMAGE_CADENCE.due(
-                state.applies_since_catalog_persist,
-                written.elapsed(),
-                state.last_image_cost,
-            )
-        });
-        if membership_changed || due {
-            self.persist_applied_image(&mut state)?;
+        if let Some(records) = &self.inner.records {
+            if records_were_behind {
+                self.inner
+                    .write_records(
+                        records,
+                        &state.catalog,
+                        state.last_applied,
+                        &state.last_membership,
+                    )
+                    .map_err(|e| write_sm_err(&io_to_anyerror_dyn(&*e)))?;
+            } else {
+                self.inner
+                    .persist_changes(records, &state, &committed, membership_changed)?;
+            }
+            state.records_behind = false;
+        } else {
+            state.applies_since_catalog_persist += 1;
+            let due = state.last_catalog_persist.is_none_or(|written| {
+                IMAGE_CADENCE.due(
+                    state.applies_since_catalog_persist,
+                    written.elapsed(),
+                    state.last_image_cost,
+                )
+            });
+            if membership_changed || due {
+                self.persist_applied_image(&mut state)?;
+            }
         }
 
         // ── fan watch events: DURABLE-BEFORE-OBSERVABLE, UNDER THE LOCK ──
@@ -1571,6 +1875,19 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         if holds_sealed_kind && let Some(fault) = sealer.write_fault() {
             return Err(write_snapshot_err(Some(meta.signature()), &fault));
         }
+        if let Some(records) = &self.inner.records {
+            let mut state = self.inner.state.lock().await;
+            self.inner
+                .write_records(records, &catalog, meta.last_log_id, &meta.last_membership)
+                .map_err(|e| {
+                    write_snapshot_err(Some(meta.signature()), &io_to_anyerror_dyn(&*e))
+                })?;
+            state.catalog = catalog;
+            state.last_applied = meta.last_log_id;
+            state.last_membership = meta.last_membership.clone();
+            state.records_behind = false;
+            return Ok(());
+        }
         let rest_bytes = if holds_sealed_kind {
             catalog
                 .to_rest_bytes(sealer)
@@ -1607,6 +1924,19 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
     async fn get_current_snapshot(
         &mut self,
     ) -> Result<Option<Snapshot<TypeConfig>>, StorageError<RNodeId>> {
+        if self.inner.records.is_some() {
+            let state = self.inner.state.lock().await;
+            if state.last_applied.is_none() {
+                return Ok(None);
+            }
+            let meta = snapshot_of_records(&state);
+            let bytes = serde_json::to_vec(&state.catalog)
+                .map_err(|e| read_snapshot_err(Some(meta.signature()), &e))?;
+            return Ok(Some(Snapshot {
+                meta,
+                snapshot: Box::new(Cursor::new(bytes)),
+            }));
+        }
         let meta: Option<SnapshotMeta<RNodeId, openraft::BasicNode>> =
             meta_get_json(&self.inner.meta, META_SNAPSHOT_META)
                 .map_err(|e| read_snapshot_err(None, &io_to_anyerror(&e)))?;
@@ -2920,5 +3250,368 @@ mod tests {
         let tripwire = reopened.image_tripwire().await;
         assert_eq!(tripwire.count(ImageInconsistency::ReplayGap), 1);
         assert_eq!(tripwire.total(), 1);
+    }
+
+    fn entry(idx: u64, command: ResourceCommand) -> Entry<TypeConfig> {
+        Entry {
+            log_id: log_id(idx),
+            payload: EntryPayload::Normal(crate::command::LoggedCommand::proposed(command)),
+        }
+    }
+
+    fn open_as(dir: &std::path::Path, shape: StoreShape) -> FjallStore {
+        FjallStore::open_with(dir, shape).unwrap()
+    }
+
+    async fn whole(s: &FjallStore) -> ResourceCatalog {
+        s.read_catalog(ResourceCatalog::clone).await
+    }
+
+    fn on_disk(s: &FjallStore) -> Vec<RestRecord> {
+        read_records(s.inner.records.as_ref().unwrap()).unwrap()
+    }
+
+    fn secret_key() -> ResourceKey {
+        ResourceKey::namespaced("", "v1", "Secret", "default", "a")
+    }
+
+    fn key_of(n: u8) -> ResourceKey {
+        match n {
+            0 => secret_key(),
+            1 => ResourceKey::cluster_scoped("", "v1", "Node", "n"),
+            n => pod_key(&format!("pod-{n}")),
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    enum Write {
+        Put(u8, u8),
+        Hold(u8),
+        Patch(u8, u8),
+        Delete(u8),
+        Both(u8, u8),
+    }
+
+    impl Write {
+        fn command(&self) -> ResourceCommand {
+            match *self {
+                Self::Put(k, v) => ResourceCommand::put(
+                    key_of(k),
+                    serde_json::json!({"spec": {"v": v}}),
+                    Reason::Operator,
+                ),
+                Self::Hold(k) => ResourceCommand::put(
+                    key_of(k),
+                    serde_json::json!({"metadata": {"finalizers": ["example.com/hold"]}}),
+                    Reason::Operator,
+                ),
+                Self::Patch(k, v) => ResourceCommand::Patch {
+                    key: key_of(k),
+                    patch: serde_json::json!({"metadata": {"finalizers": null}, "spec": {"v": v}}),
+                    patch_type: crate::command::PatchType::Merge,
+                    apply: None,
+                    expected: None,
+                    reason: Reason::Operator,
+                },
+                Self::Delete(k) => ResourceCommand::Delete {
+                    key: key_of(k),
+                    expected: None,
+                    deletion_timestamp: Some("2026-01-01T00:00:00Z".into()),
+                    reason: Reason::Operator,
+                },
+                Self::Both(put, delete) => ResourceCommand::Txn {
+                    compares: vec![],
+                    success: vec![
+                        crate::command::TxnOp::Put {
+                            key: key_of(put),
+                            value: serde_json::json!({"spec": {"v": "both"}}),
+                        },
+                        crate::command::TxnOp::Delete {
+                            key: key_of(delete),
+                            deletion_timestamp: None,
+                        },
+                    ],
+                    failure: vec![],
+                    reason: Reason::Operator,
+                },
+            }
+        }
+    }
+
+    fn a_write() -> impl proptest::strategy::Strategy<Value = Write> {
+        use proptest::prelude::*;
+        let k = || 0u8..5;
+        prop_oneof![
+            4 => (k(), 0u8..3).prop_map(|(k, v)| Write::Put(k, v)),
+            1 => k().prop_map(Write::Hold),
+            2 => (k(), 0u8..3).prop_map(|(k, v)| Write::Patch(k, v)),
+            2 => k().prop_map(Write::Delete),
+            1 => (k(), k()).prop_map(|(a, b)| Write::Both(a, b)),
+        ]
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+
+        #[test]
+        fn a_store_of_records_opens_as_exactly_what_it_applied(
+            applies in proptest::collection::vec(proptest::collection::vec(a_write(), 1..4), 1..12),
+            reopen_every in 1usize..5,
+        ) {
+            lifetime(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let dir = tmp.path().join("store");
+                let mut s = open_as(&dir, StoreShape::Records);
+                let mut expected = ResourceCatalog::default();
+                let mut idx = 0;
+                for (n, writes) in applies.iter().enumerate() {
+                    let entries: Vec<_> = writes
+                        .iter()
+                        .map(|w| {
+                            idx += 1;
+                            entry(idx, w.command())
+                        })
+                        .collect();
+                    for e in &entries {
+                        if let EntryPayload::Normal(logged) = &e.payload {
+                            expected.apply_logged(logged, 1, e.log_id.index);
+                        }
+                    }
+                    s.append_entries_durable(entries.clone()).unwrap();
+                    s.apply(entries).await.unwrap();
+                    if n % reopen_every == 0 {
+                        close(s).await;
+                        s = open_as(&dir, StoreShape::Records);
+                        assert_eq!(s.applied_state().await.unwrap().0, Some(log_id(idx)));
+                    }
+                    let (mine, uids) = (whole(&s).await, |c: &ResourceCatalog| {
+                        c.resources
+                            .iter()
+                            .map(|(k, (v, m))| (k.clone(), without_uid(v), *m))
+                            .collect::<Vec<_>>()
+                    });
+                    assert_eq!(uids(&mine), uids(&expected));
+                    assert_eq!(mine.revision(), expected.revision());
+                    assert_eq!(on_disk(&s).len(), mine.len());
+                }
+                close(s).await;
+                let image = open_as(&dir, StoreShape::Image);
+                let as_image = whole(&image).await;
+                close(image).await;
+                let again = open_as(&dir, StoreShape::Records);
+                assert_eq!(whole(&again).await, as_image);
+                assert_eq!(as_image.revision(), expected.revision());
+                assert_eq!(as_image.len(), expected.len());
+            });
+        }
+    }
+
+    fn without_uid(value: &serde_json::Value) -> serde_json::Value {
+        let mut value = value.clone();
+        if let Some(meta) = value
+            .get_mut("metadata")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            meta.remove("uid");
+            meta.remove("creationTimestamp");
+        }
+        value
+    }
+
+    #[tokio::test]
+    async fn a_store_of_records_writes_only_what_changed() {
+        const HELD: usize = 200;
+        let tmp = tempfile::tempdir().unwrap();
+        let grown_by_one_write = async |shape: StoreShape| {
+            let mut s = open_as(&tmp.path().join(format!("{shape:?}")), shape);
+            log_and_apply(&mut s, HELD).await;
+            s.inner.state.lock().await.last_image_cost = std::time::Duration::ZERO;
+            let before = s.inner.keyspace.write_buffer_size();
+            for idx in 1..=64 {
+                s.apply(vec![put_entry(u64::try_from(HELD).unwrap() + idx, "again")])
+                    .await
+                    .unwrap();
+            }
+            s.inner.keyspace.write_buffer_size() - before
+        };
+        let records = grown_by_one_write(StoreShape::Records).await;
+        let image = grown_by_one_write(StoreShape::Image).await;
+        assert!(
+            (64 * 100..64 * 2048).contains(&records),
+            "64 small writes wrote {records} bytes"
+        );
+        assert!(
+            image > 200 * 100,
+            "HARNESS: the image must be written again in 64 applies, or this proves nothing: \
+             {image}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_kill_leaves_records_with_nothing_to_replay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        let mut s = open_as(&dir, StoreShape::Records);
+        log_and_apply(&mut s, 6).await;
+        close(s).await;
+        let mut s = open_as(&dir, StoreShape::Records);
+        assert_eq!(s.applied_state().await.unwrap().0, Some(log_id(6)));
+        assert_eq!(
+            s.flush().await.unwrap(),
+            Flushed::AlreadyDurable {
+                last_applied: Some(log_id(6))
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_engenho_that_knows_only_the_image_refuses_a_store_of_records() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = open_as(tmp.path(), StoreShape::Records);
+        log_and_apply(&mut s, 2).await;
+        let head = s.inner.catalog.get(CATALOG_KEY).unwrap().unwrap();
+        let refused = serde_json::from_slice::<ResourceCatalog>(&head).unwrap_err();
+        assert!(refused.to_string().contains("resources"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_store_in_a_form_not_known_is_refused_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        let s = open_as(&dir, StoreShape::Records);
+        s.inner
+            .catalog
+            .insert(CATALOG_KEY, br#"{"shape":"pages"}"#.as_slice())
+            .unwrap();
+        s.inner
+            .keyspace
+            .persist(fjall::PersistMode::SyncAll)
+            .unwrap();
+        close(s).await;
+        for shape in [StoreShape::Records, StoreShape::Image] {
+            let refused = FjallStore::open_with(&dir, shape).err().unwrap();
+            assert!(refused.to_string().contains("pages"), "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn records_go_back_to_an_image_with_the_snapshot_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        let mut s = open_as(&dir, StoreShape::Records);
+        log_and_apply(&mut s, 5).await;
+        let held = whole(&s).await;
+        close(s).await;
+
+        let mut s = open_as(&dir, StoreShape::Image);
+        assert_eq!(whole(&s).await, held);
+        let snapshot = s.get_current_snapshot().await.unwrap().unwrap();
+        assert_eq!(snapshot.meta.last_log_id, Some(log_id(5)));
+        assert_eq!(s.image_tripwire().await.total(), 0);
+        assert!(open_records(&s.inner.keyspace).unwrap().is_empty().unwrap());
+        close(s).await;
+        assert_eq!(
+            image_as_a_release_before_t3_4_reads_it(&dir),
+            (Revision(5), Some(log_id(5)))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_installed_snapshot_leaves_no_record_from_before_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut src = open_as(&tmp.path().join("src"), StoreShape::Records);
+        log_and_apply(&mut src, 4).await;
+        let sent = src.get_current_snapshot().await.unwrap().unwrap();
+        assert_eq!(sent.meta.last_log_id, Some(log_id(4)));
+
+        let dir = tmp.path().join("dst");
+        let mut dst = open_as(&dir, StoreShape::Records);
+        dst.apply(vec![put_entry(1, "from-before")]).await.unwrap();
+        dst.install_snapshot(&sent.meta, sent.snapshot)
+            .await
+            .unwrap();
+        close(dst).await;
+        let dst = open_as(&dir, StoreShape::Records);
+        assert_eq!(whole(&dst).await, whole(&src).await);
+        assert!(dst.get_resource(&pod_key("from-before")).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn what_a_refused_apply_left_behind_is_landed_by_the_next() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        let mut s = open_as(&dir, StoreShape::Records);
+        s.apply(vec![put_entry(1, "kept")]).await.unwrap();
+        {
+            let mut state = s.inner.state.lock().await;
+            let EntryPayload::Normal(logged) = put_entry(2, "unlanded").payload else {
+                unreachable!()
+            };
+            state.catalog.apply_logged(&logged, 1, 2);
+            state.records_behind = true;
+        }
+        s.apply(vec![put_entry(3, "next")]).await.unwrap();
+        let held = whole(&s).await;
+        assert_eq!(held.len(), 3);
+        close(s).await;
+        assert_eq!(whole(&open_as(&dir, StoreShape::Records)).await, held);
+    }
+
+    #[tokio::test]
+    async fn turning_seals_on_or_off_reaches_a_record_nobody_writes_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        let sealed = |s: &FjallStore| {
+            let stored = on_disk(s);
+            assert_eq!(stored.len(), 1);
+            is_envelope(&stored[0].1.0)
+        };
+        let open = |writes| {
+            FjallStore::open_with(
+                &dir,
+                StoreOptions {
+                    writes,
+                    shape: StoreShape::Records,
+                },
+            )
+            .unwrap()
+        };
+        let mut s = open(SealWrites::Seal);
+        s.apply(vec![secret_put_entry(1, "a")]).await.unwrap();
+        let held = whole(&s).await;
+        assert!(sealed(&s));
+        close(s).await;
+        for (writes, expected) in [(SealWrites::Plain, false), (SealWrites::Seal, true)] {
+            let s = open(writes);
+            assert_eq!(sealed(&s), expected);
+            assert_eq!(whole(&s).await, held);
+            close(s).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_record_the_key_cannot_open_is_carried_as_it_was_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("store");
+        let mut s = open_as(&dir, StoreShape::Records);
+        s.apply(vec![secret_put_entry(1, "a")]).await.unwrap();
+        let (held, stored) = (whole(&s).await, on_disk(&s));
+        close(s).await;
+        let (key_file, key) = lose_the_key(&dir);
+
+        let mut s = open_as(&dir, StoreShape::Records);
+        assert!(whole(&s).await.has_unreadable());
+        s.apply(vec![put_entry(2, "beside")]).await.unwrap();
+        close(s).await;
+        let s = open_as(&dir, StoreShape::Image);
+        close(s).await;
+        let s = open_as(&dir, StoreShape::Records);
+        assert!(on_disk(&s).contains(&stored[0]));
+        close(s).await;
+
+        std::fs::write(key_file, key).unwrap();
+        let s = open_as(&dir, StoreShape::Records);
+        let key = &stored[0].0;
+        assert_eq!(s.get_resource(key).await.as_ref(), held.get(key));
     }
 }

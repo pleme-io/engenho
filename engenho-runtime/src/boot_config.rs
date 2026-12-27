@@ -34,8 +34,8 @@ use engenho_config::{
     DeletionGeneration, EngenhoConfig, Fabric, HealthReasons, JobSelector, KubeconfigVisibility,
     KubeletAuth, KubeletBackendKind, LegacyTeiaSection, NativeCgroups, NativeFsGroup, NativeMounts,
     NativeSecurity, NativeWorkloads, NetworkingConfig, ReconcilersConfig, RevoadaConfig,
-    RuntimeConfig, SchedulerConfig, SecretsAtRest, SharedCluster, StoredCrds, TlsConfig,
-    TopologyConfig, TopologyStrategyKind,
+    RuntimeConfig, SchedulerConfig, SecretsAtRest, SharedCluster, StoreShape, StoredCrds,
+    TlsConfig, TopologyConfig, TopologyStrategyKind,
 };
 
 use crate::health::Windows;
@@ -86,6 +86,7 @@ pub(crate) struct BootConfig {
     pub(crate) closure_trusted_keys: Vec<String>,
     pub(crate) closure_local_builds: ClosureLocalBuilds,
     pub(crate) secrets_at_rest: SecretsAtRest,
+    pub(crate) store_shape: StoreShape,
     pub(crate) kubelet_auth: KubeletAuth,
     pub(crate) api_audit: ApiAudit,
     pub(crate) cert_rotation: CertRotation,
@@ -214,6 +215,7 @@ impl BootConfig {
             closure_trusted_keys,
             closure_local_builds,
             secrets_at_rest,
+            store_shape,
             kubelet_auth,
             api_audit,
             cert_rotation,
@@ -256,6 +258,7 @@ impl BootConfig {
             closure_trusted_keys: closure_trusted_keys.clone(),
             closure_local_builds: *closure_local_builds,
             secrets_at_rest: *secrets_at_rest,
+            store_shape: *store_shape,
             kubelet_auth: *kubelet_auth,
             api_audit: *api_audit,
             cert_rotation: *cert_rotation,

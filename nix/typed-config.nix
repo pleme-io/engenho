@@ -406,6 +406,15 @@ in
         forms either way.
       '';
 
+      storeShape = optional (types.enum [ "image" "records" ]) ''
+        The form this node's store keeps its applied state in. `image`,
+        engenho's default: the whole state as one value, written again on a
+        cadence. `records`: one record for each object, so a change writes
+        what it changed. The store converts as it opens, either way. An
+        engenho that does not know `records` refuses to open such a store: set
+        `image` and start once before going back to one.
+      '';
+
       kubeletAuth = optional (types.enum [ "required" "off" ]) ''
         Whether the kubelet API needs its in-memory bearer token. Workloads
         share the host's loopback, so a bind alone protects nothing.
@@ -790,6 +799,7 @@ in
         closure_trusted_keys = cfg.runtime.closureTrustedKeys;
         closure_local_builds = cfg.runtime.closureLocalBuilds;
         secrets_at_rest = cfg.runtime.secretsAtRest;
+        store_shape = cfg.runtime.storeShape;
         kubelet_auth = cfg.runtime.kubeletAuth;
         api_audit = cfg.runtime.apiAudit;
         cert_rotation = cfg.runtime.certRotation;

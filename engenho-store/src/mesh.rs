@@ -16,7 +16,7 @@ use openraft::raft::ClientWriteResponse;
 use openraft::{BasicNode, Config, Raft};
 use tokio::sync::mpsc;
 
-use crate::at_rest::{SealFault, SealWrites};
+use crate::at_rest::SealFault;
 use crate::command::{LoggedCommand, ResourceCommand, TxnOp};
 use crate::fjall_store::{FjallStore, Flushed, ImageTripwire};
 use crate::network::{
@@ -25,6 +25,7 @@ use crate::network::{
 use crate::owned_task::{OwnedTask, TaskStop};
 use crate::pagination::PageAtRevision;
 use crate::read::{ReadConsistency, ReadRefused};
+use crate::records::StoreOptions;
 use crate::resource::{ListScope, ResourceKey, ResourceValue};
 use crate::state::ResourceCatalog;
 use crate::store::InMemoryStore;
@@ -343,12 +344,12 @@ impl StoreMesh {
             router,
             config,
             store_path,
-            SealWrites::default(),
+            StoreOptions::default(),
         )
         .await
     }
 
-    /// [`Self::start_durable`] with an explicit write policy for sealed kinds.
+    /// [`Self::start_durable`] with an explicit [`StoreOptions`].
     ///
     /// # Errors
     ///
@@ -360,9 +361,9 @@ impl StoreMesh {
         router: N,
         config: Arc<Config>,
         store_path: impl Into<std::path::PathBuf>,
-        writes: SealWrites,
+        options: impl Into<StoreOptions>,
     ) -> Result<Self, StoreError> {
-        let store = FjallStore::open_with(store_path, writes)?;
+        let store = FjallStore::open_with(store_path, options)?;
         Self::start_with_backend(
             node_id,
             listen_addr,

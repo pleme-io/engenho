@@ -2,12 +2,13 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use engenho_store::command::{Reason, ResourceCommand};
-use engenho_store::{InProcessRouter, ResourceKey, StoreMesh, default_config};
+use engenho_store::{InProcessRouter, ResourceKey, StoreMesh, StoreShape, default_config};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 const SIZES: &str = "ENGENHO_STORE_SIZES";
+const SHAPE: &str = "ENGENHO_STORE_SHAPE";
 const CHILD: &str = "ENGENHO_STORE_SIZE_CHILD";
 const DEFAULT_SIZES: &str = "1000";
 const SMALLEST: usize = 1000;
@@ -17,6 +18,7 @@ const CONCURRENT_WRITES: usize = 2048;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct StoreSize {
+    shape: String,
     objects: usize,
     object_bytes: usize,
     fill_seconds: f64,
@@ -96,17 +98,29 @@ async fn put_many(store: &StoreMesh, ids: impl Iterator<Item = usize>, round: us
 }
 
 async fn open(dir: &Path) -> StoreMesh {
-    let (store, _) = StoreMesh::start_or_resume(
+    let store = StoreMesh::start_durable_with(
         1,
         "in-process://1".into(),
         InProcessRouter::new(),
         default_config("store-size").unwrap(),
         dir,
+        shape().1,
     )
     .await
     .unwrap();
+    store.initialize_if_fresh().await.unwrap();
     assert!(store.wait_for_leadership(Duration::from_secs(120)).await);
     store
+}
+
+fn shape() -> (String, StoreShape) {
+    let asked = std::env::var(SHAPE).unwrap_or_else(|_| "image".into());
+    let shape = match asked.as_str() {
+        "image" => StoreShape::Image,
+        "records" => StoreShape::Records,
+        other => panic!("{SHAPE} is image or records, not {other}"),
+    };
+    (asked, shape)
 }
 
 fn memory_mib(field: &str) -> Option<f64> {
@@ -186,6 +200,7 @@ async fn measure(objects: usize) -> StoreSize {
 
     #[allow(clippy::cast_precision_loss)]
     StoreSize {
+        shape: shape().0,
         objects,
         object_bytes: serde_json::to_vec(&pod(objects - 1, 0)).unwrap().len(),
         fill_seconds: fill.as_secs_f64(),

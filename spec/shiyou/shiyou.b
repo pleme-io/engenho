@@ -159,6 +159,11 @@ def promises()
         "Writes a second, delay, memory, disk and time to start, at a thousand, ten thousand and a hundred thousand objects. Every later size is chosen from these."
       ],
       [
+        :truth,
+        "a store of records writes only what changed",
+        "Where a node asks for it, each object is its own record on disk. The whole state in one piece is still the default."
+      ],
+      [
         :judgement,
         "a cluster controller stands by on a learner and runs on the leader",
         "One copy of each cluster loop acts at a time."

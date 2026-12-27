@@ -117,6 +117,7 @@ pub mod peer_table;
 #[cfg(feature = "mesh-quic")]
 pub mod quic_network;
 pub mod read;
+mod records;
 pub mod resource;
 pub mod revision;
 pub mod ssa;
@@ -166,6 +167,7 @@ pub use peer_table::{Peer, PeerTable, PeerTableError};
 #[cfg(feature = "mesh-quic")]
 pub use quic_network::{MeshAddr, QuicMeshError, QuicRouter};
 pub use read::{ReadConsistency, ReadRefused};
+pub use records::{StoreOptions, StoreShape};
 pub use resource::{ListScope, ResourceKey, ResourceValue};
 pub use revision::{Change, ChangeKind, CompactedTooOld, Revision, VersionMeta};
 pub use ssa::{
