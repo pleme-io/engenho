@@ -12,7 +12,6 @@ use(
   "shiyou/scale",
   %i[
     birth
-    carriers
     cloud
     clouds
     decided
@@ -44,6 +43,7 @@ use(
     identity
     inception
     lives
+    reaches
     roads
     stream
     tie
@@ -296,6 +296,27 @@ def system_told()
       )
     ),
     section(
+      "Where the one etcd ends",
+      "What has a version number is in the history of one system. What has none is gossip, and it ends at the same edge."
+    ),
+    reach_drawn,
+    table(
+      ["", "is", "in the history", "between", "promises", "is never"],
+      map(
+        fn(r)
+          [
+            to_s(r[:name]),
+            r[:is],
+            mark(r[:in_history], "✅", "➖"),
+            to_s(r[:between]),
+            r[:promises],
+            r[:never]
+          ]
+        end,
+        reaches
+      )
+    ),
+    section(
       "A tie",
       "One life, for an engenho and its system and for two systems. Each side keeps its own view."
     ),
@@ -329,9 +350,17 @@ def system_told()
       map((k) -> [to_s(k), get(envelope, k)], %i[from number shape class sign])
     ),
     table(
-      ["road", "is", "between", "may carry"],
+      ["road", "is", "between", "may carry", "without it"],
       map(
-        (r) -> [to_s(r[:name]), r[:is], r[:between], in_words(r[:carries])],
+        fn(r)
+          [
+            to_s(r[:name]),
+            r[:is],
+            to_s(r[:between]),
+            in_words(r[:carries]),
+            r[:loss]
+          ]
+        end,
         roads
       )
     ),
@@ -389,6 +418,26 @@ def system_told()
   )
 end
 
+def reach_drawn()
+  drawn(
+    [
+      "flowchart LR",
+      "  subgraph here[\"one system\"]",
+      "    subgraph etcd[\"the history: looks like one etcd\"]",
+      "      kept[\"kept: on most seats' disks\"] --- light[\"light: numbered in memory\"]",
+      "    end",
+      "    gossip([\"gossip: no number, decides nothing\"])",
+      "    gossip -. \"a duty may look, then writes\" .-> etcd",
+      "  end",
+      "  subgraph there[\"a neighbour: its own history, its own gossip\"]",
+      "    offer[\"offers: whose, and how old\"]",
+      "  end",
+      "  etcd -- \"news, told by its maker\" --> offer",
+      "  there -- \"a call, answered by the home\" --> here"
+    ]
+  )
+end
+
 def counted_as(by)
   get(
     {
@@ -440,17 +489,6 @@ def scaling()
     table(
       %w[proof is stops],
       map((b) -> [to_s(b[:proof]), b[:says], b[:stops]], birth)
-    ),
-    section(
-      "How state moves",
-      "Only the quorum may stop a decision. Every other loss only slows things."
-    ),
-    table(
-      ["carrier", "is", "carries", "if it is lost"],
-      map(
-        (c) -> [to_s(c[:name]), c[:is], in_words(c[:carries]), c[:loss]],
-        carriers
-      )
     ),
     section(
       "The life of a machine",

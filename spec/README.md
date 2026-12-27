@@ -40,9 +40,10 @@ flowchart LR
 | `owed` | test names | a debt is already paid, or waits for one not yet owed |
 | `claims` | the source text | the code changed and the claim is no longer so |
 | `chapters` | the files in `docs/` | a document has no standing, or is gone |
-| `carriers` | the `StateClass` enum | a class of state has no way to travel |
-| `glossary` | `owed` | a debt uses a word that was retired |
-| `changes`, `holds`, `stream`, `walk` | `owed` and `promises` | a row that acts has no test to hold it |
+| `roads` | the `StateClass` enum | a class of state has no way to travel |
+| `rungs` | `owed` | a debt is dropped, or added, and nobody counted it |
+| `glossary` | `owed` | a debt or a row uses a word that was retired |
+| `changes`, `holds`, `duties`, `edge`, `lives`, `reaches`, `roads`, `stream`, `walk` | `owed` and `promises` | a row that acts has no test to hold it |
 | `machine`, `tie`, `rings`, `sources` | each other | a state has no way out, a ring is written from inside, a verb is not declared |
 
 ⚠️ Neither side wins by itself. A line from the check is a question for the operator.

@@ -6,6 +6,7 @@ The parts of a system's life that could lose something, as small models that are
 
 use("junjo", [:sort_by])
 use("retsu", %i[flat_map is_empty size])
+use("shiyou/system", [:tie])
 
 def sorted_by_text(xs)
   sort_by((x) -> to_s(x), xs)
@@ -49,8 +50,13 @@ def home_moves(s)
 end
 
 def releases(s, rule)
+  at = if rule == :hasty
+    0
+  else
+    s[:rev]
+  end
   flat_map(
-    filter((t) -> member?([:held, t, s[:rev]], s[:sent]), %i[b c]),
+    filter((t) -> member?([:held, t, at], s[:sent]), %i[b c]),
     fn(t)
       named = if rule == :unnamed
         :any
@@ -59,9 +65,7 @@ def releases(s, rule)
       end
       when_true(
         s[:keep] == :still,
-        fn()
-          say(assoc(assoc(s, :keep, :gave), :to, t), [:release, named, s[:rev]])
-        end
+        () -> say(assoc(assoc(s, :keep, :gave), :to, t), [:release, named, at])
       )
     end
   )
@@ -94,7 +98,7 @@ def other_moves(s, rule)
 end
 
 @doc """
-after_one: every state one event away, under a rule. `:ours` is the design; `:eager` opens on a copy and `:unnamed` releases to nobody by name, and both are here to be caught.
+after_one: every state one event away, under a rule. `:ours` is the design; `:eager` opens on a copy, `:unnamed` releases to nobody by name and `:hasty` releases to a copy that is behind, and all three are here to be caught.
 
     size(after_one(:ours, begin_handover)) #=> 2
 """
@@ -169,21 +173,38 @@ test "the model catches a release that names nobody"
   assert not is_empty(filter((s) -> homes_of(s) > 1, states))
 end
 
+test "the model catches a handover that lets go to a copy that is behind"
+  states = every_state((s) -> after_one(:hasty, s), begin_handover)
+  assert not is_empty(
+    filter(
+      fn(s)
+        not is_empty(
+          filter(
+            (t) -> member?(t, s[:open]) and get(s[:has], t) < s[:rev],
+            %i[b c]
+          )
+        )
+      end,
+      states
+    )
+  )
+end
+
 @doc """
-begin_hold: the model of any hold. `given` is the newest number, `knows` the number each of two would-be holders was told, `seen` the newest number the thing itself has met, and `done` what it let happen, by number.
+begin_hold: the model of any hold. `given` is the newest number, `knows` the number each of two would-be holders was told, `seen` the newest number the thing itself has kept, `newest` the newest it ever let through, and `back` whether it once let an older one through.
 
     begin_hold[:given] #=> 1
 """
 def begin_hold()
-  {given: 1, knows: {a: 1, b: 0}, seen: 0, done: []}
+  {given: 1, knows: {a: 1, b: 0}, seen: 0, newest: 0, back: false}
 end
 
 @doc """
-hold_moves: every event of a hold: it is given to the other, the news of that arrives or does not, and either acts whenever it likes, however late. With `looks` false the thing does not look at the number.
+hold_moves: every event of a hold: it is given to the other, the news of that arrives or does not, the thing starts again, and either acts whenever it likes, however late. `:ours` keeps the number on disk; `:blind` does not look at it and `:forgetful` loses it at a restart, and both are here to be caught.
 
-    size(hold_moves(true, begin_hold)) #=> 2
+    size(hold_moves(:ours, begin_hold)) #=> 2
 """
-def hold_moves(looks, s)
+def hold_moves(rule, s)
   taker = if s[:given] % 2 == 0
     :b
   else
@@ -195,31 +216,185 @@ def hold_moves(looks, s)
       get(s[:knows], taker) != s[:given],
       () -> assoc(s, :knows, assoc(s[:knows], taker, s[:given]))
     ),
+    when_true(rule == :forgetful and s[:seen] > 0, () -> assoc(s, :seen, 0)),
     flat_map(
       %i[a b],
       fn(who)
         n = get(s[:knows], who)
         when_true(
-          n > 0 and size(s[:done]) < 4 and (n >= s[:seen] or not looks),
-          () -> assoc(assoc(s, :seen, n), :done, append(s[:done], [n]))
+          n > 0 and (n >= s[:seen] or rule == :blind),
+          fn()
+            assoc(
+              assoc(assoc(s, :seen, n), :newest, max_of(n, s[:newest])),
+              :back,
+              s[:back] or n < s[:newest]
+            )
+          end
         )
       end
     )
   )
 end
 
-def goes_back(done)
-  not is_empty(filter((i) -> done[i] > done[i + 1], range(0, size(done) - 1)))
+def max_of(a, b)
+  if a > b
+    a
+  else
+    b
+  end
+end
+
+def slips(rule)
+  filter((s) -> s[:back], every_state((s) -> hold_moves(rule, s), begin_hold))
 end
 
 test "in every order of events nothing is done under an older number"
-  states = every_state((s) -> hold_moves(true, s), begin_hold)
-  assert filter((s) -> goes_back(s[:done]), states) == []
+  assert slips(:ours) == []
 end
 
-test "the model catches a thing that does not look at the number"
-  states = every_state((s) -> hold_moves(false, s), begin_hold)
-  assert not is_empty(filter((s) -> goes_back(s[:done]), states))
+test "the model catches a thing that does not look at the number or forgets it"
+  assert not is_empty(slips(:blind))
+  assert not is_empty(slips(:forgetful))
+end
+
+@doc """
+begin_homes: the model of a home that goes away, comes back, and is restored from an old copy. `at` is what each system does, `knows` the highest number of this home each has met, `sent` the releases told, which are told for ever.
+
+    begin_homes[:at][:a] #=> :serving
+"""
+def begin_homes()
+  {at: {a: :serving, b: :none}, knows: {a: 1, b: 0}, sent: []}
+end
+
+def put_home(s, who, at, number)
+  assoc(
+    assoc(s, :at, assoc(s[:at], who, at)),
+    :knows,
+    assoc(s[:knows], who, number)
+  )
+end
+
+@doc """
+home_events: every event of that model. `:ours` is the design; `:unnumbered` takes a release that was already used, `:proud` serves from an old copy without asking, and `:same` asks but keeps the number it had, and all three are here to be caught.
+
+    size(home_events(:ours, begin_homes)) #=> 2
+"""
+def home_events(rule, s)
+  flat_map(
+    [%i[a b], %i[b a]],
+    fn(p)
+      me = p[0]
+      other = p[1]
+      at = get(s[:at], me)
+      n = get(s[:knows], me)
+      theirs = get(s[:knows], other)
+      append(
+        when_true(
+          at == :serving and n < 4,
+          () -> say(put_home(s, me, :none, n + 1), [other, n + 1])
+        ),
+        map(
+          (m) -> put_home(s, me, :serving, m[1]),
+          filter(
+            fn(m)
+              m[0] == me and at == :none and (m[1] > n or rule == :unnumbered)
+            end,
+            s[:sent]
+          )
+        ),
+        when_true(
+          me == :a and n > 0 and n < 4,
+          () -> put_home(s, me, :back, 1)
+        ),
+        when_true(
+          at == :back and rule == :proud,
+          () -> put_home(s, me, :serving, n)
+        ),
+        when_true(at == :back and theirs > n, () -> put_home(s, me, :none, n)),
+        when_true(
+          at == :back and theirs <= n and rule != :proud,
+          fn()
+            above = if rule == :same
+              n
+            else
+              n + 1
+            end
+            put_home(put_home(s, other, :none, above), me, :serving, above)
+          end
+        )
+      )
+    end
+  )
+end
+
+def two_homes(rule)
+  filter(
+    (s) -> s[:at][:a] == :serving and s[:at][:b] == :serving,
+    every_state((s) -> home_events(rule, s), begin_homes)
+  )
+end
+
+test "a home that went away and came back, or came back from a copy, is never two"
+  assert two_homes(:ours) == []
+end
+
+test "the model catches a used release, a proud copy and a number that did not rise"
+  assert not is_empty(two_homes(:unnumbered))
+  assert not is_empty(two_homes(:proud))
+  assert not is_empty(two_homes(:same))
+end
+
+@doc """
+begin_outage: the model of an engenho and its system that stop hearing each other. `most` is whether the system still hears most seats, `kept` whether the engenho still has its store.
+
+    begin_outage[:kept] #=> true
+"""
+def begin_outage()
+  {up: true, most: true, mine: :open, theirs: :open, kept: true}
+end
+
+@doc """
+outage_moves: every event of an outage. In `:ours` only the system closes the tie, and only with most seats; with `:either` the engenho closes it too, for silence alone, and with `:alone` a system without most seats closes it.
+
+    size(outage_moves(:ours, begin_outage)) #=> 2
+"""
+def outage_moves(rule, s)
+  append(
+    [assoc(s, :up, not s[:up]), assoc(s, :most, not s[:most])],
+    when_true(not s[:up] and s[:mine] == :open, () -> assoc(s, :mine, :quiet)),
+    when_true(
+      s[:up] and s[:mine] == :quiet and s[:theirs] == :open,
+      () -> assoc(s, :mine, :open)
+    ),
+    when_true(
+      not s[:up] and s[:theirs] == :open and (s[:most] or rule == :alone),
+      () -> assoc(assoc(s, :theirs, :apart), :unsafe, not s[:most])
+    ),
+    when_true(
+      s[:up] and s[:theirs] == :apart and s[:kept],
+      () -> assoc(assoc(s, :mine, :apart), :kept, false)
+    ),
+    when_true(
+      rule == :either and s[:mine] == :quiet,
+      () -> assoc(assoc(s, :mine, :apart), :kept, false)
+    )
+  )
+end
+
+def lost_stores(rule)
+  filter(
+    (s) -> not s[:kept] and s[:theirs] == :open or s[:unsafe] == true,
+    every_state((s) -> outage_moves(rule, s), begin_outage)
+  )
+end
+
+test "an outage empties no store that its system still counts on"
+  assert lost_stores(:ours) == []
+end
+
+test "the model catches an engenho that empties itself for silence and a system that acts without most seats"
+  assert not is_empty(lost_stores(:either))
+  assert not is_empty(lost_stores(:alone))
 end
 
 @doc """
@@ -238,19 +413,17 @@ tie_moves: every event of a tie. An old mark may be heard again at any time; wit
 """
 def tie_moves(counts, s)
   fresh = s[:told] > 0 and (s[:told] > s[:heard] or not counts)
-  up = get({apart: :proving, proving: :open, quiet: :open, open: :open}, s[:at])
-  down = get(
-    {proving: :apart, open: :quiet, quiet: :closing, closing: :apart},
-    s[:at]
-  )
+  now = filter((t) -> t[:name] == s[:at], tie)[0]
+  up = filter((x) -> member?(x, %i[proving open]), append([s[:at]], now[:next]))
+  down = filter((x) -> member?(x, %i[quiet closing apart]), now[:next])
   append(
     when_true(s[:there] and s[:told] < 4, () -> assoc(s, :told, s[:told] + 1)),
     when_true(s[:there], () -> assoc(s, :there, false)),
-    when_true(
-      fresh and not up.nil?,
-      () -> assoc(assoc(s, :heard, s[:told]), :at, up)
+    flat_map(
+      up,
+      (x) -> when_true(fresh, () -> assoc(assoc(s, :heard, s[:told]), :at, x))
     ),
-    when_true(not down.nil?, () -> assoc(s, :at, down))
+    map((x) -> assoc(s, :at, x), down)
   )
 end
 

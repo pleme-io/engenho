@@ -18,7 +18,9 @@ The list is `claims` in the spec, checked against the source each time.
 
 | Choice | Rests on | |
 |---|---|---|
-| Every machine in a system is an equal member; systems gossip at borders | The operator, 2026-12-25: autonomous systems | 🟢 decided |
+| Every machine in a system is an equal member | The operator, 2026-12-25: autonomous systems | 🟢 decided |
+| Gossip stays inside one system, and so does the one etcd | The operator, 2026-12-27. What has a version number is history; what has none is gossip. Past the edge there are only news and calls | 🟢 decided |
+| Silence never empties a store; a system that came back asks first | Found by a second reader, then by the [model](model.b): a copy that asks but keeps its old number still makes two homes | 🟢 modelled, not built |
 | Where a system ends is declared; it joins any number of others, each with its own id and type | The operator, 2026-12-25 | 🟢 decided |
 | Equal members, few votes at a time | A voter that comes and goes puts the majority at risk, so voters are elected, and a short-lived machine scores low ([EVERY-NODE §4](../docs/EVERY-NODE-ONE-CLUSTER.md)) | 📖 |
 | ⚠️ The price of equality | Every machine holds the whole history, so its disk and its traffic grow with the system. Not measured | ⚠️ |
@@ -31,7 +33,7 @@ The list is `claims` in the spec, checked against the source each time.
 | A split is a new system and many handovers | A quorum that is cut in two is the case raft cannot make safe; a handover is small, and the [model](model.b) tries it in every order | 🟢 modelled, not built |
 | The bus holds no truth | JetStream says stored before it is on disk, and flushes every two minutes by default; [Jepsen](https://jepsen.io/analyses/nats-2.12.1) lost acknowledged writes to one power failure | 📖 |
 | Extension calls before many systems | Admission webhooks, aggregation and conversion are stored and never called | 🟢 read in the code |
-| Decisions in raft, news on the mesh | A lost claim buys a machine twice; a lost price costs one more question | 📖 |
+| Decisions in raft, the rest in gossip | A lost claim buys a machine twice; a lost price costs one more question | 📖 |
 | NATS and Vector outside, optional | A server every node needs is a second daemon (IMPROVEMENT-PLAN §5.1) | 📖 |
 | Our own stopped machines, not a warm pool | A [warm pool](https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html) takes no spot and no weights, and gives an Auto Scaling group a say beside our solver | 📖 |
 | Instant fleets for buying | [One attempt, and an answer for each machine](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instant-fleet.html). ⚠️ Deleting the fleet ends its machines | 📖 |

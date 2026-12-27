@@ -1,5 +1,5 @@
 @moduledoc """
-shiyou/system: the autonomous system, in as few words as it takes. Three things make all of it: an object is what is true, a hold is who may change it, and a stream is how others learn of it. A tie is the life of any two that know each other. Everything else here is one of these, used.
+shiyou/system: the autonomous system, in as few words as it takes. Three things make all of it: an object is what is true, a hold is who may change it, and a stream is how others learn of it. What has a version number is in the history, which one system keeps as if it were one etcd; what has none is gossip, and nobody may act on it alone. A tie is the life of any two that know each other. Everything else here is one of these, used.
 
 Nothing here is built; the debts are in `shiyou/scale`, and every row that acts
 names the debt that will hold it. `spec/model.b` runs the rules in every order.
@@ -10,7 +10,7 @@ names the debt that will hold it. `spec/model.b` runs the rules in every order.
 @doc """
 glossary: every word this design needs, each with one meaning. `kubernetes` is what the world already calls it, `instead_of` the words that are retired for it; a debt that uses a retired word is told by the check.
 
-    length(glossary) #=> 10
+    length(glossary) #=> 13
 """
 def glossary()
   map(
@@ -40,7 +40,25 @@ def glossary()
         "stream",
         "all of something once, then each change, then a mark now and then",
         "list, watch and bookmark",
-        %w[gossip dispatch]
+        ["dispatch"]
+      ],
+      [
+        "history",
+        "every write of one system in one line of numbers; it is what Kubernetes takes for etcd, and it ends at the edge",
+        "etcd",
+        ["federation"]
+      ],
+      [
+        "gossip",
+        "what engenhos of one system say of themselves and pass on; it has no number and is never an object",
+        "none",
+        ["fabric"]
+      ],
+      [
+        "news",
+        "a stream from one system to its neighbour, told by its maker and never passed on",
+        "none",
+        []
       ],
       [
         "tie",
@@ -97,7 +115,7 @@ def identity()
 end
 
 @doc """
-holds: everything in the design that has one holder at a time. They are one kind of thing with one rule: whoever is asked to act looks at the number and refuses one lower than it has seen. `until` is when it ends by itself, `silent` what happens when the holder is not heard.
+holds: everything in the design that has one holder at a time. They are one kind of thing with one rule: whoever is asked to act looks at the number, keeps the highest it has seen on its own disk, and refuses a lower one. `until` is when it ends by itself, `silent` what happens when the holder is not heard.
 
     map((h) -> h[:what], take(2, holds)) #=> ["a seat, which is one vote", "the order of all writes"]
 """
@@ -119,7 +137,7 @@ def holds()
         :engenho,
         "the voters",
         "given back",
-        "another engenho gets a seat",
+        "with three seats or more another engenho gets it; with one, a person must say so",
         "three voters outlive any one of them"
       ],
       [
@@ -151,7 +169,7 @@ def holds()
         :engenho,
         "the duty that places",
         "the pod ends",
-        "a new pod is placed, and the old one may not come back",
+        "a new pod is placed; one with a volume or a fixed name waits until its machine is known to be gone or shut out",
         "a machine that vanishes gives its pods back"
       ],
       [
@@ -159,7 +177,7 @@ def holds()
         :engenho,
         "the duty that attaches",
         "its pod ends",
-        "taken from it, then given to another",
+        "the cloud takes it from the old machine first, or it waits",
         "a volume follows its pod to another machine"
       ],
       [
@@ -183,7 +201,7 @@ def holds()
         :system,
         "the system that holds it",
         "it is handed over",
-        "a person gives it to another, from the copy",
+        "a person gives it to another, from the copy, once the old home is ended or shut out",
         "a handover cut at any point leaves one home"
       ],
       [
@@ -191,7 +209,7 @@ def holds()
         :neighbour,
         "the system that offers it",
         "its notice has passed",
-        "the use ends when its tie closes",
+        "the use runs out its notice, then ends",
         "an offer that is used is not ended before its notice"
       ],
       [
@@ -224,38 +242,172 @@ end
 @doc """
 duties: the whole inside of a system. Every engenho carries the same parts, and a duty says how many do it at once. `by` is `:every` when nothing is held, else what the hold is counted by. `layer` is where its code lives.
 
-    map((d) -> d[:name], filter((d) -> d[:by] == :every, duties)) #=> [:follow, :serve, :run, :tell]
+    map((d) -> d[:name], filter((d) -> d[:by] == :every, duties)) #=> [:follow, :serve, :run, :gossip]
 """
 def duties()
   map(
-    (d) -> {name: d[0], does: d[1], by: d[2], layer: d[3]},
+    (d) -> {name: d[0], does: d[1], by: d[2], layer: d[3], held: [d[4]]},
     [
       [
         :follow,
         "keeps the whole history, taken from any member that has it",
         :every,
-        :truth
+        :truth,
+        "every member holds the history and serves the API"
       ],
-      [:serve, "answers the API", :every, :faces],
-      [:run, "runs the pods it holds, and says what it sees", :every, :hands],
-      [:tell, "passes on what is seen, which no vote keeps", :every, :truth],
-      [:vote, "agrees to a write before it counts", :seats, :truth],
-      [:order, "puts writes in their order", :one, :truth],
-      [:place, "gives each pod to an engenho", :one, :judgement],
+      [
+        :serve,
+        "answers the API",
+        :every,
+        :faces,
+        "every member holds the history and serves the API"
+      ],
+      [
+        :run,
+        "runs the pods it holds, and says what it sees",
+        :every,
+        :hands,
+        "a machine that vanishes gives its pods back"
+      ],
+      [
+        :gossip,
+        "says how it is, and passes on what others say",
+        :every,
+        :truth,
+        "gossip is never an object and never has a version number"
+      ],
+      [
+        :vote,
+        "agrees to a write before it counts",
+        :seats,
+        :truth,
+        "a system has one three or five seats and everyone else follows"
+      ],
+      [
+        :order,
+        "puts writes in their order",
+        :one,
+        :truth,
+        "a leader that was replaced can change nothing outside"
+      ],
+      [
+        :place,
+        "gives each pod to an engenho",
+        :one,
+        :judgement,
+        "two schedulers cannot both place one pod"
+      ],
       [
         :reconcile,
         "makes what is seen like what is asked; one hold for each kind",
         :kind,
-        :judgement
+        :judgement,
+        "every duty is taken up by any engenho and none is given by name"
       ],
-      [:size, "claims engenhos and lets them go", :one, :judgement],
-      [:meet, "keeps the tie to one neighbour and its gate", :neighbour, :truth]
+      [
+        :size,
+        "claims engenhos and lets them go",
+        :one,
+        :judgement,
+        "a second try at one claim buys one machine"
+      ],
+      [
+        :meet,
+        "keeps the tie to one neighbour and its gate",
+        :neighbour,
+        :truth,
+        "one neighbour cannot drown the rest"
+      ]
     ]
   )
 end
 
 @doc """
-tie: the one life of any two that know each other. An engenho and its system have one, and so do two systems; `ties` says what each state is for them. Each side keeps its own view, so neither waits for the other to agree.
+reaches: how far each way of knowing goes, and what it promises. The first two are the whole illusion of one etcd: they share one line of numbers, and that line ends at the edge of the system. Gossip ends there too. Past the edge there is news and there are calls, and neither is ever dressed as our own.
+
+    map((r) -> r[:name], filter((r) -> r[:in_history], reaches)) #=> [:kept, :light]
+"""
+def reaches()
+  map(
+    fn(r)
+      {
+        name: r[0],
+        is: r[1],
+        in_history: r[2],
+        between: r[3],
+        promises: r[4],
+        never: r[5],
+        held: r[6]
+      }
+    end,
+    [
+      [
+        :kept,
+        "a write that most seats have on disk",
+        true,
+        :engenhos,
+        "everyone sees it in one order, and with three seats it outlives any one of them",
+        "said to be done before that",
+        [
+          "three voters outlive any one of them",
+          "a reader is told how old its answer is"
+        ]
+      ],
+      [
+        :light,
+        "a write the orderer numbered in memory, under a ceiling the seats kept",
+        true,
+        :engenhos,
+        "the same line of numbers and the same watch; no number goes back",
+        "a promise that it outlives the orderer: it is seen again and told again",
+        [
+          "a version number never goes back though light writes are lost",
+          "a watch begun at one member goes on at another"
+        ]
+      ],
+      [
+        :gossip,
+        "what an engenho says of itself, passed on by any other",
+        false,
+        :engenhos,
+        "it reaches everyone that can be reached, in time",
+        "an object, a number, or enough to take a hold from anyone",
+        [
+          "gossip is never an object and never has a version number",
+          "gossip alone takes no hold from anyone",
+          "gossip stops at the edge of its system"
+        ]
+      ],
+      [
+        :news,
+        "what a system tells its neighbour",
+        false,
+        :systems,
+        "whose it is, which number it has there, and how old it is",
+        "an order against what is ours, or a word from a third",
+        [
+          "an offer from a neighbour is shown as its own kind and never as ours",
+          "news is told by its maker alone and never passed on"
+        ]
+      ],
+      [
+        :call,
+        "a question to the system that is the home of what is asked",
+        false,
+        :systems,
+        "what that system would tell anyone who asked it there",
+        "an answer made up here when nobody answered",
+        [
+          "a request is answered by the home of what it asks for",
+          "a list over many systems names the ones that did not answer"
+        ]
+      ]
+    ]
+  )
+end
+
+@doc """
+tie: the one life of any two that know each other. An engenho and its system have one, and so do two systems; `ties` says what each state is for them. Each side keeps its own view, so neither waits for the other to agree; what a side may do in it is in `ties`.
 
     map((s) -> s[:name], tie) #=> [:apart, :proving, :open, :quiet, :closing]
 """
@@ -288,7 +440,7 @@ def tie()
       [
         :closing,
         "what was given is taken back in order",
-        "15m",
+        "15m, or the longest notice that was given",
         [:apart],
         :apart
       ]
@@ -308,23 +460,23 @@ end
 @doc """
 ties: the two uses of a tie, state by state.
 
-    ties[:engenho][:apart] #=> "in no system, with an empty store"
+    ties[:engenho][:apart] #=> "in no system; its store is emptied once the system let it go, or a person says so, and never for silence"
 """
 def ties()
   {
     engenho: {
-      apart: "in no system, with an empty store",
+      apart: "in no system; its store is emptied once the system let it go, or a person says so, and never for silence",
       proving: "it shows its key and one claim, is given a certificate, and takes the history; it answers nothing",
       open: "a member, equal to every other",
-      quiet: "its seat and duties go to others; then its pods are placed again",
-      closing: "its seat, then its duties, then its pods, then its place"
+      quiet: "only the system closes this tie, and only while most seats are heard; cut off, an engenho keeps its store, seat and pods, and takes no new work",
+      closing: "its seat and duties go to others, then its pods, then its place"
     },
     neighbour: {
       apart: "we may have named it, but it has not named us, or its shapes or policy do not fit",
       proving: "its id, key and shapes are compared with what we declared",
       open: "a neighbour: each tells its offers, and uses what it was given",
       quiet: "its offers stay, marked old",
-      closing: "uses run out their notice, handovers finish, and its offers go"
+      closing: "nothing new starts; uses run out their notice, and its offers go. A release is kept and told until it is answered, even when the tie is apart"
     }
   }
 end
@@ -371,31 +523,73 @@ def stream()
 end
 
 @doc """
-roads: what a stream may travel on. A road refuses a class it may not carry, so a secret cannot be sent by mistake. The packaged bus is the first road between systems.
+roads: what carries state, how far, and which classes. The classes are the ones `StateClass` names in engenho-types, and a road refuses a class it may not carry, so a secret cannot be sent by mistake. `loss` is what happens without the road: only the log may stop a decision.
 
-    map((r) -> r[:name], roads) #=> [:bus, :mesh, :line]
+    map((r) -> r[:name], filter((r) -> r[:between] == :engenhos, roads)) #=> [:log, :gossip]
 """
 def roads()
-  [
-    {
-      name: :bus,
-      is: "packaged change capture, NATS and Vector",
-      between: "systems, and out of them",
-      carries: %i[Observed Derived]
-    },
-    {
-      name: :mesh,
-      is: "QUIC, in the binary",
-      between: "the engenhos of one system; two systems where a setting says so",
-      carries: %i[Observed Derived Ephemeral]
-    },
-    {
-      name: :line,
-      is: "a sealed line from one engenho to another, opened by both and read by nobody between",
-      between: "two systems, for a call or a handover",
-      carries: %i[Observed Derived Declared IdentityAndSecrets]
-    }
-  ]
+  map(
+    fn(r)
+      {
+        name: r[0],
+        is: r[1],
+        between: r[2],
+        carries: r[3],
+        loss: r[4],
+        held: [r[5]]
+      }
+    end,
+    [
+      [
+        :log,
+        "the history, over QUIC in the binary, sealed between members",
+        :engenhos,
+        %i[Declared ConsensusMetadata IdentityAndSecrets Observed Derived],
+        "no new decision until most seats are back; pods run on",
+        "a member takes the history from any other and not only from the leader"
+      ],
+      [
+        :gossip,
+        "what engenhos say of themselves, over the same QUIC",
+        :engenhos,
+        %i[Observed Ephemeral],
+        "growing slows to asking again; it never stops",
+        "gossip stops at the edge of its system"
+      ],
+      [
+        :bus,
+        "NATS, Vector and change capture, delivered by Helm, off until asked for; they reach engenho through its API",
+        :systems,
+        %i[Observed Derived],
+        "nothing inside the system notices; neighbours go quiet",
+        "a secret never leaves by the bus"
+      ],
+      [
+        :line,
+        "a sealed line from one engenho to another, opened by both and read by nobody between",
+        :systems,
+        %i[Observed Derived Declared IdentityAndSecrets],
+        "it is opened again; a home that was given stays given",
+        "a handover goes by its own sealed line, opened by both sides"
+      ],
+      [
+        :content,
+        "closures and images by hash, from any engenho that has them",
+        :anyone,
+        [:Content],
+        "the cloud's store or a cache is asked instead",
+        "a large value is kept once by its hash"
+      ],
+      [
+        :disk,
+        "a volume, held by one machine at a time",
+        :pods,
+        [:WorkloadData],
+        "the pod waits for its volume, or for the copy of it",
+        "a volume follows its pod to another machine"
+      ]
+    ]
+  )
 end
 
 @doc """
@@ -458,37 +652,50 @@ edge: what a system declares about who and what may be in it. It is this and not
 """
 def edge()
   map(
-    (e) -> {name: e[0], says: e[1], starts_as: e[2], when_changed: e[3]},
+    fn(e)
+      {
+        name: e[0],
+        says: e[1],
+        starts_as: e[2],
+        when_changed: e[3],
+        held: [e[4]]
+      }
+    end,
     [
       [
         :admits,
         "which engenhos may open a tie, by claim and by what they prove",
         "none but the first",
-        "those now outside are listed, then their ties close one by one"
+        "those now outside are listed, then their ties close one by one",
+        "where a system ends is declared and never guessed"
       ],
       [
         :most,
         "how many engenhos, how much store, how many writes",
         "none: measured first",
-        "at the band it says it is full, and new namespaces go elsewhere; none is put out"
+        "at the band it says it is full, and new namespaces go elsewhere; none is put out",
+        "a system says it is full before it is"
       ],
       [
         :homes,
         "which namespaces may have their home here",
         "all made here",
-        "those now outside are listed, and handed over when a person says"
+        "those now outside are listed, and handed over when a person says",
+        "an edge that is redrawn says what will move before it moves"
       ],
       [
         :neighbours,
         "which systems, by id, under which name; what each is told and what is believed of it",
         "none",
-        "a tie opens or closes; what is told changes from the next number on"
+        "a tie opens or closes; what is told changes from the next number on",
+        "two systems are neighbours only when both say so"
       ],
       [
         :strangers,
         "what a system we have not named may call",
         "nothing",
-        "from the next call on"
+        "from the next call on",
+        "a far system is called as a stranger and gets only what strangers get"
       ]
     ]
   )
@@ -501,58 +708,84 @@ lives: what lives where. `in` is the one place that may change it, `told` what a
 """
 def lives()
   map(
-    (l) -> {what: l[0], in: l[1], told: l[2], moves: l[3]},
+    (l) -> {what: l[0], in: l[1], told: l[2], moves: l[3], held: [l[4]]},
     [
-      ["running pods, caches", :engenho, "nothing", "never; made again"],
-      ["an engenho's own key", :engenho, "nothing", "never"],
+      [
+        "running pods, caches",
+        :engenho,
+        "nothing",
+        "never; made again",
+        "a machine that vanishes gives its pods back"
+      ],
+      [
+        "an engenho's own key",
+        :engenho,
+        "nothing",
+        "never",
+        "a machine joins without holding the system key"
+      ],
       [
         "events, logs, numbers",
         :engenho,
         "what policy lets out",
-        "never; they leave by the bus"
+        "never; they leave by the bus",
+        "logs and numbers leave by vector and never enter the store"
       ],
       [
         "every hold but a home, and the engenhos and addresses they are about",
         :system,
         "how much room there is",
-        "never; made again"
+        "never; made again",
+        "what is held is changed only under its newest number"
       ],
       [
         "a namespace and all in it",
         :system,
         "that its home is here",
-        "its home is handed over, whole"
+        "its home is handed over, whole",
+        "a namespace moves home and loses no change"
       ],
       [
         "secrets",
         :system,
         "nothing, not even a name",
-        "with their namespace, by the sealed line"
+        "with their namespace, by the sealed line",
+        "a secret never leaves by the bus"
       ],
       [
         "volumes",
         :system,
         "nothing",
-        "with their namespace, or they stop the move"
+        "with their namespace, or they stop the move",
+        "a namespace moves home and loses no change"
       ],
       [
         "custom kinds, classes, roles for the whole system, webhooks",
         :system,
         "which version it has",
-        "never; each system takes its own copy from git"
+        "never; each system takes its own copy from git",
+        "what belongs to no namespace is the same at every home or the move is refused"
       ],
       [
         "who may do what",
         :system,
         "nothing",
-        "never; a person's name comes from outside, rights are given here"
+        "never; a person's name comes from outside, rights are given here",
+        "a person is the same person in every system"
       ],
-      ["offers", :system, "what policy lets out", "never; told again"],
+      [
+        "offers",
+        :system,
+        "what policy lets out",
+        "never; told again",
+        "a system tells its neighbour only what its policy lets out"
+      ],
       [
         "what is declared for all",
         :git,
         "everything",
-        "each system takes it when it can, and says so"
+        "each system takes it when it can, and says so",
+        "what is declared for all systems says which ones have it"
       ]
     ]
   )
@@ -582,7 +815,7 @@ def changes()
         [],
         "it has a tie already",
         "a system that nobody has named",
-        ["a system is known by an id made from its key and a type it declares"]
+        ["a system is known by an id made from its founding key and a type it declares"]
       ],
       [
         :open,
@@ -610,7 +843,7 @@ def changes()
       ],
       [
         :end,
-        "a system stops for good, and says so signed",
+        "a system stops for good, and says so signed by its founding key alone",
         [],
         "it is still a home, or has more than one engenho",
         "silent, and its id is not free",
@@ -656,7 +889,7 @@ def changes()
         "a system signs with another key",
         [:give],
         "the founding key did not sign it",
-        "the older key is good until the new one is seen",
+        "the new key is told by every road; a key lives for a declared time and is then refused, seen or not",
         ["a system changes its signing key and keeps its id"]
       ],
       [
@@ -664,7 +897,7 @@ def changes()
         "a namespace gets another home",
         [:give],
         "the taker lacks a kind it rests on, has the name already, or a volume cannot go",
-        "one home or, for a moment, none; never two",
+        "one home or, for a moment, none; never two. A release carries the home's number and is good once, and a copy that is not released to is destroyed",
         [
           "a namespace moves home and loses no change",
           "a handover cut at any point leaves one home"
@@ -828,10 +1061,34 @@ test "both kinds of tie say what every state is"
 end
 
 test "only the sealed line may carry a secret between systems"
-  open = filter((r) -> member?(:IdentityAndSecrets, r[:carries]), roads)
+  open = filter(
+    fn(r)
+      r[:between] == :systems and member?(:IdentityAndSecrets, r[:carries])
+    end,
+    roads
+  )
   assert map((r) -> r[:name], open) == [:line]
 end
 
 test "losing one engenho never takes the majority once there are three"
   assert filter((n) -> seats(n) - 1 <= seats(n) / 2, range(3, 40)) == []
+end
+
+test "gossip carries nothing that decides"
+  road = filter((r) -> r[:name] == :gossip, roads)[0]
+  assert filter(
+    (k) -> member?(k, %i[Declared ConsensusMetadata IdentityAndSecrets]),
+    road[:carries]
+  ) == []
+end
+
+test "the history and gossip both end at the edge of one system"
+  assert map(
+    (r) -> r[:between],
+    filter((r) -> r[:in_history] or r[:name] == :gossip, reaches)
+  ) == %i[engenhos engenhos engenhos]
+  assert map(
+    (r) -> r[:name],
+    filter((r) -> r[:between] == :systems, reaches)
+  ) == %i[news call]
 end

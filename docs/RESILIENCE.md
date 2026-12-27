@@ -1,5 +1,9 @@
 # engenho — resilience by formation
 
+> **Set aside 2026-12-27:** how many engenhos vote is `seats` in
+> [the spec](../spec/MAP.md): one, three or five. Two engenhos have one vote, so
+> `Pair` is no safer than `Solo`.
+
 > **Codename: `formação`** (Portuguese: *formation* / *lineup*).
 > Like a soccer team's 4-3-3 or a fighter-jet V formation, an
 > engenho cluster picks a **typed topology strategy** that

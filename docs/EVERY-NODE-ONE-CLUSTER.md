@@ -11,13 +11,12 @@ binary does not have; §1 is the state of its day. What is owed now:
 second node).
 
 > **Decided 2026-12-25:** machines are equal members of an *autonomous system*
-> (one history; its edge is declared, not fixed). Systems are neighbours that gossip at
-> their borders; no quorum spans two. Where this page says one cluster for the
-> whole fleet, read one system. [The spec](../spec/MAP.md) § Systems.
+> (one history; its edge is declared, not fixed); no quorum spans two. Where this
+> page says one cluster for the whole fleet, read one system.
 >
-> **Open since 2026-12-27:** the spec is built with a quorum for each kind, not
-> an owner for each object (§2, §3); see § For the operator. How systems form,
-> split, join and speak is `spec/shiyou/system`; the join in §10.2 is set aside.
+> **Decided 2026-12-27:** the seats of a system order what is declared in it, in
+> one line of numbers. An object has no owner, so §2, §3 and the join in §10.2 are
+> set aside. Gossip stays inside one system. [The spec](../spec/MAP.md) § Systems.
 
 **aldeia** (Brazilian-Portuguese *village*: many houses, one settlement) is the
 name of the one cluster: its `cluster.name` and its kube context

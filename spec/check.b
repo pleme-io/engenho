@@ -11,22 +11,29 @@ use("shiyou", %i[chapters claims layers promises standings])
 
 use(
   "shiyou/scale",
-  %i[
-    carriers
-    cloud
-    clouds
-    ends
-    machine
-    owed
-    rings
-    rungs
-    settings
-    sources
-    triggers
-  ]
+  %i[cloud clouds ends machine owed rings rungs settings sources triggers]
 )
 
-use("shiyou/system", %i[changes glossary holds stream tie tie_ends walk])
+use(
+  "shiyou/system",
+  %i[
+    changes
+    costs
+    duties
+    edge
+    glossary
+    holds
+    identity
+    lives
+    reaches
+    roads
+    stream
+    tie
+    tie_ends
+    ties
+    walk
+  ]
+)
 
 use(
   "tsukiawase",
@@ -109,7 +116,7 @@ end
 def tests_of(names)
   distinct(
     flat_map(
-      append(names, %w[spec tools]),
+      append(names, ["tools"]),
       (n) -> flat_map(sources_of(n), (p) -> tests_in(p, read_file(p)))
     )
   )
@@ -217,10 +224,7 @@ def retired_in(all, debts)
   flat_map(
     debts,
     fn(o)
-      told = split(
-        replace(replace("#{o[:name]} #{o[:says]}", ",", ""), ".", ""),
-        " "
-      )
+      told = split(words_of([o[:name], o[:says]]), " ")
       flat_map(
         all,
         fn(w)
@@ -234,12 +238,54 @@ def retired_in(all, debts)
   )
 end
 
+@doc """
+words_of: a row as plain words, with its marks gone.
+
+    filter((w) -> w != "", split(words_of(["one, two"]), " ")) #=> ["one", "two"]
+"""
+def words_of(row)
+  reduce(
+    (t, mark) -> replace(t, mark, " "),
+    "#{row}",
+    [",", ".", ";", ":", "\"", "[", "]", "{", "}", "(", ")", "=>"]
+  )
+end
+
+@doc """
+unheld_rows: the rows that act and name no test at all.
+
+    unheld_rows("hold", [{name: "a seat", held: []}]) #=> ["hold a seat is held by nothing"]
+"""
+def unheld_rows(kind, all)
+  map(
+    (x) -> "#{kind} #{to_s(x[:name])} is held by nothing",
+    filter((x) -> x[:held] == [], all)
+  )
+end
+
+@doc """
+miscounted: the rungs whose count of debts is not the count written on them.
+
+    miscounted([{name: :a, owes: 2}], [{rung: :a}]) #=> ["rung a owes 2 and the spec names 1"]
+"""
+def miscounted(steps, debts)
+  flat_map(
+    steps,
+    fn(r)
+      n = length(filter((o) -> o[:rung] == r[:name], debts))
+      if n == r[:owes]
+        []
+      else
+        ["rung #{to_s(r[:name])} owes #{r[:owes]} and the spec names #{n}"]
+      end
+    end
+  )
+end
+
 def scale_drift()
   rung_names = map((r) -> r[:name], rungs)
   classes = classes_in(read_file(at("engenho-types/src/state_class.rs")))
-  carried = distinct(
-    flat_map(carriers, (c) -> map((k) -> to_s(k), c[:carries]))
-  )
+  carried = distinct(flat_map(roads, (c) -> map((k) -> to_s(k), c[:carries])))
   owed_names = map((o) -> o[:name], owed)
   tested = append(owed_names, map((p) -> p[:name], promises))
   append(
@@ -247,10 +293,56 @@ def scale_drift()
     stuck(machine, ends),
     stuck(tie, tie_ends),
     retired_in(glossary, owed),
-    unanswered("change", "test", changes, :held, tested),
-    unanswered("hold", "test", named(holds, :what), :held, tested),
-    unanswered("told thing", "test", stream, :held, tested),
-    unanswered("rule of a walk", "test", named(walk, :rule), :held, tested),
+    flat_map(
+      [
+        ["change", changes],
+        ["hold", named(holds, :what)],
+        ["told thing", stream],
+        ["rule of a walk", named(walk, :rule)],
+        ["duty", duties],
+        ["part of the edge", edge],
+        ["thing that lives", named(lives, :what)],
+        ["way of knowing", reaches],
+        ["road", roads]
+      ],
+      fn(t)
+        append(
+          unanswered(t[0], "test", t[1], :held, tested),
+          unheld_rows(t[0], t[1])
+        )
+      end
+    ),
+    unanswered(
+      "duty",
+      "layer",
+      map((d) -> {name: d[:name], layer: [d[:layer]]}, duties),
+      :layer,
+      map((l) -> l[:name], layers)
+    ),
+    miscounted(rungs, owed),
+    retired_in(
+      glossary,
+      flat_map([identity, ties], (t) -> [{name: "a table", says: words_of(t)}])
+    ),
+    retired_in(
+      glossary,
+      map(
+        (r) -> {name: "a row", says: words_of(r)},
+        append(
+          holds,
+          duties,
+          tie,
+          reaches,
+          stream,
+          roads,
+          walk,
+          edge,
+          lives,
+          changes,
+          costs
+        )
+      )
+    ),
     apart("state class", carried, classes),
     unanswered("source", "cloud verb", sources, :verbs, keys(cloud)),
     unanswered("cloud", "cloud verb", clouds, :lacks, keys(cloud)),
