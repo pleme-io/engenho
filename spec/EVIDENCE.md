@@ -92,6 +92,25 @@ The stall is rarer, not shorter: it ends when one change writes one change to
 disk. The time to start is after a clean stop; after a crash a large store has
 more of its log to apply again, and that is not measured.
 
+A store can now keep one record for each object (`runtime.store_shape: records`,
+off by default). Both forms, one after the other on the same machine and day,
+one run each, at 100,000 objects, by `store-size` and `store-size-records`:
+
+| | `image`, the default | `records` |
+|---|---|---|
+| Writes a second, 64 writers | 626 | 596 |
+| One write, slowest of a hundred | 1.9 ms | 3.2 ms |
+| One write, slowest of all 256 | 🔴 1,700 ms | 🟢 5 ms |
+| Memory, at its peak | 4,386 MiB | 🔴 4,086 MiB |
+| Disk | 267 MiB | 203 MiB |
+| Time to start | 4.2 s | 2.8 s |
+
+The stall is gone and the delay no longer grows with the store: the slowest write
+is 5 to 6 ms at every size. Memory is not better, because the whole state is
+still held in it. Sending the whole state to a voter that fell far behind still
+holds every write while it is made; that is not measured. The debt stays owed
+while `image` is the default.
+
 ## Beside this
 
 [FLEET-DESIGN](../docs/FLEET-DESIGN.md) · [EVERY-NODE-ONE-CLUSTER](../docs/EVERY-NODE-ONE-CLUSTER.md) · [IMPROVEMENT-PLAN](../docs/IMPROVEMENT-PLAN.md) · back to [the spec](README.md)
