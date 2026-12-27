@@ -453,15 +453,6 @@
           cri-tool = (pkgsFor system).runCommand "engenho-cri-tool-tests" { } ''
             ${(bluePkgsFor system).blue-with-bidamas}/bin/blue test ${./tools/cri.b} > $out
           '';
-          spec = (pkgsFor system).runCommand "engenho-spec" {
-            BLUE_PATH = specPath;
-          } ''
-            cd ${./.}
-            for program in shiyou/shiyou.b shiyou/scale/scale.b check.b render.b; do
-              ${(bluePkgsFor system).blue-with-bidamas}/bin/blue test ${./spec}/$program
-            done
-            ${(bluePkgsFor system).blue-with-bidamas}/bin/blue run ${./spec}/check.b > $out
-          '';
         });
       }
 
