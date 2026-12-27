@@ -173,7 +173,8 @@ fn plan_prepare_and_the_pre_step_produce_what_exec_would_run() {
     );
     assert_eq!(env["MARKER"], "from-unit");
     assert_eq!(
-        env["PATH"], host_path(),
+        env["PATH"],
+        host_path(),
         "the unit's PATH wins over the default"
     );
     assert_eq!(env["USER"], "svc");
