@@ -1,56 +1,749 @@
 @moduledoc """
-shiyou/system: the autonomous system: what one is, what lives in it, how an engenho joins and leaves, how its edge is changed, and how two systems speak.
+shiyou/system: the autonomous system, in as few words as it takes. Three things make all of it: an object is what is true, a hold is who may change it, and a stream is how others learn of it. A tie is the life of any two that know each other. Everything else here is one of these, used.
 
-An engenho is one machine that runs the software. A system is one or more of
-them with one history. Nothing here is built; the debts are in `shiyou/scale`,
-and every change and message below names the debt that will hold it. `spec/model.b`
-tries every order of events for the parts that could lose something.
+Nothing here is built; the debts are in `shiyou/scale`, and every row that acts
+names the debt that will hold it. `spec/model.b` runs the rules in every order.
 
-    map((c) -> c[:name], take(3, changes)) #=> [:found, :admit, :release]
+    map((w) -> w[:word], take(3, glossary)) #=> ["engenho", "system", "object"]
 """
 
 @doc """
-systems: how machines are grouped. An autonomous system is one or more engenhos with one history, and every machine in it is an equal member. Where it ends is declared, never assumed: a site, a region, a tenant, a rack or anything else. A system may have any number of neighbours, of any kind; they meet at a border and gossip there.
+glossary: every word this design needs, each with one meaning. `kubernetes` is what the world already calls it, `instead_of` the words that are retired for it; a debt that uses a retired word is told by the check.
 
-    systems[:inside][:is] #=> "the machines that share one history, wherever its owner draws the edge"
+    length(glossary) #=> 10
 """
-def systems()
-  {
-    inside: {
-      is: "the machines that share one history, wherever its owner draws the edge",
-      members: "equal: each holds the history, serves the API and may be elected to anything",
-      decides: "a majority of the voters its members elect",
-      never: "a machine that is less than the others because of where it was bought, or an edge engenho guessed"
-    },
-    border: {
-      is: "where two systems that agreed to be neighbours meet",
-      members: "speakers, elected on each side, so any member can be one",
-      decides: "nothing; each side tells, and the other chooses what to believe",
-      never: "a vote, a private key or a secret, or a limit on how many neighbours there are"
-    }
-  }
+def glossary()
+  map(
+    (w) -> {word: w[0], is: w[1], kubernetes: w[2], instead_of: w[3]},
+    [
+      ["engenho", "one machine that runs the software", "Node", ["peer"]],
+      ["system", "engenhos that share one history", "a cluster", ["cluster"]],
+      [
+        "object",
+        "one named thing: what is asked of it, and what is seen of it",
+        "an object, its spec and status",
+        []
+      ],
+      [
+        "class",
+        "how much would be lost with a part of an object, which decides how it travels",
+        "none",
+        []
+      ],
+      [
+        "hold",
+        "one thing, its one holder, and a number that rises each time it is given",
+        "a Lease, and leaseTransitions",
+        %w[epoch fence speaker leadership]
+      ],
+      [
+        "stream",
+        "all of something once, then each change, then a mark now and then",
+        "list, watch and bookmark",
+        %w[gossip dispatch]
+      ],
+      [
+        "tie",
+        "the life of two that know each other: an engenho and its system, or two systems",
+        "none",
+        %w[border peering session]
+      ],
+      [
+        "name",
+        "what one system calls another; it means nothing anywhere else",
+        "none",
+        []
+      ],
+      [
+        "edge",
+        "what a system declares about who and what may be in it",
+        "none",
+        ["boundary"]
+      ],
+      [
+        "duty",
+        "work that is held, so it is done by as many as it needs and no more",
+        "leader election",
+        ["role"]
+      ]
+    ]
+  )
 end
 
 @doc """
-identity: how one system is told from every other. A system says these of itself, signed by its own key, to each neighbour.
+identity: how one system is told from every other. It says these of itself, signed, at the start of every stream.
 
-    identity[:name][:is] #=> "what people call it"
+    identity[:name][:is] #=> "what a neighbour calls it, chosen by that neighbour"
 """
 def identity()
   {
     id: {
-      is: "a number made from the system's own public key, so nobody hands numbers out and two never meet",
-      changes: "never; a system with another key is another system"
+      is: "a number made from the system's founding key, so nobody hands numbers out and two never meet",
+      changes: "never; a system with another founding key is another system"
+    },
+    key: {
+      is: "what it signs with; a hold, given by the founding key",
+      changes: "when it is given anew; the older number is then refused"
     },
     type: {
       is: "a declared word for what kind of system it is, such as site, region, tenant, edge or lab; the list is open",
       changes: "by a commit; a policy may match on it, and a type a neighbour does not know gets that neighbour's default"
     },
     name: {
-      is: "what people call it",
-      changes: "freely; nothing is decided by it"
+      is: "what a neighbour calls it, chosen by that neighbour",
+      changes: "whenever that neighbour likes; nobody else notices"
     }
   }
+end
+
+@doc """
+holds: everything in the design that has one holder at a time. They are one kind of thing with one rule: whoever is asked to act looks at the number and refuses one lower than it has seen. `until` is when it ends by itself, `silent` what happens when the holder is not heard.
+
+    map((h) -> h[:what], take(2, holds)) #=> ["a seat, which is one vote", "the order of all writes"]
+"""
+def holds()
+  map(
+    fn(h)
+      {
+        what: h[0],
+        holder: h[1],
+        given_by: h[2],
+        until: h[3],
+        silent: h[4],
+        held: [h[5]]
+      }
+    end,
+    [
+      [
+        "a seat, which is one vote",
+        :engenho,
+        "the voters",
+        "given back",
+        "another engenho gets a seat",
+        "three voters outlive any one of them"
+      ],
+      [
+        "the order of all writes",
+        :engenho,
+        "the voters",
+        "a majority stops hearing it",
+        "the voters choose another",
+        "what is held is changed only under its newest number"
+      ],
+      [
+        "a duty",
+        :engenho,
+        "the system",
+        "15s",
+        "any other engenho takes it",
+        "every duty is taken up by any engenho and none is given by name"
+      ],
+      [
+        "a place in the system",
+        :engenho,
+        "the system",
+        "its certificate runs out",
+        "its tie goes quiet, then closes",
+        "an engenho belongs to one system or to none"
+      ],
+      [
+        "a pod",
+        :engenho,
+        "the duty that places",
+        "the pod ends",
+        "a new pod is placed, and the old one may not come back",
+        "a machine that vanishes gives its pods back"
+      ],
+      [
+        "a volume",
+        :engenho,
+        "the duty that attaches",
+        "its pod ends",
+        "taken from it, then given to another",
+        "a volume follows its pod to another machine"
+      ],
+      [
+        "an address",
+        :object,
+        "the system",
+        "the object ends",
+        "it is kept",
+        "an address is given once whichever member is asked"
+      ],
+      [
+        "a machine that was asked for",
+        :claim,
+        "the system",
+        "the claim ends",
+        "the cloud is asked what is true",
+        "a second try at one claim buys one machine"
+      ],
+      [
+        "a namespace, which is its home",
+        :system,
+        "the system that holds it",
+        "it is handed over",
+        "a person gives it to another, from the copy",
+        "a handover cut at any point leaves one home"
+      ],
+      [
+        "the use of an offer",
+        :neighbour,
+        "the system that offers it",
+        "its notice has passed",
+        "the use ends when its tie closes",
+        "an offer that is used is not ended before its notice"
+      ],
+      [
+        "the signing key",
+        :system,
+        "the founding key",
+        "given anew",
+        "a person gives a new one",
+        "a system changes its signing key and keeps its id"
+      ]
+    ]
+  )
+end
+
+@doc """
+seats: how many engenhos vote in a system of so many. Always odd, never more than five: a sixth vote makes every write wait and saves nothing. Two engenhos have one seat, since two votes would stop when either is lost.
+
+    map(seats, [1, 2, 3, 4, 5, 500]) #=> [1, 1, 3, 3, 5, 5]
+"""
+def seats(engenhos)
+  if engenhos >= 5
+    5
+  elsif engenhos >= 3
+    3
+  else
+    1
+  end
+end
+
+@doc """
+duties: the whole inside of a system. Every engenho carries the same parts, and a duty says how many do it at once. `by` is `:every` when nothing is held, else what the hold is counted by. `layer` is where its code lives.
+
+    map((d) -> d[:name], filter((d) -> d[:by] == :every, duties)) #=> [:follow, :serve, :run, :tell]
+"""
+def duties()
+  map(
+    (d) -> {name: d[0], does: d[1], by: d[2], layer: d[3]},
+    [
+      [
+        :follow,
+        "keeps the whole history, taken from any member that has it",
+        :every,
+        :truth
+      ],
+      [:serve, "answers the API", :every, :faces],
+      [:run, "runs the pods it holds, and says what it sees", :every, :hands],
+      [:tell, "passes on what is seen, which no vote keeps", :every, :truth],
+      [:vote, "agrees to a write before it counts", :seats, :truth],
+      [:order, "puts writes in their order", :one, :truth],
+      [:place, "gives each pod to an engenho", :one, :judgement],
+      [
+        :reconcile,
+        "makes what is seen like what is asked; one hold for each kind",
+        :kind,
+        :judgement
+      ],
+      [:size, "claims engenhos and lets them go", :one, :judgement],
+      [:meet, "keeps the tie to one neighbour and its gate", :neighbour, :truth]
+    ]
+  )
+end
+
+@doc """
+tie: the one life of any two that know each other. An engenho and its system have one, and so do two systems; `ties` says what each state is for them. Each side keeps its own view, so neither waits for the other to agree.
+
+    map((s) -> s[:name], tie) #=> [:apart, :proving, :open, :quiet, :closing]
+"""
+def tie()
+  map(
+    (s) -> {name: s[0], says: s[1], within: s[2], next: s[3], late: s[4]},
+    [
+      [
+        :apart,
+        "nothing is shared; why is told, and an old number is refused",
+        nil,
+        [:proving],
+        nil
+      ],
+      [
+        :proving,
+        "each shows its key, and what it can read",
+        "30m",
+        %i[open apart],
+        :apart
+      ],
+      [:open, "each gives what it promised", nil, %i[quiet closing], nil],
+      [
+        :quiet,
+        "nothing heard; what was given stays, marked old",
+        "5m",
+        %i[open closing],
+        :closing
+      ],
+      [
+        :closing,
+        "what was given is taken back in order",
+        "15m",
+        [:apart],
+        :apart
+      ]
+    ]
+  )
+end
+
+@doc """
+tie_ends: where a tie may rest.
+
+    tie_ends #=> [:apart, :open]
+"""
+def tie_ends()
+  %i[apart open]
+end
+
+@doc """
+ties: the two uses of a tie, state by state.
+
+    ties[:engenho][:apart] #=> "in no system, with an empty store"
+"""
+def ties()
+  {
+    engenho: {
+      apart: "in no system, with an empty store",
+      proving: "it shows its key and one claim, is given a certificate, and takes the history; it answers nothing",
+      open: "a member, equal to every other",
+      quiet: "its seat and duties go to others; then its pods are placed again",
+      closing: "its seat, then its duties, then its pods, then its place"
+    },
+    neighbour: {
+      apart: "we may have named it, but it has not named us, or its shapes or policy do not fit",
+      proving: "its id, key and shapes are compared with what we declared",
+      open: "a neighbour: each tells its offers, and uses what it was given",
+      quiet: "its offers stay, marked old",
+      closing: "uses run out their notice, handovers finish, and its offers go"
+    }
+  }
+end
+
+@doc """
+stream: the three things ever told, inside a system and between two. They are what Kubernetes already says to anyone who watches, so change capture and NATS need no words of their own. A call is the only other way to reach something.
+
+    map((t) -> t[:name], stream) #=> [:all, :change, :mark, :call]
+"""
+def stream()
+  map(
+    (t) -> {name: t[0], says: t[1], kubernetes: t[2], lost: t[3], held: [t[4]]},
+    [
+      [
+        :all,
+        "everything there is, at one number; the system itself comes first",
+        "list",
+        "asked for again",
+        "the bus can be emptied and engenho says it all again"
+      ],
+      [
+        :change,
+        "one object as it is now, or that it is no more",
+        "watch event",
+        "the next number shows a hole, and all is asked for",
+        "news that was missed is noticed and asked for"
+      ],
+      [
+        :mark,
+        "nothing newer than this number; I am here",
+        "bookmark",
+        "after a while the tie is quiet",
+        "a silent neighbour is withdrawn and nothing inside stops"
+      ],
+      [
+        :call,
+        "do this, or show me that, with who is asking",
+        "a request",
+        "the caller is told that nobody answered",
+        "a request is answered by the home of what it asks for"
+      ]
+    ]
+  )
+end
+
+@doc """
+roads: what a stream may travel on. A road refuses a class it may not carry, so a secret cannot be sent by mistake. The packaged bus is the first road between systems.
+
+    map((r) -> r[:name], roads) #=> [:bus, :mesh, :line]
+"""
+def roads()
+  [
+    {
+      name: :bus,
+      is: "packaged change capture, NATS and Vector",
+      between: "systems, and out of them",
+      carries: %i[Observed Derived]
+    },
+    {
+      name: :mesh,
+      is: "QUIC, in the binary",
+      between: "the engenhos of one system; two systems where a setting says so",
+      carries: %i[Observed Derived Ephemeral]
+    },
+    {
+      name: :line,
+      is: "a sealed line from one engenho to another, opened by both and read by nobody between",
+      between: "two systems, for a call or a handover",
+      carries: %i[Observed Derived Declared IdentityAndSecrets]
+    }
+  ]
+end
+
+@doc """
+envelope: what each thing told carries, whatever road it takes. News is told by its maker alone and never passed on, so there is no path to carry and nothing can go round.
+
+    envelope[:from] #=> "the id of the system that made it"
+"""
+def envelope()
+  {
+    from: "the id of the system that made it",
+    number: "which count this is, and one more than the last in it; so a hole is seen, and an older count is refused",
+    shape: "which form it has; an unknown part is passed over and said",
+    class: "how much would be lost with it; the road looks at this",
+    sign: "the maker's signature over the rest"
+  }
+end
+
+@doc """
+walk: how anything is found among any number of systems with nobody knowing them all. A long name is a list of names, and each is read by the system the one before it led to.
+
+    walk[0][:rule] #=> "a name is given by the one who uses it"
+"""
+def walk()
+  map(
+    (w) -> {rule: w[0], so: w[1], held: [w[2]]},
+    [
+      [
+        "a name is given by the one who uses it",
+        "no two systems ever have to agree on one, and there is no list of all",
+        "a short name is the one here and a long name says which system"
+      ],
+      [
+        "a long name is read one name at a time, by whoever holds the next one",
+        "it always ends, and each system knows only its neighbours",
+        "a far system is found by a walk of names each hop gives its own"
+      ],
+      [
+        "what is written down is the walk and the id it must end at",
+        "a name that now leads elsewhere is refused, never followed",
+        "what a walk finds is believed only if it is the id that was asked for"
+      ],
+      [
+        "more than one walk may be written down for one id",
+        "no system on the way is needed by everyone",
+        "a walk that breaks is tried another way"
+      ],
+      [
+        "a call goes straight to what was found, as a stranger",
+        "it gets what the edge there gives a stranger, until the two name each other",
+        "a far system is called as a stranger and gets only what strangers get"
+      ]
+    ]
+  )
+end
+
+@doc """
+edge: what a system declares about who and what may be in it. It is this and nothing else; an engenho outside it is no member, however near it is.
+
+    map((e) -> e[:name], edge) #=> [:admits, :most, :homes, :neighbours, :strangers]
+"""
+def edge()
+  map(
+    (e) -> {name: e[0], says: e[1], starts_as: e[2], when_changed: e[3]},
+    [
+      [
+        :admits,
+        "which engenhos may open a tie, by claim and by what they prove",
+        "none but the first",
+        "those now outside are listed, then their ties close one by one"
+      ],
+      [
+        :most,
+        "how many engenhos, how much store, how many writes",
+        "none: measured first",
+        "at the band it says it is full, and new namespaces go elsewhere; none is put out"
+      ],
+      [
+        :homes,
+        "which namespaces may have their home here",
+        "all made here",
+        "those now outside are listed, and handed over when a person says"
+      ],
+      [
+        :neighbours,
+        "which systems, by id, under which name; what each is told and what is believed of it",
+        "none",
+        "a tie opens or closes; what is told changes from the next number on"
+      ],
+      [
+        :strangers,
+        "what a system we have not named may call",
+        "nothing",
+        "from the next call on"
+      ]
+    ]
+  )
+end
+
+@doc """
+lives: what lives where. `in` is the one place that may change it, `told` what a neighbour may learn of it, `moves` how it gets to another system.
+
+    map((l) -> l[:in], take(2, lives)) #=> [:engenho, :engenho]
+"""
+def lives()
+  map(
+    (l) -> {what: l[0], in: l[1], told: l[2], moves: l[3]},
+    [
+      ["running pods, caches", :engenho, "nothing", "never; made again"],
+      ["an engenho's own key", :engenho, "nothing", "never"],
+      [
+        "events, logs, numbers",
+        :engenho,
+        "what policy lets out",
+        "never; they leave by the bus"
+      ],
+      [
+        "every hold but a home, and the engenhos and addresses they are about",
+        :system,
+        "how much room there is",
+        "never; made again"
+      ],
+      [
+        "a namespace and all in it",
+        :system,
+        "that its home is here",
+        "its home is handed over, whole"
+      ],
+      [
+        "secrets",
+        :system,
+        "nothing, not even a name",
+        "with their namespace, by the sealed line"
+      ],
+      [
+        "volumes",
+        :system,
+        "nothing",
+        "with their namespace, or they stop the move"
+      ],
+      [
+        "custom kinds, classes, roles for the whole system, webhooks",
+        :system,
+        "which version it has",
+        "never; each system takes its own copy from git"
+      ],
+      [
+        "who may do what",
+        :system,
+        "nothing",
+        "never; a person's name comes from outside, rights are given here"
+      ],
+      ["offers", :system, "what policy lets out", "never; told again"],
+      [
+        "what is declared for all",
+        :git,
+        "everything",
+        "each system takes it when it can, and says so"
+      ]
+    ]
+  )
+end
+
+@doc """
+changes: everything that may be done to systems. Five are real; each of the rest is made of them, so it has no rule of its own to get wrong. `refused` is when it does not start, `half` what is true if it stops in the middle, `held` the debts that will test it.
+
+    map((c) -> c[:name], filter((c) -> c[:made_of] == [], changes)) #=> [:found, :open, :close, :give, :end]
+"""
+def changes()
+  map(
+    fn(c)
+      {
+        name: c[0],
+        does: c[1],
+        made_of: c[2],
+        refused: c[3],
+        half: c[4],
+        held: c[5]
+      }
+    end,
+    [
+      [
+        :found,
+        "an engenho that is apart makes a system, of which it is all",
+        [],
+        "it has a tie already",
+        "a system that nobody has named",
+        ["a system is known by an id made from its key and a type it declares"]
+      ],
+      [
+        :open,
+        "a tie opens",
+        [],
+        "one side does not name the other, or what they prove does not fit",
+        "apart, and it says why",
+        ["one life of a tie is tried for engenhos and for systems"]
+      ],
+      [
+        :close,
+        "a tie closes",
+        [],
+        "it is the last seat, or a handover is under way",
+        "closing, until its time is up",
+        ["one life of a tie is tried for engenhos and for systems"]
+      ],
+      [
+        :give,
+        "a hold gets another holder, and its number rises",
+        [],
+        "the giver does not hold it, or the taker is not ready",
+        "one holder or, for a moment, none; never two",
+        ["what is held is changed only under its newest number"]
+      ],
+      [
+        :end,
+        "a system stops for good, and says so signed",
+        [],
+        "it is still a home, or has more than one engenho",
+        "silent, and its id is not free",
+        ["a system that ended is never believed again"]
+      ],
+      [
+        :join,
+        "an engenho becomes a member",
+        [:open],
+        "the edge does not admit it, or its store is not empty",
+        "apart, and it may ask again",
+        [
+          "an engenho belongs to one system or to none",
+          "an engenho with an old history is emptied before it is let in"
+        ]
+      ],
+      [
+        :leave,
+        "a member goes",
+        %i[give close],
+        "it has the last copy of a volume",
+        "still a member, and takes no new pods",
+        ["a machine that leaves is drained first and forgotten after"]
+      ],
+      [
+        :meet,
+        "two systems become neighbours",
+        [:open],
+        "only one names the other",
+        "each waits, and says for whom",
+        ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :part,
+        "two systems stop being neighbours",
+        [:close],
+        "a handover between them is under way",
+        "one has closed; the other finds it quiet, then closes",
+        ["a system taken out leaves nothing behind in the others"]
+      ],
+      [
+        :rekey,
+        "a system signs with another key",
+        [:give],
+        "the founding key did not sign it",
+        "the older key is good until the new one is seen",
+        ["a system changes its signing key and keeps its id"]
+      ],
+      [
+        :hand_over,
+        "a namespace gets another home",
+        [:give],
+        "the taker lacks a kind it rests on, has the name already, or a volume cannot go",
+        "one home or, for a moment, none; never two",
+        [
+          "a namespace moves home and loses no change",
+          "a handover cut at any point leaves one home"
+        ]
+      ],
+      [
+        :move,
+        "an engenho goes to another system",
+        %i[leave join],
+        "either part is refused",
+        "apart, and it holds nothing",
+        ["an engenho moves to another system and brings no history"]
+      ],
+      [
+        :redraw,
+        "the edge is declared anew",
+        %i[move hand_over],
+        "a person has not seen what would move",
+        "the new edge holds for all who ask; those outside go one by one",
+        ["an edge that is redrawn says what will move before it moves"]
+      ],
+      [
+        :split,
+        "one system becomes two",
+        %i[found meet hand_over move],
+        "either would have no seat",
+        "two neighbours, and each namespace has one home",
+        ["a system is split by handing over and its quorum is never cut"]
+      ],
+      [
+        :merge,
+        "two systems become one",
+        %i[hand_over move part end],
+        "a name is held on both sides",
+        "two neighbours, one of them smaller",
+        [
+          "a name held on both sides stops a merge before it starts",
+          "two systems become one by handing over and the emptied one is ended"
+        ]
+      ]
+    ]
+  )
+end
+
+@doc """
+costs: what each thing costs, and what makes that grow. Nothing grows with how many systems there are; that is all that "infinitely many" means here, and the check refuses a row that says otherwise.
+
+    filter((c) -> c[:grows_with] == :systems, costs) #=> []
+"""
+def costs()
+  map(
+    (c) -> {what: c[0], grows_with: c[1], bound: c[2]},
+    [
+      ["what one engenho stores", :objects, "the edge, most"],
+      ["what one write waits for", :seats, "five seats"],
+      [
+        "what the orderer sends for one write",
+        :seats,
+        "the rest take it from each other"
+      ],
+      [
+        "how fast one system writes",
+        :disk,
+        "its orderer's disk; then a new system"
+      ],
+      ["what a system holds of others", :neighbours, "the edge, neighbours"],
+      [
+        "what one change tells between systems",
+        :neighbours,
+        "only those whose policy lets it out"
+      ],
+      [
+        "how long it takes to find a far system",
+        :walk,
+        "the names in the walk, then none: what was found is kept"
+      ],
+      ["how many must agree on a name", :nothing, "one: whoever uses it"]
+    ]
+  )
 end
 
 @doc """
@@ -100,7 +793,7 @@ def inception()
       ],
       [
         :second,
-        "another system takes the same steps alone, and each names the other",
+        "another system takes the same steps alone, and each names the other by its id",
         "one commit on each side",
         "each sees the other's offer, and neither holds the other's key"
       ],
@@ -114,503 +807,31 @@ def inception()
   )
 end
 
-@doc """
-lives: what lives where. `in` is the one place that may change it, `told` what a neighbour may learn of it, `moves` how it gets to another system.
-
-    map((l) -> l[:in], take(2, lives)) #=> [:engenho, :engenho]
-"""
-def lives()
-  map(
-    (l) -> {what: l[0], in: l[1], told: l[2], moves: l[3]},
-    [
-      ["running pods, caches", :engenho, "nothing", "never; made again"],
-      ["an engenho's own key", :engenho, "nothing", "never"],
-      [
-        "members, voters, claims, leases",
-        :system,
-        "how much room there is",
-        "never; made again"
-      ],
-      [
-        "nodes, pod and service addresses",
-        :system,
-        "the gate",
-        "never; made again"
-      ],
-      [
-        "a namespace and all in it",
-        :system,
-        "its name and home",
-        "handed over whole"
-      ],
-      [
-        "secrets",
-        :system,
-        "nothing, not even a name",
-        "with their namespace, by the sealed road"
-      ],
-      [
-        "volumes",
-        :system,
-        "nothing",
-        "with their namespace, or they stop the move"
-      ],
-      [
-        "custom kinds, classes, cluster roles, webhooks",
-        :system,
-        "which version it has",
-        "never; each system takes its own copy from git"
-      ],
-      [
-        "who may do what",
-        :system,
-        "nothing",
-        "never; a person's name comes from outside, rights are given here"
-      ],
-      [
-        "offers, health, room",
-        :system,
-        "what policy lets out",
-        "never; told again"
-      ],
-      [
-        "events, logs, numbers",
-        :engenho,
-        "what policy lets out",
-        "never; they leave by the outer carrier"
-      ],
-      [
-        "what is declared for all",
-        :git,
-        "everything",
-        "each system takes it when it can, and says so"
-      ]
-    ]
-  )
-end
-
-@doc """
-edge: what a system declares about where it ends. The edge is this and nothing else; an engenho outside it is not a member, however near it is.
-
-    map((e) -> e[:name], take(2, edge)) #=> [:id, :admits]
-"""
-def edge()
-  map(
-    (e) -> {name: e[0], says: e[1], starts_as: e[2], when_changed: e[3]},
-    [
-      [:id, "which system", "made from the founding key", "never"],
-      [
-        :admits,
-        "which engenhos may ask to join, by claim and by what they prove",
-        "none but the first",
-        "those now outside are listed, then released one by one"
-      ],
-      [
-        :most,
-        "how many engenhos it may hold",
-        "none: measured first",
-        "no more are let in; none is put out"
-      ],
-      [
-        :full,
-        "how much store and how many writes it may reach before it says so",
-        "none: measured first",
-        "it says it is full, and new namespaces go elsewhere"
-      ],
-      [
-        :homes,
-        "which namespaces may be made here",
-        "all",
-        "those now outside are listed, and handed over when a person says"
-      ]
-    ]
-  )
-end
-
-@doc """
-member: the life of an engenho towards systems. It is in one or in none. `within` is the longest it may stay, `late` where it goes then; the ends are none and full.
-
-    member[0][:name] #=> :none
-"""
-def member()
-  map(
-    (s) -> {name: s[0], says: s[1], within: s[2], next: s[3], late: s[4]},
-    [
-      [:none, "in no system, with an empty store", nil, [:asking], nil],
-      [
-        :asking,
-        "it showed its own key and one claim",
-        "2m",
-        %i[admitted none],
-        :none
-      ],
-      [
-        :admitted,
-        "it has a certificate of this system and nothing else yet",
-        "2m",
-        %i[learning leaving],
-        :leaving
-      ],
-      [
-        :learning,
-        "it takes the history; it answers nothing and votes on nothing",
-        "30m",
-        %i[full leaving],
-        :leaving
-      ],
-      [
-        :full,
-        "an equal member: it serves, runs pods and may be elected",
-        nil,
-        %i[silent leaving],
-        nil
-      ],
-      [
-        :silent,
-        "not heard; its votes are moved, then its pods are placed again",
-        "5m",
-        %i[full leaving],
-        :leaving
-      ],
-      [
-        :leaving,
-        "votes first, then leases, then pods, then its place in the list",
-        "15m",
-        [:barred],
-        :barred
-      ],
-      [
-        :barred,
-        "its certificate is refused by all; it empties its store",
-        "1m",
-        [:none],
-        :none
-      ]
-    ]
-  )
-end
-
-@doc """
-member_ends: where an engenho may rest.
-
-    member_ends #=> [:none, :full]
-"""
-def member_ends()
-  %i[none full]
-end
-
-@doc """
-meeting: the life of one neighbour as this side sees it. Each side runs its own, so neither waits for the other to agree about what is true.
-
-    meeting[0][:name] #=> :named
-"""
-def meeting()
-  map(
-    (s) -> {name: s[0], says: s[1], within: s[2], next: s[3], late: s[4]},
-    [
-      [
-        :named,
-        "we named it, and wait for its hello",
-        nil,
-        %i[greeting ended],
-        nil
-      ],
-      [
-        :greeting,
-        "ids, keys, shapes and policy are compared",
-        "30s",
-        %i[open refused],
-        :named
-      ],
-      [
-        :refused,
-        "they do not fit; the reason is shown on both sides",
-        "10m",
-        %i[greeting ended],
-        :named
-      ],
-      [
-        :open,
-        "each tells what its policy lets out",
-        nil,
-        %i[quiet refused ended],
-        nil
-      ],
-      [
-        :quiet,
-        "nothing heard for three beats; its offers stay, marked old",
-        "2m",
-        %i[open withdrawn],
-        :withdrawn
-      ],
-      [
-        :withdrawn,
-        "its offers are taken away; its hello is still listened for",
-        nil,
-        %i[greeting ended],
-        nil
-      ],
-      [
-        :ended,
-        "a person took the name away, or the system ended; its id is remembered",
-        nil,
-        [],
-        nil
-      ]
-    ]
-  )
-end
-
-@doc """
-meeting_ends: where a neighbour may rest.
-
-    length(meeting_ends) #=> 4
-"""
-def meeting_ends()
-  %i[named open withdrawn ended]
-end
-
-@doc """
-envelope: what every message carries, whatever road it takes.
-
-    envelope[:path] #=> "the systems it has passed; one that finds itself there drops it"
-"""
-def envelope()
-  {
-    from: "the id of the system that made it",
-    term: "how often that system has started its count again; an older one is dropped",
-    count: "one more than the last in this stream, so a hole is seen",
-    path: "the systems it has passed; one that finds itself there drops it",
-    shape: "which form it has; an unknown part is passed over and said",
-    class: "what kind of state it is; a road refuses a class it may not carry",
-    sign: "the maker's signature over all of the above and the body"
-  }
-end
-
-@doc """
-speech: what two systems may say. `road` is `:news` for the bus or the mesh, and `:sealed` for a line between the two that nothing in between can read. `lost` is what happens when it never comes. `held` names the debt that will test it.
-
-    map((m) -> m[:name], take(2, speech)) #=> [:hello, :beat]
-"""
-def speech()
-  map(
-    (m) -> {name: m[0], says: m[1], road: m[2], lost: m[3], held: [m[4]]},
-    [
-      [
-        :hello,
-        "who I am, which shapes I read, what I ask for",
-        :news,
-        "said again until it is answered",
-        "a hello that does not fit is refused with its reason"
-      ],
-      [
-        :beat,
-        "I am here, and my last count in each stream",
-        :news,
-        "after three the neighbour is quiet",
-        "a silent neighbour is withdrawn and nothing inside stops"
-      ],
-      [
-        :offer,
-        "a service, a home, room or health, as it is now",
-        :news,
-        "the count shows a hole, and all is asked for",
-        "news that was missed is noticed and asked for"
-      ],
-      [
-        :withdraw,
-        "an offer is no more",
-        :news,
-        "as for an offer; and it falls away when the maker goes quiet",
-        "a silent neighbour is withdrawn and nothing inside stops"
-      ],
-      [
-        :ask,
-        "tell me all of this stream from the start",
-        :news,
-        "asked again",
-        "news that was missed is noticed and asked for"
-      ],
-      [
-        :whole,
-        "all of a stream, with the count it stands at",
-        :news,
-        "asked again",
-        "the bus can be emptied and engenho says it all again"
-      ],
-      [
-        :farewell,
-        "this system has ended; signed for good",
-        :news,
-        "it is only silent, until its founding key says so",
-        "a system that ended is never believed again"
-      ],
-      [
-        :request,
-        "a call on something whose home is there, with who is asking",
-        :sealed,
-        "the caller is told that nobody answered",
-        "a request is answered by the home of what it asks for"
-      ],
-      [
-        :copy,
-        "a namespace as it stands at one number",
-        :sealed,
-        "sent again",
-        "a namespace moves home and loses no change"
-      ],
-      [
-        :held,
-        "I have the copy at that number",
-        :sealed,
-        "said again",
-        "a namespace moves home and loses no change"
-      ],
-      [
-        :release,
-        "it is yours from that number on; said to one system, once, for good",
-        :sealed,
-        "said again; nobody serves it until it comes",
-        "a handover cut at any point leaves one home"
-      ]
-    ]
-  )
-end
-
-@doc """
-changes: everything that may be done to systems. `made_of` names the smaller changes it is built from, so a split needs no rule of its own. `half` is what is true if it stops in the middle, and `held` the debts that will test it.
-
-    map((c) -> c[:name], filter((c) -> c[:made_of] == [], changes)) #=> [:found, :admit, :release, :hand_over, :meet, :part, :rekey, :end]
-"""
-def changes()
-  map(
-    fn(c)
-      {
-        name: c[0],
-        does: c[1],
-        made_of: c[2],
-        refused: c[3],
-        half: c[4],
-        held: c[5]
-      }
-    end,
-    [
-      [
-        :found,
-        "an engenho in no system makes one, of which it is all",
-        [],
-        "it is in a system already",
-        "there is a system with no name yet",
-        ["a system is known by an id made from its key and a type it declares"]
-      ],
-      [
-        :admit,
-        "an engenho becomes a member",
-        [],
-        "the edge does not admit it, or its store is not empty",
-        "it is in none, and asks again",
-        [
-          "an engenho belongs to one system or to none",
-          "an engenho with an old history is emptied before it is let in"
-        ]
-      ],
-      [
-        :release,
-        "a member becomes an engenho in no system",
-        [],
-        "it is the last voter, or the last copy of a volume",
-        "it is still a member, and takes no new pods",
-        ["a machine that leaves is drained first and forgotten after"]
-      ],
-      [
-        :hand_over,
-        "a namespace gets another home",
-        [],
-        "the other side lacks a kind it rests on, holds the name, or a volume cannot go",
-        "one home or, for a moment, none; never two",
-        [
-          "a namespace moves home and loses no change",
-          "a handover cut at any point leaves one home"
-        ]
-      ],
-      [
-        :meet,
-        "two systems become neighbours",
-        [],
-        "only one of them says so",
-        "each waits, and says for whom",
-        ["two systems are neighbours only when both say so"]
-      ],
-      [
-        :part,
-        "two systems stop being neighbours",
-        [],
-        "a handover between them is under way",
-        "one side has withdrawn; the other finds it quiet",
-        ["a system taken out leaves nothing behind in the others"]
-      ],
-      [
-        :rekey,
-        "a system signs with another key",
-        [],
-        "the founding key did not sign it",
-        "both keys are believed for a declared time",
-        ["a system changes its signing key and keeps its id"]
-      ],
-      [
-        :end,
-        "a system stops for good",
-        [],
-        "it is home to a namespace, or has more than one member",
-        "it is silent, and its id is not free",
-        ["a system that ended is never believed again"]
-      ],
-      [
-        :move,
-        "an engenho goes to another system",
-        %i[release admit],
-        "either part is refused",
-        "it is in none, and holds nothing",
-        ["an engenho moves to another system and brings no history"]
-      ],
-      [
-        :redraw,
-        "the edge is declared anew",
-        %i[move hand_over],
-        "what would move was not seen by a person",
-        "the new edge holds for all who ask; the old members leave one by one",
-        ["an edge that is redrawn says what will move before it moves"]
-      ],
-      [
-        :split,
-        "one system becomes two",
-        %i[found meet hand_over move],
-        "either side would be left with no voter",
-        "two neighbours, and each namespace has one home",
-        ["a system is split by handing over and its quorum is never cut"]
-      ],
-      [
-        :merge,
-        "two systems become one",
-        %i[hand_over move end],
-        "a name is held on both sides",
-        "two neighbours, one of them smaller",
-        [
-          "a name held on both sides stops a merge before it starts",
-          "two systems become one by handing over and the emptied one is ended"
-        ]
-      ]
-    ]
-  )
-end
-
-test "a change is made of changes that are declared before it"
+test "a change is made of changes that are declared"
   names = map((c) -> c[:name], changes)
   parts = reduce((acc, c) -> append(acc, c[:made_of]), [], changes)
   assert filter((p) -> not member?(p, names), parts) == []
 end
 
-test "no secret and nothing sealed is news"
-  sealed = map((m) -> m[:name], filter((m) -> m[:road] == :sealed, speech))
-  assert sealed == %i[request copy held release]
+test "nothing costs more because there are more systems"
+  assert filter((c) -> c[:grows_with] == :systems, costs) == []
+end
+
+test "both kinds of tie say what every state is"
+  untold = filter(
+    fn(s)
+      get(ties[:engenho], s[:name]).nil? or get(ties[:neighbour], s[:name]).nil?
+    end,
+    tie
+  )
+  assert untold == []
+end
+
+test "only the sealed line may carry a secret between systems"
+  open = filter((r) -> member?(:IdentityAndSecrets, r[:carries]), roads)
+  assert map((r) -> r[:name], open) == [:line]
+end
+
+test "losing one engenho never takes the majority once there are three"
+  assert filter((n) -> seats(n) - 1 <= seats(n) / 2, range(3, 40)) == []
 end

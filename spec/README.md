@@ -15,7 +15,7 @@ flowchart LR
 | What | Where |
 |---|---|
 | engenho as a whole | [`shiyou/shiyou.b`](shiyou/shiyou.b) |
-| The autonomous system: what lives in it, its edge, joining, splitting, speaking | [`shiyou/system/system.b`](shiyou/system/system.b) |
+| The autonomous system: its words, its inside, its edge, and how any number of them are tied | [`shiyou/system/system.b`](shiyou/system/system.b) |
 | Its riskiest rules, run in every order | [`model.b`](model.b) |
 | Growing: what is owed and in which order, and machines in a cloud | [`shiyou/scale/scale.b`](shiyou/scale/scale.b) |
 | All of it as one page | [`MAP.md`](MAP.md) |
@@ -41,8 +41,9 @@ flowchart LR
 | `claims` | the source text | the code changed and the claim is no longer so |
 | `chapters` | the files in `docs/` | a document has no standing, or is gone |
 | `carriers` | the `StateClass` enum | a class of state has no way to travel |
-| `changes`, `speech` | `owed` and `promises` | a change or a message between systems has no test to hold it |
-| `machine`, `member`, `meeting`, `rings`, `sources` | each other | a state has no way out, a ring is written from inside, a verb is not declared |
+| `glossary` | `owed` | a debt uses a word that was retired |
+| `changes`, `holds`, `stream`, `walk` | `owed` and `promises` | a row that acts has no test to hold it |
+| `machine`, `tie`, `rings`, `sources` | each other | a state has no way out, a ring is written from inside, a verb is not declared |
 
 ⚠️ Neither side wins by itself. A line from the check is a question for the operator.
 ⚠️ A held promise means a test has that name. It does not mean the test is good.

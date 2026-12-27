@@ -4,16 +4,11 @@ The parts of a system's life that could lose something, as small models that are
     homes_of(begin_handover) #=> 1
 """
 
-use("jisho", [:keys])
 use("junjo", [:sort_by])
-use("retsu", %i[first flat_map is_empty size])
+use("retsu", %i[flat_map is_empty size])
 
 def sorted_by_text(xs)
   sort_by((x) -> to_s(x), xs)
-end
-
-def shortest(paths)
-  first(sort_by((p) -> size(p), paths))
 end
 
 @doc """
@@ -134,45 +129,6 @@ def homes_of(s)
   size(s[:open]) + size(filter((k) -> k == :serving, [s[:keep]]))
 end
 
-@doc """
-hear: one round of news among systems about one offer. `links` says who hears whom, `best` the path each believes, `source` whether the maker still offers it. A system believes the shortest path that it is not itself on; with `careful` false it forgets to look.
-
-    hear({a: [], b: [:a]}, {a: nil, b: nil}, true, true) #=> {a: [:a], b: nil}
-"""
-def hear(links, best, source, careful)
-  reduce(
-    fn(acc, me)
-      paths = filter(
-        (p) -> not p.nil? and not (careful and member?(me, p)),
-        map((n) -> get(best, n), get(links, me))
-      )
-      own = me == :a
-      believed = if own and source
-        [:a]
-      elsif own or is_empty(paths)
-        nil
-      else
-        append([me], shortest(paths))
-      end
-      assoc(acc, me, believed)
-    end,
-    {},
-    keys(links)
-  )
-end
-
-def rounds(n, links, best, source, careful)
-  reduce((b, _i) -> hear(links, b, source, careful), best, range(0, n))
-end
-
-def ring()
-  {a: %i[b d], b: %i[a c d], c: %i[b d], d: %i[a b c]}
-end
-
-def quiet_ring()
-  {a: nil, b: nil, c: nil, d: nil}
-end
-
 def handed_over()
   every_state((s) -> after_one(:ours, s), begin_handover)
 end
@@ -213,13 +169,192 @@ test "the model catches a release that names nobody"
   assert not is_empty(filter((s) -> homes_of(s) > 1, states))
 end
 
-test "an offer reaches a whole ring and leaves it when its maker does"
-  full = rounds(4, ring, quiet_ring, true, true)
-  assert filter((k) -> get(full, k).nil?, keys(full)) == []
-  assert rounds(4, ring, full, false, true) == quiet_ring
+@doc """
+begin_hold: the model of any hold. `given` is the newest number, `knows` the number each of two would-be holders was told, `seen` the newest number the thing itself has met, and `done` what it let happen, by number.
+
+    begin_hold[:given] #=> 1
+"""
+def begin_hold()
+  {given: 1, knows: {a: 1, b: 0}, seen: 0, done: []}
 end
 
-test "the model catches news that is believed twice"
-  full = rounds(4, ring, quiet_ring, true, false)
-  assert rounds(12, ring, full, false, false) != quiet_ring
+@doc """
+hold_moves: every event of a hold: it is given to the other, the news of that arrives or does not, and either acts whenever it likes, however late. With `looks` false the thing does not look at the number.
+
+    size(hold_moves(true, begin_hold)) #=> 2
+"""
+def hold_moves(looks, s)
+  taker = if s[:given] % 2 == 0
+    :b
+  else
+    :a
+  end
+  append(
+    when_true(s[:given] < 4, () -> assoc(s, :given, s[:given] + 1)),
+    when_true(
+      get(s[:knows], taker) != s[:given],
+      () -> assoc(s, :knows, assoc(s[:knows], taker, s[:given]))
+    ),
+    flat_map(
+      %i[a b],
+      fn(who)
+        n = get(s[:knows], who)
+        when_true(
+          n > 0 and size(s[:done]) < 4 and (n >= s[:seen] or not looks),
+          () -> assoc(assoc(s, :seen, n), :done, append(s[:done], [n]))
+        )
+      end
+    )
+  )
+end
+
+def goes_back(done)
+  not is_empty(filter((i) -> done[i] > done[i + 1], range(0, size(done) - 1)))
+end
+
+test "in every order of events nothing is done under an older number"
+  states = every_state((s) -> hold_moves(true, s), begin_hold)
+  assert filter((s) -> goes_back(s[:done]), states) == []
+end
+
+test "the model catches a thing that does not look at the number"
+  states = every_state((s) -> hold_moves(false, s), begin_hold)
+  assert not is_empty(filter((s) -> goes_back(s[:done]), states))
+end
+
+@doc """
+begin_tie: the model of one side of a tie, watching another that may leave without a word. `at` is this side's state, `there` whether the other still is, `told` the number of its last mark, and `heard` the last one believed.
+
+    begin_tie[:at] #=> :apart
+"""
+def begin_tie()
+  {at: :apart, there: true, told: 0, heard: 0}
+end
+
+@doc """
+tie_moves: every event of a tie. An old mark may be heard again at any time; with `counts` false it is believed again.
+
+    size(tie_moves(true, begin_tie)) #=> 2
+"""
+def tie_moves(counts, s)
+  fresh = s[:told] > 0 and (s[:told] > s[:heard] or not counts)
+  up = get({apart: :proving, proving: :open, quiet: :open, open: :open}, s[:at])
+  down = get(
+    {proving: :apart, open: :quiet, quiet: :closing, closing: :apart},
+    s[:at]
+  )
+  append(
+    when_true(s[:there] and s[:told] < 4, () -> assoc(s, :told, s[:told] + 1)),
+    when_true(s[:there], () -> assoc(s, :there, false)),
+    when_true(
+      fresh and not up.nil?,
+      () -> assoc(assoc(s, :heard, s[:told]), :at, up)
+    ),
+    when_true(not down.nil?, () -> assoc(s, :at, down))
+  )
+end
+
+def ghosts(counts)
+  left = filter(
+    (s) -> not s[:there] and s[:at] == :apart and s[:heard] == s[:told],
+    every_state((s) -> tie_moves(counts, s), begin_tie)
+  )
+  filter(
+    fn(s)
+      not is_empty(
+        filter(
+          (x) -> x[:at] == :open,
+          every_state((x) -> tie_moves(counts, x), s)
+        )
+      )
+    end,
+    left
+  )
+end
+
+test "from every state of a tie it can come to rest apart"
+  states = every_state((s) -> tie_moves(true, s), begin_tie)
+  assert filter(
+    fn(s)
+      is_empty(
+        filter(
+          (x) -> x[:at] == :apart,
+          every_state((x) -> tie_moves(true, x), s)
+        )
+      )
+    end,
+    states
+  ) == []
+end
+
+test "one that left is never open again on an old word"
+  assert ghosts(true) == []
+end
+
+test "the model catches an old word that is believed twice"
+  assert not is_empty(ghosts(false))
+end
+
+@doc """
+led_to: where a name leads from one system in a wide web of systems. Each has ten below it by number, one above and one beside. It is worked out from that system's own place, because no list of them all exists. It is nil when the name is not known there.
+
+    led_to(12, :up) #=> 1
+"""
+def led_to(place, name)
+  if name == :up and place > 0
+    floor((place - 1) / 10)
+  elsif name == :up
+    nil
+  elsif name == :beside
+    place + 1
+  else
+    place * 10 + 1 + name
+  end
+end
+
+@doc """
+walk_to: where a list of names leads, each read by the system the last one led to. `gone` are systems that do not answer.
+
+    walk_to([1, 0], 0, []) #=> 21
+"""
+def walk_to(names, start, gone)
+  reduce(
+    fn(at, n)
+      if at.nil? or member?(at, gone)
+        nil
+      else
+        led_to(at, n)
+      end
+    end,
+    start,
+    names
+  )
+end
+
+@doc """
+find: the id that was asked for, when one of several walks ends at it, and nil when none does.
+
+    find([[1], [2]], 0, 3, []) #=> 3
+"""
+def find(walks, start, id, gone)
+  if member?(id, map((w) -> walk_to(w, start, gone), walks))
+    id
+  end
+end
+
+test "twelve names reach one system in a million million"
+  assert walk_to(map((_i) -> 0, range(0, 12)), 0, []) == 111_111_111_111
+end
+
+test "a walk round and round still ends"
+  assert walk_to(flat_map(range(0, 50), (_i) -> [3, :up]), 0, []) == 0
+end
+
+test "a name that leads elsewhere now is refused and not followed"
+  assert find([[1]], 0, 99, []).nil?
+end
+
+test "with one system gone another walk still ends at the id"
+  assert find([[1, 0]], 0, 21, [2]).nil?
+  assert find([[1, 0], [0, 9, :beside]], 0, 21, [2]) == 21
 end

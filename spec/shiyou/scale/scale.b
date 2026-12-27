@@ -36,16 +36,16 @@ def rings()
       asks: "a new machine"
     },
     {
-      name: :cluster,
+      name: :system,
       holds: "the committed history, claims, membership, the elastic machines",
-      writer: :cluster,
+      writer: :system,
       by: "the elected voters, through one leader",
       asks: "a write to the API"
     },
     {
       name: :release,
       holds: "what runs on the host above the floor",
-      writer: :cluster,
+      writer: :system,
       by: "a node release object, applied by the node itself",
       asks: "a chart that names the release"
     },
@@ -118,7 +118,7 @@ def settings()
         :band,
         "grow at, shrink at, aim at",
         "85, 70, 80",
-        %i[trend idle asked draining]
+        %i[trend idle asked leaving]
       ],
       [:room, "how much is kept free", "0", %i[buffer room stocked asked]],
       [
@@ -127,12 +127,12 @@ def settings()
         "0",
         %i[buffer stocked waking leaving]
       ],
-      [:age, "how old a machine may grow", "14d", %i[drift ready draining]],
+      [:age, "how old a machine may grow", "14d", %i[drift here leaving]],
       [
         :pace,
         "how many machines may change at once",
         "1, then a tenth",
-        %i[drift notice idle draining]
+        %i[drift notice idle leaving]
       ],
       [
         :patience,
@@ -161,7 +161,7 @@ def image()
       "the closures most pods need, so a first pod waits for no download"
     ],
     never: [
-      "a cluster key",
+      "a system key",
       "a node name",
       "a store: /var/lib/engenho is empty until the first boot"
     ]
@@ -169,7 +169,7 @@ def image()
 end
 
 @doc """
-birth: how a machine proves which claim it answers, weakest proof first. A machine makes its own key, is admitted once against one open claim, and is handed a certificate for itself; it never holds the cluster's key.
+birth: how a machine proves which claim it answers, weakest proof first. A machine makes its own key, is admitted once against one open claim, and is handed a certificate for itself; it never holds the system's key.
 
     map((b) -> b[:proof], birth) #=> [:token, :cloud, :measured]
 """
@@ -196,7 +196,7 @@ end
 @doc """
 carriers: what moves state between machines, and the classes of state each may carry. The classes are the ones `StateClass` names in engenho-types. `loss` is what happens when the carrier is gone: only the quorum may stop a decision.
 
-    map((c) -> c[:name], carriers) #=> [:quorum, :mesh, :border, :content, :disk, :outer]
+    map((c) -> c[:name], carriers) #=> [:quorum, :mesh, :line, :content, :disk, :bus]
 """
 def carriers()
   [
@@ -209,17 +209,17 @@ def carriers()
     },
     {
       name: :mesh,
-      is: "QUIC gossip inside the one binary",
+      is: "QUIC streams inside the one binary",
       carries: %i[Observed Derived Ephemeral],
       says: "what only tells: load, notices, prices, refused offers",
       loss: "growing slows to asking again; it never stops"
     },
     {
-      name: :border,
-      is: "signed news between neighbouring systems, over the outer carrier first or the mesh",
-      carries: %i[Observed Derived],
-      says: "what one system offers another: services, room, health, and the path the news took",
-      loss: "the neighbour's offers are withdrawn; nothing inside stops"
+      name: :line,
+      is: "a sealed line from one engenho to another, opened by both, between systems",
+      carries: %i[Declared IdentityAndSecrets],
+      says: "a namespace on its way to another home, and calls",
+      loss: "it is opened again; a home that was given stays given"
     },
     {
       name: :content,
@@ -236,11 +236,11 @@ def carriers()
       loss: "the pod waits for its volume, or for the copy of it"
     },
     {
-      name: :outer,
+      name: :bus,
       is: "NATS, Vector and change capture, delivered by Helm, off until asked for; they reach engenho through its API",
       carries: %i[Observed Derived],
       says: "news kept longer and sent further, and the road that binds systems",
-      loss: "nothing inside the cluster notices; neighbours go silent until it is back or another road is set"
+      loss: "nothing inside the system notices; neighbours go quiet until it is back or another road is set"
     }
   ]
 end
@@ -272,7 +272,7 @@ def machine()
         :born,
         "the cloud named a machine; it has not spoken yet",
         "5m",
-        %i[admitted stocked lost],
+        %i[here stocked lost],
         :lost
       ],
       [
@@ -282,25 +282,11 @@ def machine()
         %i[waking leaving],
         :leaving
       ],
-      [:waking, "started again from stock", "2m", %i[admitted lost], :lost],
+      [:waking, "started again from stock", "2m", %i[here lost], :lost],
       [
-        :admitted,
-        "it proved its claim and is a node, and takes no pods yet",
-        "2m",
-        %i[ready lost],
-        :lost
-      ],
-      [
-        :ready,
-        "it takes pods, until its image is too old to keep",
+        :here,
+        "it proved its claim and is an engenho; its tie says how it does, until its image is too old to keep",
         "14d",
-        %i[draining lost],
-        :draining
-      ],
-      [
-        :draining,
-        "no new pods; the old ones move under their budgets",
-        "15m",
         %i[leaving lost],
         :leaving
       ],
@@ -308,12 +294,12 @@ def machine()
         :lost,
         "nothing is heard; the cloud is asked what is true",
         "2m",
-        %i[ready leaving],
+        %i[here leaving],
         :leaving
       ],
       [
         :leaving,
-        "pods given back, membership removed, the machine ended",
+        "its tie is closed, then the machine is ended",
         "5m",
         [:gone],
         :gone
@@ -450,7 +436,7 @@ def cloud()
   {
     offers: "which machines can be had, where, at what price",
     launch: "one attempt for one claim; the same claim twice is one machine",
-    list: "every machine that carries this cluster's name, with its claim",
+    list: "every machine that carries this system's id, with its claim",
     start: "wake a stopped machine",
     stop: "stop one and keep its disk",
     terminate: "end one; ending twice is no error",
@@ -495,7 +481,7 @@ def laws()
     "the cheapest source that is ready within the pool's wait is taken",
     "need younger than a machine takes to come may already be answered; it buys nothing twice",
     "a pool grows at 85 percent of use, shrinks at 70, and aims at 80",
-    "one solver sees the whole cluster; two never pack the same pods",
+    "one solver sees the whole system; two never pack the same pods",
     "the scaler never waits for a machine it must create in order to run",
     "a new rule only tells what it would do until its telling is right"
   ]
@@ -504,7 +490,7 @@ end
 @doc """
 faces: the kinds a person writes. They are kinds the world already knows, served by engenho itself, so a chart written for them works here unchanged. What Karpenter does not say, engenho adds in its own kind or its own annotations, never by changing what theirs mean.
 
-    map((f) -> f[:kind], faces) #=> %w[NodePool NodeClaim CapacityBuffer System Neighbour Offer Handover NodeClass]
+    map((f) -> f[:kind], faces) #=> %w[NodePool NodeClaim CapacityBuffer System Neighbour Offer Home NodeClass]
 """
 def faces()
   [
@@ -535,9 +521,9 @@ def faces()
       says: "what a neighbour lets us use; written by engenho, never by hand"
     },
     {
-      kind: "Handover",
+      kind: "Home",
       from: "engenho",
-      says: "a namespace on its way to another home, and how far it is"
+      says: "which system holds a namespace, under which number, and how far a handover is"
     },
     {
       kind: "NodeClass",
@@ -577,9 +563,9 @@ def rungs()
       gives: "one engenho starts on EC2 from our image, and how long it took is known"
     },
     {name: :join, gives: "a second machine joins with the binary we ship"},
-    {name: :reach, gives: "pods on two machines are one cluster to each other"},
+    {name: :reach, gives: "pods on two machines are one system to each other"},
     {name: :leave, gives: "machines come and go and nothing is lost"},
-    {name: :breathe, gives: "the cluster buys and returns its own machines"},
+    {name: :breathe, gives: "the system buys and returns its own machines"},
     {name: :warm, gives: "room is ready before it is needed"},
     {name: :renew, gives: "a chart changes what machines are made of"},
     {
@@ -688,7 +674,7 @@ def owed()
       [
         :keep,
         "one change writes one change to disk",
-        "Today the whole state is written again and again, so a write costs more as the cluster grows.",
+        "Today the whole state is written again and again, so a write costs more as the system grows.",
         ["the store says how fast and how large it can be"]
       ],
       [
@@ -715,7 +701,7 @@ def owed()
       [
         :keep,
         "a large value is kept once by its hash",
-        "The object names it, and any peer that has it can give it.",
+        "The object names it, and any engenho that has it can give it.",
         ["one change writes one change to disk"]
       ],
       [
@@ -732,8 +718,8 @@ def owed()
       ],
       [
         :keep,
-        "a store comes back from its copy outside the cluster",
-        "Losing every voter loses minutes, not the cluster.",
+        "a store comes back from its copy outside the system",
+        "Losing every voter loses minutes, not the system.",
         ["a copy of the store is taken while writes go on"]
       ],
       [
@@ -796,7 +782,7 @@ def owed()
         "Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.",
         [
           "the first engenho starts with nothing else running",
-          "a store comes back from its copy outside the cluster"
+          "a store comes back from its copy outside the system"
         ]
       ],
       [
@@ -828,7 +814,7 @@ def owed()
         "a store that came back never gives a number or a uid twice",
         "It starts above every number it may have given, and a uid names the system that made it.",
         [
-          "a store comes back from its copy outside the cluster",
+          "a store comes back from its copy outside the system",
           "a version number never goes back though light writes are lost",
           "a system is known by an id made from its key and a type it declares"
         ]
@@ -844,6 +830,12 @@ def owed()
         "the bus hears engenho only through its api",
         "A packaged pod watches and writes as any client does, with its own account. No bus code enters the binary.",
         []
+      ],
+      [
+        :bind,
+        "a neighbour is read as anything in kubernetes is watched",
+        "All of it, each change, and a mark now and then: no words of our own on the bus.",
+        ["the bus hears engenho only through its api"]
       ],
       [
         :bind,
@@ -937,6 +929,12 @@ def owed()
       ],
       [
         :bind,
+        "an offer that is used is not ended before its notice",
+        "This is what two systems may lean on in each other, and nothing more.",
+        ["a system tells its neighbour only what its policy lets out"]
+      ],
+      [
+        :bind,
         "a secret never leaves by the bus",
         "The class of a thing decides it, before any policy is asked.",
         ["a system tells its neighbour only what its policy lets out"]
@@ -949,8 +947,8 @@ def owed()
       ],
       [
         :bind,
-        "news that has passed through a system is not believed there again",
-        "News carries the path it took, so nothing goes round for ever.",
+        "news is told by its maker alone and never passed on",
+        "So nothing can go round, and nothing held grows with systems that are far away.",
         ["two systems are neighbours only when both say so"]
       ],
       [
@@ -961,8 +959,17 @@ def owed()
       ],
       [
         :bind,
+        "a thousand systems cost each one no more than ten do",
+        "Measured on the bench: what each holds, says and waits for.",
+        [
+          "a bench runs many systems and breaks any road between them",
+          "what a neighbour costs does not grow with how many systems there are"
+        ]
+      ],
+      [
+        :bind,
         "a silent neighbour is withdrawn and nothing inside stops",
-        "No quorum ever spans a border.",
+        "No vote is ever held between two systems.",
         ["two systems are neighbours only when both say so"]
       ],
       [
@@ -1006,21 +1013,36 @@ def owed()
       ],
       [
         :join,
-        "the shipped binary can join a cluster",
+        "the shipped binary can join a system",
         "The mesh is in the binary we ship, not behind a feature.",
         []
       ],
       [
         :join,
-        "a machine joins without holding the cluster key",
+        "what is held is changed only under its newest number",
+        "A seat, a duty, a pod, a volume and a home are one kind of thing, with one test for all: what acts looks at the number.",
+        ["the shipped binary can join a system"]
+      ],
+      [
+        :join,
+        "a machine joins without holding the system key",
         "A machine makes its own key and is admitted once, against one claim.",
-        ["the shipped binary can join a cluster"]
+        ["the shipped binary can join a system"]
       ],
       [
         :join,
         "an engenho belongs to one system or to none",
         "It is let go by one before it asks another, and what it ran is given back first.",
-        ["a machine joins without holding the cluster key"]
+        ["a machine joins without holding the system key"]
+      ],
+      [
+        :join,
+        "one life of a tie is tried for engenhos and for systems",
+        "Joining a system and becoming a neighbour are the same five states in one piece of code.",
+        [
+          "an engenho belongs to one system or to none",
+          "two systems are neighbours only when both say so"
+        ]
       ],
       [
         :join,
@@ -1032,72 +1054,78 @@ def owed()
         :join,
         "an address is given once whichever member is asked",
         "What one member gave and has not yet written is known to it alone today.",
-        ["the shipped binary can join a cluster"]
+        ["the shipped binary can join a system"]
       ],
       [
         :join,
         "a reader is told how old its answer is",
         "A member that fell behind says so; a strict read asks the majority.",
-        ["the shipped binary can join a cluster"]
+        ["the shipped binary can join a system"]
       ],
       [
         :join,
         "every member holds the history and serves the API",
-        "An elastic machine is a full peer from the moment it is admitted.",
+        "An elastic machine is a full member from the moment it is admitted.",
         [
-          "a machine joins without holding the cluster key",
+          "a machine joins without holding the system key",
           "an address is given once whichever member is asked",
           "a reader is told how old its answer is"
         ]
       ],
       [
         :join,
+        "a member takes the history from any other and not only from the leader",
+        "So the leader sends to the seats alone, and a large system costs it no more than a small one.",
+        ["every member holds the history and serves the API"]
+      ],
+      [
+        :join,
         "a service account token is good on every node",
         "One signing key for the system, usable through any member.",
-        ["a machine joins without holding the cluster key"]
+        ["a machine joins without holding the system key"]
       ],
       [
         :join,
         "two schedulers cannot both place one pod",
         "The second is refused by the version it read.",
-        ["the shipped binary can join a cluster"]
+        ["the shipped binary can join a system"]
       ],
       [
         :join,
         "two versions of engenho share one system while it is upgraded",
         "The history says which rules it was written under.",
-        ["the shipped binary can join a cluster"]
+        ["the shipped binary can join a system"]
       ],
       [
         :reach,
         "a pod on one machine reaches a pod on another",
         "Each node has its own range of addresses, and the ranges are routed.",
-        ["the shipped binary can join a cluster"]
+        ["the shipped binary can join a system"]
       ],
       [
         :reach,
         "a service name resolves on every node",
-        "The cluster's DNS runs in the shipped binary.",
+        "The system's DNS runs in the shipped binary.",
         ["a pod on one machine reaches a pod on another"]
       ],
       [
         :reach,
         "logs and exec work whichever node holds the pod",
         "The API finds the node, and the node knows it is the API asking.",
-        ["a machine joins without holding the cluster key"]
+        ["a machine joins without holding the system key"]
       ],
       [
         :leave,
         "a machine that leaves is drained first and forgotten after",
         "Its pods move, then its membership ends, then the machine does.",
-        ["a machine joins without holding the cluster key"]
+        ["a machine joins without holding the system key"]
       ],
       [
         :leave,
         "a machine that vanishes gives its pods back",
         "Its pods are placed elsewhere, and it cannot come back and run them twice.",
         [
-          "the shipped binary can join a cluster",
+          "the shipped binary can join a system",
           "a new leader waits one full silence before it calls a node lost"
         ]
       ],
@@ -1109,11 +1137,26 @@ def owed()
       ],
       [
         :leave,
+        "a system has one three or five seats and everyone else follows",
+        "Two engenhos have one seat; a sixth vote would only make writes wait.",
+        ["three voters outlive any one of them"]
+      ],
+      [
+        :leave,
         "any member can be elected a voter and none is named one",
         "Members are scored on what is seen of them; a short life counts against.",
         [
           "every member holds the history and serves the API",
           "three voters outlive any one of them"
+        ]
+      ],
+      [
+        :leave,
+        "every duty is taken up by any engenho and none is given by name",
+        "When one goes quiet, another holds its duties within a declared time.",
+        [
+          "any member can be elected a voter and none is named one",
+          "what is held is changed only under its newest number"
         ]
       ],
       [
@@ -1138,7 +1181,10 @@ def owed()
         :leave,
         "a leader that was replaced can change nothing outside",
         "What it asks of a cloud or a disk carries a number the newer leader has passed.",
-        ["three voters outlive any one of them"]
+        [
+          "three voters outlive any one of them",
+          "what is held is changed only under its newest number"
+        ]
       ],
       [
         :leave,
@@ -1341,8 +1387,8 @@ def owed()
       ],
       [
         :span,
-        "a move is its own sealed road, opened by both sides",
-        "A move carries secrets and what was declared, which no border does.",
+        "a handover goes by its own sealed line, opened by both sides",
+        "A move carries secrets and what was declared, which no news does.",
         ["two systems are neighbours only when both say so"]
       ],
       [
@@ -1353,7 +1399,7 @@ def owed()
           "a request is answered by the home of what it asks for",
           "a copy of the store is taken while writes go on",
           "what belongs to no namespace is the same at every home or the move is refused",
-          "a move is its own sealed road, opened by both sides"
+          "a handover goes by its own sealed line, opened by both sides"
         ]
       ],
       [
@@ -1373,6 +1419,30 @@ def owed()
       ],
       [
         :span,
+        "a far system is found by a walk of names each hop gives its own",
+        "Nobody knows them all; each reads one name and hands on the rest.",
+        ["a short name is the one here and a long name says which system"]
+      ],
+      [
+        :span,
+        "what a walk finds is believed only if it is the id that was asked for",
+        "The id is made from a key, so what was found can prove itself.",
+        ["a far system is found by a walk of names each hop gives its own"]
+      ],
+      [
+        :span,
+        "a walk that breaks is tried another way",
+        "No system on the way is needed by everyone.",
+        ["what a walk finds is believed only if it is the id that was asked for"]
+      ],
+      [
+        :span,
+        "a far system is called as a stranger and gets only what strangers get",
+        "Nothing, unless its edge says so; being found is not being trusted.",
+        ["what a walk finds is believed only if it is the id that was asked for"]
+      ],
+      [
+        :span,
         "two systems may use the same addresses and still meet",
         "They meet at a gate that each side owns, so nobody hands out ranges.",
         ["two systems are neighbours only when both say so"]
@@ -1383,7 +1453,7 @@ def owed()
         "From its last copy, by a person's word, and what was lost since is told.",
         [
           "every namespace has one home and any system can name it",
-          "a store comes back from its copy outside the cluster"
+          "a store comes back from its copy outside the system"
         ]
       ],
       [
@@ -1404,7 +1474,7 @@ def owed()
         "NATS first; the mesh in the binary can carry the same news.",
         [
           "news is believed for its signature and not for its road",
-          "the shipped binary can join a cluster"
+          "the shipped binary can join a system"
         ]
       ],
       [

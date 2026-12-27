@@ -26,7 +26,7 @@ use(
   ]
 )
 
-use("shiyou/system", %i[changes meeting meeting_ends member member_ends speech])
+use("shiyou/system", %i[changes glossary holds stream tie tie_ends walk])
 
 use(
   "tsukiawase",
@@ -204,6 +204,36 @@ def listed(all, field)
   map((x) -> assoc(x, field, [get(x, field)]), all)
 end
 
+def named(all, field)
+  map((x) -> assoc(x, :name, get(x, field)), all)
+end
+
+@doc """
+retired_in: the debts that use a word the spec has retired, with the word to use.
+
+    retired_in([{word: "system", instead_of: ["cluster"]}], [{name: "a cluster grows", says: ""}]) #=> ["a cluster grows: the word is system, not cluster"]
+"""
+def retired_in(all, debts)
+  flat_map(
+    debts,
+    fn(o)
+      told = split(
+        replace(replace("#{o[:name]} #{o[:says]}", ",", ""), ".", ""),
+        " "
+      )
+      flat_map(
+        all,
+        fn(w)
+          map(
+            (old) -> "#{o[:name]}: the word is #{w[:word]}, not #{old}",
+            filter((old) -> member?(old, told), w[:instead_of])
+          )
+        end
+      )
+    end
+  )
+end
+
 def scale_drift()
   rung_names = map((r) -> r[:name], rungs)
   classes = classes_in(read_file(at("engenho-types/src/state_class.rs")))
@@ -211,25 +241,16 @@ def scale_drift()
     flat_map(carriers, (c) -> map((k) -> to_s(k), c[:carries]))
   )
   owed_names = map((o) -> o[:name], owed)
+  tested = append(owed_names, map((p) -> p[:name], promises))
   append(
     outside(rings),
     stuck(machine, ends),
-    stuck(member, member_ends),
-    stuck(meeting, meeting_ends),
-    unanswered(
-      "change",
-      "test",
-      changes,
-      :held,
-      append(owed_names, map((p) -> p[:name], promises))
-    ),
-    unanswered(
-      "message",
-      "test",
-      speech,
-      :held,
-      append(owed_names, map((p) -> p[:name], promises))
-    ),
+    stuck(tie, tie_ends),
+    retired_in(glossary, owed),
+    unanswered("change", "test", changes, :held, tested),
+    unanswered("hold", "test", named(holds, :what), :held, tested),
+    unanswered("told thing", "test", stream, :held, tested),
+    unanswered("rule of a walk", "test", named(walk, :rule), :held, tested),
     apart("state class", carried, classes),
     unanswered("source", "cloud verb", sources, :verbs, keys(cloud)),
     unanswered("cloud", "cloud verb", clouds, :lacks, keys(cloud)),

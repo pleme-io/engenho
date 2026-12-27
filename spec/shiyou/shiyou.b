@@ -217,18 +217,18 @@ def claims()
     (c) -> {says: c[0], file: c[1], text: c[2], stands: c[3], ends: c[4]},
     [
       [
-        "the shipped binary has no mesh, so it can only be a cluster of one",
+        "the shipped binary has no mesh, so it can only be a system of one",
         "engenho/Cargo.toml",
         "mesh-quic",
         :gone,
-        "the shipped binary can join a cluster"
+        "the shipped binary can join a system"
       ],
       [
-        "joining needs the cluster's own private key",
+        "joining needs the system's own private key",
         "engenho-runtime/src/membership.rs",
         "JoinKey::derive(&ca_key_pem)",
         :there,
-        "a machine joins without holding the cluster key"
+        "a machine joins without holding the system key"
       ],
       [
         "a node that joined is never made a voter",
@@ -277,7 +277,7 @@ def claims()
         "engenho-runtime/src",
         "providerID",
         :gone,
-        "a machine joins without holding the cluster key"
+        "a machine joins without holding the system key"
       ],
       [
         "a volume is never attached to a machine",

@@ -35,15 +35,20 @@ use(
   "shiyou/system",
   %i[
     changes
+    costs
+    duties
     edge
     envelope
+    glossary
+    holds
     identity
     inception
     lives
-    meeting
-    member
-    speech
-    systems
+    roads
+    stream
+    tie
+    ties
+    walk
   ]
 )
 
@@ -90,7 +95,7 @@ def drawn(lines)
   append(["```mermaid"], lines, ["```", ""])
 end
 
-def words(xs)
+def in_words(xs)
   join(map((x) -> to_s(x), xs), ", ")
 end
 
@@ -115,18 +120,20 @@ def systems_drawn()
   drawn(
     [
       "flowchart LR",
-      "  subgraph one[\"one system, type region\"]",
-      "    a((member)) --- b((member)) --- c((speaker)) --- a",
+      "  subgraph one[\"one system: one history\"]",
+      "    a((seat)) --- b((seat)) --- c((seat)) --- a",
+      "    a -.-> f((follows))",
+      "    f -.-> g((follows))",
       "  end",
-      "  subgraph two[\"another system, type site\"]",
-      "    d((speaker)) --- e((member)) --- f((member)) --- d",
+      "  subgraph two[\"another system: its own history\"]",
+      "    d((the one seat))",
       "  end",
-      "  subgraph more[\"any number more, of any type\"]",
-      "    g((speaker))",
+      "  subgraph three[\"and another, for ever\"]",
+      "    e((the one seat))",
       "  end",
-      "  c <-. gossip at the border .-> d",
-      "  c <-.-> g",
-      "  d <-.-> g"
+      "  one <-- \"a tie: each names the other\" --> two",
+      "  two <-- \"a tie\" --> three",
+      "  one -. \"no tie: found by a walk of names\" .-> three"
     ]
   )
 end
@@ -239,25 +246,111 @@ def life_drawn(states, start)
   )
 end
 
-def life_told(states)
-  table(
-    %w[state means within then],
-    map(
-      fn(s)
-        [
-          to_s(s[:name]),
-          s[:says],
-          s[:within] or "for good",
-          to_s(s[:late] or "")
-        ]
-      end,
-      states
-    )
-  )
-end
-
 def system_told()
   append(
+    section(
+      "Words",
+      "Each has one meaning. An object is what is true, a hold is who may change it, a stream is how others learn of it."
+    ),
+    table(
+      ["word", "is", "Kubernetes says", "not"],
+      map(
+        (w) -> [w[:word], w[:is], w[:kubernetes], in_words(w[:instead_of])],
+        glossary
+      )
+    ),
+    section(
+      "Systems",
+      "Inside one there is one history. Between two there is only a tie."
+    ),
+    systems_drawn,
+    table(
+      ["", "is", "changes"],
+      map(
+        (k) -> [to_s(k), get(identity, k)[:is], get(identity, k)[:changes]],
+        %i[id key type name]
+      )
+    ),
+    section(
+      "Inside a system",
+      "Every engenho carries every part. How many do a duty at once is all that differs."
+    ),
+    table(
+      ["duty", "does", "done by", "layer"],
+      map(
+        (d) -> [to_s(d[:name]), d[:does], counted_as(d[:by]), to_s(d[:layer])],
+        duties
+      )
+    ),
+    section(
+      "What is held",
+      "One rule for all: whoever is asked to act refuses a number lower than it has seen."
+    ),
+    table(
+      ["what", "holder", "given by", "until", "when the holder is quiet"],
+      map(
+        fn(h)
+          [h[:what], to_s(h[:holder]), h[:given_by], h[:until], h[:silent]]
+        end,
+        holds
+      )
+    ),
+    section(
+      "A tie",
+      "One life, for an engenho and its system and for two systems. Each side keeps its own view."
+    ),
+    life_drawn(tie, :apart),
+    table(
+      ["state", "means", "within", "then", "an engenho", "a neighbour"],
+      map(
+        fn(s)
+          [
+            to_s(s[:name]),
+            s[:says],
+            s[:within] or "for good",
+            to_s(s[:late] or ""),
+            get(ties[:engenho], s[:name]),
+            get(ties[:neighbour], s[:name])
+          ]
+        end,
+        tie
+      )
+    ),
+    section(
+      "What is told",
+      "The same three things inside a system and between two, as Kubernetes tells anyone who watches; and a call."
+    ),
+    table(
+      ["", "says", "Kubernetes says", "when lost"],
+      map((m) -> [to_s(m[:name]), m[:says], m[:kubernetes], m[:lost]], stream)
+    ),
+    table(
+      ["each carries", ""],
+      map((k) -> [to_s(k), get(envelope, k)], %i[from number shape class sign])
+    ),
+    table(
+      ["road", "is", "between", "may carry"],
+      map(
+        (r) -> [to_s(r[:name]), r[:is], r[:between], in_words(r[:carries])],
+        roads
+      )
+    ),
+    section(
+      "Finding any system",
+      "A long name is a walk: each name is read by the system the last one led to."
+    ),
+    table(%w[rule so], map((w) -> [w[:rule], w[:so]], walk)),
+    section(
+      "The edge",
+      "Who and what may be in a system is what it declares here, and nothing else."
+    ),
+    table(
+      ["", "says", "starts as", "when it is changed"],
+      map(
+        (e) -> [to_s(e[:name]), e[:says], e[:starts_as], e[:when_changed]],
+        edge
+      )
+    ),
     section(
       "What lives where",
       "Changed in one place only. A neighbour learns no more than the third column."
@@ -267,50 +360,45 @@ def system_told()
       map((l) -> [l[:what], to_s(l[:in]), l[:told], l[:moves]], lives)
     ),
     section(
-      "The edge",
-      "Where a system ends is what it declares here, and nothing else."
-    ),
-    table(
-      ["", "says", "starts as", "when it is changed"],
-      map(
-        (e) -> [to_s(e[:name]), e[:says], e[:starts_as], e[:when_changed]],
-        edge
-      )
-    ),
-    section("An engenho towards systems", "It is in one system or in none."),
-    life_drawn(member, :none),
-    life_told(member),
-    section(
       "What may be done to systems",
-      "The large changes are made of the small ones, so a split or a merge has no rule of its own."
+      "Five changes are real. The rest are made of them, so they have no rule of their own."
     ),
     table(
       ["change", "does", "made of", "refused when", "stopped half way"],
       map(
         fn(c)
-          [to_s(c[:name]), c[:does], words(c[:made_of]), c[:refused], c[:half]]
+          [
+            to_s(c[:name]),
+            c[:does],
+            in_words(c[:made_of]),
+            c[:refused],
+            c[:half]
+          ]
         end,
         changes
       )
     ),
     section(
-      "How two systems meet",
-      "Each side keeps its own view of the other."
-    ),
-    life_drawn(meeting, :named),
-    life_told(meeting),
-    section(
-      "What they say",
-      "News goes by the bus or the mesh; what is sealed goes straight from one to the other."
+      "What it costs",
+      "Nothing here grows with how many systems there are."
     ),
     table(
-      %w[message says road lost],
-      map((m) -> [to_s(m[:name]), m[:says], to_s(m[:road]), m[:lost]], speech)
-    ),
-    table(
-      ["every message carries", ""],
-      map((k) -> [to_s(k), get(envelope, k)], keys(envelope))
+      ["what", "grows with", "bound by"],
+      map((c) -> [c[:what], to_s(c[:grows_with]), c[:bound]], costs)
     )
+  )
+end
+
+def counted_as(by)
+  get(
+    {
+      every: "every engenho",
+      seats: "one, three or five",
+      one: "one",
+      kind: "one for each kind",
+      neighbour: "one for each neighbour"
+    },
+    by
   )
 end
 
@@ -323,35 +411,6 @@ def scaling()
     table(
       ["ring", "written by", "changed by asking for"],
       map((r) -> [to_s(r[:name]), r[:by], r[:asks]], rings)
-    ),
-    section(
-      "Systems",
-      "Every machine in a system is an equal member. Systems gossip only at their borders."
-    ),
-    systems_drawn,
-    table(
-      ["", "is", "members", "decides", "never"],
-      map(
-        fn(k)
-          s = get(systems, k)
-          [to_s(k), s[:is], s[:members], s[:decides], s[:never]]
-        end,
-        keys(systems)
-      )
-    ),
-    section(
-      "Who a system is",
-      "Its owner declares where it ends. It says these to each neighbour."
-    ),
-    table(
-      ["", "is", "changes"],
-      map(
-        fn(k)
-          i = get(identity, k)
-          [to_s(k), i[:is], i[:changes]]
-        end,
-        keys(identity)
-      )
     ),
     section(
       "Grounds",
@@ -369,8 +428,8 @@ def scaling()
       ["formats", "architectures", "first", "holds", "never holds"],
       [
         [
-          words(image[:formats]),
-          words(image[:architectures]),
+          in_words(image[:formats]),
+          in_words(image[:architectures]),
           image[:first],
           join(image[:holds], "; "),
           join(image[:never], "; ")
@@ -389,7 +448,7 @@ def scaling()
     table(
       ["carrier", "is", "carries", "if it is lost"],
       map(
-        (c) -> [to_s(c[:name]), c[:is], words(c[:carries]), c[:loss]],
+        (c) -> [to_s(c[:name]), c[:is], in_words(c[:carries]), c[:loss]],
         carriers
       )
     ),
@@ -447,7 +506,7 @@ def scaling()
     table(
       ["setting", "says", "starts as", "moves"],
       map(
-        (k) -> [to_s(k[:name]), k[:says], k[:starts_as], words(k[:moves])],
+        (k) -> [to_s(k[:name]), k[:says], k[:starts_as], in_words(k[:moves])],
         settings
       )
     ),
@@ -455,7 +514,7 @@ def scaling()
     bullets(laws),
     section(
       "What a cloud must answer",
-      "Built in this order: #{words(map((c) -> c[:name], clouds))}."
+      "Built in this order: #{in_words(map((c) -> c[:name], clouds))}."
     ),
     table(%w[verb means], map((k) -> [to_s(k), get(cloud, k)], keys(cloud))),
     section("What a person writes", "Kinds the world knows."),
@@ -509,7 +568,9 @@ def whole()
     table(
       %w[layer gives crates hears],
       map(
-        (l) -> [to_s(l[:name]), l[:gives], words(l[:parts]), words(l[:hears])],
+        fn(l)
+          [to_s(l[:name]), l[:gives], in_words(l[:parts]), in_words(l[:hears])]
+        end,
         layers
       )
     ),
@@ -533,7 +594,7 @@ page: the whole map as text.
     starts_with?(page, "# engenho") #=> true
 """
 def page()
-  "#{join(append(top, work, scaling, system_told, whole), line_break)}"
+  "#{join(append(top, system_told, work, scaling, whole), line_break)}"
 end
 
 def main()
