@@ -20,6 +20,7 @@ use(
     grounds
     identity
     image
+    inception
     laws
     machine
     owed
@@ -117,6 +118,34 @@ def systems_drawn()
   )
 end
 
+def road_drawn()
+  rung_of = (n) -> first(filter((o) -> o[:name] == n, owed))[:rung]
+  steps = distinct(
+    flat_map(
+      owed,
+      fn(o)
+        map(
+          (r) -> "  #{to_s(r)} --> #{to_s(o[:rung])}",
+          filter((r) -> r != o[:rung], map(rung_of, o[:after]))
+        )
+      end
+    )
+  )
+  counted = (r) -> size(filter((o) -> o[:rung] == r, owed))
+  drawn(
+    append(
+      ["flowchart TD"],
+      map(
+        fn(r)
+          "  #{to_s(r[:name])}[\"#{to_s(r[:name])} · #{counted(r[:name])}<br/>#{r[:gives]}\"]"
+        end,
+        rungs
+      ),
+      steps
+    )
+  )
+end
+
 def machine_drawn()
   drawn(
     append(
@@ -126,6 +155,25 @@ def machine_drawn()
         (s) -> map((n) -> "  #{to_s(s[:name])} --> #{to_s(n)}", s[:next])
       ),
       ["  gone --> [*]"]
+    )
+  )
+end
+
+def begun()
+  append(
+    section(
+      "Inception",
+      "From nothing to two engenhos that know each other. A step leans on nothing a later one brings."
+    ),
+    drawn(
+      [
+        "flowchart LR",
+        "  #{join(map((i) -> to_s(i[:name]), inception), " --> ")}"
+      ]
+    ),
+    table(
+      %w[step does needs proof],
+      map((i) -> [to_s(i[:name]), i[:does], i[:needs], i[:proof]], inception)
     )
   )
 end
@@ -317,10 +365,12 @@ end
 
 def work()
   append(
+    begun,
     section(
       "Owed",
-      "In building order. The name is the test that will hold it."
+      "In building order. The name is the test that will hold it. An arrow means a step waits for something in the other; steps with no arrow between them can be built side by side."
     ),
+    road_drawn,
     flat_map(
       rungs,
       fn(r)
@@ -342,7 +392,7 @@ def work()
       ["🔴 today", "where", "ended by"],
       map((c) -> [c[:says], "`#{c[:file]}`", c[:ends]], claims)
     ),
-    section("Decided", "By the operator, 2026-12-25."),
+    section("Decided", "By the operator, newest last."),
     bullets(decided),
     asked(questions)
   )

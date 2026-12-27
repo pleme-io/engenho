@@ -14,6 +14,10 @@ second node).
 > (one history; its edge is declared, not fixed). Systems are neighbours that gossip at
 > their borders; no quorum spans two. Where this page says one cluster for the
 > whole fleet, read one system. [The spec](../spec/MAP.md) § Systems.
+>
+> **Open since 2026-12-27:** the spec is built with a quorum for each kind, not
+> an owner for each object (§2, §3), and keeps today's clusters apart (§10.2).
+> [The spec](../spec/MAP.md) § For the operator holds both questions.
 
 **aldeia** (Brazilian-Portuguese *village*: many houses, one settlement) is the
 name of the one cluster: its `cluster.name` and its kube context

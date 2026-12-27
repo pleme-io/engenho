@@ -22,6 +22,10 @@ The list is `claims` in the spec, checked against the source each time.
 | Where a system ends is declared; it joins any number of others, each with its own id and type | The operator, 2026-12-25 | 🟢 decided |
 | Equal members, few votes at a time | A voter that comes and goes puts the majority at risk, so voters are elected, and a short-lived machine scores low ([EVERY-NODE §4](../docs/EVERY-NODE-ONE-CLUSTER.md)) | 📖 |
 | ⚠️ The price of equality | Every machine holds the whole history, so its disk and its traffic grow with the system. Not measured | ⚠️ |
+| Engenhos bound by packaged change capture, NATS and Vector | The operator, 2026-12-27. A pod reads engenho through its API, so no bus code enters the binary, and one engenho alone still needs no bus | 🟢 decided |
+| A quorum for each kind, not an owner for each object | Kubernetes 1.35 orders two versions of one kind as numbers ([KEP-5504](https://github.com/kubernetes/enhancements/blob/master/keps/sig-api-machinery/5504-comparable-resource-version/README.md)); a number that names its owner cannot be ordered so | 📖, ❓ for the operator |
+| The bus holds no truth | JetStream says stored before it is on disk, and flushes every two minutes by default; [Jepsen](https://jepsen.io/analyses/nats-2.12.1) lost acknowledged writes to one power failure | 📖 |
+| Extension calls before many engenhos | Admission webhooks, aggregation and conversion are stored and never called | 🟢 read in the code |
 | Decisions in raft, news on the mesh | A lost claim buys a machine twice; a lost price costs one more question | 📖 |
 | NATS and Vector outside, optional | A server every node needs is a second daemon (IMPROVEMENT-PLAN §5.1) | 📖 |
 | Our own stopped machines, not a warm pool | A [warm pool](https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html) takes no spot and no weights, and gives an Auto Scaling group a say beside our solver | 📖 |

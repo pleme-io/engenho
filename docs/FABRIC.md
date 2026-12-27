@@ -3,6 +3,8 @@
 > ## ⚠ Fenced draft — this is not what engenho does
 >
 > This document is a fenced-off draft. NATS is not engenho's fabric.
+> Between engenhos, NATS is packaged and reads the API like any client:
+> [the spec](../spec/MAP.md), step `bind`.
 >
 > The decision is [`IMPROVEMENT-PLAN.md`](IMPROVEMENT-PLAN.md) §5.1: a
 > NATS server is a second process every node would need, which is a

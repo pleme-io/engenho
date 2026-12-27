@@ -15,7 +15,7 @@ flowchart LR
 | What | Where |
 |---|---|
 | engenho as a whole | [`shiyou/shiyou.b`](shiyou/shiyou.b) |
-| Growing and shrinking by machines, AWS first | [`shiyou/scale/scale.b`](shiyou/scale/scale.b) |
+| Growing: one store, many engenhos bound together, machines in a cloud; and inception | [`shiyou/scale/scale.b`](shiyou/scale/scale.b) |
 | All of it as one page | [`MAP.md`](MAP.md) |
 | Why, with numbers and sources | [`EVIDENCE.md`](EVIDENCE.md) |
 | The control API of a running daemon | [`engenho-control.openapi.yaml`](engenho-control.openapi.yaml) |

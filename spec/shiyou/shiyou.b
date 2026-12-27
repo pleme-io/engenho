@@ -292,6 +292,69 @@ def claims()
         "NodeClaim",
         :gone,
         "a second try at one claim buys one machine"
+      ],
+      [
+        "the whole state is written to disk again and again",
+        "engenho-store/src/fjall_store.rs",
+        "const CATALOG_PERSIST_EVERY",
+        :there,
+        "one change writes one change to disk"
+      ],
+      [
+        "the whole state is held in memory",
+        "engenho-store/src/state.rs",
+        "pub resources: BTreeMap<ResourceKey",
+        :there,
+        "what is stored may be larger than memory"
+      ],
+      [
+        "the history a watch goes on from is lost at a restart",
+        "engenho-store/src/state.rs",
+        "The ring is never persisted",
+        :there,
+        "a watch goes on after a restart"
+      ],
+      [
+        "every write goes the strict way, and asking for another is refused",
+        "engenho-runtime/src/boot_config.rs",
+        "Unhonoured::ConsistencyTier {",
+        :there,
+        "a status that can be seen again is not kept by the quorum"
+      ],
+      [
+        "callers have no lines of their own, so one can starve the rest",
+        "engenho-apiserver/src",
+        "FlowSchema",
+        :gone,
+        "one busy caller cannot starve the rest"
+      ],
+      [
+        "the etcd door refuses every write",
+        "engenho-etcd/src/server.rs",
+        "write_refused(\"Txn\")",
+        :there,
+        "a kube apiserver we did not write runs on engenho"
+      ],
+      [
+        "an admission webhook somebody installs is never called",
+        "engenho-runtime/src/runtime.rs",
+        "vec![cluster_ip_hook, root_grant_hook]",
+        :there,
+        "an admission webhook is called and its authority is checked"
+      ],
+      [
+        "an api group served elsewhere is stored and never reached",
+        "engenho-controllers/src/served_capability.rs",
+        "aggregation proxy",
+        :there,
+        "a group served by another server is reached through engenho"
+      ],
+      [
+        "only pods and replica sets are collected when their owner goes",
+        "engenho-controllers/src/gc.rs",
+        "const DEPENDENT_KINDS: [(&str, &str, &str); 2]",
+        :there,
+        "what an owner made goes when the owner goes, whatever its kind"
       ]
     ]
   )
@@ -336,7 +399,7 @@ def chapters()
     ],
     "docs/FABRIC.md" => [
       :draft,
-      "NATS as engenho's own fabric, decided against"
+      "NATS inside one engenho, decided against; between engenhos it is packaged, see the spec"
     ],
     "docs/FLEET-DESIGN.md" => [
       :plan,

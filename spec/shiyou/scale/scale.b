@@ -1,5 +1,5 @@
 @moduledoc """
-shiyou/scale: how engenho grows and shrinks by whole machines, in any cloud, AWS first.
+shiyou/scale: how engenho grows: what one store can hold, how many engenhos are bound together, and how each grows and shrinks by whole machines, in any cloud, AWS first.
 
 Nothing here is built. What the code does today is in shiyou's `claims`; the
 work that closes the gap is `owed`, in the order it can be built.
@@ -260,7 +260,7 @@ def carriers()
     },
     {
       name: :border,
-      is: "gossip between neighbouring systems, through their speakers",
+      is: "signed news between neighbouring systems, over the outer carrier first or the mesh",
       carries: %i[Observed Derived],
       says: "what one system offers another: services, room, health, and the path the news took",
       loss: "the neighbour's offers are withdrawn; nothing inside stops"
@@ -281,10 +281,10 @@ def carriers()
     },
     {
       name: :outer,
-      is: "NATS, Vector and change capture, delivered by Helm, off until asked for",
+      is: "NATS, Vector and change capture, delivered by Helm, off until asked for; they reach engenho through its API",
       carries: %i[Observed Derived],
-      says: "the mesh's news, kept longer and sent further",
-      loss: "nothing inside the cluster notices"
+      says: "news kept longer and sent further, and the road that binds systems",
+      loss: "nothing inside the cluster notices; neighbours go silent until it is back or another road is set"
     }
   ]
 end
@@ -572,12 +572,91 @@ def faces()
 end
 
 @doc """
+inception: how a set of engenhos starts from nothing, in order. `needs` is all a step may lean on, so no step waits for something a later one brings. `proof` is what is seen before the next step is taken.
+
+    first(map((i) -> i[:name], inception)) #=> :seal
+"""
+def inception()
+  map(
+    (i) -> {name: i[0], does: i[1], needs: i[2], proof: i[3]},
+    [
+      [
+        :seal,
+        "a founding key is made and kept away from every machine",
+        "a person",
+        "it signs a working key, and is put away"
+      ],
+      [
+        :first,
+        "one engenho starts on an empty disk and serves",
+        "the binary and its working key",
+        "it answers, and says it has no bus and no neighbour"
+      ],
+      [
+        :carried,
+        "it applies what it carries and runs its first pod",
+        "its own store of closures; no network",
+        "a pod is ready with the network off"
+      ],
+      [
+        :declared,
+        "it takes the rest from git",
+        "git, and the key that opens secrets",
+        "what git says and what is here are the same"
+      ],
+      [
+        :copied,
+        "its store is copied outside and the copy is opened once",
+        "a place outside it",
+        "a second engenho started from the copy says the same, then is thrown away"
+      ],
+      [
+        :bus,
+        "NATS, Vector and change capture come up on it as pods",
+        "what it carries",
+        "a change made here is read from the bus, then the bus is emptied and it is read again"
+      ],
+      [
+        :second,
+        "another engenho takes the same steps alone, and each names the other",
+        "one commit on each side",
+        "each sees the other's offer, and neither holds the other's key"
+      ],
+      [
+        :lost,
+        "the bus is ended, then one engenho, then all of them at once",
+        "nothing new",
+        "nothing inside the others stops, and all come back in any order"
+      ]
+    ]
+  )
+end
+
+@doc """
 rungs: the steps in the order they are built, each with what a person can do after it.
 
-    length(rungs) #=> 8
+    length(rungs) #=> 16
 """
 def rungs()
   [
+    {name: :measure, gives: "the size and speed of one store are known"},
+    {name: :light, gives: "news stops waiting in line behind decisions"},
+    {
+      name: :keep,
+      gives: "one engenho holds far more than its memory, and comes back from a copy"
+    },
+    {
+      name: :face,
+      gives: "a program written for Kubernetes finds what it was promised"
+    },
+    {
+      name: :inception,
+      gives: "an engenho starts from nothing, and a second is introduced to it"
+    },
+    {
+      name: :bind,
+      gives: "engenhos hear each other over packaged NATS, Vector and change capture"
+    },
     {
       name: :boot,
       gives: "one engenho starts on EC2 from our image, and how long it took is known"
@@ -589,8 +668,13 @@ def rungs()
     {name: :warm, gives: "room is ready before it is needed"},
     {name: :renew, gives: "a chart changes what machines are made of"},
     {
-      name: :border,
-      gives: "clusters in two places use each other and need each other for nothing"
+      name: :span,
+      gives: "many engenhos answer as one, and growing is adding another"
+    },
+    {name: :split, gives: "one engenho writes faster than one log allows"},
+    {
+      name: :etcd_face,
+      gives: "someone else's control plane keeps its state here"
     }
   ]
 end
@@ -598,12 +682,358 @@ end
 @doc """
 owed: what must be built, in order. `name` is the test that will hold it, `after` what must come first. When a test by that name exists the check says so, and the debt becomes a promise.
 
-    owed[0][:rung] #=> :boot
+    owed[0][:rung] #=> :measure
 """
 def owed()
   map(
     (o) -> {rung: o[0], name: o[1], says: o[2], after: o[3]},
     [
+      [
+        :measure,
+        "the store says how fast and how large it can be",
+        "Writes a second, delay, memory, disk and time to start, at a thousand, ten thousand and a hundred thousand objects. Every later size is chosen from these.",
+        []
+      ],
+      [
+        :measure,
+        "a slower store is refused before it ships",
+        "The numbers are a check, so a gain stays gained.",
+        ["the store says how fast and how large it can be"]
+      ],
+      [
+        :light,
+        "every write names the class of each part it writes",
+        "What is asked and what is seen differ inside one object, and a node's lease differs from a leader's.",
+        []
+      ],
+      [
+        :light,
+        "a version number never goes back though light writes are lost",
+        "The quorum commits a ceiling, numbers under it are given from memory, and a new leader starts above it.",
+        ["every write names the class of each part it writes"]
+      ],
+      [
+        :light,
+        "a fact that cannot be seen again is always kept by the quorum",
+        "A job that finished, a volume that was bound, an outside id; and a status that allows an act, such as a disruption budget.",
+        ["every write names the class of each part it writes"]
+      ],
+      [
+        :light,
+        "a watcher that saw a lost light write is told to list again",
+        "The number was safe, but its memory holds what the store no longer does.",
+        ["a version number never goes back though light writes are lost"]
+      ],
+      [
+        :light,
+        "a heartbeat reaches its readers and no quorum log",
+        "A node's lease is news. A leader's lease is a decision, and stays strict.",
+        [
+          "a version number never goes back though light writes are lost",
+          "a fact that cannot be seen again is always kept by the quorum"
+        ]
+      ],
+      [
+        :light,
+        "a new leader waits one full silence before it calls a node lost",
+        "It has not heard yet, which is not the same as silence.",
+        ["a heartbeat reaches its readers and no quorum log"]
+      ],
+      [
+        :light,
+        "a status that can be seen again is not kept by the quorum",
+        "Load, readiness and conditions are told, and told again after a loss.",
+        [
+          "a watcher that saw a lost light write is told to list again",
+          "a fact that cannot be seen again is always kept by the quorum"
+        ]
+      ],
+      [
+        :light,
+        "an event is forgotten in time and never kept by the quorum",
+        "It is news with an hour to live.",
+        ["a version number never goes back though light writes are lost"]
+      ],
+      [
+        :light,
+        "a custom kind says how its state may travel",
+        "Strict until its owner says otherwise, so a controller we never met is safe.",
+        ["a status that can be seen again is not kept by the quorum"]
+      ],
+      [
+        :light,
+        "a setting puts any class back on the strict log",
+        "The light way can be turned off without a new binary.",
+        ["a status that can be seen again is not kept by the quorum"]
+      ],
+      [
+        :keep,
+        "one change writes one change to disk",
+        "Today the whole state is written again and again, so a write costs more as the cluster grows.",
+        ["the store says how fast and how large it can be"]
+      ],
+      [
+        :keep,
+        "what is stored may be larger than memory",
+        "Memory is a cache with a size, not the store.",
+        ["one change writes one change to disk"]
+      ],
+      [
+        :keep,
+        "a copy of the store is taken while writes go on",
+        "In pieces, so a large store does not stop to be copied.",
+        ["one change writes one change to disk"]
+      ],
+      [
+        :keep,
+        "a watch goes on after a restart",
+        "History is on disk for a declared time, so a restart is not a storm of lists.",
+        [
+          "one change writes one change to disk",
+          "a watcher that saw a lost light write is told to list again"
+        ]
+      ],
+      [
+        :keep,
+        "a large value is kept once by its hash",
+        "The object names it, and any peer that has it can give it.",
+        ["one change writes one change to disk"]
+      ],
+      [
+        :keep,
+        "a full store refuses new work and still lets things go",
+        "Deleting is always possible, and a person is told before it is full.",
+        ["the store says how fast and how large it can be"]
+      ],
+      [
+        :keep,
+        "an older store opens in a newer engenho and a step back is refused by name",
+        "What is on disk says which shape it has.",
+        ["one change writes one change to disk"]
+      ],
+      [
+        :keep,
+        "a store comes back from its copy outside the cluster",
+        "Losing every voter loses minutes, not the cluster.",
+        ["a copy of the store is taken while writes go on"]
+      ],
+      [
+        :face,
+        "an admission webhook is called and its authority is checked",
+        "Today one can be made and is never asked, so a guard somebody installed guards nothing.",
+        []
+      ],
+      [
+        :face,
+        "a custom kind is converted by its own webhook",
+        "Two versions of one kind are served, as its owner wrote.",
+        []
+      ],
+      [
+        :face,
+        "a group served by another server is reached through engenho",
+        "Aggregation: the kind is stored today and does nothing.",
+        []
+      ],
+      [
+        :face,
+        "what an owner made goes when the owner goes, whatever its kind",
+        "Pods and replica sets are collected today, and nothing else is.",
+        []
+      ],
+      [
+        :face,
+        "a token dies with the account or pod it names",
+        "Today it lives until its time is up.",
+        []
+      ],
+      [
+        :face,
+        "a namespace given a share is refused past it",
+        "The quota kinds are stored today, and nothing obeys them.",
+        []
+      ],
+      [
+        :face,
+        "one busy caller cannot starve the rest",
+        "Callers wait in their own lines, and leases and nodes go first.",
+        ["the store says how fast and how large it can be"]
+      ],
+      [
+        :inception,
+        "the first engenho starts with nothing else running",
+        "No bus, no registry, no other engenho: it holds what it needs to serve and to run its first pod.",
+        []
+      ],
+      [
+        :inception,
+        "what binds engenhos is carried and needs no network to start",
+        "The bus comes by hash, its charts already rendered, since engenho has no Helm engine of its own yet.",
+        ["the first engenho starts with nothing else running"]
+      ],
+      [
+        :inception,
+        "an engenho is made again from git and one sealed key",
+        "Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.",
+        [
+          "the first engenho starts with nothing else running",
+          "a store comes back from its copy outside the cluster"
+        ]
+      ],
+      [
+        :inception,
+        "a system is known by an id made from its key and a type it declares",
+        "Nobody hands out numbers, and the list of types is open.",
+        ["the first engenho starts with nothing else running"]
+      ],
+      [
+        :inception,
+        "where a system ends is declared and never guessed",
+        "Two systems may share a site, and one may span several.",
+        ["a system is known by an id made from its key and a type it declares"]
+      ],
+      [
+        :inception,
+        "two systems are neighbours only when both say so",
+        "Each names the other and knows it by its key.",
+        ["a system is known by an id made from its key and a type it declares"]
+      ],
+      [
+        :inception,
+        "a system changes its signing key and keeps its id",
+        "The id comes from a founding key kept away, which signs the one in use.",
+        ["a system is known by an id made from its key and a type it declares"]
+      ],
+      [
+        :inception,
+        "a store that came back never gives a number or a uid twice",
+        "It starts above every number it may have given, and a uid names the system that made it.",
+        [
+          "a store comes back from its copy outside the cluster",
+          "a version number never goes back though light writes are lost",
+          "a system is known by an id made from its key and a type it declares"
+        ]
+      ],
+      [
+        :inception,
+        "an engenho taken out leaves nothing behind in the others",
+        "Its offers, its key and its place are withdrawn.",
+        ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :bind,
+        "the bus hears engenho only through its api",
+        "A packaged pod watches and writes as any client does, with its own account. No bus code enters the binary.",
+        []
+      ],
+      [
+        :bind,
+        "a slow bus never slows a write",
+        "The bus reads behind the store and is never waited for.",
+        ["the bus hears engenho only through its api"]
+      ],
+      [
+        :bind,
+        "a change is told again until the bus has stored it",
+        "Change capture moves its place only when the bus says stored.",
+        ["the bus hears engenho only through its api"]
+      ],
+      [
+        :bind,
+        "a change told twice is taken once",
+        "Every change has one name, made of who said it, about what, at which version.",
+        ["a change is told again until the bus has stored it"]
+      ],
+      [
+        :bind,
+        "news that was missed is noticed and asked for",
+        "Each stream counts its own news, so a hole is seen and the list is asked for again.",
+        [
+          "a change is told again until the bus has stored it",
+          "a watch goes on after a restart"
+        ]
+      ],
+      [
+        :bind,
+        "the bus can be emptied and engenho says it all again",
+        "The bus keeps news, never truth. Its default settings can lose what it said it stored.",
+        ["news that was missed is noticed and asked for"]
+      ],
+      [
+        :bind,
+        "engenho signs and checks news and the bus never holds the key",
+        "Neighbours and their offers are kinds of ours, and what the bus wrote is not captured again.",
+        [
+          "the bus hears engenho only through its api",
+          "a system is known by an id made from its key and a type it declares"
+        ]
+      ],
+      [
+        :bind,
+        "news is believed for its signature and not for its road",
+        "Each system signs what it says, so any road will do.",
+        [
+          "engenho signs and checks news and the bus never holds the key",
+          "two systems are neighbours only when both say so"
+        ]
+      ],
+      [
+        :bind,
+        "a system tells its neighbour only what its policy lets out",
+        "What is let in is chosen the same way, on the other side.",
+        ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :bind,
+        "a secret never leaves by the bus",
+        "The class of a thing decides it, before any policy is asked.",
+        ["a system tells its neighbour only what its policy lets out"]
+      ],
+      [
+        :bind,
+        "a policy may name a type and a type nobody knows gets the default",
+        "A new kind of system can join old ones that have never heard of it.",
+        ["a system tells its neighbour only what its policy lets out"]
+      ],
+      [
+        :bind,
+        "news that has passed through a system is not believed there again",
+        "News carries the path it took, so nothing goes round for ever.",
+        ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :bind,
+        "what a neighbour costs does not grow with how many systems there are",
+        "A system holds its own neighbours and what they offer, never a list of every system, so there may be any number.",
+        ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :bind,
+        "a silent neighbour is withdrawn and nothing inside stops",
+        "No quorum ever spans a border.",
+        ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :bind,
+        "an older engenho reads the news of a newer one",
+        "News says its shape, and what is not known is passed over, never guessed.",
+        ["news is believed for its signature and not for its road"]
+      ],
+      [
+        :bind,
+        "logs and numbers leave by vector and never enter the store",
+        "They are the most bytes and the least truth.",
+        ["the bus hears engenho only through its api"]
+      ],
+      [
+        :bind,
+        "engenhos all started cold at once find each other in any order",
+        "None waits for another to be first.",
+        [
+          "news that was missed is noticed and asked for",
+          "two systems are neighbours only when both say so"
+        ]
+      ],
       [
         :boot,
         "one module renders the image of every cloud and architecture",
@@ -636,14 +1066,42 @@ def owed()
       ],
       [
         :join,
+        "an address is given once whichever member is asked",
+        "What one member gave and has not yet written is known to it alone today.",
+        ["the shipped binary can join a cluster"]
+      ],
+      [
+        :join,
+        "a reader is told how old its answer is",
+        "A member that fell behind says so; a strict read asks the majority.",
+        ["the shipped binary can join a cluster"]
+      ],
+      [
+        :join,
         "every member holds the history and serves the API",
         "An elastic machine is a full peer from the moment it is admitted.",
-        ["a machine joins without holding the cluster key"]
+        [
+          "a machine joins without holding the cluster key",
+          "an address is given once whichever member is asked",
+          "a reader is told how old its answer is"
+        ]
       ],
       [
         :join,
         "a service account token is good on every node",
         "One signing key for the system, usable through any member.",
+        ["a machine joins without holding the cluster key"]
+      ],
+      [
+        :join,
+        "two schedulers cannot both place one pod",
+        "The second is refused by the version it read.",
+        ["the shipped binary can join a cluster"]
+      ],
+      [
+        :join,
+        "two versions of engenho share one system while it is upgraded",
+        "The history says which rules it was written under.",
         ["the shipped binary can join a cluster"]
       ],
       [
@@ -674,7 +1132,10 @@ def owed()
         :leave,
         "a machine that vanishes gives its pods back",
         "Its pods are placed elsewhere, and it cannot come back and run them twice.",
-        ["the shipped binary can join a cluster"]
+        [
+          "the shipped binary can join a cluster",
+          "a new leader waits one full silence before it calls a node lost"
+        ]
       ],
       [
         :leave,
@@ -693,12 +1154,6 @@ def owed()
       ],
       [
         :leave,
-        "a store comes back from its copy outside the cluster",
-        "Losing every voter loses minutes, not the cluster.",
-        []
-      ],
-      [
-        :leave,
         "a rule of placement is obeyed or refused, never ignored",
         "Affinity and spread are judged, or the pod says they cannot be.",
         []
@@ -708,6 +1163,24 @@ def owed()
         "a volume follows its pod to another machine",
         "Attach and detach are called, and one machine at a time holds a disk.",
         ["a machine that vanishes gives its pods back"]
+      ],
+      [
+        :leave,
+        "one surviving voter is made the whole by a person's word",
+        "The others are shut out first, and what may be lost is told.",
+        ["three voters outlive any one of them"]
+      ],
+      [
+        :leave,
+        "a leader that was replaced can change nothing outside",
+        "What it asks of a cloud or a disk carries a number the newer leader has passed.",
+        ["three voters outlive any one of them"]
+      ],
+      [
+        :leave,
+        "a machine that left can open no new secret",
+        "The key is changed when it goes.",
+        ["a machine that leaves is drained first and forgotten after"]
       ],
       [
         :breathe,
@@ -861,64 +1334,138 @@ def owed()
         []
       ],
       [
-        :border,
-        "a system is known by an id made from its key and a type it declares",
-        "Nobody hands out numbers, and the list of types is open.",
-        ["a machine joins without holding the cluster key"]
-      ],
-      [
-        :border,
-        "where a system ends is declared and never guessed",
-        "Two systems may share a site, and one may span several.",
-        ["a system is known by an id made from its key and a type it declares"]
-      ],
-      [
-        :border,
-        "two systems are neighbours only when both say so",
-        "Each names the other and knows it by its key.",
+        :span,
+        "every namespace has one home and any engenho can name it",
+        "One engenho decides about it, so nothing is agreed across a border.",
         [
-          "any member can be elected a voter and none is named one",
-          "a system is known by an id made from its key and a type it declares"
+          "two systems are neighbours only when both say so",
+          "what a neighbour costs does not grow with how many systems there are"
         ]
       ],
       [
-        :border,
-        "what a neighbour costs does not grow with how many systems there are",
-        "A system holds its own neighbours and what they offer, never a list of every system, so there may be any number.",
+        :span,
+        "a person is the same person at every engenho",
+        "One source of names, and each engenho still decides what the name may do.",
         ["two systems are neighbours only when both say so"]
       ],
       [
-        :border,
-        "a system tells its neighbour only what its policy lets out",
-        "What is let in is chosen the same way, on the other side.",
+        :span,
+        "a request is answered by the home of what it asks for",
+        "Any engenho takes the request and hands it to the one that decides.",
+        [
+          "every namespace has one home and any engenho can name it",
+          "a person is the same person at every engenho"
+        ]
+      ],
+      [
+        :span,
+        "a list over many engenhos names the ones that did not answer",
+        "Part of an answer is never shown as the whole.",
+        ["a request is answered by the home of what it asks for"]
+      ],
+      [
+        :span,
+        "a new namespace goes where there is room",
+        "Growing is adding an engenho, and this is what fills it.",
+        ["every namespace has one home and any engenho can name it"]
+      ],
+      [
+        :span,
+        "what belongs to no namespace is the same at every home or the move is refused",
+        "Custom kinds, classes, roles and webhooks: a namespace rests on them.",
+        ["every namespace has one home and any engenho can name it"]
+      ],
+      [
+        :span,
+        "a move is its own sealed road, opened by both sides",
+        "A move carries secrets and what was declared, which no border does.",
         ["two systems are neighbours only when both say so"]
       ],
       [
-        :border,
-        "a policy may name a type and a type nobody knows gets the default",
-        "A new kind of system can join old ones that have never heard of it.",
-        ["a system tells its neighbour only what its policy lets out"]
+        :span,
+        "a namespace moves home and loses no change",
+        "Copied, stopped, caught up, handed over; watchers list again, and a volume moves with it or stops the move.",
+        [
+          "a request is answered by the home of what it asks for",
+          "a copy of the store is taken while writes go on",
+          "what belongs to no namespace is the same at every home or the move is refused",
+          "a move is its own sealed road, opened by both sides"
+        ]
       ],
       [
-        :border,
-        "news that has passed through a system is not believed there again",
-        "News carries the path it took, so nothing goes round for ever.",
+        :span,
+        "a lost home is opened again elsewhere and the old one cannot come back",
+        "From its last copy, by a person's word, and what was lost since is told.",
+        [
+          "every namespace has one home and any engenho can name it",
+          "a store comes back from its copy outside the cluster"
+        ]
+      ],
+      [
+        :span,
+        "what is declared for all engenhos says which ones have it",
+        "One commit, and a list of who is behind.",
         ["two systems are neighbours only when both say so"]
       ],
       [
-        :border,
-        "a silent neighbour is withdrawn and nothing inside stops",
-        "No quorum ever spans a border.",
-        ["two systems are neighbours only when both say so"]
+        :span,
+        "the road between systems is changed by a setting",
+        "NATS first; the mesh in the binary can carry the same news.",
+        [
+          "news is believed for its signature and not for its road",
+          "the shipped binary can join a cluster"
+        ]
       ],
       [
-        :border,
+        :span,
         "a pod reaches a service that a neighbour offers",
         "The offer is a name here and a path to there.",
         [
           "a pod on one machine reaches a pod on another",
           "a system tells its neighbour only what its policy lets out",
           "a silent neighbour is withdrawn and nothing inside stops"
+        ]
+      ],
+      [
+        :split,
+        "each kind is ordered apart and compared only with its own",
+        "Kubernetes compares versions inside one kind, so a kind is the smallest thing with an order of its own.",
+        [
+          "the store says how fast and how large it can be",
+          "three voters outlive any one of them"
+        ]
+      ],
+      [
+        :split,
+        "a change across two orders is whole or not at all",
+        "A volume and its claim are bound in one step today, and they are two kinds.",
+        ["each kind is ordered apart and compared only with its own"]
+      ],
+      [
+        :split,
+        "each voter leads its share of the orders",
+        "One machine's disk stops being the limit of all writes.",
+        ["each kind is ordered apart and compared only with its own"]
+      ],
+      [
+        :split,
+        "a kind too busy for one order is split and lists as one",
+        "The list waits until every part has passed one number.",
+        ["each kind is ordered apart and compared only with its own"]
+      ],
+      [
+        :etcd_face,
+        "the etcd door knows who is asking",
+        "It answers anyone on the machine today, secrets and all.",
+        []
+      ],
+      [
+        :etcd_face,
+        "a kube apiserver we did not write runs on engenho",
+        "Transactions, leases, compaction and copies. It needs one number for all keys, so it lives on an engenho that is not split.",
+        [
+          "the etcd door knows who is asking",
+          "a version number never goes back though light writes are lost"
         ]
       ]
     ]
@@ -928,7 +1475,7 @@ end
 @doc """
 decided: what the operator has settled, newest last.
 
-    length(decided) #=> 8
+    length(decided) #=> 9
 """
 def decided()
   [
@@ -939,15 +1486,37 @@ def decided()
     "a system may own the network around it, or live in one that others own",
     "the rules of growing are blue inside engenho, set in memory by what git declares",
     "a machine being taken back is left without downtime, by default, with breathe",
-    "where a system ends is declared, not fixed; a system joins any number of others, each with its own id and type"
+    "where a system ends is declared, not fixed; a system joins any number of others, each with its own id and type",
+    "engenhos may be bound together by packaged change capture, NATS and Vector; it need not all be built in"
   ]
 end
 
 @doc """
 questions: what the operator has not decided. `built_as` is what this spec assumes until then, `against` what else says otherwise.
 
-    questions #=> []
+    length(questions) #=> 4
 """
 def questions()
-  []
+  [
+    {
+      asks: "Who orders what is declared: a quorum for each kind, or one owner for each object?",
+      built_as: "a quorum. Status leaves the quorum anyway, so a machine out of reach loses little, and a kind keeps one line of numbers, which Kubernetes 1.35 tests for",
+      against: "docs/EVERY-NODE-ONE-CLUSTER.md sections 2 and 3, where each object has an owner and its number names that owner"
+    },
+    {
+      asks: "How does the whole grow: more engenhos, or a larger one?",
+      built_as: "more engenhos first. Every member holds the whole history, so one system is as large as its smallest member; splitting comes after a measured need",
+      against: "docs/FLEET-DESIGN.md section 3, which splits one system's log"
+    },
+    {
+      asks: "What has a home: a namespace, or something smaller?",
+      built_as: "a namespace, since names, accounts and quotas already end there",
+      against: "nothing yet; a namespace too large for one engenho would have no way to grow"
+    },
+    {
+      asks: "Do the five clusters we run stay five systems?",
+      built_as: "yes, bound as neighbours, with nothing merged or moved",
+      against: "docs/EVERY-NODE-ONE-CLUSTER.md section 10, which joins them into one, one node at a time"
+    }
+  ]
 end
