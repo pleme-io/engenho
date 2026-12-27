@@ -218,6 +218,6 @@ pub use sweep::{ItemFailure, ObjectOutcome, Sweep, SweepAbort, SweepReport};
 pub use tiered_build::TieredBuildBackend;
 pub use tiered_reconciler::{PromotionScope, StaticPromotionScope, TieredCacheReconciler};
 pub use watch_driver::{
-    ConsecutiveFailures, KindFilter, RESUBSCRIBE, TRANSIENT_RETRY, WatchDriver, WatchDriverConfig,
-    next_wake,
+    ConsecutiveFailures, FirstTick, KindFilter, RESUBSCRIBE, TRANSIENT_RETRY, WatchDriver,
+    WatchDriverConfig, next_wake,
 };

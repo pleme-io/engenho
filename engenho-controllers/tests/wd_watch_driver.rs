@@ -64,6 +64,7 @@ async fn driver_ticks_on_matching_event() {
             fallback_interval: Duration::from_secs(3600),
             stuck_tick_after: Duration::from_secs(120),
             tick_state: TickState::Stateful,
+            first_tick: engenho_controllers::FirstTick::OnWake,
         },
     );
     let handle = tokio::spawn(driver.run());
@@ -113,6 +114,7 @@ async fn driver_filter_skips_irrelevant_events() {
             fallback_interval: Duration::from_secs(3600),
             stuck_tick_after: Duration::from_secs(120),
             tick_state: TickState::Stateful,
+            first_tick: engenho_controllers::FirstTick::OnWake,
         },
     );
     let handle = tokio::spawn(driver.run());
@@ -161,6 +163,7 @@ async fn driver_coalesces_burst_events_into_one_tick() {
             fallback_interval: Duration::from_secs(3600),
             stuck_tick_after: Duration::from_secs(120),
             tick_state: TickState::Stateful,
+            first_tick: engenho_controllers::FirstTick::OnWake,
         },
     );
     let handle = tokio::spawn(driver.run());
@@ -218,6 +221,7 @@ async fn driver_fallback_timer_ticks_with_no_events() {
             fallback_interval: Duration::from_millis(150),
             stuck_tick_after: Duration::from_secs(120),
             tick_state: TickState::Stateful,
+            first_tick: engenho_controllers::FirstTick::OnWake,
         },
     );
     let handle = tokio::spawn(driver.run());

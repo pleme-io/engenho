@@ -25,7 +25,10 @@ let
       ];
       pathsToLink = [ "/bin" ];
     };
-    config.Entrypoint = [ "/bin/pause" ];
+    config = {
+      Entrypoint = [ "/bin/pause" ];
+      Env = [ "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ];
+    };
   };
 
   probe = lib.concatStringsSep "; " [
@@ -285,6 +288,11 @@ pkgs.testers.runNixOSTest {
                 raise
             sb = machine.succeed(f"{crictl} pods --name {pod} -q").split()[0]
             handler = json.loads(machine.succeed(f"{crictl} inspectp {sb}"))["status"].get("runtimeHandler")
+            if not handler:
+                container = machine.succeed(f"{crictl} ps --pod {sb} -q").split()[0]
+                holds = [h for h in ("crun", "youki") if machine.execute(f"test -d /run/{h}/{container}")[0] == 0]
+                assert len(holds) == 1, f"{pod}'s container is in the state of {holds}, not of one runtime"
+                handler = holds[0]
             assert handler == want, f"{pod}'s sandbox runs under {handler!r}, its class names {want!r}"
 
         before = conf[0]["id"]

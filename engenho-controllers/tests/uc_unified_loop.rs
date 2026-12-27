@@ -149,6 +149,7 @@ async fn requeue_result_arms_the_requeue_slot_not_swallowed() {
             fallback_interval: Duration::from_secs(3600),
             stuck_tick_after: Duration::from_secs(120),
             tick_state: TickState::Stateful,
+            first_tick: engenho_controllers::FirstTick::OnWake,
         },
     );
     let handle = tokio::spawn(driver.run());

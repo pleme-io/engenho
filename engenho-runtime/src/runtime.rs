@@ -4370,6 +4370,7 @@ pub(crate) fn drive<C: Controller + DeclaresReads + 'static>(
         fallback_interval: windows.fallback(),
         stuck_tick_after: windows.stuck_tick_after(),
         tick_state: tick_loop.tick_state(),
+        first_tick: tick_loop.tick_state().into(),
     };
     let controller_type = controller.controller_type();
     // Named by the catalog, like its liveness row and its last-tick gauge,

@@ -178,6 +178,31 @@ pub struct WatchDriverConfig {
     /// in the other costs correctness. The runtime sets it from its child
     /// catalog.
     pub tick_state: TickState,
+    /// When the driver's first tick runs. A controller whose memory a
+    /// restart emptied ([`TickState::Stateful`]) rebuilds it at start: no
+    /// event announces an object that was there before the subscription.
+    /// Upstream's informer lists before it watches for the same reason.
+    pub first_tick: FirstTick,
+}
+
+/// When a driver ticks for the first time. A driver no event can wake
+/// ([`KindFilter::wakes_on_nothing`]) ticks at start whatever this says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FirstTick {
+    /// On the first event, or the first fallback if none comes.
+    #[default]
+    OnWake,
+    /// As soon as the driver has subscribed.
+    AtStart,
+}
+
+impl From<TickState> for FirstTick {
+    fn from(state: TickState) -> Self {
+        match state {
+            TickState::Stateful => Self::AtStart,
+            TickState::Stateless => Self::OnWake,
+        }
+    }
 }
 
 impl Default for WatchDriverConfig {
@@ -188,6 +213,7 @@ impl Default for WatchDriverConfig {
             fallback_interval: Duration::from_secs(30),
             stuck_tick_after: Duration::from_secs(120),
             tick_state: TickState::Stateful,
+            first_tick: FirstTick::OnWake,
         }
     }
 }
@@ -333,6 +359,7 @@ async fn run<C: Controller + ?Sized + 'static, S: WatchSource + ?Sized>(
         fallback_interval,
         stuck_tick_after,
         tick_state,
+        first_tick,
     } = config;
     let name = controller.name();
     let mut rx = subscribe(store.as_ref(), name, Duration::ZERO).await;
@@ -386,7 +413,10 @@ async fn run<C: Controller + ?Sized + 'static, S: WatchSource + ?Sized>(
     // first pass is at start, not one whole fallback later. Without it a
     // node-declared manifest waited ten seconds after boot to be applied,
     // and three passes needed thirty seconds and change.
-    if filter.wakes_on_nothing() {
+    // A driver told to tick at start does the same: the kubelet's map of its
+    // running pods is empty after a restart, and until its first pass a pod
+    // the node runs can be neither exec'd into nor read from.
+    if filter.wakes_on_nothing() || first_tick == FirstTick::AtStart {
         ticker.tick().await;
     }
     loop {
@@ -1173,10 +1203,11 @@ mod tests {
 
     /// Ticks in the first `run_for` of a driver with `filter` and a
     /// fallback far longer than that.
-    async fn ticks_before_the_fallback(filter: KindFilter) -> u64 {
+    async fn ticks_before_the_fallback(filter: KindFilter, first_tick: FirstTick) -> u64 {
         let probe = Probe::new(Answer::Done);
         let config = WatchDriverConfig {
             filter,
+            first_tick,
             fallback_interval: Duration::from_secs(600),
             ..WatchDriverConfig::default()
         };
@@ -1198,14 +1229,25 @@ mod tests {
         assert!(!KindFilter::kind("Pod").wakes_on_nothing());
         assert!(!KindFilter::All.wakes_on_nothing());
         assert_eq!(
-            ticks_before_the_fallback(KindFilter::Kinds(Vec::new())).await,
+            ticks_before_the_fallback(KindFilter::Kinds(Vec::new()), FirstTick::OnWake).await,
             1,
             "a driver no event wakes polls first"
         );
         assert_eq!(
-            ticks_before_the_fallback(KindFilter::kind("Pod")).await,
+            ticks_before_the_fallback(KindFilter::kind("Pod"), FirstTick::OnWake).await,
             0,
             "an event-driven driver is woken by its events"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_driver_told_to_tick_at_start_does_not_wait_for_an_event() {
+        assert_eq!(FirstTick::from(TickState::Stateful), FirstTick::AtStart);
+        assert_eq!(FirstTick::from(TickState::Stateless), FirstTick::OnWake);
+        assert_eq!(
+            ticks_before_the_fallback(KindFilter::kind("Pod"), FirstTick::AtStart).await,
+            1,
+            "a restarted kubelet reads its pods at once, not a fallback later"
         );
     }
 
@@ -1699,6 +1741,15 @@ mod tests {
     }
 
     fn logged(f: impl FnOnce()) -> Vec<String> {
+        // While one subscriber lives, tracing asks the thread that first
+        // reaches a callsite for its own default, and caches the answer for
+        // every thread: a test beside this one, with no default, would
+        // silence the line recorded here. A global default leaves no thread
+        // without one.
+        static GLOBAL: std::sync::Once = std::sync::Once::new();
+        GLOBAL.call_once(|| {
+            let _ = tracing::subscriber::set_global_default(Recorder(Arc::default()));
+        });
         let recorded = Arc::new(Recorded::default());
         tracing::subscriber::with_default(Recorder(recorded.clone()), f);
         let lines = recorded.0.lock().unwrap().clone();
