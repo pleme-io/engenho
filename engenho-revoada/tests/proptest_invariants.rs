@@ -23,7 +23,7 @@ fn dns_label() -> impl Strategy<Value = String> {
 }
 
 fn yaml_pod(name: &str, ns: &str) -> Vec<u8> {
-    format!("apiVersion: v1\nkind: Pod\nmetadata:\n  name: {name}\n  namespace: {ns}\nspec: {{}}\n")
+    format!("apiVersion: v1\nkind: Pod\nmetadata:\n  name: \"{name}\"\n  namespace: \"{ns}\"\nspec: {{}}\n")
         .into_bytes()
 }
 
@@ -135,6 +135,18 @@ proptest_with_env! {
             .extract_ref(ResourceFormat::Json, &json_body)
             .unwrap();
         prop_assert_eq!(yaml_ref, json_ref);
+    }
+}
+
+/// `true` and `null` are legal DNS labels and YAML keywords. A manifest
+/// that means one as a name quotes it, and the ref carries it as text.
+#[test]
+fn a_dns_label_yaml_reads_as_a_keyword_stays_a_name() {
+    for word in ["true", "false", "null", "yes", "no", "on", "off", "y", "n"] {
+        let r = K8sYamlAdapter
+            .extract_ref(ResourceFormat::Yaml, &yaml_pod(word, word))
+            .unwrap_or_else(|e| panic!("{word}: {e}"));
+        assert_eq!(r, ResourceRef::namespaced("Pod", word, word));
     }
 }
 
