@@ -202,7 +202,7 @@
         inherit prose;
         member = "engenho-cluster-config-render";
       };
-      mcpSystems = [ "aarch64-darwin" "x86_64-darwin" "x86_64-linux" "aarch64-linux" ];
+      mcpSystems = builtins.attrNames base.packages;
       # The secondary members only; `mergeOutputs` below lays them over
       # base's packages per system.
       memberPackages = lib.genAttrs mcpSystems (system: {
@@ -395,6 +395,12 @@
         env = { ENGENHO_CRI_COMMAND = command; };
       };
 
+      flakeEvalApp = system: (bluePkgsFor system).blueApp {
+        name = "flake-eval";
+        program = ./tools/flake_eval.b;
+        tools = [ (pkgsFor system).nix-eval-jobs ];
+      };
+
       specPrograms = { spec-check = "check.b"; spec-render = "render.b"; };
       specPath = "${bidama-tsukiawase}/bidamas:${./spec}";
       specApp = system: name: program:
@@ -476,10 +482,15 @@
         }) criEntryPoints // lib.mapAttrs (name: program: {
           type = "app";
           program = "${specApp system name program}/bin/${name}";
-        }) specPrograms);
+        }) specPrograms // {
+          flake-eval = { type = "app"; program = "${flakeEvalApp system}/bin/flake-eval"; };
+        });
         checks = lib.genAttrs mcpSystems (system: {
           cri-tool = (pkgsFor system).runCommand "engenho-cri-tool-tests" { } ''
             ${(bluePkgsFor system).blue-with-bidamas}/bin/blue test ${./tools/cri.b} > $out
+          '';
+          flake-eval-tool = (pkgsFor system).runCommand "engenho-flake-eval-tests" { } ''
+            ${(bluePkgsFor system).blue-with-bidamas}/bin/blue test ${./tools/flake_eval.b} > $out
           '';
         });
       }

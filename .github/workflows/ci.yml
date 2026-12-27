@@ -83,11 +83,9 @@ jobs:
       # This step used to be a plain `nix flake check` with
       # `continue-on-error: true`, a verdict CI computed and then discarded.
       # Evaluation is cheap and deterministic, so it is fatal now.
-      - name: flake checks evaluate (x86_64-linux, nothing built)
-        run: nix flake check --no-build --system x86_64-linux
-      - name: flake checks evaluate (aarch64-linux, nothing built)
-        run: nix flake check --no-build --system aarch64-linux
-      - name: flake checks evaluate (aarch64-darwin, nothing built)
-        run: nix flake check --no-build --system aarch64-darwin
-      - name: flake checks evaluate (x86_64-darwin, nothing built)
-        run: nix flake check --no-build --system x86_64-darwin
+      - name: flake outputs evaluate (x86_64-linux, nothing built)
+        run: nix run .#flake-eval -- x86_64-linux 2048 checks packages devShells
+      - name: flake outputs evaluate (aarch64-linux, nothing built)
+        run: nix run .#flake-eval -- aarch64-linux 2048 checks packages devShells
+      - name: flake outputs evaluate (aarch64-darwin, nothing built)
+        run: nix run .#flake-eval -- aarch64-darwin 2048 checks packages devShells
