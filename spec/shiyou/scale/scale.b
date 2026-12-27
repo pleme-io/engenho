@@ -490,7 +490,7 @@ def rungs()
   [
     {
       name: :measure,
-      owes: 2,
+      owes: 1,
       gives: "the size and speed of one store are known"
     },
     {
@@ -575,15 +575,9 @@ def owed()
     [
       [
         :measure,
-        "the store says how fast and how large it can be",
-        "Writes a second, delay, memory, disk and time to start, at a thousand, ten thousand and a hundred thousand objects. Every later size is chosen from these.",
-        []
-      ],
-      [
-        :measure,
         "a slower store is refused before it ships",
         "The numbers are a check, so a gain stays gained.",
-        ["the store says how fast and how large it can be"]
+        []
       ],
       [
         :light,
@@ -655,7 +649,7 @@ def owed()
         :keep,
         "one change writes one change to disk",
         "Today the whole state is written again and again, so a write costs more as the system grows.",
-        ["the store says how fast and how large it can be"]
+        []
       ],
       [
         :keep,
@@ -688,7 +682,7 @@ def owed()
         :keep,
         "a full store refuses new work and still lets things go",
         "Deleting is always possible, and a person is told before it is full.",
-        ["the store says how fast and how large it can be"]
+        []
       ],
       [
         :keep,
@@ -742,7 +736,7 @@ def owed()
         :face,
         "one busy caller cannot starve the rest",
         "Callers wait in their own lines, and leases and nodes go first.",
-        ["the store says how fast and how large it can be"]
+        []
       ],
       [
         :inception,
@@ -1541,7 +1535,7 @@ def owed()
         :reshape,
         "a system says it is full before it is",
         "Its members, its store and its writes each have a measured limit, and a person is told at the band.",
-        ["the store says how fast and how large it can be"]
+        []
       ],
       [
         :reshape,
@@ -1607,10 +1601,7 @@ def owed()
         :split,
         "each kind is ordered apart and compared only with its own",
         "Kubernetes compares versions inside one kind, so a kind is the smallest thing with an order of its own.",
-        [
-          "the store says how fast and how large it can be",
-          "three voters outlive any one of them"
-        ]
+        ["three voters outlive any one of them"]
       ],
       [
         :split,

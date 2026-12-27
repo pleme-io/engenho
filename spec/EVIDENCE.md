@@ -56,6 +56,26 @@ The list is `claims` in the spec, checked against the source each time.
 | Ready times in `sources`, limits in `machine` | first settings | ⚠️ |
 | Grow at 85, shrink at 70, aim at 80 | breathe's settings, in use | 📖 |
 
+### One store, by how much it holds
+
+Measured on 2026-12-27 by `checks.x86_64-linux.store-size`: one voter, objects
+of about 1.2 KB, 32 threads, a ZFS disk that honours a flush, one run each.
+
+| | 1,000 | 10,000 | 100,000 |
+|---|---|---|---|
+| Writes a second, 64 writers | 612 | 395 | 🔴 61 |
+| One write, middle | 1.5 ms | 1.5 ms | 🟢 1.6 ms |
+| One write, slowest of a hundred | 8 ms | 61 ms | 🔴 1,082 ms |
+| Read one | 6 µs | 9 µs | 🟢 12 µs |
+| List all | 10 ms | 101 ms | 1,238 ms |
+| Memory, at its peak | 140 MiB | 909 MiB | 🔴 4,497 MiB |
+| Disk | 129 MiB | 296 MiB | 278 MiB |
+| Time to start | 0.05 s | 0.4 s | 4.2 s |
+
+A single write stays quick, and the waits come from writing the whole state
+again under the lock every write needs (`engenho-store/src/fjall_store.rs`,
+`build_snapshot`). That cause is read from the code, not profiled.
+
 ## Beside this
 
 [FLEET-DESIGN](../docs/FLEET-DESIGN.md) · [EVERY-NODE-ONE-CLUSTER](../docs/EVERY-NODE-ONE-CLUSTER.md) · [IMPROVEMENT-PLAN](../docs/IMPROVEMENT-PLAN.md) · back to [the spec](README.md)

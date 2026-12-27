@@ -154,6 +154,11 @@ def promises()
         "A build with no mesh says so instead of running alone in silence."
       ],
       [
+        :truth,
+        "the store says how fast and how large it can be",
+        "Writes a second, delay, memory, disk and time to start, at a thousand, ten thousand and a hundred thousand objects. Every later size is chosen from these."
+      ],
+      [
         :judgement,
         "a cluster controller stands by on a learner and runs on the leader",
         "One copy of each cluster loop acts at a time."

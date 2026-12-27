@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 14 | 157 | 20 | 0 |
+| 15 | 156 | 20 | 0 |
 
 ```mermaid
 flowchart LR
@@ -295,7 +295,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 
 ```mermaid
 flowchart TD
-  measure["measure · 2<br/>the size and speed of one store are known"]
+  measure["measure · 1<br/>the size and speed of one store are known"]
   light["light · 10<br/>news stops waiting in line behind decisions"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 7<br/>a program written for Kubernetes finds what it was promised"]
@@ -312,9 +312,7 @@ flowchart TD
   reshape["reshape · 8<br/>a system is split, joined to another or redrawn while it serves"]
   split["split · 4<br/>one system writes faster than one log allows"]
   etcd_face["etcd_face · 2<br/>someone else's control plane keeps its state here"]
-  measure --> keep
   light --> keep
-  measure --> face
   keep --> inception
   light --> inception
   keep --> bind
@@ -336,20 +334,17 @@ flowchart TD
   join --> span
   keep --> span
   reach --> span
-  measure --> reshape
   inception --> reshape
   join --> reshape
   leave --> reshape
   span --> reshape
   bind --> reshape
-  measure --> split
   leave --> split
   light --> etcd_face
 ```
 
 ### measure: the size and speed of one store are known
 
-- ⚪ **the store says how fast and how large it can be**. Writes a second, delay, memory, disk and time to start, at a thousand, ten thousand and a hundred thousand objects. Every later size is chosen from these.
 - ⚪ **a slower store is refused before it ships**. The numbers are a check, so a gain stays gained.
 
 ### light: news stops waiting in line behind decisions
@@ -779,6 +774,7 @@ Each is held by a test of the same name.
 | truth | Every stored kind says how it comes back after a loss. |
 | truth | A second node can join, follow and write through the leader, in a build that has the mesh. |
 | truth | A build with no mesh says so instead of running alone in silence. |
+| truth | Writes a second, delay, memory, disk and time to start, at a thousand, ten thousand and a hundred thousand objects. Every later size is chosen from these. |
 | judgement | One copy of each cluster loop acts at a time. |
 | judgement | A pod no node can take says so, in the condition a scaler reads. |
 | judgement | A cordoned node takes no new pod, and the reason is the true one. |
