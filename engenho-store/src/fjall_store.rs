@@ -3350,14 +3350,22 @@ mod tests {
         ]
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+    const CASES_FOR_EACH_CASE_ON_DISK: u32 = 8;
 
-        #[test]
-        fn a_store_of_records_opens_as_exactly_what_it_applied(
-            applies in proptest::collection::vec(proptest::collection::vec(a_write(), 1..4), 1..12),
-            reopen_every in 1usize..5,
-        ) {
+    #[test]
+    fn a_store_of_records_opens_as_exactly_what_it_applied() {
+        use proptest::test_runner::{Config, TestRunner};
+        let configured = Config::with_source_file(file!());
+        let cases = configured.cases.div_ceil(CASES_FOR_EACH_CASE_ON_DISK);
+        let histories = (
+            proptest::collection::vec(proptest::collection::vec(a_write(), 1..4), 1..12),
+            1usize..5,
+        );
+        let held = TestRunner::new(Config {
+            cases,
+            ..configured
+        })
+        .run(&histories, |(applies, reopen_every)| {
             lifetime(async {
                 let tmp = tempfile::tempdir().unwrap();
                 let dir = tmp.path().join("store");
@@ -3403,6 +3411,10 @@ mod tests {
                 assert_eq!(as_image.revision(), expected.revision());
                 assert_eq!(as_image.len(), expected.len());
             });
+            Ok(())
+        });
+        if let Err(broken) = held {
+            panic!("{broken}");
         }
     }
 
