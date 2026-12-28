@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use engenho_store::command::{Reason, ResourceCommand, ResourceOp};
-use engenho_store::testing::judge::{Act, Did, Event, History, Registers, Version, Watched, Write};
+use engenho_store::testing::judge::{
+    Act, Broken, Did, Event, History, Registers, Version, Watched, Write,
+};
 use engenho_store::testing::{FaultNet, fast_config};
 use engenho_store::{ReadConsistency, ResourceKey, Revision, StoreMesh, WatchOpts, WatchSignal};
 use serde_json::{Value, json};
@@ -57,7 +59,14 @@ fn version(value: &Value) -> Version {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Planted {
+    ReadsAskNobody,
+    AWatchDropsOneEventInAHundred,
+}
+
 struct World {
+    planted: Option<Planted>,
     meshes: Vec<Arc<StoreMesh>>,
     net: FaultNet,
     began: Instant,
@@ -68,7 +77,7 @@ struct World {
 }
 
 impl World {
-    async fn start(room: u64) -> Arc<Self> {
+    async fn start(room: u64, planted: Option<Planted>) -> Arc<Self> {
         let net = FaultNet::new();
         let mut meshes = Vec::new();
         for id in 1..=MEMBERS {
@@ -83,6 +92,7 @@ impl World {
         meshes[0].initialize_with_voters(voters).await.unwrap();
         assert!(meshes[0].wait_for_leadership(SOON).await);
         Arc::new(Self {
+            planted,
             meshes,
             net,
             began: Instant::now(),
@@ -147,12 +157,20 @@ impl World {
 
     async fn read(&self, at: &StoreMesh, object: &str) -> Option<u64> {
         let began = self.began.elapsed();
-        let found = at
-            .get_consistent(&key_of(object), ReadConsistency::Latest, PATIENCE)
-            .await
-            .ok()?
-            .as_ref()
-            .map(version);
+        let key = key_of(object);
+        let found = if self.planted == Some(Planted::ReadsAskNobody) {
+            at.get(&key).await
+        } else {
+            let answer = at
+                .get_consistent(&key, ReadConsistency::Latest, PATIENCE)
+                .await;
+            let took = self.began.elapsed() - began;
+            if took > Duration::from_millis(50) {
+                println!("slow read {took:?} from {began:?}: {:?}", answer.is_ok());
+            }
+            answer.ok()?
+        };
+        let found = found.as_ref().map(version);
         let revision = found.as_ref().map(|v| v.revision);
         self.note(
             began,
@@ -211,10 +229,16 @@ impl World {
                 let signal = tokio::time::timeout(Duration::from_millis(100), watch.next()).await;
                 match signal {
                     Err(_) | Ok(Some(Ok(WatchSignal::Bookmark(_)))) => {}
-                    Ok(Some(Ok(WatchSignal::Event(event)))) => one.events.push(Event {
-                        object: event.key.name.clone(),
-                        version: version(&event.object),
-                    }),
+                    Ok(Some(Ok(WatchSignal::Event(event)))) => {
+                        let dropped = self.planted == Some(Planted::AWatchDropsOneEventInAHundred)
+                            && version(&event.object).revision % 100 == 0;
+                        if !dropped {
+                            one.events.push(Event {
+                                object: event.key.name.clone(),
+                                version: version(&event.object),
+                            });
+                        }
+                    }
                     Ok(None | Some(Err(_))) => break,
                 }
             }
@@ -261,8 +285,8 @@ impl World {
     }
 }
 
-async fn run(seed: u64, room: u64) -> History {
-    let world = World::start(room).await;
+async fn run(seed: u64, room: u64, planted: Option<Planted>) -> History {
+    let world = World::start(room, planted).await;
     for n in 0..2 {
         let body = json!({"spec": {"replicas": 0}, "status": {"readyReplicas": 0}});
         let born = ResourceCommand::put(key_of(&format!("d{n}")), body, Reason::Operator);
@@ -360,9 +384,31 @@ fn seeds() -> Vec<u64> {
     )
 }
 
+fn pace(history: &History, register: &str) -> String {
+    let mut took: Vec<Duration> = history
+        .acts
+        .iter()
+        .filter(|act| matches!(&act.did, Did::Wrote { write, .. } | Did::Unsure(write) if write.register == register))
+        .map(|act| act.ended - act.began)
+        .collect();
+    took.sort_unstable();
+    let at = |part: usize| {
+        took.get(took.len() * part / 100)
+            .copied()
+            .unwrap_or_default()
+    };
+    format!(
+        "{register} {}: {:?} {:?} {:?}",
+        took.len(),
+        at(50),
+        at(90),
+        at(99)
+    )
+}
+
 async fn judged(room: u64) {
     for seed in seeds() {
-        let history = run(seed, room).await;
+        let history = run(seed, room, None).await;
         let wrote = history
             .acts
             .iter()
@@ -372,6 +418,12 @@ async fn judged(room: u64) {
         println!(
             "seed {seed} room {room}: {} acts, {wrote} writes done, {watched} events seen",
             history.acts.len()
+        );
+        println!(
+            "seed {seed} pace: {}, {}, {}",
+            pace(&history, "data"),
+            pace(&history, "asked"),
+            pace(&history, "seen")
         );
         assert!(
             wrote > 100 && watched > 100,
@@ -395,4 +447,20 @@ async fn what_clients_saw_is_judged_against_one_order() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_clients_saw_is_judged_with_light_writes_too() {
     judged(64).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_judge_names_a_planted_fault() {
+    let old = run(1, 0, Some(Planted::ReadsAskNobody)).await.judge();
+    assert!(
+        old.iter().any(|b| matches!(b, Broken::AReadWasOld { .. })),
+        "reads that ask nobody went unseen: {old:?}"
+    );
+    let missed = run(1, 0, Some(Planted::AWatchDropsOneEventInAHundred))
+        .await
+        .judge();
+    assert!(
+        missed.iter().any(|b| matches!(b, Broken::AWatchMissed(_))),
+        "a dropped event went unseen: {missed:?}"
+    );
 }
