@@ -490,7 +490,7 @@ def rungs()
   [
     {
       name: :trial,
-      owes: 6,
+      owes: 5,
       gives: "what clients saw under faults is judged, and a rare failure can be played again"
     },
     {
@@ -568,12 +568,6 @@ def owed()
   map(
     (o) -> {rung: o[0], name: o[1], says: o[2], after: o[3]},
     [
-      [
-        :trial,
-        "members join and leave while the judge looks on",
-        "The set of voters changes under the same faults.",
-        []
-      ],
       [
         :trial,
         "a whole system runs again from one seed",

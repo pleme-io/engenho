@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 35 | 151 | 19 | 0 |
+| 36 | 150 | 19 | 0 |
 
 ```mermaid
 flowchart LR
@@ -296,7 +296,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 
 ```mermaid
 flowchart TD
-  trial["trial · 6<br/>what clients saw under faults is judged, and a rare failure can be played again"]
+  trial["trial · 5<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 7<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
@@ -340,7 +340,6 @@ flowchart TD
 
 ### trial: what clients saw under faults is judged, and a rare failure can be played again
 
-- ⚪ **members join and leave while the judge looks on**. The set of voters changes under the same faults.
 - ⚪ **a whole system runs again from one seed**. Network, clock and disk are ours in the run, so a rare failure is played again until it is understood.
 - ⚪ **two versions serve one system while links are cut**. Every release is tried beside the one before it.
 - ⚪ **each small protocol is tried in every order**. Joining, handing over and splitting have few steps, so every order of them can be walked.
@@ -546,7 +545,7 @@ Read from the code. When the code changes, the check says so.
 | the shipped binary has no mesh, so it can only be a system of one | `engenho/Cargo.toml` | the shipped binary can join a system |
 | joining needs the system's own private key | `engenho-runtime/src/membership.rs` | a machine joins without holding the system key |
 | a node that joined is never made a voter | `engenho-runtime/src` | three voters outlive any one of them |
-| a node that left stays a member | `engenho-store/src` | a machine that leaves is drained first and forgotten after |
+| a node that left stays a member | `engenho-runtime/src` | a machine that leaves is drained first and forgotten after |
 | pods on a node that died stay bound to it | `engenho-runtime/src` | a machine that vanishes gives its pods back |
 | no node has its own range of pod addresses | `engenho-runtime/src` | a pod on one machine reaches a pod on another |
 | a native pod says its address is loopback | `engenho-kubelet/src/native_backend.rs` | a pod on one machine reaches a pod on another |
@@ -780,6 +779,7 @@ Each is held by a test of the same name.
 | truth | A leader counts its lease on a clock that nobody sets and that goes on while the machine sleeps, so a lease may end early and never late. |
 | truth | A renewal counts from the moment it was seen, so a node whose clock is years off is well while it renews, and lost once it is silent. |
 | truth | The judged runs give one member at a time a disk that is older, empty, torn or full. It asks the others whom they follow, is filled by that leader, and votes again only then. Two such members at once, or one while the leader is gone, may lose what only they held. |
+| truth | The judged runs hold four engenhos and three seats. One is let go, forgets everything and stands outside, and another takes its seat, under the same faults. |
 | truth | A judge that never says no proves nothing. |
 | judgement | One copy of each cluster loop acts at a time. |
 | judgement | A pod no node can take says so, in the condition a scaler reads. |

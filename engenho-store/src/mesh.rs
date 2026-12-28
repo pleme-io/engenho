@@ -1654,6 +1654,11 @@ impl StoreMesh {
             .unwrap_or_default()
     }
 
+    async fn has_vote(&self, node: RaftNodeId) -> bool {
+        let members = self.members().await;
+        members.iter().any(|(id, _, votes)| *id == node && *votes)
+    }
+
     /// Whether this member votes. One that started again does so only once the
     /// others have filled it.
     pub async fn came_back(&self, within: Duration) -> bool {
@@ -1677,11 +1682,53 @@ impl StoreMesh {
                 "this member is being filled and stands for nothing yet".into(),
             ));
         }
+        if !self.has_vote(self.node_id).await {
+            return Err(StoreError::Fatal(
+                "this member has no seat and stands for nothing".into(),
+            ));
+        }
         self.raft
             .trigger()
             .elect()
             .await
             .map_err(|e| StoreError::Fatal(e.to_string()))
+    }
+
+    /// Let `node` follow this system from `addr`, without a vote. Only the
+    /// leader can. A member that was emptied needs a number nobody had before:
+    /// it forgot whom it voted for, and under its old number it could vote
+    /// twice.
+    ///
+    /// # Errors
+    ///
+    /// This member does not lead, or no quorum took the change.
+    pub async fn admit(&self, node: RaftNodeId, addr: String) -> Result<(), StoreError> {
+        self.raft
+            .add_learner(node, BasicNode { addr }, false)
+            .await
+            .map(|_| ())
+            .map_err(|e| StoreError::ClientWriteFailed(format!("admit node {node}: {e}")))
+    }
+
+    /// Let `node` go: it has no vote any more, and nothing more is sent to it.
+    /// Only the leader can, and it may let itself go. The last voter stays.
+    ///
+    /// # Errors
+    ///
+    /// This member does not lead, `node` is the last voter, or no quorum took
+    /// the change.
+    pub async fn let_go(&self, node: RaftNodeId) -> Result<(), StoreError> {
+        let one = std::collections::BTreeSet::from([node]);
+        let change = if self.has_vote(node).await {
+            openraft::ChangeMembers::RemoveVoters(one)
+        } else {
+            openraft::ChangeMembers::RemoveNodes(one)
+        };
+        self.raft
+            .change_membership(change, false)
+            .await
+            .map(|_| ())
+            .map_err(|e| StoreError::ClientWriteFailed(format!("let node {node} go: {e}")))
     }
 
     pub async fn promote_voter(&self, node: RaftNodeId) -> Result<(), StoreError> {

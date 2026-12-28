@@ -82,6 +82,9 @@ struct Shape {
     clocks: bool,
     /// One member at a time finds its disk older, empty, torn or full.
     bad_disks: bool,
+    /// Four members share three seats: one is let go and wiped, and the one
+    /// that stood outside is let in.
+    moves: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -96,12 +99,19 @@ enum Trouble {
     Stall,
     Clock,
     Disk,
+    Move,
 }
 
 impl Shape {
+    /// How many engenhos there are, with a seat or without.
+    fn crowd(self) -> u64 {
+        MEMBERS + u64::from(self.moves)
+    }
+
     fn troubles(self) -> Vec<Trouble> {
         use Trouble::{
-            Campaign, Clock, CutLeaderOff, CutOff, CutOneWay, Disk, Drop, Restart, Slow, Stall,
+            Campaign, Clock, CutLeaderOff, CutOff, CutOneWay, Disk, Drop, Move, Restart, Slow,
+            Stall,
         };
         let mut all = vec![
             CutOff,
@@ -123,6 +133,9 @@ impl Shape {
         }
         if self.bad_disks {
             all.extend([Disk; 5]);
+        }
+        if self.moves {
+            all.extend([Move; 7]);
         }
         all
     }
@@ -173,6 +186,9 @@ impl Member {
 struct World {
     shape: Shape,
     seats: Vec<RwLock<Option<Member>>>,
+    /// The number each engenho goes by. One that forgot everything takes a new
+    /// one, so nobody votes twice under one number.
+    numbers: Vec<AtomicU64>,
     homes: Vec<Home>,
     disks: Option<tempfile::TempDir>,
     /// The member that never stops, so one holds every change to the end.
@@ -181,6 +197,8 @@ struct World {
     began: Instant,
     over: AtomicBool,
     next: AtomicU64,
+    /// How often a seat changed hands.
+    moved: AtomicU64,
     acts: Mutex<Vec<Act>>,
 }
 
@@ -188,14 +206,17 @@ impl World {
     async fn start(shape: Shape, witness: usize) -> Arc<Self> {
         let world = Self {
             shape,
-            seats: (0..MEMBERS).map(|_| RwLock::new(None)).collect(),
-            homes: (0..MEMBERS).map(|_| Home::new()).collect(),
-            disks: (shape.restarts || shape.bad_disks).then(|| tempfile::tempdir().unwrap()),
+            seats: (0..shape.crowd()).map(|_| RwLock::new(None)).collect(),
+            numbers: (1..=shape.crowd()).map(AtomicU64::new).collect(),
+            homes: (0..shape.crowd()).map(|_| Home::new()).collect(),
+            disks: (shape.restarts || shape.bad_disks || shape.moves)
+                .then(|| tempfile::tempdir().unwrap()),
             witness,
             net: FaultNet::new(),
             began: Instant::now(),
             over: AtomicBool::new(false),
             next: AtomicU64::new(1),
+            moved: AtomicU64::new(0),
             acts: Mutex::new(Vec::new()),
         };
         for at in 0..world.seats.len() {
@@ -208,8 +229,16 @@ impl World {
         Arc::new(world)
     }
 
+    fn number(&self, at: usize) -> u64 {
+        self.numbers[at].load(Ordering::Relaxed)
+    }
+
+    fn numbers(&self) -> Vec<u64> {
+        (0..self.numbers.len()).map(|at| self.number(at)).collect()
+    }
+
     async fn sit(&self, at: usize, new: bool) {
-        let id = u64::try_from(at).unwrap() + 1;
+        let id = self.number(at);
         let (listen, router) = (format!("m{id}"), self.net.node(id));
         let config = fast_config("judged").unwrap();
         let disk = self.disks.as_ref().map(|d| d.path().join(id.to_string()));
@@ -294,6 +323,81 @@ impl World {
         assert!(self.member(at).unwrap().mesh.came_back(SOON).await);
     }
 
+    /// Whoever leads, does this to its own system.
+    async fn led<T: Send + 'static, F: Future<Output = Option<T>> + Send + 'static>(
+        &self,
+        ask: impl FnOnce(Arc<StoreMesh>) -> F + Clone,
+        within: Duration,
+    ) -> Option<T> {
+        let end = Instant::now() + within;
+        while Instant::now() < end {
+            for member in self.members() {
+                if member.mesh.is_leader().await {
+                    let ask = ask.clone();
+                    let one = async move |mesh: Arc<StoreMesh>| {
+                        tokio::time::timeout(PATIENCE, ask(mesh)).await
+                    };
+                    if let Ok(Some(done)) = member.at_home(one).await {
+                        return Some(done);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        None
+    }
+
+    /// Seat everyone who stands outside. `false` when no quorum took it.
+    async fn seat_all(&self, within: Duration) -> bool {
+        let numbers = self.numbers();
+        let seat = async move |mesh: Arc<StoreMesh>| {
+            let known = mesh.members().await;
+            for id in numbers {
+                if !known.iter().any(|(node, ..)| *node == id) {
+                    mesh.admit(id, format!("m{id}")).await.ok()?;
+                }
+                if !known.iter().any(|(node, _, votes)| *node == id && *votes) {
+                    mesh.promote_voter(id).await.ok()?;
+                }
+            }
+            Some(())
+        };
+        self.led(seat, within).await.is_some()
+    }
+
+    /// Whoever stood outside takes a seat, and another gives up its own. That
+    /// one forgets everything and stands outside.
+    async fn swap(&self, dice: &mut Dice) {
+        if !self.seat_all(Duration::from_secs(2)).await {
+            return;
+        }
+        let at = loop {
+            let at = usize::try_from(dice.roll(self.shape.crowd())).unwrap();
+            if at != self.witness {
+                break at;
+            }
+        };
+        let id = self.number(at);
+        let gone = async move |mesh: Arc<StoreMesh>| {
+            let known = mesh.members().await;
+            if known.iter().any(|(node, ..)| *node == id) {
+                mesh.let_go(id).await.ok()?;
+            }
+            Some(())
+        };
+        if self.led(gone, Duration::from_secs(2)).await.is_none() {
+            return;
+        }
+        // It may still speak for a while: nobody told it.
+        tokio::time::sleep(Duration::from_millis(dice.roll(400))).await;
+        self.stop(at).await;
+        let disk = self.disks.as_ref().unwrap().path().join(id.to_string());
+        std::fs::remove_dir_all(disk).unwrap();
+        let moved = self.moved.fetch_add(1, Ordering::Relaxed);
+        self.numbers[at].store(self.shape.crowd() + moved + 1, Ordering::Relaxed);
+        self.sit(at, true).await;
+    }
+
     /// Everything the member does stands still for a while.
     fn stall(&self, at: usize, during: Duration) {
         drop(
@@ -315,7 +419,7 @@ impl World {
 
     fn any(&self, dice: &mut Dice) -> Member {
         loop {
-            let at = usize::try_from(dice.roll(MEMBERS)).unwrap();
+            let at = usize::try_from(dice.roll(self.shape.crowd())).unwrap();
             if let Some(member) = self.member(at) {
                 return member;
             }
@@ -473,16 +577,21 @@ impl World {
 
     async fn trouble(self: Arc<Self>, mut dice: Dice) {
         while !self.over.load(Ordering::Relaxed) {
-            let one = 1 + dice.roll(MEMBERS);
-            let other = 1 + (one + dice.roll(MEMBERS - 1)) % MEMBERS;
-            let rest: Vec<u64> = (1..=MEMBERS).filter(|id| *id != one).collect();
+            let numbers = self.numbers();
+            let crowd = self.shape.crowd();
+            let first = dice.roll(crowd);
+            let second = (first + 1 + dice.roll(crowd - 1)) % crowd;
+            let [first, second] = [first, second].map(|at| usize::try_from(at).unwrap());
+            let (one, other) = (numbers[first], numbers[second]);
+            let but =
+                |id: u64| -> Vec<u64> { numbers.iter().copied().filter(|n| *n != id).collect() };
             let mut leader = None;
             for member in self.members() {
                 if member.mesh.is_leader().await {
                     leader = Some(member.mesh.node_id());
                 }
             }
-            let seat = |id: u64| usize::try_from(id - 1).unwrap();
+            let seat = |id: u64| numbers.iter().position(|n| *n == id).unwrap();
             let leader_or_one = |dice: &mut Dice| match leader {
                 Some(leader) if dice.roll(3) > 0 => seat(leader),
                 _ => seat(one),
@@ -490,11 +599,10 @@ impl World {
             let troubles = self.shape.troubles();
             let which = dice.roll(troubles.len() as u64);
             match troubles[usize::try_from(which).unwrap()] {
-                Trouble::CutOff => self.net.partition(&[one], &rest),
+                Trouble::CutOff => self.net.partition(&[one], &but(one)),
                 Trouble::CutLeaderOff => {
                     if let Some(leader) = leader {
-                        let rest: Vec<u64> = (1..=MEMBERS).filter(|id| *id != leader).collect();
-                        self.net.partition(&[leader], &rest);
+                        self.net.partition(&[leader], &but(leader));
                     }
                 }
                 Trouble::CutOneWay => self.net.cut(one, other),
@@ -529,6 +637,13 @@ impl World {
                     if at != self.witness {
                         self.harm_disk(at, &mut dice).await;
                     }
+                }
+                Trouble::Move => {
+                    if dice.roll(2) == 0 {
+                        self.net
+                            .delay(one, other, Duration::from_millis(dice.roll(40)));
+                    }
+                    self.swap(&mut dice).await;
                 }
                 Trouble::Stall => {
                     let during = Duration::from_millis(200 + dice.roll(900));
@@ -598,6 +713,12 @@ async fn run(seed: u64, shape: Shape) -> History {
         history.watches.extend(watcher.await.unwrap());
     }
 
+    if shape.moves {
+        assert!(world.seat_all(SOON).await, "the healed system seats nobody");
+        let moved = world.moved.load(Ordering::Relaxed);
+        println!("seed {seed}: a seat changed hands {moved} times");
+        assert!(moved > 0, "seed {seed}: no seat changed hands");
+    }
     let last = settle(&world).await;
     for member in world.members() {
         assert!(member.mesh.wait_for_revision(last, SOON).await);
@@ -849,4 +970,47 @@ async fn a_disk_that_lies_or_fills_up_loses_no_kept_write() {
         })
         .await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn members_join_and_leave_while_the_judge_looks_on() {
+    for room in [0, 64] {
+        judged(Shape {
+            room,
+            moves: true,
+            ..Shape::default()
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn who_has_no_seat_stands_for_nothing_and_the_last_seat_is_kept() {
+    let world = World::start(
+        Shape {
+            moves: true,
+            ..Shape::default()
+        },
+        0,
+    )
+    .await;
+    let outside = world.member(3).unwrap();
+    assert!(outside.mesh.campaign().await.is_err());
+    for id in [2, 3] {
+        let go = async move |mesh: Arc<StoreMesh>| mesh.let_go(id).await.ok();
+        assert!(world.led(go, SOON).await.is_some(), "{id} goes");
+    }
+    assert!(
+        world
+            .led(async |mesh: Arc<StoreMesh>| Some(mesh.node_id()), SOON)
+            .await
+            == Some(1)
+    );
+    let last = world.member(0).unwrap();
+    assert!(
+        last.at_home(async |mesh| mesh.let_go(1).await)
+            .await
+            .is_err()
+    );
+    assert!(last.mesh.is_leader().await);
 }

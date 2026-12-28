@@ -256,6 +256,11 @@ def promises()
       ],
       [
         :truth,
+        "members join and leave while the judge looks on",
+        "The judged runs hold four engenhos and three seats. One is let go, forgets everything and stands outside, and another takes its seat, under the same faults."
+      ],
+      [
+        :truth,
         "the judge names a planted fault",
         "A judge that never says no proves nothing."
       ],
@@ -345,8 +350,8 @@ def claims()
       ],
       [
         "a node that left stays a member",
-        "engenho-store/src",
-        "RemoveNodes",
+        "engenho-runtime/src",
+        ".let_go(",
         :gone,
         "a machine that leaves is drained first and forgotten after"
       ],
