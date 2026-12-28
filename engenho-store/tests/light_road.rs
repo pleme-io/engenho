@@ -497,7 +497,7 @@ async fn a_setting_puts_any_class_back_on_the_strict_log() {
             }
         }
         for mesh in meshes {
-            Arc::try_unwrap(mesh).unwrap().terminate().await.unwrap();
+            Arc::into_inner(mesh).unwrap().terminate().await.unwrap();
         }
     }
 }
