@@ -326,7 +326,7 @@ impl World {
     /// Whoever leads, does this to its own system.
     async fn led<T: Send + 'static, F: Future<Output = Option<T>> + Send + 'static>(
         &self,
-        ask: impl FnOnce(Arc<StoreMesh>) -> F + Clone,
+        ask: impl FnOnce(Arc<StoreMesh>) -> F + Clone + Send + 'static,
         within: Duration,
     ) -> Option<T> {
         let end = Instant::now() + within;
