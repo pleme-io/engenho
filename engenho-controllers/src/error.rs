@@ -368,6 +368,7 @@ mod tests {
                     | StoreError::NoLeader
                     | StoreError::LeaderUnreachable { .. }
                     | StoreError::NotLinearizable { .. }
+                    | StoreError::Full { .. }
                     | StoreError::DirectoryStillHeld { .. } => ErrorScope::Sweep,
                 },
                 ControllerError::InvalidResource(_)

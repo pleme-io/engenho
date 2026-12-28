@@ -4,19 +4,20 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use engenho_controllers::error::ErrorScope;
 use engenho_controllers::node_lease::{heard_lease, too_soon_to_tell};
-use engenho_controllers::status::resource_version_of;
-use engenho_controllers::{Controller, ControllerError, Effect, ReconcileOutcome, ReconcileReport};
-use engenho_store::{
-    StoreMesh,
-    command::{Reason, ResourceCommand},
-    resource::ResourceKey,
+use engenho_controllers::{
+    BindOutcome, Binding, Controller, ControllerError, DEFAULT_SCHEDULER, PodSchedulingState,
+    ReconcileOutcome, ReconcileReport, StatusEditOutcome, StoreCasEnv, bind_cas, mark_gated_cas,
+    mark_unschedulable_cas,
 };
+use engenho_store::{StoreMesh, command::Reason, resource::ResourceKey};
 use serde_json::Value;
 use tracing::{debug, info, warn};
 
+use crate::affinity::Around;
 use crate::error::SchedulerError;
-use crate::filter::{Diagnosis, Filtered, filter};
+use crate::filter::{Filtered, filter};
 use crate::fit::pod_requests;
 use crate::ledger::{NodeLedger, node_name_of};
 use crate::observed::ObservedNode;
@@ -128,21 +129,47 @@ impl Scheduler {
 
         let observed = self.observe(node_values).await;
 
+        let namespaces = self.store.list("", "v1", "Namespace", None).await;
+        let mut around = Around::of(
+            observed.iter().map(ObservedNode::value),
+            all_pods.iter().map(|(_, pod)| pod),
+            namespaces.iter().map(|(_, namespace)| namespace),
+        );
+        let env = StoreCasEnv::new(&self.store, Reason::Scheduler);
+        let now = engenho_types::time::now_rfc3339_utc();
+
         for (pod_key, pod_value) in &pods {
-            if !is_pending(pod_value) {
-                continue;
-            }
+            let pod = match PodSchedulingState::of(pod_key, pod_value, DEFAULT_SCHEDULER) {
+                PodSchedulingState::Schedulable(pod) => pod,
+                PodSchedulingState::Gated => {
+                    report.pending_pods += 1;
+                    report.unschedulable += 1;
+                    let marked = mark_gated_cas(&env, pod_key, DEFAULT_SCHEDULER, &now).await;
+                    let marked =
+                        of_one_pod(pod_key, marked)?.is_some_and(StatusEditOutcome::changed);
+                    report.unschedulable_written += usize::from(marked);
+                    continue;
+                }
+                PodSchedulingState::NoRevision => {
+                    report.pending_pods += 1;
+                    report.moved += 1;
+                    continue;
+                }
+                PodSchedulingState::Bound
+                | PodSchedulingState::Terminating
+                | PodSchedulingState::OtherScheduler => continue,
+            };
             report.pending_pods += 1;
 
             let req = pod_requests(pod_value);
-            let node_name = match filter(pod_value, &req, &observed, &ledger) {
+            let node_name = match filter(pod_value, &req, &observed, &ledger, &around) {
                 Filtered::Feasible(feasible) => self.strategy.pick(pod_value, &feasible).await,
                 Filtered::Infeasible(diagnosis) => {
                     report.unschedulable += 1;
-                    if self
-                        .mark_unschedulable(pod_key, pod_value, &diagnosis)
-                        .await?
-                    {
+                    let why = diagnosis.to_string();
+                    let marked =
+                        mark_unschedulable_cas(&env, &pod, DEFAULT_SCHEDULER, why, &now).await;
+                    if of_one_pod(pod_key, marked)?.is_some_and(StatusEditOutcome::changed) {
                         report.unschedulable_written += 1;
                         warn!(
                             pod = %pod_key.label(),
@@ -167,22 +194,19 @@ impl Scheduler {
                 strategy = self.strategy.name(),
                 "binding pod"
             );
-            let patch = serde_json::json!({ "spec": { "nodeName": node_name } });
-            if !self.write(pod_key, pod_value, patch).await? {
-                report.moved += 1;
-                debug!(pod = %pod_key.label(), "the pod moved since it was read; not bound");
-                continue;
+            let bound = bind_cas(&env, pod, node_name).await;
+            match of_one_pod(pod_key, bound)? {
+                Some(BindOutcome::Bound(binding)) => {
+                    // A later pod in this same tick finds what this one took.
+                    ledger.debit(binding.node_name(), &req);
+                    around.place(pod_value, binding.node_name());
+                    report.bound.push(binding);
+                }
+                other => {
+                    report.moved += 1;
+                    debug!(pod = %pod_key.label(), ?other, "not bound; the pod moved since it was read");
+                }
             }
-
-            // Charge the chosen node so a later pending pod in THIS SAME
-            // tick can't also "fit" capacity that is now spoken for
-            // (within-tick overcommit defense).
-            ledger.debit(&node_name, &req);
-
-            report.bound.push(Binding {
-                pod_key: pod_key.clone(),
-                node_name,
-            });
         }
         if !report.bound.is_empty() || report.pending_pods > 0 {
             info!(
@@ -228,51 +252,6 @@ impl Scheduler {
         observed
     }
 
-    /// Give a pod no node admits a `PodScheduled=False /
-    /// reason=Unschedulable` condition carrying `diagnosis`, mirroring
-    /// upstream kube-scheduler. The Pod is NOT bound; its `spec.nodeName`
-    /// stays absent, so "Pending" is still the absence of a binding.
-    ///
-    /// Returns whether it wrote. A pod that already carries this exact
-    /// condition is left alone: the scheduler watches Pods, so rewriting an
-    /// unchanged condition every tick would wake the scheduler on its own
-    /// write.
-    async fn mark_unschedulable(
-        &self,
-        pod_key: &ResourceKey,
-        pod: &Value,
-        diagnosis: &Diagnosis,
-    ) -> Result<bool, SchedulerError> {
-        let condition = unschedulable_condition(diagnosis);
-        if already_marked(pod, &condition) {
-            return Ok(false);
-        }
-        let patch = serde_json::json!({
-            "status": { "phase": "Pending", "conditions": [condition] }
-        });
-        self.write(pod_key, pod, patch).await
-    }
-
-    /// Patch the pod as it was read. `false` when it moved since: whoever
-    /// moved it, another scheduler among them, woke this one with it.
-    async fn write(
-        &self,
-        key: &ResourceKey,
-        read: &Value,
-        patch: Value,
-    ) -> Result<bool, SchedulerError> {
-        let applied = self
-            .store
-            .propose(ResourceCommand::patch_cas(
-                key.clone(),
-                patch,
-                resource_version_of(read),
-                Reason::Scheduler,
-            ))
-            .await?;
-        Ok(Effect::of(applied.op).landed())
-    }
-
     /// Strategy in use (for telemetry / introspection).
     #[must_use]
     pub fn strategy_name(&self) -> &'static str {
@@ -280,29 +259,21 @@ impl Scheduler {
     }
 }
 
-/// The condition an unschedulable pod carries.
-fn unschedulable_condition(diagnosis: &Diagnosis) -> Value {
-    serde_json::json!({
-        "type": "PodScheduled",
-        "status": "False",
-        "reason": "Unschedulable",
-        "message": diagnosis.to_string(),
-    })
-}
-
-/// Does `pod` already carry `condition` (by type, status, reason and message)
-/// with phase `Pending`?
-fn already_marked(pod: &Value, condition: &Value) -> bool {
-    const KEYS: [&str; 4] = ["type", "status", "reason", "message"];
-    pod.pointer("/status/phase").and_then(Value::as_str) == Some("Pending")
-        && pod
-            .pointer("/status/conditions")
-            .and_then(Value::as_array)
-            .is_some_and(|conditions| {
-                conditions
-                    .iter()
-                    .any(|c| KEYS.iter().all(|k| c.get(k) == condition.get(k)))
-            })
+/// What was done to one pod, `None` when that failed for a reason of its own:
+/// the others are still placed.
+fn of_one_pod<T>(
+    pod: &ResourceKey,
+    done: Result<T, ControllerError>,
+) -> Result<Option<T>, SchedulerError> {
+    match done {
+        Ok(done) => Ok(Some(done)),
+        Err(e) if e.scope() == ErrorScope::Item => {
+            warn!(pod = %pod.label(), error = %e, "the pod could not be written; it waits");
+            Ok(None)
+        }
+        Err(ControllerError::Store(e)) => Err(SchedulerError::Store(e)),
+        Err(e) => Err(SchedulerError::Internal(e.to_string())),
+    }
 }
 
 /// Third-site extraction: Scheduler is the FIRST `Controller`
@@ -413,78 +384,27 @@ impl fmt::Display for TickReport {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct Binding {
-    pub pod_key: ResourceKey,
-    pub node_name: String,
-}
-
-/// A pod is pending if its `spec.nodeName` is empty/missing.
-pub fn is_pending(pod: &Value) -> bool {
-    pod.get("spec")
-        .and_then(|s| s.get("nodeName"))
-        .and_then(|n| n.as_str())
-        .is_none_or(str::is_empty)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engenho_store::command::ResourceOp;
     use serde_json::json;
 
-    #[test]
-    fn is_pending_no_spec_is_pending() {
-        let p = json!({"metadata": {"name": "x"}});
-        assert!(is_pending(&p));
-    }
-
-    #[test]
-    fn is_pending_no_nodename_is_pending() {
-        let p = json!({"spec": {"image": "x"}});
-        assert!(is_pending(&p));
-    }
-
-    #[test]
-    fn is_pending_empty_nodename_is_pending() {
-        let p = json!({"spec": {"nodeName": ""}});
-        assert!(is_pending(&p));
-    }
-
-    #[test]
-    fn is_pending_with_nodename_is_not_pending() {
-        let p = json!({"spec": {"nodeName": "node-1"}});
-        assert!(!is_pending(&p));
-    }
-
-    fn condition(message: &str) -> Value {
-        json!({ "type": "PodScheduled", "status": "False",
-                "reason": "Unschedulable", "message": message })
-    }
-
-    #[test]
-    fn a_pod_already_carrying_the_condition_is_not_rewritten() {
-        let want = condition("0/1 nodes are available: 1 node(s) were unschedulable.");
-        let mut carried = want.clone();
-        carried["lastTransitionTime"] = json!("2026-09-19T12:00:00Z");
-        let pod = json!({ "status": { "phase": "Pending", "conditions": [
-            { "type": "Initialized", "status": "True" }, carried
-        ] } });
-        assert!(already_marked(&pod, &want));
-    }
-
-    #[test]
-    fn a_changed_message_or_phase_is_rewritten() {
-        let want = condition("0/2 nodes are available: 2 node(s) were unschedulable.");
-        let stale_message = json!({ "status": { "phase": "Pending", "conditions": [
-            condition("0/1 nodes are available: 1 node(s) were unschedulable.")
-        ] } });
-        assert!(!already_marked(&stale_message, &want));
-        let no_phase = json!({ "status": { "conditions": [want.clone()] } });
-        assert!(!already_marked(&no_phase, &want));
-        assert!(!already_marked(&json!({}), &want));
-    }
-
     // ── I31: the controller report names only the counts the scheduler keeps ──
+
+    fn binding(i: usize) -> Binding {
+        let key = ResourceKey::namespaced("", "v1", "Pod", "default", i.to_string());
+        let read = json!({ "metadata": { "resourceVersion": "1" } });
+        let PodSchedulingState::Schedulable(pod) =
+            PodSchedulingState::of(&key, &read, DEFAULT_SCHEDULER)
+        else {
+            panic!("an unbound pod of ours");
+        };
+        match BindOutcome::of(ResourceOp::Patched, pod, "node-1".into()) {
+            BindOutcome::Bound(binding) => binding,
+            other => panic!("{other:?}"),
+        }
+    }
 
     /// A tick with `pending` pending pods: `bound` bound, `unschedulable`
     /// admitted by no node (of which `written` got a fresh condition), and
@@ -504,12 +424,7 @@ mod tests {
             unschedulable_written: written,
             no_nodes_observed: no_nodes,
             moved: 0,
-            bound: (0..bound)
-                .map(|i| Binding {
-                    pod_key: ResourceKey::namespaced("", "v1", "Pod", "default", i.to_string()),
-                    node_name: "node-1".into(),
-                })
-                .collect(),
+            bound: (0..bound).map(binding).collect(),
         }
     }
 

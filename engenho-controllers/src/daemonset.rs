@@ -68,6 +68,7 @@ use crate::owned_children::{
     template_object_mut,
 };
 use crate::owner::{OwnerReference, owner_ref_for};
+use crate::placement::{DaemonPlace, daemon_place, daemon_tolerations};
 use crate::reads::gvk;
 use crate::rollout::{TemplateRevision, UpdateStrategy, pod_is_failed};
 use crate::status::pod_is_ready;
@@ -75,7 +76,8 @@ use crate::sweep::{Sweep, impl_sweep_event_sink};
 use engenho_substrate::Clock;
 use engenho_types::kind::GroupVersionKind;
 
-/// `DaemonSet` controller — one node-pinned Pod per schedulable node.
+/// `DaemonSet` controller — one node-pinned Pod per node its template may
+/// stand on ([`crate::placement::daemon_place`]).
 pub struct DaemonSetController {
     store: Arc<StoreMesh>,
     namespace: Option<String>,
@@ -115,15 +117,15 @@ impl DaemonSetController {
         node.name()
     }
 
-    /// True iff a node is schedulable — i.e. NOT cordoned
-    /// (`spec.unschedulable != true`). Mirrors the self-registered
-    /// node's `spec.unschedulable == false` shape the runtime stamps.
-    fn node_is_schedulable(node: &Value) -> bool {
-        !node
-            .get("spec")
-            .and_then(|s| s.get("unschedulable"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
+    /// The template's pod as it is judged against a node.
+    fn judged(ds: &Value) -> Value {
+        let spec = ds.pointer("/spec/template/spec").cloned();
+        let mut pod = json!({ "spec": spec.unwrap_or_else(|| json!({})) });
+        let tolerations = daemon_tolerations(&pod["spec"]);
+        if let Some(spec) = pod["spec"].as_object_mut() {
+            spec.insert("tolerations".into(), Value::Array(tolerations));
+        }
+        pod
     }
 
     /// Build a node-pinned Pod from the `DaemonSet` template for `node`.
@@ -156,7 +158,10 @@ impl DaemonSetController {
             return Ok(None);
         };
         // Node-pin: pre-set spec.nodeName so the scheduler never binds it.
-        template_object_mut(&mut pod, &["spec"])?.insert("nodeName".into(), Value::from(node_name));
+        let spec = template_object_mut(&mut pod, &["spec"])?;
+        spec.insert("nodeName".into(), Value::from(node_name));
+        let tolerations = daemon_tolerations(&Value::Object(spec.clone()));
+        spec.insert("tolerations".into(), Value::Array(tolerations));
         Ok(Some((pod_name, pod)))
     }
 
@@ -267,15 +272,6 @@ impl OwnedChildrenReconciler for DaemonSetController {
         let revision = TemplateRevision::of(ds_value);
         let generation = crate::status::generation_of(ds_value).ok();
 
-        // Enumerate schedulable nodes (cluster-scoped). The desired set is
-        // one pod per schedulable node — node-pinned.
-        let nodes = self.store.list("", "v1", "Node", None).await;
-        let schedulable: std::collections::BTreeSet<String> = nodes
-            .iter()
-            .filter(|(_, n)| Self::node_is_schedulable(n))
-            .filter_map(|(_, n)| Self::node_name_of(n).map(String::from))
-            .collect();
-
         let pod_ns = crate::owned_children::child_namespace(ds_value, self.namespace.as_deref());
 
         // The nodes already covered by an owned pod. A Terminating pod
@@ -289,11 +285,26 @@ impl OwnedChildrenReconciler for DaemonSetController {
             .filter_map(|(_, p)| Self::pod_node(p).map(String::from))
             .collect();
 
+        // The desired set: one pod on each node the template may stand on, and
+        // none taken from a node that only takes no more.
+        let nodes = self.store.list("", "v1", "Node", None).await;
+        let judged = Self::judged(ds_value);
+        let schedulable: std::collections::BTreeSet<String> = nodes
+            .iter()
+            .filter_map(|(_, node)| Some((Self::node_name_of(node)?, node)))
+            .filter(|(name, node)| match daemon_place(&judged, node) {
+                DaemonPlace::Start => true,
+                DaemonPlace::Stay => covered.contains(*name),
+                DaemonPlace::Off => false,
+            })
+            .map(|(name, _)| name.to_string())
+            .collect();
+
         let mut commands = Vec::new();
         let mut deleting: std::collections::BTreeSet<&ResourceKey> =
             std::collections::BTreeSet::new();
 
-        // Create one pod per schedulable node NOT yet covered, stamped with
+        // Create one pod per such node NOT yet covered, stamped with
         // the template revision it is built from.
         for node_name in &schedulable {
             if covered.contains(node_name) {
@@ -318,7 +329,7 @@ impl OwnedChildrenReconciler for DaemonSetController {
             });
         }
 
-        // Delete owned pods whose node no longer exists / is unschedulable
+        // Delete owned pods whose node no longer exists / may not run them
         // (node removed → pod GC'd). Owner-ref GC covers DS deletion; this
         // covers the per-node case.
         for (pod_key, pod_value) in owned {
@@ -571,20 +582,6 @@ mod tests {
     // ── unit: pure helpers ────────────────────────────────────────────
 
     #[test]
-    fn node_is_schedulable_default_and_cordon() {
-        assert!(DaemonSetController::node_is_schedulable(
-            &json!({"spec": {}})
-        ));
-        assert!(DaemonSetController::node_is_schedulable(&json!({})));
-        assert!(DaemonSetController::node_is_schedulable(
-            &json!({"spec": {"unschedulable": false}})
-        ));
-        assert!(!DaemonSetController::node_is_schedulable(
-            &json!({"spec": {"unschedulable": true}})
-        ));
-    }
-
-    #[test]
     fn build_pod_for_node_pins_node_and_inherits_namespace() {
         let ds = json!({
             "metadata": {"name": "vector", "namespace": "observability"},
@@ -639,40 +636,72 @@ mod tests {
     // ── integration over the store ────────────────────────────────────
 
     #[tokio::test]
-    async fn one_pod_per_schedulable_node_namespace_inherited() {
+    async fn one_pod_per_node_a_cordoned_one_too_and_namespace_inherited() {
         let store = test_store().await;
         seed_node(&store, "node-A", true).await;
         seed_node(&store, "node-B", true).await;
-        seed_node(&store, "node-C", false).await; // cordoned → no pod
+        seed_node(&store, "node-C", false).await;
         let uid = seed_ds(&store, "observability", "vector").await;
 
         let c = DaemonSetController::new(store.clone(), None);
         c.tick().await.unwrap();
 
-        // Exactly 2 pods (one per schedulable node), both in the DS namespace,
-        // both node-pinned + owned by the DS.
+        // One pod per node, in the DS namespace, node-pinned + owned by the DS.
         let pods = store.list("", "v1", "Pod", Some("observability")).await;
         let owned: Vec<_> = pods
             .iter()
             .filter(|(_, p)| crate::owner::is_owned_by(p, &uid))
             .collect();
-        assert_eq!(owned.len(), 2, "one pod per schedulable node (C cordoned)");
+        assert_eq!(owned.len(), 3, "a daemon pod tolerates a cordon");
 
         for (key, pod) in &owned {
             assert_eq!(key.namespace.as_deref(), Some("observability"));
             let node = DaemonSetController::pod_node(pod).unwrap();
-            assert!(
-                node == "node-A" || node == "node-B",
-                "pinned to a schedulable node"
-            );
+            assert!(["node-A", "node-B", "node-C"].contains(&node));
         }
-        // No pod on the cordoned node-C.
-        assert!(
-            !owned
-                .iter()
-                .any(|(_, p)| DaemonSetController::pod_node(p) == Some("node-C")),
-            "cordoned node must get no daemon pod"
-        );
+    }
+
+    #[tokio::test]
+    async fn a_daemon_pod_is_only_where_its_template_lets_it_be() {
+        let store = test_store().await;
+        let put_node = async |name: &str, labels: Value, taints: Value| {
+            let key = ResourceKey::cluster_scoped("", "v1", "Node", name);
+            let node = json!({
+                "kind": "Node", "apiVersion": "v1",
+                "metadata": { "name": name, "labels": labels },
+                "spec": { "taints": taints }
+            });
+            let put = ResourceCommand::put(key, node, Reason::Operator);
+            store.propose(put).await.unwrap();
+        };
+        put_node("gpu", json!({ "gpu": "true" }), json!([])).await;
+        put_node("plain", json!({}), json!([])).await;
+        let ds = json!({
+            "kind": "DaemonSet", "apiVersion": "apps/v1",
+            "metadata": { "name": "driver", "namespace": "default" },
+            "spec": { "template": {
+                "metadata": { "labels": { "app": "driver" } },
+                "spec": { "nodeSelector": { "gpu": "true" },
+                          "containers": [{ "name": "c", "image": "img" }] }
+            } }
+        });
+        let key = ResourceKey::namespaced("apps", "v1", "DaemonSet", "default", "driver");
+        let put = ResourceCommand::put(key, ds, Reason::Operator);
+        store.propose(put).await.unwrap();
+        let c = DaemonSetController::new(store.clone(), None);
+        let on = async || -> Vec<String> {
+            c.tick().await.unwrap();
+            let pods = store.list("", "v1", "Pod", Some("default")).await;
+            pods.into_iter().map(|(key, _)| key.name).collect()
+        };
+        assert_eq!(on().await, ["driver-gpu"]);
+        let taint = |effect: &str| json!([{ "key": "dedicated", "effect": effect }]);
+        put_node("gpu", json!({ "gpu": "true" }), taint("NoSchedule")).await;
+        assert_eq!(on().await, ["driver-gpu"], "one that runs there stays");
+        put_node("gpu", json!({ "gpu": "true" }), taint("NoExecute")).await;
+        assert!(on().await.is_empty());
+        put_node("gpu", json!({ "gpu": "true" }), taint("NoSchedule")).await;
+        assert!(on().await.is_empty(), "and none is started there");
     }
 
     #[tokio::test]

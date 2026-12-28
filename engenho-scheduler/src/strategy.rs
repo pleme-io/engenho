@@ -79,6 +79,7 @@ impl SchedulingStrategy for RoundRobinStrategy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::affinity::Around;
     use crate::filter::{Filtered, filter};
     use crate::fit::pod_requests;
     use crate::ledger::NodeLedger;
@@ -131,7 +132,13 @@ mod tests {
     async fn picks(strategy: &RoundRobinStrategy, nodes: &[ObservedNode], n: usize) -> Vec<String> {
         let pod = pending_pod();
         let ledger = NodeLedger::seed(nodes.iter().map(ObservedNode::value), []);
-        let Filtered::Feasible(feasible) = filter(&pod, &pod_requests(&pod), nodes, &ledger) else {
+        let Filtered::Feasible(feasible) = filter(
+            &pod,
+            &pod_requests(&pod),
+            nodes,
+            &ledger,
+            &Around::default(),
+        ) else {
             panic!("the fixture has a feasible node");
         };
         let mut out = Vec::with_capacity(n);

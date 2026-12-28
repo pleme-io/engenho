@@ -1,8 +1,7 @@
 //! T2.5 — how a scheduler reads a pod, and the two writes it makes to one.
 //!
 //! ★ THE DEFECTS this module is the fix for, all in engenho-scheduler's tick
-//! as this module was written (the scheduler adopts it in its own change;
-//! until then they stand there):
+//! as this module was written:
 //!
 //!   * **The bind was unconditional.** `spec.nodeName` was merged in with no
 //!     precondition, on a pod read at the top of the tick. A pod deleted,
@@ -17,7 +16,7 @@
 //!
 //! ★ THE SHAPE.
 //!
-//!   * [`PodSchedulingState::of`] classifies a pod into one of five named
+//!   * [`PodSchedulingState::of`] classifies a pod into one of six named
 //!     states. Only [`PodSchedulingState::Schedulable`] carries a
 //!     [`Schedulable`]: the pod's key and the revision it was read at. Its
 //!     fields are private and nothing else builds one.
@@ -58,6 +57,9 @@ pub const POD_SCHEDULED: &str = "PodScheduled";
 /// The `PodScheduled=False` reason for a pod no node admits.
 pub const UNSCHEDULABLE: &str = "Unschedulable";
 
+/// The `PodScheduled=False` reason for a pod its gates hold back.
+pub const SCHEDULING_GATED: &str = "SchedulingGated";
+
 /// How a pod stands, for a scheduler named `scheduler`.
 ///
 /// The states are checked in the order declared: a bound pod is `Bound`
@@ -73,6 +75,8 @@ pub enum PodSchedulingState {
     /// Unbound, and `spec.schedulerName` names another scheduler, or holds
     /// something that is not a name.
     OtherScheduler,
+    /// Unbound and ours, and `spec.schedulingGates` holds it back.
+    Gated,
     /// Unbound and ours, with no parseable `metadata.resourceVersion`: a
     /// bind could not be conditioned on the pod as read.
     NoRevision,
@@ -90,6 +94,8 @@ impl PodSchedulingState {
             Self::Terminating
         } else if !names_scheduler(pod, scheduler) {
             Self::OtherScheduler
+        } else if is_gated(pod) {
+            Self::Gated
         } else {
             match resource_version_of(pod) {
                 None => Self::NoRevision,
@@ -114,6 +120,12 @@ fn is_bound(pod: &Value) -> bool {
     pod.pointer("/spec/nodeName")
         .and_then(Value::as_str)
         .is_some_and(|node| !node.is_empty())
+}
+
+fn is_gated(pod: &Value) -> bool {
+    pod.pointer("/spec/schedulingGates")
+        .and_then(Value::as_array)
+        .is_some_and(|gates| !gates.is_empty())
 }
 
 /// `spec.schedulerName` is `scheduler`, or unset (absent, `null` or empty),
@@ -351,14 +363,56 @@ where
     E: CasEnv + ?Sized,
 {
     let desired = unschedulable_condition(message);
-    edit_status_cas(env, &pod.key, |live| {
-        if !matches!(
-            PodSchedulingState::of(&pod.key, live, scheduler),
+    let ours = |state| {
+        matches!(
+            state,
             PodSchedulingState::Schedulable(_) | PodSchedulingState::NoRevision
-        ) {
+        )
+    };
+    mark(env, &pod.key, scheduler, &desired, ours, now).await
+}
+
+/// Give the pod at `key` a `PodScheduled=False / reason=SchedulingGated`
+/// condition, as [`mark_unschedulable_cas`] gives its own.
+///
+/// # Errors
+///
+/// As [`edit_status_cas`].
+pub async fn mark_gated_cas<E>(
+    env: &E,
+    key: &ResourceKey,
+    scheduler: &str,
+    now: &str,
+) -> Result<StatusEditOutcome, ControllerError>
+where
+    E: CasEnv + ?Sized,
+{
+    let desired = DesiredCondition {
+        condition_type: POD_SCHEDULED,
+        status: ConditionStatus::False,
+        reason: SCHEDULING_GATED,
+        message: "Scheduling is blocked due to non-empty scheduling gates".to_owned(),
+    };
+    let ours = |state| state == PodSchedulingState::Gated;
+    mark(env, key, scheduler, &desired, ours, now).await
+}
+
+async fn mark<E>(
+    env: &E,
+    key: &ResourceKey,
+    scheduler: &str,
+    desired: &DesiredCondition,
+    ours: impl Fn(PodSchedulingState) -> bool + Send + Sync,
+    now: &str,
+) -> Result<StatusEditOutcome, ControllerError>
+where
+    E: CasEnv + ?Sized,
+{
+    edit_status_cas(env, key, |live| {
+        if !ours(PodSchedulingState::of(key, live, scheduler)) {
             return Ok(StatusEdit::Superseded);
         }
-        let mut fields = upsert_condition(live, &desired, now)?
+        let mut fields = upsert_condition(live, desired, now)?
             .into_status_fields()
             .unwrap_or_default();
         if live.pointer("/status/phase").is_none_or(Value::is_null) {

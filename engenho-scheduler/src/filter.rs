@@ -31,9 +31,8 @@
 //!
 //! The type proves [`filter`] ran. It does not prove `filter` ran against the
 //! same [`NodeLedger`] the scheduler debits afterwards; the scheduler holds one
-//! ledger per tick at one call site. Pod affinity, anti-affinity and topology
-//! spread ([`crate::affinity`]) are not plugins yet, and preemption
-//! ([`crate::preemption`]) is not wired.
+//! ledger per tick at one call site. Preemption ([`crate::preemption`]) is not
+//! wired.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -41,13 +40,15 @@ use std::num::NonZeroUsize;
 
 use serde_json::Value;
 
+use engenho_controllers::placement;
+
+use crate::affinity::{Around, Rules};
 use crate::capability::{
     CapabilityMatcher, LabelCapabilityMatcher, NodeCapabilities, Requirement, WorkloadRequirements,
 };
 use crate::fit::PodRequests;
 use crate::ledger::NodeLedger;
 use crate::observed::ObservedNode;
-use crate::predicates;
 
 /// Declare the plugin enum, its run order and its names from ONE list.
 ///
@@ -94,11 +95,18 @@ filter_plugins! {
     NodeName,
     /// The node's labels satisfy the pod's `spec.nodeSelector`.
     NodeSelector,
+    /// The node's labels and name satisfy the pod's required node affinity.
+    NodeAffinity,
     Capability,
     /// The pod tolerates every `NoSchedule` / `NoExecute` taint on the node.
     TaintToleration,
     /// The pod's requests fit the node's remaining capacity in the ledger.
     Resources,
+    /// The pod's `DoNotSchedule` spread constraints hold with it there.
+    PodTopologySpread,
+    /// The pod's required affinity and anti-affinity hold there, and those of
+    /// the pods that stand there.
+    InterPodAffinity,
 }
 
 impl FilterPlugin {
@@ -106,7 +114,7 @@ impl FilterPlugin {
     ///
     /// `req` is the pod's effective requests ([`crate::pod_requests`]) and
     /// `ledger` the tick's capacity books; only [`Self::Resources`] reads
-    /// them.
+    /// them. `rules` is what the pods on the nodes mean for `pod`.
     ///
     /// # Errors
     ///
@@ -117,17 +125,24 @@ impl FilterPlugin {
         req: &PodRequests,
         node: &ObservedNode,
         ledger: &NodeLedger,
+        rules: &Rules,
     ) -> Result<(), Rejection> {
         match self {
             Self::NodeReady => refuse_unless(node.is_ready(), Rejection::NotReady),
             Self::Cordon => {
-                refuse_unless(!predicates::is_cordoned(node.value()), Rejection::Cordoned)
+                refuse_unless(!placement::is_cordoned(node.value()), Rejection::Cordoned)
             }
             Self::NodeName => bindable_name(pod, node).map(drop),
             Self::NodeSelector => refuse_unless(
-                predicates::matches_node_selector(pod, node.value()),
+                placement::matches_node_selector(pod, node.value()),
                 Rejection::NodeSelectorMismatch,
             ),
+            Self::NodeAffinity => refuse_unless(
+                placement::matches_node_affinity(pod, node.value()),
+                Rejection::NodeAffinityMismatch,
+            ),
+            Self::PodTopologySpread => rules.admit_spread(node.value()),
+            Self::InterPodAffinity => rules.admit_beside(node.value()),
             Self::Capability => match LabelCapabilityMatcher.unmet(
                 &WorkloadRequirements::infer(pod),
                 &NodeCapabilities::observe(node.value()),
@@ -135,7 +150,7 @@ impl FilterPlugin {
                 Some(requirement) => Err(Rejection::MissingCapability { requirement }),
                 None => Ok(()),
             },
-            Self::TaintToleration => match predicates::untolerated_taint(pod, node.value()) {
+            Self::TaintToleration => match placement::untolerated_taint(pod, node.value()) {
                 Some(taint) => Err(Rejection::UntoleratedTaint { key: taint.key }),
                 None => Ok(()),
             },
@@ -170,7 +185,7 @@ fn refuse_unless(admitted: bool, rejection: Rejection) -> Result<(), Rejection> 
 /// the same plugin a pin to another node does.
 fn bindable_name<'n>(pod: &Value, node: &'n ObservedNode) -> Result<&'n str, Rejection> {
     node.name()
-        .filter(|name| !name.is_empty() && predicates::node_name_matches(pod, node.value()))
+        .filter(|name| !name.is_empty() && placement::node_name_matches(pod, node.value()))
         .ok_or(Rejection::NodeNameMismatch)
 }
 
@@ -190,6 +205,8 @@ pub enum Rejection {
     NodeNameMismatch,
     /// [`FilterPlugin::NodeSelector`].
     NodeSelectorMismatch,
+    /// [`FilterPlugin::NodeAffinity`].
+    NodeAffinityMismatch,
     MissingCapability {
         requirement: Requirement,
     },
@@ -204,6 +221,19 @@ pub enum Rejection {
     /// [`FilterPlugin::Resources`]: a request could not be read, so the pod
     /// fits no node (see [`crate::fit`]).
     UnreadableRequests,
+    /// [`FilterPlugin::PodTopologySpread`]: the skew would pass `maxSkew`.
+    SpreadExceeded,
+    /// [`FilterPlugin::PodTopologySpread`]: the node is in no domain.
+    SpreadUnlabelled,
+    /// [`FilterPlugin::InterPodAffinity`]: nobody it must stand by is there.
+    AffinityUnsatisfied,
+    /// [`FilterPlugin::InterPodAffinity`]: somebody it keeps off is there.
+    AntiAffinityViolated,
+    /// [`FilterPlugin::InterPodAffinity`]: somebody there keeps it off.
+    ExistingAntiAffinityViolated,
+    /// [`FilterPlugin::InterPodAffinity`]: an affinity or spread rule of the
+    /// pod could not be read, so no node can be said to keep it.
+    UnreadableRule,
 }
 
 impl Rejection {
@@ -215,9 +245,15 @@ impl Rejection {
             Self::Cordoned => FilterPlugin::Cordon,
             Self::NodeNameMismatch => FilterPlugin::NodeName,
             Self::NodeSelectorMismatch => FilterPlugin::NodeSelector,
+            Self::NodeAffinityMismatch => FilterPlugin::NodeAffinity,
             Self::MissingCapability { .. } => FilterPlugin::Capability,
             Self::UntoleratedTaint { .. } => FilterPlugin::TaintToleration,
             Self::InsufficientResources | Self::UnreadableRequests => FilterPlugin::Resources,
+            Self::SpreadExceeded | Self::SpreadUnlabelled => FilterPlugin::PodTopologySpread,
+            Self::AffinityUnsatisfied
+            | Self::AntiAffinityViolated
+            | Self::ExistingAntiAffinityViolated
+            | Self::UnreadableRule => FilterPlugin::InterPodAffinity,
         }
     }
 }
@@ -230,6 +266,7 @@ impl fmt::Display for Rejection {
             Self::Cordoned => f.write_str("node(s) were unschedulable"),
             Self::NodeNameMismatch => f.write_str("node(s) didn't match the requested node name"),
             Self::NodeSelectorMismatch => f.write_str("node(s) didn't match Pod's node selector"),
+            Self::NodeAffinityMismatch => f.write_str("node(s) didn't match Pod's node affinity"),
             Self::MissingCapability {
                 requirement: Requirement::Unreadable(key),
             } => write!(
@@ -245,6 +282,22 @@ impl fmt::Display for Rejection {
             Self::InsufficientResources => f.write_str("node(s) had insufficient cpu/memory"),
             Self::UnreadableRequests => {
                 f.write_str("node(s) could not fit the Pod's unreadable resource requests")
+            }
+            Self::SpreadExceeded => {
+                f.write_str("node(s) didn't match pod topology spread constraints")
+            }
+            Self::SpreadUnlabelled => f.write_str(
+                "node(s) didn't match pod topology spread constraints (missing required label)",
+            ),
+            Self::AffinityUnsatisfied => f.write_str("node(s) didn't match pod affinity rules"),
+            Self::AntiAffinityViolated => {
+                f.write_str("node(s) didn't match pod anti-affinity rules")
+            }
+            Self::ExistingAntiAffinityViolated => {
+                f.write_str("node(s) didn't satisfy existing pods anti-affinity rules")
+            }
+            Self::UnreadableRule => {
+                f.write_str("node(s) could not be judged by the Pod's unreadable placement rule")
             }
         }
     }
@@ -384,16 +437,17 @@ pub fn admit<'n>(
     req: &PodRequests,
     node: &'n ObservedNode,
     ledger: &NodeLedger,
+    rules: &Rules,
 ) -> Result<Candidate<'n>, Rejection> {
     for plugin in FilterPlugin::ALL {
-        plugin.check(pod, req, node, ledger)?;
+        plugin.check(pod, req, node, ledger, rules)?;
     }
     let name = bindable_name(pod, node)?;
     Ok(Candidate { name, node })
 }
 
 /// The Filter stage: run every [`FilterPlugin`] for `pod` against every
-/// observed node.
+/// observed node, and keep those `pod` prefers.
 ///
 /// The only constructor of [`Feasible`].
 #[must_use]
@@ -402,11 +456,13 @@ pub fn filter<'n>(
     req: &PodRequests,
     nodes: &'n [ObservedNode],
     ledger: &NodeLedger,
+    around: &Around<'_>,
 ) -> Filtered<'n> {
+    let rules = around.rules(pod);
     let mut admitted = Vec::new();
     let mut rejections: BTreeMap<Rejection, NonZeroUsize> = BTreeMap::new();
     for node in nodes {
-        match admit(pod, req, node, ledger) {
+        match admit(pod, req, node, ledger, &rules) {
             Ok(candidate) => admitted.push(candidate),
             Err(rejection) => {
                 rejections
@@ -416,7 +472,7 @@ pub fn filter<'n>(
             }
         }
     }
-    let mut admitted = admitted.into_iter();
+    let mut admitted = rules.prefer(pod, admitted).into_iter();
     match admitted.next() {
         Some(head) => Filtered::Feasible(Feasible {
             head,
@@ -486,7 +542,7 @@ mod tests {
     fn only_rejection(pod: &Value, node: ObservedNode) -> Option<Rejection> {
         let nodes = [node];
         let ledger = ledger_of(&nodes);
-        match filter(pod, &pod_requests(pod), &nodes, &ledger) {
+        match filter(pod, &pod_requests(pod), &nodes, &ledger, &Around::default()) {
             Filtered::Feasible(_) => None,
             Filtered::Infeasible(d) => d.iter().next().map(|(r, _)| r.clone()),
             Filtered::NoNodesObserved => panic!("one node was observed"),
@@ -503,7 +559,8 @@ mod tests {
     #[test]
     fn plugins_run_in_the_documented_order_under_their_own_names() {
         use FilterPlugin::{
-            Capability, Cordon, NodeName, NodeReady, NodeSelector, Resources, TaintToleration,
+            Capability, Cordon, InterPodAffinity, NodeAffinity, NodeName, NodeReady, NodeSelector,
+            PodTopologySpread, Resources, TaintToleration,
         };
         assert_eq!(
             FilterPlugin::ALL,
@@ -512,9 +569,12 @@ mod tests {
                 Cordon,
                 NodeName,
                 NodeSelector,
+                NodeAffinity,
                 Capability,
                 TaintToleration,
-                Resources
+                Resources,
+                PodTopologySpread,
+                InterPodAffinity
             ][..]
         );
         let names: Vec<String> = FilterPlugin::ALL.iter().map(ToString::to_string).collect();
@@ -525,9 +585,12 @@ mod tests {
                 "Cordon",
                 "NodeName",
                 "NodeSelector",
+                "NodeAffinity",
                 "Capability",
                 "TaintToleration",
-                "Resources"
+                "Resources",
+                "PodTopologySpread",
+                "InterPodAffinity"
             ]
         );
     }
@@ -541,7 +604,7 @@ mod tests {
         let p = pod(json!({}));
         for plugin in FilterPlugin::ALL {
             assert_eq!(
-                plugin.check(&p, &pod_requests(&p), &n, &ledger),
+                plugin.check(&p, &pod_requests(&p), &n, &ledger, &Rules::default()),
                 Ok(()),
                 "{plugin}"
             );
@@ -671,7 +734,7 @@ mod tests {
         ];
         let ledger = ledger_of(&nodes);
         let p = pod(json!({ "nodeSelector": { "gpu": "true" } }));
-        let out = filter(&p, &pod_requests(&p), &nodes, &ledger);
+        let out = filter(&p, &pod_requests(&p), &nodes, &ledger, &Around::default());
         assert_eq!(names(&out), ["b-gpu", "c-gpu"]);
     }
 
@@ -680,7 +743,7 @@ mod tests {
         let ledger = NodeLedger::default();
         let p = pod(json!({}));
         assert!(matches!(
-            filter(&p, &pod_requests(&p), &[], &ledger),
+            filter(&p, &pod_requests(&p), &[], &ledger, &Around::default()),
             Filtered::NoNodesObserved
         ));
     }
@@ -702,7 +765,9 @@ mod tests {
         ];
         let ledger = ledger_of(&nodes);
         let p = pod(json!({}));
-        let Filtered::Infeasible(d) = filter(&p, &pod_requests(&p), &nodes, &ledger) else {
+        let Filtered::Infeasible(d) =
+            filter(&p, &pod_requests(&p), &nodes, &ledger, &Around::default())
+        else {
             panic!("every node is excluded");
         };
         assert_eq!(d.nodes_observed(), 3);
@@ -748,6 +813,27 @@ mod tests {
             ),
             (FilterPlugin::TaintToleration, tainted, pod(json!({}))),
             (
+                FilterPlugin::NodeAffinity,
+                ready("n"),
+                pod(json!({ "affinity": { "nodeAffinity": {
+                    "requiredDuringSchedulingIgnoredDuringExecution": { "nodeSelectorTerms": [] }
+                } } })),
+            ),
+            (
+                FilterPlugin::PodTopologySpread,
+                ready("n"),
+                pod(
+                    json!({ "topologySpreadConstraints": [{ "maxSkew": 1, "topologyKey": "zone" }] }),
+                ),
+            ),
+            (
+                FilterPlugin::InterPodAffinity,
+                ready("n"),
+                pod(
+                    json!({ "topologySpreadConstraints": [{ "maxSkew": 0, "topologyKey": "zone" }] }),
+                ),
+            ),
+            (
                 FilterPlugin::Resources,
                 ready("n"),
                 pod(json!({ "containers": [{ "name": "c",
@@ -756,8 +842,9 @@ mod tests {
         ];
         for (plugin, node, p) in cases {
             let ledger = ledger_of(std::slice::from_ref(&node));
+            let rules = Around::default().rules(&p);
             let rejection = plugin
-                .check(&p, &pod_requests(&p), &node, &ledger)
+                .check(&p, &pod_requests(&p), &node, &ledger, &rules)
                 .expect_err(plugin.name());
             assert_eq!(rejection.plugin(), plugin, "{rejection}");
         }
@@ -768,7 +855,9 @@ mod tests {
         let nodes = [ready("a"), ready("b"), ready("c")];
         let ledger = ledger_of(&nodes);
         let p = pod(json!({}));
-        let Filtered::Feasible(fs) = filter(&p, &pod_requests(&p), &nodes, &ledger) else {
+        let Filtered::Feasible(fs) =
+            filter(&p, &pod_requests(&p), &nodes, &ledger, &Around::default())
+        else {
             panic!("all three are feasible");
         };
         assert_eq!(fs.len().get(), 3);

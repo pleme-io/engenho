@@ -15,6 +15,8 @@ enum Requirement {
     NotIn(String, Vec<String>),
     Exists(String),
     DoesNotExist(String),
+    Above(String, i64),
+    Below(String, i64),
     Unreadable,
 }
 
@@ -41,15 +43,58 @@ impl LabelSelector {
         Self { requirements }
     }
 
+    /// Read the rows of a node selector term, which may also compare numbers.
+    #[must_use]
+    pub fn of_node(rows: &[Value]) -> Self {
+        let requirements = rows.iter().map(|row| {
+            let key = row.get("key").and_then(Value::as_str).map(str::to_string);
+            let bound = match row
+                .get("values")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+            {
+                Some([one]) => one.as_str().and_then(|n| n.parse().ok()),
+                _ => None,
+            };
+            match (row.get("operator").and_then(Value::as_str), key, bound) {
+                (Some("Gt"), Some(key), Some(bound)) => Requirement::Above(key, bound),
+                (Some("Lt"), Some(key), Some(bound)) => Requirement::Below(key, bound),
+                _ => expression(row),
+            }
+        });
+        Self {
+            requirements: requirements.collect(),
+        }
+    }
+
+    /// The same selector, asking also that `key` is `value`.
+    #[must_use]
+    pub fn and_in(mut self, key: &str, value: &str) -> Self {
+        self.requirements
+            .push(Requirement::In(key.to_string(), vec![value.to_string()]));
+        self
+    }
+
+    /// The same selector, asking also that `key` is not `value`.
+    #[must_use]
+    pub fn and_not_in(mut self, key: &str, value: &str) -> Self {
+        self.requirements
+            .push(Requirement::NotIn(key.to_string(), vec![value.to_string()]));
+        self
+    }
+
     /// Whether every requirement holds of `labels`. An unreadable one never
     /// does.
     #[must_use]
     pub fn matches(&self, labels: &BTreeMap<String, String>) -> bool {
+        let number = |key: &str| labels.get(key).and_then(|has| has.parse::<i64>().ok());
         self.requirements.iter().all(|r| match r {
             Requirement::In(key, any) => labels.get(key).is_some_and(|has| any.contains(has)),
             Requirement::NotIn(key, none) => labels.get(key).is_none_or(|has| !none.contains(has)),
             Requirement::Exists(key) => labels.contains_key(key),
             Requirement::DoesNotExist(key) => !labels.contains_key(key),
+            Requirement::Above(key, bound) => number(key).is_some_and(|has| has > *bound),
+            Requirement::Below(key, bound) => number(key).is_some_and(|has| has < *bound),
             Requirement::Unreadable => false,
         })
     }

@@ -10,7 +10,7 @@ use engenho_controllers::{
     current_replicaset, is_owned_by,
 };
 use engenho_scheduler::{
-    FilterPlugin, Headroom, NodeLedger, ObservedNode, holds_capacity, pod_requests,
+    Around, FilterPlugin, Headroom, NodeLedger, ObservedNode, holds_capacity, pod_requests,
 };
 use engenho_store::{ImageInconsistency, ImageTripwire, ResourceKey};
 use serde_json::Value;
@@ -53,6 +53,7 @@ pub(super) fn node_overcommitted(nodes: &[Value], pods: &[Value]) -> Vec<Match> 
 pub(super) fn bound_pod_rejected(
     nodes: &[Value],
     pods: &[Value],
+    namespaces: &[Value],
     leases: &[Value],
     now: &str,
 ) -> Vec<Match> {
@@ -88,10 +89,11 @@ pub(super) fn bound_pod_rejected(
             .enumerate()
             .filter(|(j, _)| *j != i)
             .map(|(_, p)| p);
-        let ledger = NodeLedger::seed(std::iter::once(node), others);
+        let ledger = NodeLedger::seed(std::iter::once(node), others.clone());
+        let rules = Around::of(nodes, others, namespaces).rules(pod);
         let req = pod_requests(pod);
         for plugin in FilterPlugin::ALL {
-            if let Err(rejection) = plugin.check(pod, &req, &observed, &ledger) {
+            if let Err(rejection) = plugin.check(pod, &req, &observed, &ledger, &rules) {
                 found.push(Match {
                     subject: subject.clone(),
                     finding: Finding::Rejected(rejection),

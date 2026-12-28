@@ -86,6 +86,7 @@ pub mod outbound;
 pub mod owned_children;
 pub mod owner;
 pub mod pdb;
+pub mod placement;
 pub mod plantio;
 pub mod plantio_pipeline;
 pub mod pod_scheduling;
@@ -197,7 +198,7 @@ pub use plantio_pipeline::{
 };
 pub use pod_scheduling::{
     BindOutcome, Binding, DEFAULT_SCHEDULER, PodSchedulingState, Schedulable, bind_cas,
-    mark_unschedulable_cas,
+    mark_gated_cas, mark_unschedulable_cas,
 };
 pub use pod_template::{NormalizedTemplate, POD_TEMPLATE_HASH_LABEL, TemplateHash};
 pub use pv_binder::{

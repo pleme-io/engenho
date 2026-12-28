@@ -528,7 +528,7 @@ def rungs()
       owes: 4,
       gives: "pods on two machines are one system to each other"
     },
-    {name: :leave, owes: 12, gives: "machines come and go and nothing is lost"},
+    {name: :leave, owes: 11, gives: "machines come and go and nothing is lost"},
     {
       name: :breathe,
       owes: 14,
@@ -1062,12 +1062,6 @@ def owed()
           "any member can be elected a voter and none is named one",
           "what is held is changed only under its newest number"
         ]
-      ],
-      [
-        :leave,
-        "a rule of placement is obeyed or refused, never ignored",
-        "Affinity and spread are judged, or the pod says they cannot be.",
-        []
       ],
       [
         :leave,

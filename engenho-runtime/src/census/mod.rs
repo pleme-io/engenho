@@ -206,6 +206,7 @@ impl fmt::Display for Gvk {
 enum Builtin {
     Node,
     Pod,
+    Namespace,
     Lease,
     Deployment,
     ReplicaSet,
@@ -221,6 +222,7 @@ impl Builtin {
         let (group, version, kind) = match self {
             Self::Node => ("", "v1", "Node"),
             Self::Pod => ("", "v1", "Pod"),
+            Self::Namespace => ("", "v1", "Namespace"),
             Self::Lease => ("coordination.k8s.io", "v1", "Lease"),
             Self::Deployment => ("apps", "v1", "Deployment"),
             Self::ReplicaSet => ("apps", "v1", "ReplicaSet"),
@@ -749,7 +751,8 @@ async fn run_at<S: Source + ?Sized>(
             let nodes = report.read(source, &Builtin::Node.gvk()).await?;
             let pods = report.read(source, &Builtin::Pod.gvk()).await?;
             let leases = report.read(source, &Builtin::Lease.gvk()).await?;
-            predicates::bound_pod_rejected(&nodes, &pods, &leases, now)
+            let namespaces = report.read(source, &Builtin::Namespace.gvk()).await?;
+            predicates::bound_pod_rejected(&nodes, &pods, &namespaces, &leases, now)
         }
         Predicate::DeploymentWouldRoll => {
             let deployments = report.read(source, &Builtin::Deployment.gvk()).await?;

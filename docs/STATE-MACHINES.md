@@ -38,7 +38,7 @@
 | ⑤ | Store write path | store | `engenho-store/src/{mesh,state,watch}.rs` | ✅ in-memory; disk pending C4 |
 | ⑥ | Derivation / materialization | substrate | `engenho-substrate/src/quorum.rs::QuorumTracker` · `engenho-substrate/src/{receipt,derivation,shape,ledger,roca}.rs` | 🟡 quorum fold only; no lifecycle FSM; no running path drives it |
 | ⑦ | Pod lifecycle (kubelet) | control | `engenho-kubelet/src/kubelet.rs` | 🟡 start path; stop/probes pending |
-| ⑧ | Scheduler placement | control | `engenho-scheduler/src/scheduler.rs` | 🟡 RoundRobin |
+| ⑧ | Scheduler placement | control | `engenho-scheduler/src/scheduler.rs` | ✅ |
 | ⑨ | Controller reconcile | control | `engenho-controllers/src/controller.rs` | ✅ generic trait + core set |
 | ⑩ | Fonte convergence (7-beat) | source-of-truth | `engenho-fonte/src/lib.rs` | 🔴 mock-universe; real M1.x |
 | ⑪ | Face lifecycle | revoada | `engenho-revoada/src/face.rs` | ✅ start/stop; verbs per impl |
@@ -284,12 +284,14 @@ kubelet patches `status.phase=Running` + `Ready=True` + `podIP`, which
 
 ## ⑧ Scheduler placement (`engenho-scheduler/src/scheduler.rs`)
 
-**States:** `Unscheduled → PlacementDecision → {Placeable → Scheduled |
-Unplaceable → (retry)}`. `SchedulingStrategy::pick(pod, candidates) →
-Option<node>`; schedulable ⇔ not-cordoned ∧ Ready (optimistic for nodes
-with no status). On Placeable: patch `spec.nodeName` (`Reason::Scheduler`);
-kubelet ⑦ on that node takes over. Today: `RoundRobinStrategy` (rotating
-cursor). Planned: BestFit/Priority/affinity/taint filters.
+**States** (`PodSchedulingState`): `Bound`, `Terminating`, `OtherScheduler`,
+`Gated`, `NoRevision`, `Schedulable`. Only the last is placed. Every filter
+plugin is run against every node: ready, cordon, name, selector, node affinity,
+capability, taints, resources, topology spread, pod affinity. Of the nodes left,
+those the pod prefers stay, and the strategy (`RoundRobinStrategy`) picks one.
+The bind is written at the version that was read, so of two schedulers one binds.
+A pod no node admits carries `PodScheduled=False` with the count for each reason.
+`DaemonSet` pods are judged by the same rules (`placement.rs`).
 
 ---
 

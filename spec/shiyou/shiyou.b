@@ -371,6 +371,11 @@ def promises()
       ],
       [
         :truth,
+        "a rule of placement is obeyed or refused and never ignored",
+        "Affinity, spread and gates are judged by whoever places a pod, and a rule nobody can read refuses every node by name."
+      ],
+      [
+        :truth,
         "an address is given once whichever member is asked",
         "An object of its own holds each one, made only where none is, so the history says whose it is."
       ],
@@ -478,13 +483,6 @@ def claims()
         "HOST_NETWORK_POD_IP: &str = \"127.0.0.1\"",
         :there,
         "a pod on one machine reaches a pod on another"
-      ],
-      [
-        "the scheduler ignores affinity and spread, and says nothing",
-        "engenho-scheduler/src/filter.rs",
-        "check_affinity(",
-        :gone,
-        "a rule of placement is obeyed or refused, never ignored"
       ],
       [
         "a node cannot say which cloud machine it is",

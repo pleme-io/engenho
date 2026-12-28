@@ -28,8 +28,9 @@
 //!         ↓
 //!   for each pending pod:
 //!     filter(pod, nodes): every FilterPlugin, in order
-//!       NodeReady → Cordon → NodeName → NodeSelector
-//!         → TaintToleration → Resources
+//!       NodeReady → Cordon → NodeName → NodeSelector → NodeAffinity
+//!         → Capability → TaintToleration → Resources
+//!         → PodTopologySpread → InterPodAffinity
 //!         ↓
 //!     Feasible(set)     → SchedulingStrategy::pick(pod, &set) -> String
 //!                         StoreMesh::propose(Patch {"spec":{"nodeName":"node-X"}})
@@ -51,12 +52,12 @@ pub mod filter;
 pub mod fit;
 pub mod ledger;
 pub mod observed;
-pub mod predicates;
 pub mod preemption;
 pub mod scheduler;
 pub mod scope;
 pub mod strategy;
 
+pub use affinity::{Around, Rules};
 pub use capability::{
     CapabilityMatcher, LabelCapabilityMatcher, NodeCapabilities, Requirement, Runtime,
     WorkloadRequirements,

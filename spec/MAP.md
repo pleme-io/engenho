@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 58 | 140 | 14 | 0 |
+| 59 | 139 | 13 | 0 |
 
 ```mermaid
 flowchart LR
@@ -304,7 +304,7 @@ flowchart TD
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 15<br/>a second machine joins with the binary we ship"]
   reach["reach · 4<br/>pods on two machines are one system to each other"]
-  leave["leave · 12<br/>machines come and go and nothing is lost"]
+  leave["leave · 11<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
   renew["renew · 5<br/>a chart changes what machines are made of"]
@@ -440,7 +440,6 @@ flowchart TD
 - ⚪ **a system has one three or five seats and everyone else follows**. Two engenhos have one seat; a sixth vote would only make writes wait.
 - ⚪ **any member can be elected a voter and none is named one**. Members are scored on what is seen of them; a short life counts against.
 - ⚪ **every duty is taken up by any engenho and none is given by name**. When one goes quiet, another holds its duties within a declared time.
-- ⚪ **a rule of placement is obeyed or refused, never ignored**. Affinity and spread are judged, or the pod says they cannot be.
 - ⚪ **a volume follows its pod to another machine**. Attach and detach are called, and one machine at a time holds a disk.
 - ⚪ **one surviving voter is made the whole by a person's word**. The others are shut out first, and what may be lost is told.
 - ⚪ **a leader that was replaced can change nothing outside**. What it asks of a cloud or a disk carries a number the newer leader has passed.
@@ -538,7 +537,6 @@ Read from the code. When the code changes, the check says so.
 | pods on a node that died stay bound to it | `engenho-runtime/src` | a machine that vanishes gives its pods back |
 | no node has its own range of pod addresses | `engenho-runtime/src` | a pod on one machine reaches a pod on another |
 | a native pod says its address is loopback | `engenho-kubelet/src/native_backend.rs` | a pod on one machine reaches a pod on another |
-| the scheduler ignores affinity and spread, and says nothing | `engenho-scheduler/src/filter.rs` | a rule of placement is obeyed or refused, never ignored |
 | a node cannot say which cloud machine it is | `engenho-runtime/src` | a machine joins without holding the system key |
 | a volume is never attached to a machine | `engenho-runtime/src` | a volume follows its pod to another machine |
 | nothing here asks a cloud for a machine | `engenho-runtime/src` | a second try at one claim buys one machine |
@@ -787,6 +785,7 @@ Each is held by a test of the same name.
 | hands | With less than the declared room left on its disk, what makes or grows an object is refused by name, and a person is told before that. |
 | hands | The mesh is in it, off until a config names the system and where to bind. |
 | hands | Each writes against the version it read, so the second is refused and looks again. |
+| truth | Affinity, spread and gates are judged by whoever places a pod, and a rule nobody can read refuses every node by name. |
 | truth | An object of its own holds each one, made only where none is, so the history says whose it is. |
 | truth | `ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go. |
 | truth | Those that may change an object are asked first, then its schema is checked, then those that judge. |
