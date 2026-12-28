@@ -164,7 +164,8 @@ pub use owned_task::{OwnedTask, TaskStop};
 pub use pagination::{ContinueInvalid, ContinueToken, ListPage, PageAtRevision};
 pub use patch_apply::{
     Gvk, JsonPath, ListKeyDefaults, ListMergeStrategy, MockPatchEnv, OpenApiPatchEnv, PatchBody,
-    PatchDirective, PatchError, PatchSchemaEnv, apply as apply_patch_algorithm, list_element_key,
+    PatchDirective, PatchError, PatchSchemaEnv, StructuralPatchEnv, apply as apply_patch_algorithm,
+    list_element_key, strategic_merge,
 };
 #[cfg(feature = "mesh-quic")]
 pub use peer_table::{Peer, PeerTable, PeerTableError};

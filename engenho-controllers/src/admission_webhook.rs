@@ -63,7 +63,7 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 
 use engenho_store::patch_apply::{
-    Gvk, MockPatchEnv, PatchBody, PatchSchemaEnv, apply as apply_patch,
+    Gvk, MockPatchEnv, PatchBody, PatchError, PatchSchemaEnv, apply as apply_patch,
 };
 use engenho_types::patch::PatchType;
 
@@ -340,9 +340,14 @@ pub trait WebhookConfigSource: Send + Sync {
         None
     }
 
-    /// Every `ValidatingAdmissionPolicy`, and every binding of one.
-    async fn policies(&self) -> (Vec<Value>, Vec<Value>) {
+    /// Every policy of `kind`, and every binding of one.
+    async fn policies(&self, _kind: &str) -> (Vec<Value>, Vec<Value>) {
         (Vec::new(), Vec::new())
+    }
+
+    /// The schema of a custom kind in one version.
+    async fn schema(&self, _group: &str, _version: &str, _kind: &str) -> Option<Value> {
+        None
     }
 
     /// A namespace as it is stored.
@@ -723,19 +728,19 @@ pub fn apply_webhook_patch(
     ops: &Value,
     gvk: &Gvk,
 ) -> Result<Value, WebhookError> {
-    let body = PatchBody::from_raw(PatchType::Json, ops.clone()).map_err(|e| {
-        WebhookError::PatchApply {
-            webhook: webhook_name.to_string(),
-            reason: e.to_string(),
-        }
-    })?;
-    // json-patch is pure (touches no schema env) — the mock env is never
-    // consulted; pass one to satisfy the signature.
-    let env: &dyn PatchSchemaEnv = &MockPatchEnv::new();
-    apply_patch(PatchType::Json, object, &body, env, gvk).map_err(|e| WebhookError::PatchApply {
+    json_patched(object, ops, gvk).map_err(|e| WebhookError::PatchApply {
         webhook: webhook_name.to_string(),
         reason: e.to_string(),
     })
+}
+
+/// `object` with the operations of a JSON patch done to it.
+pub(crate) fn json_patched(object: &Value, ops: &Value, gvk: &Gvk) -> Result<Value, PatchError> {
+    let body = PatchBody::from_raw(PatchType::Json, ops.clone())?;
+    // json-patch is pure (touches no schema env) — the mock env is never
+    // consulted; pass one to satisfy the signature.
+    let env: &dyn PatchSchemaEnv = &MockPatchEnv::new();
+    apply_patch(PatchType::Json, object, &body, env, gvk)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1010,9 +1015,13 @@ impl MutatingWebhookPlugin {
         })
     }
 
-    /// The policies and their bindings.
-    pub(crate) async fn policies(&self) -> (Vec<Value>, Vec<Value>) {
-        self.source.policies().await
+    /// The policies of `kind` and their bindings.
+    pub(crate) async fn policies(&self, kind: &str) -> (Vec<Value>, Vec<Value>) {
+        self.source.policies(kind).await
+    }
+
+    pub(crate) async fn schema(&self, of: &Gvk) -> Option<Value> {
+        self.source.schema(&of.group, &of.version, &of.kind).await
     }
 
     /// A namespace, or null when it is not there.

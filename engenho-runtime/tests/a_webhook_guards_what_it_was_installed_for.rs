@@ -1001,3 +1001,86 @@ async fn a_webhook_may_mend_an_object_before_it_is_judged() {
     rt.shutdown().await.unwrap();
     guard.server.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_written_as_expressions_may_change_an_object() {
+    const BETA: &str = "/apis/admissionregistration.k8s.io/v1beta1";
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, api) = boot(dir.path(), AdmissionWebhooks::Enforce).await;
+    let policies = [BETA, "/mutatingadmissionpolicies"].concat();
+    let policy = |name: &str, again: &str, mutations: Value| {
+        json!({
+            "apiVersion": "admissionregistration.k8s.io/v1beta1",
+            "kind": "MutatingAdmissionPolicy",
+            "metadata": { "name": name },
+            "spec": {
+                "matchConstraints": { "resourceRules": [{
+                    "operations": ["CREATE"],
+                    "apiGroups": [""], "apiVersions": ["v1"], "resources": ["pods"]
+                }] },
+                "reinvocationPolicy": again,
+                "mutations": mutations
+            }
+        })
+    };
+    let wrong = policy(
+        "wrong",
+        "Never",
+        json!([{ "patchType": "ApplyConfiguration",
+                 "applyConfiguration": { "expression": "Nothing{ spec: 1 }" } }]),
+    );
+    let (status, said) = api.send(Method::POST, &policies, Some(&wrong)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+
+    // The first sees what the second did, because it asks to.
+    api.make(
+        &policies,
+        &policy(
+            "a-counts",
+            "IfNeeded",
+            json!([{ "patchType": "JSONPatch", "jsonPatch": { "expression":
+                "[JSONPatch{ op: 'add', path: '/metadata/annotations', \
+                   value: {'containers': string(object.spec.containers.size())} }]" } }]),
+        ),
+    )
+    .await;
+    api.make(
+        &policies,
+        &policy(
+            "b-sidecar",
+            "Never",
+            json!([{ "patchType": "ApplyConfiguration", "applyConfiguration": { "expression":
+                "Object{ spec: Object.spec{ containers: [Object.spec.containers{ \
+                   name: 'beside', image: object.spec.containers[0].image }] } }" } }]),
+        ),
+    )
+    .await;
+    let (status, said) = api.make_pod("before", json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    assert_eq!(
+        said["spec"]["containers"].as_array().unwrap().len(),
+        1,
+        "nobody bound them"
+    );
+    for name in ["a-counts", "b-sidecar"] {
+        api.make(
+            &[BETA, "/mutatingadmissionpolicybindings"].concat(),
+            &json!({
+                "apiVersion": "admissionregistration.k8s.io/v1beta1",
+                "kind": "MutatingAdmissionPolicyBinding",
+                "metadata": { "name": name },
+                "spec": { "policyName": name }
+            }),
+        )
+        .await;
+    }
+    let (status, said) = api.make_pod("after", json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    let containers = said["spec"]["containers"].as_array().unwrap();
+    assert_eq!(containers.len(), 2, "{said}");
+    assert_eq!(containers[1]["name"], "beside");
+    assert_eq!(containers[1]["image"], containers[0]["image"]);
+    assert_eq!(said["metadata"]["annotations"]["containers"], "2");
+
+    rt.shutdown().await.unwrap();
+}

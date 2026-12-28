@@ -10,7 +10,7 @@ use crate::conditions::Reason;
 
 const KUSTOMIZATION_FILES: [&str; 3] = ["kustomization.yaml", "kustomization.yml", "Kustomization"];
 
-const CLUSTER_SCOPED: [&str; 18] = [
+const CLUSTER_SCOPED: [&str; 20] = [
     "Namespace",
     "Node",
     "PersistentVolume",
@@ -29,6 +29,8 @@ const CLUSTER_SCOPED: [&str; 18] = [
     "ValidatingWebhookConfiguration",
     "ValidatingAdmissionPolicy",
     "ValidatingAdmissionPolicyBinding",
+    "MutatingAdmissionPolicy",
+    "MutatingAdmissionPolicyBinding",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

@@ -3986,7 +3986,7 @@ struct Parts {
 
 /// What a write is put to, in this order. The quota goes last: nothing after
 /// it may refuse what it set aside room for.
-fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> [Arc<dyn AdmissionWebhook>; 6] {
+fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> [Arc<dyn AdmissionWebhook>; 7] {
     use engenho_apiserver::webhook_admission::{installed_webhooks, policies_in_force};
     use engenho_config::AdmissionWebhooks;
     use engenho_controllers::admission::Half;
@@ -4002,11 +4002,19 @@ fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> [Arc<dyn AdmissionWebhoo
     let range = |half| Arc::new(LimitRangePlugin::new(store.clone(), half, limits));
     let webhooks =
         |half| Arc::new(installed_webhooks(store, asks(boot.admission_webhooks)).with_half(half));
+    let policies = |half| {
+        Arc::new(policies_in_force(
+            store,
+            half,
+            asks(boot.admission_policies),
+        ))
+    };
     [
         range(Half::Fill),
+        policies(Half::Fill),
         webhooks(Half::Fill),
         webhooks(Half::Judge),
-        Arc::new(policies_in_force(store, asks(boot.admission_policies))),
+        policies(Half::Judge),
         range(Half::Judge),
         Arc::new(ResourceQuotaPlugin::new(store.clone(), limits)),
     ]

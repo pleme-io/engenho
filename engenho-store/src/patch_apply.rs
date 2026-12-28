@@ -914,6 +914,33 @@ impl PatchSchemaEnv for OpenApiPatchEnv {
     }
 }
 
+/// How the lists of a custom kind merge, from its own `openAPIV3Schema`.
+pub struct StructuralPatchEnv<'a>(pub &'a Value);
+
+impl StructuralPatchEnv<'_> {
+    fn field(&self, json_path: &JsonPath) -> Option<&Value> {
+        json_path.segments().iter().try_fold(self.0, |at, name| {
+            let at = at.get("items").unwrap_or(at);
+            at.get("properties")
+                .and_then(|fields| fields.get(name))
+                .or_else(|| at.get("additionalProperties").filter(|any| any.is_object()))
+        })
+    }
+}
+
+impl PatchSchemaEnv for StructuralPatchEnv<'_> {
+    fn merge_strategy(&self, _gvk: &Gvk, json_path: &JsonPath) -> ListMergeStrategy {
+        self.field(json_path)
+            .and_then(strategy_from_field)
+            .unwrap_or(ListMergeStrategy::Replace)
+    }
+
+    fn list_key_default(&self, _gvk: &Gvk, json_path: &JsonPath, key: &str) -> Option<Value> {
+        let row = self.field(json_path)?.get("items")?;
+        row.get("properties")?.get(key)?.get("default").cloned()
+    }
+}
+
 /// Resolve a list strategy by walking the vendored OpenAPI v3 document for
 /// `gvk` along `json_path`. `None` when no document/schema/field is found.
 fn resolve_from_openapi(gvk: &Gvk, json_path: &JsonPath) -> Option<ListMergeStrategy> {
@@ -1764,5 +1791,39 @@ mod tests {
             sidecar["image"], "envoy:1.30",
             "sidecar untouched via real OpenAPI env"
         );
+    }
+
+    #[test]
+    fn the_lists_of_a_custom_kind_merge_as_its_schema_says() {
+        let schema = json!({ "properties": { "spec": { "properties": {
+            "rows": {
+                "type": "array",
+                "x-kubernetes-list-type": "map", "x-kubernetes-list-map-keys": ["name"],
+                "items": { "properties": {
+                    "name": { "type": "string", "default": "x" },
+                    "tags": { "type": "array", "x-kubernetes-list-type": "set" }
+                } }
+            },
+            "words": { "type": "array" }
+        } } } });
+        let env = StructuralPatchEnv(&schema);
+        let kind = Gvk::new("example.com", "v1", "Widget");
+        let spec = JsonPath::root().child("spec");
+        let rows = spec.child("rows");
+        assert_eq!(
+            env.merge_strategy(&kind, &rows),
+            ListMergeStrategy::MergeByKey(vec!["name".into()])
+        );
+        assert_eq!(
+            env.merge_strategy(&kind, &rows.child("tags")),
+            ListMergeStrategy::Set
+        );
+        assert_eq!(env.list_key_default(&kind, &rows, "name"), Some(json!("x")));
+        for atomic in ["words", "nowhere"] {
+            assert_eq!(
+                env.merge_strategy(&kind, &spec.child(atomic)),
+                ListMergeStrategy::Replace
+            );
+        }
     }
 }

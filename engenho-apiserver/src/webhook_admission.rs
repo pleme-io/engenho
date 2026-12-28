@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use engenho_controllers::MutatingWebhookPlugin;
+use engenho_controllers::admission::Half;
 use engenho_controllers::admission_policy::PolicyPlugin;
 use engenho_controllers::admission_webhook::{
     Asks, Destination, Pluralizer, StoreServiceResolver, WebhookCaller, WebhookConfigSource,
@@ -39,8 +40,12 @@ impl StoreWebhookConfigSource {
     }
 
     async fn every(&self, group: &str, kind: &str) -> Vec<Value> {
+        let version = RESOURCE_CATALOG
+            .iter()
+            .find(|d| d.group == group && d.kind == kind)
+            .map_or("v1", |d| d.version);
         self.store
-            .list(group, "v1", kind, None)
+            .list(group, version, kind, None)
             .await
             .into_iter()
             .map(|(_, v)| v)
@@ -77,13 +82,24 @@ impl WebhookConfigSource for StoreWebhookConfigSource {
         Some(labels)
     }
 
-    async fn policies(&self) -> (Vec<Value>, Vec<Value>) {
-        let policies = self.every(GROUP, "ValidatingAdmissionPolicy").await;
+    async fn policies(&self, kind: &str) -> (Vec<Value>, Vec<Value>) {
+        let policies = self.every(GROUP, kind).await;
         if policies.is_empty() {
             return (policies, Vec::new());
         }
-        let bindings = self.every(GROUP, "ValidatingAdmissionPolicyBinding").await;
+        let bindings = self.every(GROUP, &[kind, "Binding"].concat()).await;
         (policies, bindings)
+    }
+
+    async fn schema(&self, group: &str, version: &str, kind: &str) -> Option<Value> {
+        self.definition(group, kind)
+            .await?
+            .pointer("/spec/versions")?
+            .as_array()?
+            .iter()
+            .find(|v| v.get("name").and_then(Value::as_str) == Some(version))?
+            .pointer("/schema/openAPIV3Schema")
+            .cloned()
     }
 
     async fn namespace(&self, namespace: &str) -> Option<Value> {
@@ -172,10 +188,11 @@ pub fn installed_webhooks(store: &Arc<StoreMesh>, asks: Asks) -> MutatingWebhook
     .with_asks(asks)
 }
 
-/// The policies in force in `store`. It goes last in its chain.
+/// The policies in force in `store`: those that change what is written, or
+/// those that judge it.
 #[must_use]
-pub fn policies_in_force(store: &Arc<StoreMesh>, asks: Asks) -> PolicyPlugin {
-    PolicyPlugin::new(Arc::new(installed_webhooks(store, Asks::Off)), asks)
+pub fn policies_in_force(store: &Arc<StoreMesh>, half: Half, asks: Asks) -> PolicyPlugin {
+    PolicyPlugin::new(Arc::new(installed_webhooks(store, Asks::Off)), half, asks)
 }
 
 #[cfg(test)]

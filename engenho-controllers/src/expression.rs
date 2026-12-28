@@ -11,9 +11,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use base64::Engine as _;
+use cel::common::ast::{EntryExpr, Expr, LiteralValue, MapEntryExpr, MapExpr, StructExpr};
+use cel::common::types::CelString;
 use cel::extractors::This;
 use cel::objects::{Key, Map, OptionalValue};
-use cel::{Context, Env, ExecutionError, Program, RuntimeOptions, Value as Cel, extensions};
+use cel::parser::Expression;
+use cel::{Context, Env, ExecutionError, RuntimeOptions, Value as Cel, extensions};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -52,7 +55,13 @@ static LANGUAGE: LazyLock<Option<Arc<Env>>> = LazyLock::new(|| {
     Some(Arc::new(env))
 });
 
-static READ: LazyLock<Mutex<HashMap<String, Arc<Program>>>> = LazyLock::new(Mutex::default);
+/// Expressions kept read.
+type Kept = LazyLock<Mutex<HashMap<String, Arc<Expression>>>>;
+
+static READ: Kept = LazyLock::new(Mutex::default);
+
+/// The same for what may also make an object: see [`made`].
+static MAKING: Kept = LazyLock::new(Mutex::default);
 
 fn language() -> Result<Arc<Env>, ExpressionError> {
     LANGUAGE
@@ -60,20 +69,101 @@ fn language() -> Result<Arc<Env>, ExpressionError> {
         .ok_or_else(|| ExpressionError::Unreadable("the language could not be put together".into()))
 }
 
-fn read(source: &str) -> Result<Arc<Program>, ExpressionError> {
-    let mut kept = READ.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(program) = kept.get(source) {
-        return Ok(program.clone());
+fn read(source: &str, making: bool) -> Result<Arc<Expression>, ExpressionError> {
+    let kept = if making { &MAKING } else { &READ };
+    let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(expression) = kept.get(source) {
+        return Ok(expression.clone());
     }
-    let program = language()?
+    let mut expression = language()?
         .compile(source)
-        .map(Arc::new)
-        .map_err(|e| ExpressionError::Unreadable(e.to_string()))?;
+        .map_err(|e| ExpressionError::Unreadable(e.to_string()))?
+        .expression()
+        .clone();
+    if making {
+        made(&mut expression)?;
+    }
+    let expression = Arc::new(expression);
     if kept.len() >= KEPT {
         kept.clear();
     }
-    kept.insert(source.to_string(), program.clone());
-    Ok(program)
+    kept.insert(source.to_string(), expression.clone());
+    Ok(expression)
+}
+
+/// Read `Object{…}`, `Object.spec{…}` and `JSONPatch{…}` as the maps they
+/// stand for. The language knows a type only by a name declared beforehand,
+/// and these are named after the fields of whatever object is being changed.
+fn made(expression: &mut Expression) -> Result<(), ExpressionError> {
+    match &mut expression.expr {
+        Expr::Call(call) => call
+            .target
+            .as_deref_mut()
+            .into_iter()
+            .chain(&mut call.args)
+            .try_for_each(made),
+        Expr::Comprehension(over) => [
+            &mut over.iter_range,
+            &mut over.accu_init,
+            &mut over.loop_cond,
+            &mut over.loop_step,
+            &mut over.result,
+        ]
+        .into_iter()
+        .try_for_each(made),
+        Expr::List(list) => list.elements.iter_mut().try_for_each(made),
+        Expr::Map(map) => map
+            .entries
+            .iter_mut()
+            .try_for_each(|entry| match &mut entry.expr {
+                EntryExpr::MapEntry(entry) => {
+                    made(&mut entry.key).and_then(|()| made(&mut entry.value))
+                }
+                EntryExpr::StructField(field) => made(&mut field.value),
+            }),
+        Expr::Select(select) => made(&mut select.operand),
+        Expr::Struct(of) => {
+            let map = fields_of(of)?;
+            expression.expr = Expr::Map(map);
+            Ok(())
+        }
+        Expr::Unspecified | Expr::Ident(_) | Expr::Literal(_) => Ok(()),
+    }
+}
+
+fn fields_of(of: &mut StructExpr) -> Result<MapExpr, ExpressionError> {
+    let name = of.type_name.as_str();
+    let patch = name == "JSONPatch";
+    if !patch && name != "Object" && !name.starts_with("Object.") {
+        return Err(ExpressionError::Unreadable(
+            ["there is no type ", name].concat(),
+        ));
+    }
+    let mut map = MapExpr {
+        entries: std::mem::take(&mut of.entries),
+    };
+    for entry in &mut map.entries {
+        let EntryExpr::StructField(field) = &mut entry.expr else {
+            continue;
+        };
+        if patch && !["op", "path", "from", "value"].contains(&field.field.as_str()) {
+            return Err(ExpressionError::Unreadable(
+                ["JSONPatch has no field ", &field.field].concat(),
+            ));
+        }
+        made(&mut field.value)?;
+        entry.expr = EntryExpr::MapEntry(MapEntryExpr {
+            key: Expression {
+                id: entry.id,
+                expr: Expr::Literal(LiteralValue::String(CelString::from(unspelled(
+                    &field.field,
+                )))),
+            },
+            value: std::mem::take(&mut field.value),
+            optional: field.optional,
+        });
+    }
+    Ok(map)
 }
 
 /// A JSON value as the language sees it. A whole number is an `int`, as a
@@ -137,6 +227,22 @@ fn spelled(field: &str) -> String {
         .replace('.', "__dot__")
         .replace('-', "__dash__")
         .replace('/', "__slash__")
+}
+
+/// The field an expression spells so: [`spelled`] undone.
+fn unspelled(field: &str) -> String {
+    if let Some(word) = field
+        .strip_prefix("__")
+        .and_then(|rest| rest.strip_suffix("__"))
+        .filter(|word| WORDS.contains(word))
+    {
+        return word.to_string();
+    }
+    field
+        .replace("__dot__", ".")
+        .replace("__dash__", "-")
+        .replace("__slash__", "/")
+        .replace("__underscores__", "__")
 }
 
 /// A value as the language is shown it.
@@ -232,7 +338,15 @@ fn shaped(schema: &Value, value: &Value, root: bool) -> Cel {
 /// # Errors
 /// Why it cannot.
 pub fn readable(source: &str) -> Result<(), ExpressionError> {
-    read(source).map(drop)
+    read(source, false).map(drop)
+}
+
+/// The same of an expression that may make an object: see [`Scope::making`].
+///
+/// # Errors
+/// Why it cannot.
+pub fn readable_making(source: &str) -> Result<(), ExpressionError> {
+    read(source, true).map(drop)
 }
 
 /// Whether `source` names `name`.
@@ -240,7 +354,7 @@ pub fn readable(source: &str) -> Result<(), ExpressionError> {
 /// # Errors
 /// It cannot be read.
 pub fn uses(source: &str, name: &str) -> Result<bool, ExpressionError> {
-    Ok(read(source)?.references().has_variable(name))
+    Ok(read(source, false)?.references().has_variable(name))
 }
 
 fn pattern(function: &str, source: &str) -> Result<regex::Regex, ExecutionError> {
@@ -264,8 +378,16 @@ fn find_all(This(text): This<Arc<String>>, sought: Arc<String>) -> Result<Cel, E
     )))
 }
 
+/// A name as a step of the path a JSON patch names.
+fn escape_key(key: Arc<String>) -> Result<Cel, ExecutionError> {
+    Ok(Cel::from(key.replace('~', "~0").replace('/', "~1")))
+}
+
 /// What the names in an expression stand for.
-pub struct Scope(Context<'static, 'static>);
+pub struct Scope {
+    context: Context<'static, 'static>,
+    making: bool,
+}
 
 impl Scope {
     /// # Errors
@@ -286,16 +408,28 @@ impl Scope {
         context
             .add_function("find", find)
             .and_then(|()| context.add_function("findAll", find_all))
+            .and_then(|()| context.add_function("jsonpatch.escapeKey", escape_key))
             .map_err(|e| ExpressionError::Failed(e.to_string()))?;
         for (name, value) in names {
             context.add_variable_from_value(name, value.0);
         }
-        Ok(Self(context))
+        Ok(Self {
+            context,
+            making: false,
+        })
+    }
+
+    /// From here on an expression may make an object: `Object{…}`,
+    /// `Object.spec{…}`, and so on down, and `JSONPatch{…}`.
+    #[must_use]
+    pub fn making(mut self) -> Self {
+        self.making = true;
+        self
     }
 
     /// Let `name` stand for `value` from here on.
     pub fn name(&mut self, name: &str, value: Seen) {
-        self.0.add_variable_from_value(name, value.0);
+        self.context.add_variable_from_value(name, value.0);
     }
 
     /// What `source` stands for here.
@@ -306,9 +440,19 @@ impl Scope {
         self.answer(source).map(Seen)
     }
 
+    /// The same, as JSON.
+    ///
+    /// # Errors
+    /// It cannot be read, it fails, or JSON cannot say what it answers.
+    pub fn json(&self, source: &str) -> Result<Value, ExpressionError> {
+        self.answer(source)?
+            .json()
+            .map_err(|e| ExpressionError::Failed(e.to_string()))
+    }
+
     fn answer(&self, source: &str) -> Result<Cel, ExpressionError> {
-        read(source)?
-            .execute(&self.0)
+        self.context
+            .resolve(read(source, self.making)?.as_ref())
             .map_err(|e| ExpressionError::Failed(e.to_string()))
     }
 
@@ -490,5 +634,23 @@ mod tests {
         assert_eq!(judge(&["true", "1 == 1"]), Ok(true));
         assert_eq!(judge(&["object.missing", "false"]), Ok(false));
         assert!(judge(&["object.missing", "true"]).is_err());
+    }
+
+    #[test]
+    fn an_object_is_made_only_where_one_may_be() {
+        let object = json!({ "metadata": { "name": "web" } });
+        let source = "has(object.spec) ? Object{} : Object{ metadata: Object.metadata{ \
+                      labels: {'of': object.metadata.name}, ?none: optional.none(), \
+                      a__dash__b: [1].map(n, Object.metadata.x{ n: n }) } }";
+        assert!(scope(&object).json(source).is_err());
+        assert_eq!(
+            scope(&object).making().json(source).unwrap(),
+            json!({ "metadata": { "labels": { "of": "web" }, "a-b": [{ "n": 1 }] } })
+        );
+        assert!(readable_making("Other{ a: 1 }").is_err());
+        assert!(readable_making("JSONPatch{ operation: 'add' }").is_err());
+        for name in ["in", "a-b", "a.b/c", "a__b", "plain"] {
+            assert_eq!(unspelled(&spelled(name)), name);
+        }
     }
 }

@@ -346,6 +346,11 @@ def promises()
       ],
       [
         :truth,
+        "a policy written as expressions may change an object",
+        "A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch."
+      ],
+      [
+        :truth,
         "a namespace given a share is refused past it",
         "`ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go."
       ],

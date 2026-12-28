@@ -496,6 +496,35 @@ pub const KIND_CATALOG: &[KindEntry] = &[
         opaque: true,
         subresources: &[],
     },
+    // Kubernetes 1.34 serves these two in v1beta1 only.
+    KindEntry {
+        kind: "MutatingAdmissionPolicy",
+        openapi_key: "",
+        group: "admissionregistration.k8s.io",
+        version: "v1beta1",
+        resource: "mutatingadmissionpolicies",
+        cluster_scoped: true,
+        module: "",
+        short_names: &[],
+        singular: "mutatingadmissionpolicy",
+        categories: &["api-extensions"],
+        opaque: true,
+        subresources: &[Subresource::Status],
+    },
+    KindEntry {
+        kind: "MutatingAdmissionPolicyBinding",
+        openapi_key: "",
+        group: "admissionregistration.k8s.io",
+        version: "v1beta1",
+        resource: "mutatingadmissionpolicybindings",
+        cluster_scoped: true,
+        module: "",
+        short_names: &[],
+        singular: "mutatingadmissionpolicybinding",
+        categories: &["api-extensions"],
+        opaque: true,
+        subresources: &[],
+    },
     // ════════════════════════════════════════════════════════════════════
     // CONFORMANCE-BREADTH OPAQUE KINDS (M0.0.4 catalog expansion).
     //
