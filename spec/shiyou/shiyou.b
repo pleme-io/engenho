@@ -321,6 +321,11 @@ def promises()
       ],
       [
         :truth,
+        "the schemas of a group served by another server are shown",
+        "The OpenAPI documents hold them beside engenho's own, which has the last word on a name; custom kinds have theirs too."
+      ],
+      [
+        :truth,
         "a custom kind is converted by its own webhook",
         "Its versions are one set of objects, each kept once; a version that cannot be converted is refused and never relabelled."
       ],

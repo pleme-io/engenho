@@ -72,14 +72,42 @@ const NOT_PASSED: [&str; 11] = [
     "authorization",
 ];
 
-type Shown = BTreeMap<(String, String), (Remote, Instant, Option<Vec<APIResource>>)>;
+/// What each server said last, for as long as it is shown.
+struct Lately<T>(Mutex<BTreeMap<(String, String), (Remote, Instant, Option<T>)>>);
+
+impl<T: Clone> Lately<T> {
+    fn new() -> Self {
+        Self(Mutex::default())
+    }
+
+    async fn said(&self, remote: &Remote, ask: impl Future<Output = Option<T>>) -> Option<T> {
+        let at = (remote.group.clone(), remote.version.clone());
+        {
+            let shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some((_, _, said)) = shown
+                .get(&at)
+                .filter(|(of, when, _)| of == remote && when.elapsed() < SHOWN_FOR)
+            {
+                return said.clone();
+            }
+        }
+        let said = ask.await;
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(at, (remote.clone(), Instant::now(), said.clone()));
+        said
+    }
+}
 
 /// Sends requests on to the servers the cluster's `APIService`s name.
 pub struct Aggregator {
     store: Arc<StoreMesh>,
     resolver: StoreServiceResolver,
     client: OutboundClient,
-    shown: Mutex<Shown>,
+    resources: Lately<Vec<APIResource>>,
+    documents: Lately<String>,
+    definitions: Lately<BTreeMap<String, Value>>,
 }
 
 impl Aggregator {
@@ -92,7 +120,9 @@ impl Aggregator {
             resolver: StoreServiceResolver::new(store.clone()),
             store,
             client: OutboundClient::known_by(pem)?,
-            shown: Mutex::default(),
+            resources: Lately::new(),
+            documents: Lately::new(),
+            definitions: Lately::new(),
         })
     }
 
@@ -140,24 +170,92 @@ impl Aggregator {
     }
 
     async fn lately_said(&self, remote: &Remote) -> Option<Vec<APIResource>> {
-        let at = (remote.group.clone(), remote.version.clone());
-        {
-            let shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some((_, _, said)) = shown
-                .get(&at)
-                .filter(|(of, when, _)| of == remote && when.elapsed() < SHOWN_FOR)
-            {
-                return said.clone();
-            }
-        }
-        let said = self.resources(remote).await.ok().and_then(|mut list| {
-            serde_json::from_value::<Vec<APIResource>>(list["resources"].take()).ok()
+        self.resources
+            .said(remote, async {
+                let mut list = self.resources(remote).await.ok()?;
+                serde_json::from_value(list["resources"].take()).ok()
+            })
+            .await
+    }
+
+    /// The `OpenAPI` v3 documents of versions other servers serve: how the
+    /// index names each, and the query it is asked for with.
+    pub(crate) async fn documents(&self) -> Vec<(String, String)> {
+        let asked = self.remotes().await.into_iter().map(|remote| async move {
+            let key = ["apis/", &remote.group, "/", &remote.version].concat();
+            let said = self.documents.said(&remote, async {
+                let index = self.ask(&remote, "/openapi/v3").await.ok()?;
+                let listed = index["paths"].get(&key)?["serverRelativeURL"].as_str()?;
+                let query = listed.split_once('?').map_or("", |(_, query)| query);
+                Some(query.to_string())
+            });
+            Some((key.clone(), said.await?))
         });
-        self.shown
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(at, (remote.clone(), Instant::now(), said.clone()));
-        said
+        let said = futures::future::join_all(asked).await;
+        said.into_iter().flatten().collect()
+    }
+
+    /// The document of a version another server serves, as that server gives
+    /// it; `None` when engenho serves the version.
+    pub(crate) async fn document(
+        &self,
+        group: &str,
+        version: &str,
+        query: Option<&str>,
+        sent: &HeaderMap,
+    ) -> Option<Result<Response, ApiError>> {
+        let remote = self.remote(group, version).await?;
+        let mut headers = passed_headers(sent);
+        let asks = Asks {
+            method: Method::GET,
+            path: &["/openapi/v3/apis/", group, "/", version].concat(),
+            query,
+        };
+        let answer = match introduce(&mut headers, &ourselves()) {
+            Ok(()) => {
+                self.send(&remote, asks, headers, Vec::new(), Some(WITHIN))
+                    .await
+            }
+            Err(why) => Err(why),
+        };
+        Some(
+            answer
+                .map(given_back)
+                .map_err(|why| did_not_answer(&remote, &why)),
+        )
+    }
+
+    /// The `OpenAPI` v2 definitions of the versions other servers serve.
+    pub(crate) async fn definitions(&self) -> BTreeMap<String, Value> {
+        let asked = self.remotes().await.into_iter().map(|remote| async move {
+            self.definitions
+                .said(&remote, async {
+                    let mut document = self.ask(&remote, "/openapi/v2").await.ok()?;
+                    serde_json::from_value(document["definitions"].take()).ok()
+                })
+                .await
+        });
+        let said = futures::future::join_all(asked).await;
+        said.into_iter().flatten().flatten().collect()
+    }
+
+    /// Ask a server something for engenho itself.
+    async fn ask(&self, remote: &Remote, path: &str) -> Result<Value, String> {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+        introduce(&mut headers, &ourselves())?;
+        let asks = Asks {
+            method: Method::GET,
+            path,
+            query: None,
+        };
+        let answer = self
+            .send(remote, asks, headers, Vec::new(), Some(SAYS_WITHIN))
+            .await?;
+        if !answer.status().is_success() {
+            return Err(["it answered HTTP ", answer.status().as_str()].concat());
+        }
+        answer.json().await.map_err(|e| e.to_string())
     }
 
     async fn send(
@@ -225,18 +323,7 @@ impl Aggregator {
                 (!endless).then_some(WITHIN),
             )
             .await
-            .map_err(|why| {
-                ApiError::ServiceUnavailable(
-                    [
-                        &name_of(&remote.group, &remote.version),
-                        " is served by ",
-                        &remote.service.host(),
-                        ", which did not answer: ",
-                        &why,
-                    ]
-                    .concat(),
-                )
-            })?;
+            .map_err(|why| did_not_answer(remote, &why))?;
         match taken {
             Some((_, ours)) if answer.status() == StatusCode::SWITCHING_PROTOCOLS => {
                 Ok(carried(answer, ours))
@@ -255,30 +342,31 @@ struct Asks<'a> {
 #[async_trait::async_trait]
 impl AskRemote for Aggregator {
     async fn resources(&self, remote: &Remote) -> Result<Value, String> {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
-        introduce(
-            &mut headers,
-            &UserInfo {
-                username: "system:kube-aggregator".into(),
-                groups: vec!["system:masters".into()],
-                ..UserInfo::default()
-            },
-        )?;
         let path = ["/apis/", &remote.group, "/", &remote.version].concat();
-        let asks = Asks {
-            method: Method::GET,
-            path: &path,
-            query: None,
-        };
-        let answer = self
-            .send(remote, asks, headers, Vec::new(), Some(SAYS_WITHIN))
-            .await?;
-        if !answer.status().is_success() {
-            return Err(["it answered HTTP ", answer.status().as_str()].concat());
-        }
-        answer.json().await.map_err(|e| e.to_string())
+        self.ask(remote, &path).await
     }
+}
+
+/// Who engenho is when it asks for itself.
+fn ourselves() -> UserInfo {
+    UserInfo {
+        username: "system:kube-aggregator".into(),
+        groups: vec!["system:masters".into()],
+        ..UserInfo::default()
+    }
+}
+
+fn did_not_answer(remote: &Remote, why: &str) -> ApiError {
+    ApiError::ServiceUnavailable(
+        [
+            &name_of(&remote.group, &remote.version),
+            " is served by ",
+            &remote.service.host(),
+            ", which did not answer: ",
+            why,
+        ]
+        .concat(),
+    )
 }
 
 /// The innermost layer: a request for a version another server serves goes to

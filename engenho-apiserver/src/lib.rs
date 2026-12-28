@@ -49,6 +49,7 @@ pub mod metrics;
 pub mod object_body;
 pub mod openapi;
 pub mod openapi_v2;
+pub mod openapi_v3;
 pub mod outbound_client;
 pub mod params;
 pub mod pki;

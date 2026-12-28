@@ -315,6 +315,17 @@ async fn a_custom_kind_is_converted_by_its_own_webhook() {
     assert_eq!(shown["spec"], json!({ "width": 3, "height": 4 }));
     assert_eq!(shown["metadata"]["uid"], first["metadata"]["uid"]);
 
+    // Each version has its own schema, which `kubectl explain` reads.
+    let index = api.read("/openapi/v3").await;
+    for (version, field) in [("v1beta1", "size"), ("v1", "width")] {
+        let key = ["apis/example.com/", version].concat();
+        let at = index["paths"][&key]["serverRelativeURL"].as_str().unwrap();
+        let said = api.read(at).await;
+        let kind = ["com.example.", version, ".Widget"].concat();
+        let spec = &said["components"]["schemas"][&kind]["properties"]["spec"];
+        assert!(spec["properties"][field].is_object(), "{version}: {spec}");
+    }
+
     // What is written through one is read through the other.
     api.make(
         &widgets("v1"),

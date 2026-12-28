@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 50 | 148 | 15 | 0 |
+| 51 | 147 | 15 | 0 |
 
 ```mermaid
 flowchart LR
@@ -298,7 +298,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 flowchart TD
   trial["trial · 5<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
-  face["face · 4<br/>a program written for Kubernetes finds what it was promised"]
+  face["face · 3<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
@@ -362,7 +362,6 @@ flowchart TD
 - ⚪ **a webhook is asked about a status engenho writes itself**. A client's is put to it; what the kubelet and the controllers write into a status is not.
 - ⚪ **a webhook may mend an object before it is judged**. An object that lacks what a webhook would have filled in is refused before it is asked.
 - ⚪ **a policy written as expressions may change an object**. A `MutatingAdmissionPolicy` is not served; a webhook can do what it does.
-- ⚪ **the schemas of a group served by another server are shown**. The OpenAPI documents hold what engenho serves itself; discovery already lists both.
 
 ### inception: a system starts from nothing, and a second is introduced to it
 
@@ -786,6 +785,7 @@ Each is held by a test of the same name.
 | truth | A delete says whether it goes first, goes behind, or stays; a node may only log it while it is brought across. |
 | truth | It is told who asks by engenho alone, under a certificate no other caller can hold; a group engenho serves itself cannot be given away. |
 | truth | The connection is taken over at both ends, and its bytes go both ways unread; the caller's token stays here. |
+| truth | The OpenAPI documents hold them beside engenho's own, which has the last word on a name; custom kinds have theirs too. |
 | truth | Its versions are one set of objects, each kept once; a version that cannot be converted is refused and never relabelled. |
 | truth | Whoever writes, a controller too; a node may only log what one would have said while it is brought across. |
 | truth | And about a scale, an eviction and a token: what is written or opened under an object is put to the guards whose rules name that part. |

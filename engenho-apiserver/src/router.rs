@@ -1086,16 +1086,21 @@ async fn openapi_v2_document(
                 })
         })
         .collect();
-    let git_version = state.api_face.version().git_version();
-    let body = match encoding {
-        crate::openapi_v2::Encoding::Json => {
-            serde_json::to_vec(&crate::openapi_v2::json_document(git_version, &custom))
-                .map_err(|e| ApiError::Internal(e.to_string()))?
-        }
-        crate::openapi_v2::Encoding::Protobuf => {
-            crate::openapi_v2::protobuf_document(git_version, &custom)
-        }
+    let elsewhere = match &state.aggregator {
+        Some(aggregator) => aggregator.definitions().await,
+        None => std::collections::BTreeMap::new(),
     };
+    let git_version = state.api_face.version().git_version();
+    let body =
+        match encoding {
+            crate::openapi_v2::Encoding::Json => serde_json::to_vec(
+                &crate::openapi_v2::json_document(git_version, &custom, &elsewhere),
+            )
+            .map_err(|e| ApiError::Internal(e.to_string()))?,
+            crate::openapi_v2::Encoding::Protobuf => {
+                crate::openapi_v2::protobuf_document(git_version, &custom, &elsewhere)
+            }
+        };
     Ok((
         StatusCode::OK,
         [
@@ -1138,9 +1143,34 @@ struct OpenApiV3PathItem {
 /// `GET /openapi/v3` → the K8s OpenAPI-v3 discovery index, built by
 /// iterating the engenho-types `SERVED` table (the single source scoped to
 /// the cataloged groups). Each entry's `serverRelativeURL` points at the
-/// per-group document endpoint with the attested hash for caching.
-async fn openapi_v3_index() -> impl IntoResponse {
+/// per-group document endpoint with the attested hash for caching. Custom
+/// kinds are listed by version, and so is what another server lists for a
+/// version it serves; what engenho serves itself has the last word.
+async fn openapi_v3_index(State(state): State<RouterState>) -> impl IntoResponse {
     let mut paths = std::collections::BTreeMap::new();
+    let handlers = state.handler_set();
+    let mut listed: Vec<(String, String)> =
+        crate::openapi_v3::hashes(&custom_kinds(&handlers, |_| true))
+            .into_iter()
+            .map(|((group, version), hash)| {
+                (
+                    ["apis/", &group, "/", &version].concat(),
+                    ["hash=", &hash].concat(),
+                )
+            })
+            .collect();
+    if let Some(aggregator) = &state.aggregator {
+        listed.extend(aggregator.documents().await);
+    }
+    for (key, query) in listed {
+        let server_relative_url = ["/openapi/v3/", &key, "?", &query].concat();
+        paths.insert(
+            key,
+            OpenApiV3PathItem {
+                server_relative_url,
+            },
+        );
+    }
     for d in engenho_types::openapi_v3::SERVED {
         let key = d.index_key();
         // serverRelativeURL = "/openapi/v3/<key>?hash=<blake3>". Built by
@@ -1163,11 +1193,56 @@ async fn openapi_v3_core() -> Result<Response, ApiError> {
 }
 
 /// `GET /openapi/v3/apis/<group>/<version>` → that group's vendored OpenAPI
-/// v3 document verbatim, or a 404 K8s Status for an uncataloged pair.
+/// v3 document verbatim, the document of the server that serves the version,
+/// one of the custom kinds in it, or a 404 K8s Status.
 async fn openapi_v3_group(
+    State(state): State<RouterState>,
     Path((group, version)): Path<(String, String)>,
+    uri: axum::http::Uri,
+    headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
-    serve_openapi_v3_document(&group, &version)
+    if engenho_types::openapi_v3::document_for(&group, &version).is_some() {
+        return serve_openapi_v3_document(&group, &version);
+    }
+    if let Some(aggregator) = &state.aggregator {
+        let theirs = aggregator
+            .document(&group, &version, uri.query(), &headers)
+            .await;
+        if let Some(theirs) = theirs {
+            return theirs;
+        }
+    }
+    let handlers = state.handler_set();
+    let kinds = custom_kinds(&handlers, |h| h.group() == group && h.version() == version);
+    if kinds.is_empty() {
+        return serve_openapi_v3_document(&group, &version);
+    }
+    let git_version = state.api_face.version().git_version();
+    Ok(Json(crate::openapi_v3::document(git_version, &kinds)).into_response())
+}
+
+/// The custom kinds that have a schema, in one order whatever order they
+/// were declared in.
+fn custom_kinds(
+    handlers: &[Arc<dyn ResourceHandler>],
+    wanted: impl Fn(&dyn ResourceHandler) -> bool,
+) -> Vec<crate::openapi_v3::CustomKind<'_>> {
+    let mut kinds: Vec<_> = handlers
+        .iter()
+        .filter(|h| wanted(h.as_ref()))
+        .filter_map(|h| {
+            Some(crate::openapi_v3::CustomKind {
+                group: h.group(),
+                version: h.version(),
+                kind: h.kind(),
+                plural: h.plural(),
+                namespaced: h.namespaced(),
+                schema: h.openapi_v3_schema()?,
+            })
+        })
+        .collect();
+    kinds.sort_by_key(|k| (k.group, k.version, k.plural));
+    kinds
 }
 
 /// Serve the vendored OpenAPI v3 document for `(group, version)` verbatim

@@ -11,8 +11,8 @@ pub const CONTENT_TYPE_PROTOBUF: &str =
 
 const SUBTYPE_PROTOBUF: &str = "com.github.proto-openapi.spec.v2.v1.0+protobuf";
 const SUBTYPE_PROTOBUF_DEPRECATED: &str = "com.github.proto-openapi.spec.v2@v1.0+protobuf";
-const OBJECT_META: &str = "io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta";
-const GVK_EXTENSION: &str = "x-kubernetes-group-version-kind";
+pub(crate) const OBJECT_META: &str = "io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta";
+pub(crate) const GVK_EXTENSION: &str = "x-kubernetes-group-version-kind";
 const TYPES: [&str; 6] = ["object", "array", "string", "integer", "number", "boolean"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,8 +253,13 @@ fn custom_definitions(custom: &[CustomResource<'_>]) -> BTreeMap<String, Value> 
 }
 
 #[must_use]
-pub fn json_document(git_version: &str, custom: &[CustomResource<'_>]) -> Value {
-    let mut definitions = BUILT_IN.clone();
+pub fn json_document(
+    git_version: &str,
+    custom: &[CustomResource<'_>],
+    elsewhere: &BTreeMap<String, Value>,
+) -> Value {
+    let mut definitions = elsewhere.clone();
+    definitions.extend(BUILT_IN.clone());
     definitions.extend(custom_definitions(custom));
     json!({
         "swagger": "2.0",
@@ -279,8 +284,17 @@ fn named_schema(name: &str, schema: &Value) -> pb::NamedSchema {
 }
 
 #[must_use]
-pub fn protobuf_document(git_version: &str, custom: &[CustomResource<'_>]) -> Vec<u8> {
-    let custom = custom_definitions(custom);
+pub fn protobuf_document(
+    git_version: &str,
+    custom: &[CustomResource<'_>],
+    elsewhere: &BTreeMap<String, Value>,
+) -> Vec<u8> {
+    let mut custom = custom_definitions(custom);
+    for (name, schema) in elsewhere {
+        if !BUILT_IN.contains_key(name) && !custom.contains_key(name) {
+            custom.insert(name.clone(), schema.clone());
+        }
+    }
     let mut definitions: Vec<pb::NamedSchema> = BUILT_IN_PB
         .iter()
         .filter(|d| !custom.contains_key(&d.name))

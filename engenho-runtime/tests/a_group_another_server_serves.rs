@@ -49,6 +49,9 @@ async fn elsewhere(State(asked): State<Arc<AtomicUsize>>, request: Request) -> R
         }))
         .into_response();
     }
+    if let Some(shown) = schemas_of(parts.uri.path()) {
+        return Json(shown).into_response();
+    }
     asked.fetch_add(1, Ordering::SeqCst);
     if parts.uri.path().ends_with("/exec") {
         let said = |name: &str| parts.headers[name].to_str().unwrap().to_string();
@@ -99,6 +102,34 @@ async fn elsewhere(State(asked): State<Arc<AtomicUsize>>, request: Request) -> R
         ).unwrap(),
     });
     (StatusCode::ACCEPTED, Json(said)).into_response()
+}
+
+/// The `OpenAPI` documents of `m.example`.
+fn schemas_of(path: &str) -> Option<Value> {
+    let gvk = json!({ "group": "m.example", "version": "v1", "kind": "Thing" });
+    let thing = json!({
+        "type": "object", "description": "A thing.",
+        "x-kubernetes-group-version-kind": [gvk]
+    });
+    match path {
+        "/openapi/v3" => Some(json!({ "paths": {
+            "version": { "serverRelativeURL": "/openapi/v3/version?hash=1" },
+            "apis/m.example/v1": {
+                "serverRelativeURL": "/openapi/v3/apis/m.example/v1?hash=ABC"
+            }
+        } })),
+        "/openapi/v3/apis/m.example/v1" => Some(json!({
+            "openapi": "3.0.0", "components": { "schemas": { "example.m.v1.Thing": thing } }
+        })),
+        "/openapi/v2" => Some(json!({
+            "swagger": "2.0",
+            "definitions": {
+                "example.m.v1.Thing": thing,
+                "io.k8s.api.core.v1.Pod": { "description": "Not theirs to say." }
+            }
+        })),
+        _ => None,
+    }
 }
 
 fn futures_of(
@@ -456,6 +487,33 @@ async fn an_exec_on_a_group_served_by_another_server_is_carried() {
     assert_eq!(declined.status(), StatusCode::ACCEPTED);
     let said: Value = declined.json().await.unwrap();
     assert_eq!(said["path"], [THINGS, "/one/status"].concat());
+
+    rt.shutdown().await.unwrap();
+    its.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_schemas_of_a_group_served_by_another_server_are_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let its_dir = tempfile::tempdir().unwrap();
+    let (rt, api, its, _) = joined(dir.path(), its_dir.path()).await;
+
+    let index = api.read("/openapi/v3").await;
+    let at = &index["paths"]["apis/m.example/v1"]["serverRelativeURL"];
+    assert_eq!(at, "/openapi/v3/apis/m.example/v1?hash=ABC", "{index}");
+    assert!(index["paths"]["apis/apps/v1"].is_object());
+    assert!(index["paths"]["version"].is_null());
+    let theirs = api.read(at.as_str().unwrap()).await;
+    let thing = &theirs["components"]["schemas"]["example.m.v1.Thing"];
+    assert_eq!(thing["description"], "A thing.");
+
+    let whole = api.read("/openapi/v2").await;
+    let definitions = &whole["definitions"];
+    assert_eq!(definitions["example.m.v1.Thing"]["description"], "A thing.");
+    assert_ne!(
+        definitions["io.k8s.api.core.v1.Pod"]["description"],
+        "Not theirs to say."
+    );
 
     rt.shutdown().await.unwrap();
     its.shutdown().await.unwrap();
