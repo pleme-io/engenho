@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 60 | 138 | 13 | 0 |
+| 61 | 137 | 13 | 0 |
 
 ```mermaid
 flowchart LR
@@ -311,7 +311,7 @@ flowchart TD
   span["span · 21<br/>many systems answer as one, and a namespace can move between them"]
   reshape["reshape · 8<br/>a system is split, joined to another or redrawn while it serves"]
   split["split · 4<br/>one system writes faster than one log allows"]
-  etcd_face["etcd_face · 2<br/>someone else's control plane keeps its state here"]
+  etcd_face["etcd_face · 1<br/>someone else's control plane keeps its state here"]
   keep --> inception
   keep --> bind
   inception --> bind
@@ -521,7 +521,6 @@ flowchart TD
 
 ### etcd_face: someone else's control plane keeps its state here
 
-- ⚪ **the etcd door knows who is asking**. It answers anyone on the machine today, secrets and all.
 - ⚪ **a kube apiserver we did not write runs on engenho**. Transactions, leases, compaction and copies. It needs one number for all keys, so it lives in a system that is not split.
 
 ## In the way today
@@ -785,6 +784,7 @@ Each is held by a test of the same name.
 | hands | The mesh is in it, off until a config names the system and where to bind. |
 | hands | Each writes against the version it read, so the second is refused and looks again. |
 | truth | Affinity, spread and gates are judged by whoever places a pod, and a rule nobody can read refuses every node by name. |
+| hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |
 | truth | The spec is read by people and checks, so it is no input of the binary. |
 | truth | An object of its own holds each one, made only where none is, so the history says whose it is. |
 | truth | `ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go. |

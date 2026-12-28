@@ -40,18 +40,14 @@
 //!   runtime mounts these three services, and only these, on
 //!   `runtime.etcd_listen_addr` when that field is set.
 //!
-//! ## Who can call it: anyone who can reach the socket
+//! ## Who can call it: whoever may read everything
 //!
-//! The façade authenticates nobody. There is no TLS, no client certificate
-//! and no authorization, and `Range` returns every object the store serves
-//! — Secrets included — as the JSON it holds. Its one control is where it
-//! binds: `engenho-config` refuses a `runtime.etcd_listen_addr` that is not
-//! a loopback `IP:port` literal until the façade has mutual TLS
-//! (`NodeLocalListener::EtcdFacade`, T4.9). That is a check at config
-//! validation, not a type. And loopback keeps the façade off the network,
-//! not away from the host: any process sharing the host's network
-//! namespace can read it, which on a node running the native backend is
-//! every workload.
+//! `Range` returns every object the store serves, Secrets included, as the
+//! JSON it holds. The services here ask nobody; `engenho-runtime` puts every
+//! call to its `Doorkeeper` first, which knows a caller by a client
+//! certificate and asks RBAC. `runtime.etcd_clients: anyone` takes the keeper
+//! away, and then `engenho-config` keeps the door on loopback, where any
+//! process of the host can still read it.
 //!
 //! ## The rules the services keep (T3.8)
 //!
@@ -101,8 +97,8 @@ pub mod pb {
     }
     /// `authpb` — role/user messages. Present only because `etcdserverpb`
     /// imports it. No `Auth` service is implemented or mounted, and the
-    /// façade authenticates no caller at all (see the crate docs);
-    /// the permission-denied stubs are design only.
+    /// callers are known by certificate, before a service is reached (see
+    /// the crate docs).
     pub mod authpb {
         include!(concat!(env!("OUT_DIR"), "/authpb.rs"));
     }

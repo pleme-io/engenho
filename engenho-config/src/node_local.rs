@@ -7,11 +7,11 @@
 //! | Listener | Port | Serves | Missing gate |
 //! |---|---|---|---|
 //! | kubelet HTTP surface | :10250 | container logs, `exec` inside containers | authentication |
-//! | etcd v3 facade | :2379 | the whole cluster state, Secrets included (read-only) | mutual TLS |
+//! | etcd v3 facade | :2379 | the whole cluster state, Secrets included (read-only) | client certificates, when `etcd_clients` is `anyone` or TLS is off |
 //!
-//! Upstream binds both on every interface because upstream gates both. engenho
-//! has neither gate yet, so an off-loopback bind would publish unauthenticated
-//! `exec` and an unauthenticated read of every Secret to the network.
+//! Upstream binds both on every interface because upstream gates both. Without
+//! its gate, an off-loopback bind would publish unauthenticated `exec`, or an
+//! unauthenticated read of every Secret, to the network.
 //!
 //! ## What is enforced, and where
 //!
@@ -47,8 +47,9 @@ pub enum NodeLocalListener {
     /// authn/authz, and engenho has neither yet.
     Kubelet,
     /// The etcd v3 facade, upstream's :2379. It is read-only, but it reads the
-    /// whole cluster state, Secrets included. Upstream etcd gates it behind
-    /// mutual TLS, and engenho does not have that yet.
+    /// whole cluster state, Secrets included. It is node-local while it asks
+    /// nobody for a certificate
+    /// ([`crate::RuntimeConfig::etcd_door_asks`]).
     EtcdFacade,
 }
 
@@ -70,7 +71,9 @@ impl NodeLocalListener {
     pub const fn missing_gate(self) -> &'static str {
         match self {
             Self::Kubelet => "authentication",
-            Self::EtcdFacade => "mutual TLS",
+            Self::EtcdFacade => {
+                "client certificates (runtime.etcd_clients: certificate, with TLS on)"
+            }
         }
     }
 }

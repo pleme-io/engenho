@@ -109,7 +109,7 @@ It does not check an OCI image. `TameshiAttestationWebhook` has no caller and no
 
 The kubelet API (`/exec`, `/containerLogs`, `/pods`) needs a bearer token that is random per process and held only in memory, so the one door is the apiserver and its RBAC. `runtime.kubelet_auth: off` removes the gate. `/healthz` stays open.
 
-The etcd facade serves every Secret, so it binds only when `runtime.etcd_listen_addr` names an address.
+The etcd facade shows every object, Secrets included, so it binds only when `runtime.etcd_listen_addr` names an address, and it lets in only a client certificate of the system's CA whose holder may read everything by RBAC. `runtime.etcd_clients: anyone` asks nobody, and then only a loopback address is accepted.
 
 ## A token and who it was made for
 

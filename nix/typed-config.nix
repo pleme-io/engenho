@@ -534,6 +534,18 @@ in
         numbers for them. Empty, engenho's default, keeps none back.
       '';
 
+      etcdListenAddr = optional types.str ''
+        Where the read-only etcd v3 door binds (`127.0.0.1:2379`). Unset,
+        engenho's default, it is shut.
+      '';
+
+      etcdClients = optional (types.enum [ "certificate" "anyone" ]) ''
+        Who may come through the etcd door, which shows every object, Secrets
+        included. `certificate`, engenho's default, asks for a client
+        certificate the system's CA signed and lets in who may read everything
+        by RBAC. `anyone` asks nobody, and binds loopback only.
+      '';
+
       kubeletAuth = optional (types.enum [ "required" "off" ]) ''
         Whether the kubelet API needs its in-memory bearer token. Workloads
         share the host's loopback, so a bind alone protects nothing.
@@ -940,6 +952,8 @@ in
         store_warn_free_mib = cfg.runtime.storeWarnFreeMib;
         light_room = cfg.runtime.lightRoom;
         kept_classes = cfg.runtime.keptClasses;
+        etcd_listen_addr = cfg.runtime.etcdListenAddr;
+        etcd_clients = cfg.runtime.etcdClients;
         kubelet_auth = cfg.runtime.kubeletAuth;
         api_audit = cfg.runtime.apiAudit;
         cert_rotation = cfg.runtime.certRotation;

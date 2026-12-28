@@ -313,6 +313,7 @@ impl ClusterCa {
 /// CA) PEM and the server private key PEM, plus the CA cert PEM for
 /// kubeconfig emission. The server's rustls `ServerConfig` is built from
 /// `cert_chain_pem` + `key_pem` (`server::build_server_config`).
+#[derive(Clone)]
 pub struct TlsMaterial {
     /// Server leaf cert followed by the CA cert, PEM-concatenated — the
     /// chain rustls presents at handshake.

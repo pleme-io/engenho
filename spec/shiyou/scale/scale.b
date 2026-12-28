@@ -553,7 +553,7 @@ def rungs()
     },
     {
       name: :etcd_face,
-      owes: 2,
+      owes: 1,
       gives: "someone else's control plane keeps its state here"
     }
   ]
@@ -1489,15 +1489,9 @@ def owed()
       ],
       [
         :etcd_face,
-        "the etcd door knows who is asking",
-        "It answers anyone on the machine today, secrets and all.",
-        []
-      ],
-      [
-        :etcd_face,
         "a kube apiserver we did not write runs on engenho",
         "Transactions, leases, compaction and copies. It needs one number for all keys, so it lives in a system that is not split.",
-        ["the etcd door knows who is asking"]
+        []
       ]
     ]
   )

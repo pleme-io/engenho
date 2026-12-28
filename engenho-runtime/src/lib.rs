@@ -137,6 +137,7 @@ mod aggregation;
 pub mod boot;
 pub mod census;
 pub mod control;
+mod etcd_door;
 pub mod etcd_facade;
 pub mod layout;
 pub mod lifecycle;

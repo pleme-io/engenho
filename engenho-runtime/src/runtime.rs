@@ -389,6 +389,7 @@ impl Runtime {
             renewer: cert_renewer,
         } = issue_pki(boot, listen_addr).await?;
         let server_sans = tls.as_ref().map(|t| t.sans.clone());
+        let door_tls = tls.clone();
 
         // Load-or-generate the bootstrap admin BEARER token (a second admin
         // credential alongside the client cert). Persisted under
@@ -635,6 +636,7 @@ impl Runtime {
                 let publisher = publisher.clone();
                 Arc::new(move |admin: &ClientMaterial| publisher.renewed(admin))
             }),
+            door_tls,
         );
         store.guarded_by(Arc::new(
             engenho_controllers::controller_admission::StatusAdmission::new(&parts.admission),
@@ -1321,11 +1323,17 @@ async fn issue_pki(boot: &BootConfig, listen_addr: SocketAddr) -> Result<IssuedP
     // the CA by itself and not the address by itself; it is the pair,
     // so the pair is what is refused. A pre-seed cluster stays usable on
     // loopback and cannot be exposed by accident.
-    if ca.is_publicly_derivable() && !is_loopback_only(listen_addr) {
-        return Err(RuntimeError::PublicCaOnReachableAddress {
-            listen_addr: boot.listen_addr.clone(),
-            pki_dir: crate::membership::ca_dir(boot).display().to_string(),
-        });
+    let door = boot.etcd_listen_addr.parse::<SocketAddr>().ok();
+    for (at, said) in [
+        (Some(listen_addr), &boot.listen_addr),
+        (door, &boot.etcd_listen_addr),
+    ] {
+        if ca.is_publicly_derivable() && at.is_some_and(|at| !is_loopback_only(at)) {
+            return Err(RuntimeError::PublicCaOnReachableAddress {
+                listen_addr: said.clone(),
+                pki_dir: crate::membership::ca_dir(boot).display().to_string(),
+            });
+        }
     }
     let listen_ip = san_listen_ip(listen_addr);
     // Classify the operator's declared SANs before anything binds, so a
@@ -3988,6 +3996,8 @@ struct Parts {
     router: RouterState,
     /// Renews this node's leaves; it holds them, so a respawn keeps them.
     cert_renewal: crate::cert_renewal::CertRenewalController,
+    /// What the etcd door is served over, `None` with TLS off.
+    door_tls: Option<TlsMaterial>,
 }
 
 /// What a write is put to, in this order. The quota goes last: nothing after
@@ -4047,6 +4057,7 @@ impl Parts {
         router: &RouterState,
         windows: Windows,
         cert_renewal: crate::cert_renewal::CertRenewalController,
+        door_tls: Option<TlsMaterial>,
     ) -> Self {
         let ns = boot.controllers_namespace.clone();
         let csi_drivers = engenho_kubelet::DriverTable::new();
@@ -4079,6 +4090,7 @@ impl Parts {
             kubelet_endpoint: KubeletEndpoint::default(),
             router: router.clone(),
             cert_renewal,
+            door_tls,
         }
     }
 
@@ -4151,6 +4163,7 @@ impl Parts {
                 Arc::downgrade(&self.kubelet.load()),
                 &self.store,
                 &self.kubelet_endpoint,
+                self.door_tls.as_ref(),
             )),
             // Renewed by the kubelet's row, so built from it. The kubelet is
             // walked first and always enabled; were it absent, the lease
@@ -4496,6 +4509,7 @@ pub(crate) fn listener_task(
     kubelet: std::sync::Weak<Kubelet>,
     store: &Arc<StoreMesh>,
     kubelet_endpoint: &KubeletEndpoint,
+    door_tls: Option<&TlsMaterial>,
 ) -> ChildTask {
     let beat = Arc::new(Heartbeat::new());
     let addr = listener.listen_addr(boot).to_owned();
@@ -4525,10 +4539,22 @@ pub(crate) fn listener_task(
         }
         Listener::EtcdFacade => {
             let etcd_store = crate::etcd_facade::MeshEtcdStore::new(store);
+            let (keeper, tls) = match boot.etcd_clients {
+                engenho_config::EtcdClients::Certificate => (
+                    Some(crate::etcd_door::Doorkeeper::of(store)),
+                    door_tls.cloned(),
+                ),
+                engenho_config::EtcdClients::Anyone => (None, None),
+            };
             ChildTask::new(
                 beat.clone(),
                 serve_rebinding(listener, beat, move || {
-                    serve_etcd_facade(addr.clone(), etcd_store.clone())
+                    serve_etcd_facade(
+                        addr.clone(),
+                        etcd_store.clone(),
+                        keeper.clone(),
+                        tls.clone(),
+                    )
                 }),
             )
         }
@@ -4852,38 +4878,52 @@ async fn serve_kubelet_http(
 /// open watch keeps nothing alive across a stop, and a Range or Status still
 /// in flight holds the store until it returns. Pinned by
 /// `etcd_facade::tests::the_facade_and_its_clones_hold_no_strong_reference_and_see_one_store`.
-async fn serve_etcd_facade(addr: String, etcd_store: crate::etcd_facade::MeshEtcdStore) {
-    match tokio::net::TcpListener::bind(&addr).await {
-        Ok(listener) => {
-            let bound = listener
-                .local_addr()
-                .map_or_else(|_| addr.clone(), |a| a.to_string());
+///
+/// Every call is put to `keeper` first, and with none the door asks nobody.
+/// Without `tls` no caller shows a certificate, so a keeper lets nobody in.
+async fn serve_etcd_facade(
+    addr: String,
+    etcd_store: crate::etcd_facade::MeshEtcdStore,
+    keeper: Option<crate::etcd_door::Doorkeeper>,
+    tls: Option<TlsMaterial>,
+) {
+    let identity = engenho_etcd::server::ServerIdentity::default();
+    let kv = engenho_etcd::server::ReadOnlyKv {
+        store: etcd_store.clone(),
+        identity,
+    };
+    let maintenance = engenho_etcd::server::MaintenanceSvc {
+        store: etcd_store.clone(),
+        identity,
+    };
+    let watch = engenho_etcd::server::WatchSvc::new(Arc::new(etcd_store), identity);
+    let door =
+        tonic::service::Routes::new(engenho_etcd::pb::etcdserverpb::kv_server::KvServer::new(kv))
+            .add_service(engenho_etcd::pb::etcdserverpb::watch_server::WatchServer::new(watch))
+            .add_service(
+                engenho_etcd::pb::etcdserverpb::maintenance_server::MaintenanceServer::new(
+                    maintenance,
+                ),
+            );
+    let door = axum::Router::new().fallback_service(door);
+    let door = match keeper {
+        Some(keeper) => keeper.before(door),
+        None => door,
+    };
+    let served = match addr.parse::<SocketAddr>() {
+        Ok(at) => match tls {
+            Some(tls) => ApiServer::serve_over_tls(at, door, tls).await,
+            None => ApiServer::serve_plain(at, door).await,
+        }
+        .map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    match served {
+        Ok(server) => {
+            let bound = server.local_addr();
             info!(addr = %bound, "etcd v3 facade bound (read-only)");
-            let identity = engenho_etcd::server::ServerIdentity::default();
-            let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
-            let kv = engenho_etcd::server::ReadOnlyKv {
-                store: etcd_store.clone(),
-                identity,
-            };
-            let maintenance = engenho_etcd::server::MaintenanceSvc {
-                store: etcd_store.clone(),
-                identity,
-            };
-            let watch = engenho_etcd::server::WatchSvc::new(Arc::new(etcd_store), identity);
-            let served = tonic::transport::Server::builder()
-                .add_service(engenho_etcd::pb::etcdserverpb::kv_server::KvServer::new(kv))
-                .add_service(engenho_etcd::pb::etcdserverpb::watch_server::WatchServer::new(watch))
-                .add_service(
-                    engenho_etcd::pb::etcdserverpb::maintenance_server::MaintenanceServer::new(
-                        maintenance,
-                    ),
-                )
-                .serve_with_incoming(incoming)
-                .await;
-            match served {
-                Ok(()) => warn!(addr = %bound, "etcd v3 facade stopped"),
-                Err(e) => warn!(addr = %bound, error = %e, "etcd v3 facade stopped"),
-            }
+            server.ended().await;
+            warn!(addr = %bound, "etcd v3 facade stopped");
         }
         Err(e) => warn!(
             addr = %addr,

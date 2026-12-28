@@ -149,7 +149,7 @@ pub use revoada::{RevoadaConfig, TopologyConfig, TopologyStrategyKind};
 pub use runtime::{
     AdmissionWebhooks, Aggregation, ApiAudit, BatchProtobuf, CertRotation, ClosureLocalBuilds,
     CustomResourceSchema, CustomVersions, DEFAULT_NODE_MANIFESTS_DIR, DeletionGeneration,
-    HealthReasons, KeptClass, KubeconfigVisibility, KubeletAuth, KubeletBackendKind,
+    EtcdClients, HealthReasons, KeptClass, KubeconfigVisibility, KubeletAuth, KubeletBackendKind,
     KubeletBackendRefusal, NativeCgroups, NativeFsGroup, NativeMounts, NativeSeatbelt,
     NativeSecurity, NativeSlices, NativeWorkloads, OwnerCollection, RESERVED_RUNTIME_CLASSES,
     RuntimeClassBinding, RuntimeConfig, SecretsAtRest, StoreShape, StoredCrds, TokenHolders,
@@ -706,7 +706,7 @@ cluster:
                 NodeLocalListener::Kubelet,
             ),
             (
-                "runtime:\n  etcd_listen_addr: \"[::]:2379\"\n",
+                "runtime:\n  etcd_clients: anyone\n  etcd_listen_addr: \"[::]:2379\"\n",
                 NodeLocalListener::EtcdFacade,
             ),
         ];

@@ -232,6 +232,19 @@ pub enum KubeletAuth {
     Off,
 }
 
+/// Who may come through the etcd door. It shows every object there is, Secrets
+/// included, so `Certificate`, the default, asks for a client certificate the
+/// system's CA signed and lets in who may read everything by RBAC. `Anyone`
+/// asks nobody, and then the door is on loopback only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum EtcdClients {
+    #[default]
+    Certificate,
+    Anyone,
+}
+
 /// Whether the apiserver records who did what. `Record` is the default: JSON
 /// lines of `audit.k8s.io/v1` Events under `data_dir/audit`, mode 0600, bounded
 /// by rotation. `Off` records nothing.
@@ -736,14 +749,8 @@ pub struct RuntimeConfig {
     /// pointed at engenho-store, turning every Kubernetes conformance suite
     /// into a test of our storage layer against the genuine article.
     ///
-    /// ★ LOOPBACK BY DEFAULT, for the same reason as :10250 above: the
-    /// façade has no authentication of its own. Upstream etcd gates :2379
-    /// behind mutual TLS; engenho does not yet. It is READ-ONLY today,
-    /// which bounds the exposure to disclosure rather than mutation — but
-    /// the whole cluster state, Secrets included, is a disclosure worth
-    /// keeping on the loopback interface until the TLS gate exists.
-    /// [`Self::validate`] refuses any other address (T4.9), the same way it
-    /// refuses one for :10250.
+    /// ★ LOOPBACK UNLESS IT ASKS. [`Self::validate`] refuses any other
+    /// address (T4.9) unless `etcd_clients` is `certificate` and TLS is on.
     ///
     /// Empty string DISABLES the listener, which is what tests use.
     pub etcd_listen_addr: String,
@@ -807,6 +814,9 @@ pub struct RuntimeConfig {
     #[allow(missing_docs)]
     #[serde(default)]
     pub kubelet_auth: KubeletAuth,
+    #[allow(missing_docs)]
+    #[serde(default)]
+    pub etcd_clients: EtcdClients,
     #[allow(missing_docs)]
     #[serde(default)]
     pub api_audit: ApiAudit,
@@ -956,6 +966,7 @@ impl TieredConfig for RuntimeConfig {
             light_room: 0,
             kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
+            etcd_clients: EtcdClients::Certificate,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
             native_workloads: NativeWorkloads::Bound,
@@ -1051,6 +1062,7 @@ impl TieredConfig for RuntimeConfig {
             light_room: 0,
             kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
+            etcd_clients: EtcdClients::Certificate,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
             native_workloads: NativeWorkloads::Bound,
@@ -1144,6 +1156,7 @@ impl TieredConfig for RuntimeConfig {
             light_room: self.light_room,
             kept_classes: self.kept_classes.clone(),
             kubelet_auth: self.kubelet_auth,
+            etcd_clients: self.etcd_clients,
             api_audit: self.api_audit,
             cert_rotation: self.cert_rotation,
             native_workloads: self.native_workloads,
@@ -1203,8 +1216,9 @@ impl RuntimeConfig {
     /// [`KubeletBackendKind::selection_refusal`]).
     ///
     /// Returns [`ConfigError::NodeLocalListener`] when `kubelet_listen_addr`
-    /// or `etcd_listen_addr` holds anything but a loopback `IP:port` literal
-    /// (see [`Self::node_local_addr`]).
+    /// holds anything but a loopback `IP:port` literal (see
+    /// [`Self::node_local_addr`]), and when `etcd_listen_addr` does while the
+    /// door does not ask who is there ([`Self::etcd_door_asks`]).
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.node_name.is_empty() {
             return Err(ConfigError::InvalidField {
@@ -1246,10 +1260,31 @@ impl RuntimeConfig {
             }
         }
         for listener in NodeLocalListener::ALL {
-            self.node_local_addr(listener)?;
+            if listener == NodeLocalListener::EtcdFacade && self.etcd_door_asks() {
+                self.etcd_door_addr()?;
+            } else {
+                self.node_local_addr(listener)?;
+            }
         }
         self.tls.validate()?;
         Ok(())
+    }
+
+    /// Whether the etcd door can know who comes through it.
+    #[must_use]
+    pub fn etcd_door_asks(&self) -> bool {
+        self.etcd_clients == EtcdClients::Certificate && self.tls.enabled
+    }
+
+    fn etcd_door_addr(&self) -> Result<(), ConfigError> {
+        let raw = &self.etcd_listen_addr;
+        if raw.is_empty() || raw.parse::<std::net::SocketAddr>().is_ok() {
+            return Ok(());
+        }
+        Err(ConfigError::InvalidField {
+            field: NodeLocalListener::EtcdFacade.field().into(),
+            reason: [raw.as_str(), " is not an IP:port literal"].concat(),
+        })
     }
 
     /// The address `listener` binds, proven loopback, or `None` when its field
@@ -1485,6 +1520,7 @@ mod tests {
             light_room: 0,
             kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
+            etcd_clients: EtcdClients::Certificate,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
             native_workloads: NativeWorkloads::Bound,
@@ -1607,13 +1643,13 @@ impl KubeconfigVisibility {
 }
 
 // ── Node-local listeners (T4.9) ───────────────────────────────────────────
-// The kubelet (:10250) and the etcd facade (:2379) cannot authenticate their
-// callers yet, so `validate()` accepts loopback for both and nothing else.
+// The kubelet (:10250), and the etcd facade (:2379) when it asks nobody, are
+// accepted on loopback and nowhere else.
 #[cfg(test)]
 mod node_local_listener_tests {
     use std::net::SocketAddr;
 
-    use super::RuntimeConfig;
+    use super::{EtcdClients, RuntimeConfig};
     use crate::error::ConfigError;
     use crate::node_local::{ListenerAddrRejection, LoopbackAddr, NodeLocalListener};
     use shikumi::TieredConfig;
@@ -1622,7 +1658,10 @@ mod node_local_listener_tests {
         let mut cfg = RuntimeConfig::prescribed_default();
         match listener {
             NodeLocalListener::Kubelet => cfg.kubelet_listen_addr = raw.into(),
-            NodeLocalListener::EtcdFacade => cfg.etcd_listen_addr = raw.into(),
+            NodeLocalListener::EtcdFacade => {
+                cfg.etcd_listen_addr = raw.into();
+                cfg.etcd_clients = EtcdClients::Anyone;
+            }
         }
         cfg
     }
@@ -1645,6 +1684,19 @@ mod node_local_listener_tests {
                 .expect("etcd address")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_door_that_asks_who_is_there_may_face_the_network() {
+        let mut cfg = with_addr(NodeLocalListener::EtcdFacade, "0.0.0.0:2379");
+        cfg.etcd_clients = EtcdClients::Certificate;
+        cfg.tls.enabled = true;
+        cfg.validate().unwrap();
+        cfg.etcd_listen_addr = "rio.tailnet:2379".into();
+        assert!(cfg.validate().is_err(), "a name is not an address");
+        cfg.etcd_listen_addr = "0.0.0.0:2379".into();
+        cfg.tls.enabled = false;
+        assert!(cfg.validate().is_err(), "without TLS it knows nobody");
     }
 
     #[test]

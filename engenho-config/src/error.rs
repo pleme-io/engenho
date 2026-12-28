@@ -28,7 +28,7 @@ pub enum ConfigError {
     /// A node-local listener was given an address it may not bind. It cannot
     /// authenticate its callers yet, so it binds loopback only (T4.9).
     #[error(
-        "invalid field {}: {rejection}; {listener} has no {} yet, so it binds loopback only",
+        "invalid field {}: {rejection}; {listener} has no {}, so it binds loopback only",
         .listener.field(),
         .listener.missing_gate()
     )]

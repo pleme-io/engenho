@@ -121,12 +121,15 @@ impl ApiServer {
 
         match tls {
             Some(material) => Self::serve_over_tls(addr, router, material).await,
-            None => Self::start_plain(addr, router).await,
+            None => Self::serve_plain(addr, router).await,
         }
     }
 
-    /// Plaintext serve path (tls.enabled = false).
-    async fn start_plain(addr: SocketAddr, router: Router) -> Result<Self, ServerError> {
+    /// Serve any `router` in plaintext (tls.enabled = false).
+    ///
+    /// # Errors
+    /// When the address cannot be bound.
+    pub async fn serve_plain(addr: SocketAddr, router: Router) -> Result<Self, ServerError> {
         let listener = tokio::net::TcpListener::bind(addr)
             .await
             .map_err(ServerError::Bind)?;
@@ -162,8 +165,8 @@ impl ApiServer {
     /// [`crate::pki::VerifiedClientCert`] extension; the authn middleware's
     /// X509 stage reads it. When `None`, the server runs with no client auth
     /// (the pre-authn behavior).
-    /// Serve any `router` over TLS with `material`: what a server engenho
-    /// calls is stood up with in a test.
+    /// Serve any `router` over TLS with `material`: the apiserver's, the etcd
+    /// door's, and in a test a server engenho calls.
     ///
     /// # Errors
     /// When the address cannot be bound or the material does not read.
@@ -214,6 +217,13 @@ impl ApiServer {
     #[must_use]
     pub fn local_addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Wait until the server ends by itself. Dropping the wait stops it.
+    pub async fn ended(mut self) {
+        if let Err(err) = (&mut self.task).await {
+            error!(error = %err, "serve task ended abnormally");
+        }
     }
 
     /// Stop serving and wait until no connection is left.

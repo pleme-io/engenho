@@ -375,6 +375,11 @@ def promises()
         "Affinity, spread and gates are judged by whoever places a pod, and a rule nobody can read refuses every node by name."
       ],
       [
+        :hands,
+        "the etcd door knows who is asking",
+        "It shows every object, so only a certificate of this system whose holder may read everything comes through."
+      ],
+      [
         :truth,
         "a spec edit rebuilds no daemon",
         "The spec is read by people and checks, so it is no input of the binary."

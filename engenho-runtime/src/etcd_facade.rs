@@ -499,7 +499,7 @@ fn watch_event_to_event(event: &engenho_store::watch::WatchEvent, prefix: &str) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -590,7 +590,7 @@ mod tests {
     use engenho_store::{InProcessRouter, default_config};
     use serde_json::json;
 
-    async fn boot(cluster: &str) -> Arc<StoreMesh> {
+    pub(crate) async fn boot(cluster: &str) -> Arc<StoreMesh> {
         let store = StoreMesh::start(
             1,
             "in-process://1".into(),
@@ -789,7 +789,7 @@ mod tests {
     }
 
     /// Terminate `store`, which the façade must not be keeping alive.
-    async fn stop(store: Arc<StoreMesh>) {
+    pub(crate) async fn stop(store: Arc<StoreMesh>) {
         Arc::try_unwrap(store)
             .map_err(|_| "the facade is holding a strong reference to the store")
             .expect("reclaimable")

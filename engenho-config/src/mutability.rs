@@ -308,6 +308,7 @@ fn build() -> Vec<LeafSpec> {
         light_room => restart,
         kept_classes => restart,
         kubelet_auth => restart,
+        etcd_clients => restart,
         api_audit => restart,
         cert_rotation => restart,
         native_workloads => restart,
