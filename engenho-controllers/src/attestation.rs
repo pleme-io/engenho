@@ -29,7 +29,7 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 
 use crate::admission::{
-    AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook,
+    AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook, Half,
 };
 
 /// Verifier errors.
@@ -266,6 +266,10 @@ impl TameshiAttestationWebhook {
 impl AdmissionWebhook for TameshiAttestationWebhook {
     fn name(&self) -> &'static str {
         "tameshi-attestation"
+    }
+
+    fn half(&self) -> Half {
+        Half::Judge
     }
 
     async fn review(

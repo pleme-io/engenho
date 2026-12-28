@@ -13,23 +13,17 @@ use engenho_types::pod_resources::{Amounts, Side, effective, milli, name_request
 use serde_json::{Map, Value, json};
 
 use crate::admission::{
-    AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook, Refusal,
+    AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook, Half,
+    Refusal,
 };
 use crate::admission_webhook::{Asks, first};
 use crate::resource_quota::{amounts, forbidden};
 
 const POD_LISTS: [&str; 2] = ["initContainers", "containers"];
 
-/// Which half of the work a hook does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Half {
-    /// Write the amounts a container did not name.
-    Fill,
-    /// Refuse what is too little or too much.
-    Judge,
-}
-
-/// Holds what is made in a namespace to its `LimitRange`s.
+/// Holds what is made in a namespace to its `LimitRange`s: one half writes
+/// the amounts a container did not name, the other refuses what is too little
+/// or too much.
 pub struct LimitRangePlugin {
     store: Arc<StoreMesh>,
     half: Half,
@@ -242,6 +236,10 @@ fn judge(kind: &str, object: &Value, range: &Value) -> Vec<String> {
 impl AdmissionWebhook for LimitRangePlugin {
     fn name(&self) -> &'static str {
         "limit-ranges"
+    }
+
+    fn half(&self) -> Half {
+        self.half
     }
 
     async fn review(

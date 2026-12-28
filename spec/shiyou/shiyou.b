@@ -351,6 +351,11 @@ def promises()
       ],
       [
         :truth,
+        "a webhook may mend an object before it is judged",
+        "Those that may change an object are asked first, then its schema is checked, then those that judge."
+      ],
+      [
+        :truth,
         "one busy caller cannot starve the rest",
         "Callers wait in their own lines, by `FlowSchema` and `PriorityLevelConfiguration`; leases go first."
       ],

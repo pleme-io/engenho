@@ -500,7 +500,7 @@ def rungs()
     },
     {
       name: :face,
-      owes: 3,
+      owes: 2,
       gives: "a program written for Kubernetes finds what it was promised"
     },
     {
@@ -650,12 +650,6 @@ def owed()
         :face,
         "a webhook is asked about a status engenho writes itself",
         "A client's is put to it; what the kubelet and the controllers write into a status is not.",
-        []
-      ],
-      [
-        :face,
-        "a webhook may mend an object before it is judged",
-        "An object that lacks what a webhook would have filled in is refused before it is asked.",
         []
       ],
       [

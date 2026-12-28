@@ -33,7 +33,7 @@ use serde_json::Value;
 use async_trait::async_trait;
 
 use crate::admission::{
-    AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook,
+    AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook, Half,
 };
 use crate::crd::{CrdEntry, CrdScope};
 
@@ -166,6 +166,10 @@ impl CrdValidationWebhook {
 impl AdmissionWebhook for CrdValidationWebhook {
     fn name(&self) -> &'static str {
         "crd-validation"
+    }
+
+    fn half(&self) -> Half {
+        Half::Judge
     }
 
     async fn review(

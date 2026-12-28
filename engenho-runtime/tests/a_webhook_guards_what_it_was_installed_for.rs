@@ -43,6 +43,13 @@ async fn answer(State(seen): State<Seen>, uri: Uri, Json(review): Json<Value>) -
             response["patch"] =
                 json!(base64::engine::general_purpose::STANDARD.encode(ops.to_string()));
         }
+    } else if uri.path() == "/mend" {
+        if asked["object"]["spec"]["owner"].is_null() {
+            let ops = json!([{ "op": "add", "path": "/spec/owner", "value": "guard" }]);
+            response["patchType"] = json!("JSONPatch");
+            response["patch"] =
+                json!(base64::engine::general_purpose::STANDARD.encode(ops.to_string()));
+        }
     } else if uri.path() == "/slow" {
         tokio::time::sleep(Duration::from_millis(100)).await;
     } else if uri.path() == "/parts" {
@@ -906,6 +913,90 @@ async fn one_busy_caller_cannot_starve_the_rest() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(says["status"]["conditions"][0]["status"], "False", "{says}");
+
+    rt.shutdown().await.unwrap();
+    guard.server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_webhook_may_mend_an_object_before_it_is_judged() {
+    const GADGETS: &str = "/apis/example.com/v1/gadgets";
+    let dir = tempfile::tempdir().unwrap();
+    let guard = Guard::stand().await;
+    let (rt, api) = boot_with(dir.path(), |cfg| cfg.controllers.enable.crd = true).await;
+    publish(&api, "guard", guard.server.local_addr()).await;
+    api.make(
+        "/apis/apiextensions.k8s.io/v1/customresourcedefinitions",
+        &json!({
+            "apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+            "metadata": { "name": "gadgets.example.com" },
+            "spec": {
+                "group": "example.com", "scope": "Cluster",
+                "names": { "plural": "gadgets", "singular": "gadget", "kind": "Gadget" },
+                "versions": [{
+                    "name": "v1", "served": true, "storage": true,
+                    "schema": { "openAPIV3Schema": {
+                        "type": "object",
+                        "properties": { "spec": {
+                            "type": "object", "required": ["owner"],
+                            "properties": {
+                                "owner": { "type": "string" }, "size": { "type": "integer" }
+                            }
+                        } }
+                    } }
+                }]
+            }
+        }),
+    )
+    .await;
+    for _ in 0..200 {
+        if api.send(Method::GET, GADGETS, None).await.0 == StatusCode::OK {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let gadget = |name: &str, spec: Value| {
+        json!({
+            "apiVersion": "example.com/v1", "kind": "Gadget",
+            "metadata": { "name": name }, "spec": spec
+        })
+    };
+    let lacking = gadget("lacking", json!({}));
+    let (status, said) = api.send(Method::POST, GADGETS, Some(&lacking)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+
+    for (kind, path) in [
+        ("MutatingWebhookConfiguration", "/mend"),
+        ("ValidatingWebhookConfiguration", "/judge"),
+    ] {
+        let mut config = guard.configuration(kind, path, "guard", true);
+        config["webhooks"][0]["rules"][0] = json!({
+            "operations": ["CREATE"], "apiGroups": ["example.com"],
+            "apiVersions": ["v1"], "resources": ["gadgets"]
+        });
+        let plural = [HOOKS, "/", &kind.to_lowercase(), "s"].concat();
+        api.make(&plural, &config).await;
+    }
+    let (status, said) = api.send(Method::POST, GADGETS, Some(&lacking)).await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    assert_eq!(said["spec"]["owner"], "guard");
+    let owners: Vec<Value> = guard
+        .seen
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(|asked| asked["object"]["spec"]["owner"].clone())
+        .collect();
+    assert_eq!(owners, [Value::Null, json!("guard")], "mended, then judged");
+
+    // What is still wrong after it was mended is refused, and no webhook
+    // that judges is asked about it.
+    let wrong = gadget("wrong", json!({ "size": "big" }));
+    let (status, said) = api.send(Method::POST, GADGETS, Some(&wrong)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+    assert!(said.to_string().contains("spec.size"), "{said}");
+    assert!(!said.to_string().contains("owner"), "{said}");
+    assert_eq!(guard.seen.lock().unwrap().len(), 1);
 
     rt.shutdown().await.unwrap();
     guard.server.shutdown().await.unwrap();

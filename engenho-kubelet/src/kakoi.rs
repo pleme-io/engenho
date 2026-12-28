@@ -5,7 +5,7 @@
 //! the child in [`enter_on_exec`].
 
 use engenho_controllers::admission::{
-    AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook,
+    AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook, Half,
 };
 use serde::{Deserialize, Serialize};
 
@@ -387,6 +387,10 @@ impl RootGrantAdmission {
 impl AdmissionWebhook for RootGrantAdmission {
     fn name(&self) -> &'static str {
         "kakoi-root-grant"
+    }
+
+    fn half(&self) -> Half {
+        Half::Judge
     }
 
     async fn review(

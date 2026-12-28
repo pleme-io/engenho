@@ -68,7 +68,7 @@ use engenho_store::patch_apply::{
 use engenho_types::patch::PatchType;
 
 use crate::admission::{
-    AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook,
+    AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook, Half,
 };
 use crate::crd_conversion::{Converter, CustomKind, api_version};
 use crate::expression::{Condition, ExpressionError, Scope};
@@ -774,6 +774,7 @@ pub struct MutatingWebhookPlugin {
     /// source.
     pluralize: Pluralizer,
     asks: Asks,
+    half: Option<Half>,
     asked: AtomicU64,
     said: Arc<StdMutex<BTreeSet<String>>>,
 }
@@ -925,6 +926,7 @@ impl MutatingWebhookPlugin {
             resolver: Arc::new(Nowhere),
             pluralize,
             asks: Asks::Enforce,
+            half: None,
             asked: AtomicU64::new(0),
             said: Arc::default(),
         }
@@ -944,15 +946,25 @@ impl MutatingWebhookPlugin {
         self
     }
 
+    /// Ask one half of them: those that may change an object, or those that
+    /// only refuse it. Without it one hook asks both.
+    #[must_use]
+    pub fn with_half(mut self, half: Half) -> Self {
+        self.half = Some(half);
+        self
+    }
+
     async fn installed(&self) -> [(Part, Vec<MutatingWebhook>); 2] {
         let read = |configs: Vec<Value>| configs.iter().flat_map(parse_mutating_config).collect();
-        [
-            (Part::Mutating, read(self.source.mutating_configs().await)),
-            (
-                Part::Validating,
-                read(self.source.validating_configs().await),
-            ),
-        ]
+        let mutating = match self.half {
+            Some(Half::Judge) => Vec::new(),
+            _ => read(self.source.mutating_configs().await),
+        };
+        let validating = match self.half {
+            Some(Half::Fill) => Vec::new(),
+            _ => read(self.source.validating_configs().await),
+        };
+        [(Part::Mutating, mutating), (Part::Validating, validating)]
     }
 
     pub(crate) async fn occasion(&self, request: &AdmissionRequest) -> Option<Occasion> {
@@ -1388,6 +1400,10 @@ pub(crate) fn exempt(key: &engenho_store::resource::ResourceKey) -> bool {
 impl AdmissionWebhook for MutatingWebhookPlugin {
     fn name(&self) -> &'static str {
         "admission-webhooks"
+    }
+
+    fn half(&self) -> Half {
+        self.half.unwrap_or(Half::Fill)
     }
 
     fn judges_parts(&self) -> bool {

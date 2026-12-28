@@ -125,11 +125,26 @@ engenho_substrate::impl_error_kind! {
     }
 }
 
+/// Which half of the work a hook does. An object is mended first, then
+/// checked against its schema, and only then judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Half {
+    /// It may change the object, which may still lack what it needs.
+    Fill,
+    /// It refuses the object or lets it pass, and changes nothing.
+    Judge,
+}
+
 /// Pluggable admission webhook trait.
 #[async_trait]
 pub trait AdmissionWebhook: Send + Sync {
     /// Webhook identifier for telemetry.
     fn name(&self) -> &'static str;
+
+    /// When it is asked.
+    fn half(&self) -> Half {
+        Half::Fill
+    }
 
     /// Whether it judges what is sent to a part of an object too. One that
     /// does not is never shown such a request, whose value may be of another
@@ -177,10 +192,25 @@ impl AdmissionChain {
         Self { hooks, mode }
     }
 
-    /// Evaluate the chain. Returns the final value (possibly
-    /// mutated) on Allow; the Deny reason on rejection.
+    /// Evaluate the chain, those that mend before those that judge. Returns
+    /// the final value (possibly mutated) on Allow; the Deny reason on
+    /// rejection.
     pub async fn review(&self, mut request: AdmissionRequest) -> AdmissionDecision {
-        for hook in &self.hooks {
+        match self.review_half(Half::Fill, request.clone()).await {
+            AdmissionDecision::Allow => {}
+            AdmissionDecision::Mutate(new) => request.value = Some(new),
+            refused => return refused,
+        }
+        self.review_half(Half::Judge, request).await
+    }
+
+    /// Evaluate the hooks of one half.
+    pub async fn review_half(
+        &self,
+        half: Half,
+        mut request: AdmissionRequest,
+    ) -> AdmissionDecision {
+        for hook in self.hooks.iter().filter(|hook| hook.half() == half) {
             if request.under.is_some() && !hook.judges_parts() {
                 continue;
             }

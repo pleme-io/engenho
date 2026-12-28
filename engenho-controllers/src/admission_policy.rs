@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::admission::{
-    AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook, Refusal,
+    AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook, Half, Refusal,
 };
 use crate::admission_webhook::{
     Asks, MutatingWebhookPlugin, Occasion, Reach, RuleWithOperations, build_admission_review,
@@ -434,6 +434,10 @@ impl PolicyPlugin {
 impl AdmissionWebhook for PolicyPlugin {
     fn name(&self) -> &'static str {
         "admission-policies"
+    }
+
+    fn half(&self) -> Half {
+        Half::Judge
     }
 
     fn judges_parts(&self) -> bool {

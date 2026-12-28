@@ -25,7 +25,8 @@ use engenho_types::primitives::{Quantity, Suffix};
 use serde_json::{Map, Value};
 
 use crate::admission::{
-    AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook, Refusal,
+    AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook, Half,
+    Refusal,
 };
 use crate::admission_webhook::{Asks, first};
 use crate::controller::{Controller, ReconcileOutcome, ReconcileReport, ReconcileResult};
@@ -563,6 +564,10 @@ impl ResourceQuotaPlugin {
 impl AdmissionWebhook for ResourceQuotaPlugin {
     fn name(&self) -> &'static str {
         "resource-quotas"
+    }
+
+    fn half(&self) -> Half {
+        Half::Judge
     }
 
     async fn review(

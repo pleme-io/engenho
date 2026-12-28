@@ -35,7 +35,9 @@
 //! 6. the name is the URL's;
 //! 7. create-only refusals: the name's format, `NamespaceLifecycle`;
 //! 8. default → validate → CRD-schema default → CRD-schema validate;
-//! 9. admission, as CREATE or UPDATE by lifecycle, over the whole candidate;
+//! 9. admission, as CREATE or UPDATE by lifecycle, over the whole candidate:
+//!    those that may change it first, whatever step 8 found; what step 8
+//!    finds in what they left refuses it; then those that only judge;
 //! 10. server-owned fields: namespace, name; on create the timestamp, a uid
 //!     the store mints (a client-sent one is dropped), and the
 //!     Namespace lifecycle stamps; on update `uid`/`creationTimestamp`/
@@ -76,7 +78,7 @@ use std::sync::LazyLock;
 
 use serde_json::Value;
 
-use engenho_controllers::admission::{AdmissionAction, AdmissionDecision};
+use engenho_controllers::admission::{AdmissionAction, AdmissionDecision, Half};
 use engenho_store::{
     ApplyConflicts, ApplyRefusal, Gvk, OpenApiPatchEnv, PatchBody, PatchError, PatchSchemaEnv,
     Revision, VersionMeta, apply_patch_algorithm, apply_ssa,
@@ -707,16 +709,20 @@ impl StoreBackedHandler {
         }
 
         // ── 8. DEFAULT → VALIDATE → CRD SCHEMA. ───────────────────────────
-        self.default_and_validate(&mut candidate, name, lifecycle.prior())?;
+        // The object is defaulted either way; what is wrong with it is held
+        // back until those that may mend it were asked.
+        let found = self.default_and_validate(&mut candidate, name, lifecycle.prior());
 
         // ── 9. ADMISSION, over the whole candidate. ───────────────────────
-        let judged = candidate.clone();
-        let mut candidate = self
-            .admit(&lifecycle, key, candidate, user_info, dry_run)
-            .await?;
-        if candidate != judged {
-            self.default_and_validate(&mut candidate, name, lifecycle.prior())?;
+        let asked =
+            |half, candidate| self.admit(half, &lifecycle, key, candidate, user_info, dry_run);
+        let mut mended = asked(Half::Fill, candidate.clone()).await?;
+        if mended == candidate {
+            found?;
+        } else {
+            self.default_and_validate(&mut mended, name, lifecycle.prior())?;
         }
+        let mut candidate = asked(Half::Judge, mended).await?;
 
         // ── 10. SERVER-OWNED FIELDS, after admission so no webhook moves them.
         self.stamp_server_owned(&mut candidate, namespace, name, &lifecycle, now);
@@ -836,13 +842,14 @@ impl StoreBackedHandler {
         Ok(())
     }
 
-    /// Run the admission chain over the candidate. No chain admits it
+    /// Run one half of the admission chain over the candidate. No chain admits it
     /// unchanged; `Deny` is 403. A mutating webhook returns a whole new body,
     /// which is normalized again (upstream decodes a webhook-patched object
     /// into its Go type), and a body the webhook left mis-shaped is the
     /// webhook's fault: upstream's 500, not the client's 400.
     async fn admit(
         &self,
+        half: Half,
         lifecycle: &Lifecycle,
         key: &ResourceKey,
         candidate: Value,
@@ -860,7 +867,7 @@ impl StoreBackedHandler {
             user_info,
             dry_run,
         );
-        match chain.review(request).await {
+        match chain.review_half(half, request).await {
             AdmissionDecision::Allow => Ok(candidate),
             AdmissionDecision::Mutate(admitted) => {
                 ObjectBody::normalize(&self.group, &self.kind, admitted)
