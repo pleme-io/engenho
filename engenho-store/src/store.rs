@@ -21,7 +21,7 @@ use openraft::{
 use tokio::sync::Mutex;
 
 use crate::owned_task::TaskStop;
-use crate::state::ResourceCatalog;
+use crate::state::{ResourceCatalog, Road};
 use crate::type_config::{ApplyResult, RaftNodeId, TypeConfig};
 use crate::watch_backend::{
     BookmarkTickable, BookmarkTicker, WatchGone, WatchOpts, WatchStream, WatcherRegistry,
@@ -92,17 +92,22 @@ impl InMemoryStore {
         Self::default()
     }
 
-    pub(crate) async fn apply_light(
+    pub(crate) async fn choose_road(
         &self,
-        command: &crate::command::LoggedCommand,
+        command: crate::command::LoggedCommand,
         term: u64,
-    ) -> Option<ApplyResult> {
+    ) -> Road<ApplyResult> {
         let mut guard = self.inner.lock().await;
-        let outcome = guard.catalog.apply_light(command, term)?;
-        for change in outcome.changes() {
-            guard.watchers.fan_shared(change);
-        }
-        Some(crate::light_road::result_of(&guard.catalog, term, &outcome))
+        let guard = &mut *guard;
+        guard
+            .catalog
+            .choose_road(command, term)
+            .told(|catalog_outcome| {
+                for change in catalog_outcome.changes() {
+                    guard.watchers.fan_shared(change);
+                }
+                crate::light_road::result_of(&guard.catalog, term, &catalog_outcome)
+            })
     }
 
     pub(crate) async fn hear(&self, news: crate::state::News) -> crate::state::Heard {

@@ -59,7 +59,7 @@
 //! its own deep copy would cost two objects per watcher per change, under
 //! the lock `apply` holds.
 
-use std::collections::{VecDeque, vec_deque};
+use std::collections::{BTreeSet, VecDeque, vec_deque};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -107,6 +107,7 @@ pub(crate) struct WatchHistory {
     capacity: NonZeroUsize,
     numbers: Numbers,
     light_floor: Revision,
+    light: BTreeSet<Revision>,
 }
 
 impl Default for WatchHistory {
@@ -127,6 +128,7 @@ impl WatchHistory {
             capacity,
             numbers: Numbers::default(),
             light_floor: Revision::ZERO,
+            light: BTreeSet::new(),
         }
     }
 
@@ -153,6 +155,7 @@ impl WatchHistory {
                 ..Numbers::default()
             }),
             light_floor: head,
+            light: BTreeSet::new(),
         }
     }
 
@@ -185,6 +188,11 @@ impl WatchHistory {
     }
 
     #[must_use]
+    pub(crate) fn was_light(&self, revision: Revision) -> bool {
+        self.light.contains(&revision)
+    }
+
+    #[must_use]
     pub(crate) fn light_revision(&self, term: u64) -> Option<Revision> {
         (self.numbers.term == term && self.head < self.numbers.top).then(|| self.head.next())
     }
@@ -211,6 +219,7 @@ impl WatchHistory {
 
     pub(crate) fn commit_light(&mut self, first: &Arc<Change>, rest: &[Arc<Change>]) {
         debug_assert!(first.revision > self.head && first.revision <= self.numbers.top);
+        self.light.insert(first.revision);
         self.record(first.revision, first, rest);
     }
 
@@ -291,6 +300,7 @@ impl WatchHistory {
         let end = self.ring.partition_point(|c| c.revision <= oldest);
         self.ring.drain(..end);
         self.floor = oldest;
+        self.light = self.light.split_off(&oldest.next());
     }
 
     /// etcd's `Compact`: discard every retained change at or below `target`
@@ -306,6 +316,7 @@ impl WatchHistory {
             let end = self.ring.partition_point(|c| c.revision <= target);
             self.ring.drain(..end);
             self.floor = target;
+            self.light = self.light.split_off(&target.next());
         }
         self.floor
     }
@@ -534,7 +545,8 @@ mod tests {
                 "head",
                 "capacity",
                 "numbers",
-                "light_floor"
+                "light_floor",
+                "light"
             ]
         );
         for field in &body {

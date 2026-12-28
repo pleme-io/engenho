@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::resource::{ResourceKey, ResourceValue};
-use crate::revision::Revision;
+use crate::revision::{Revision, VersionMeta};
 
 /// Re-export of the typed patch-algorithm discriminant carried by
 /// [`ResourceCommand::Patch`] — consumers (controllers, the apiserver) get it
@@ -210,13 +210,8 @@ impl ResourceCommand {
         }
     }
 
-    pub(crate) fn is_told_again(&self) -> bool {
-        match self {
-            Self::Put { key, .. } | Self::Patch { key, .. } | Self::Delete { key, .. } => {
-                engenho_types::written::told_again(&key.group, &key.kind, key.namespace.as_deref())
-            }
-            Self::Txn { .. } | Self::Ceiling { .. } => false,
-        }
+    pub(crate) fn may_be_told(&self) -> bool {
+        self.keys().into_iter().any(may_be_told)
     }
 
     pub(crate) fn sealed_placeholder() -> Self {
@@ -468,6 +463,30 @@ pub struct LoggedCommand {
     semantics: ApplySemantics,
     #[serde(default, skip_serializing_if = "DeletionGeneration::is_kept")]
     deletion_generation: DeletionGeneration,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upon: Option<Upon>,
+}
+
+/// What a kept write stands on: the objects as its leader held them, with the
+/// light writes no log has. Every member lays these down before it applies the
+/// write, so all members reach one result from the log alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Upon {
+    pub(crate) term: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) held: Vec<Held>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Held {
+    pub(crate) key: ResourceKey,
+    pub(crate) value: ResourceValue,
+    pub(crate) meta: VersionMeta,
+    pub(crate) over: Option<Revision>,
+}
+
+pub(crate) fn may_be_told(key: &ResourceKey) -> bool {
+    engenho_types::written::may_be_told(&key.group, &key.kind, key.namespace.as_deref())
 }
 
 impl LoggedCommand {
@@ -479,6 +498,7 @@ impl LoggedCommand {
             command,
             semantics: ApplySemantics::CURRENT,
             deletion_generation: DeletionGeneration::Kept,
+            upon: None,
         }
         .with_deletion_generation(DeletionGeneration::Bumped)
     }
@@ -504,6 +524,15 @@ impl LoggedCommand {
     #[must_use]
     pub fn semantics(&self) -> ApplySemantics {
         self.semantics
+    }
+
+    pub(crate) fn upon(&self) -> Option<&Upon> {
+        self.upon.as_ref()
+    }
+
+    pub(crate) fn stands_upon(mut self, upon: Upon) -> Self {
+        self.upon = Some(upon);
+        self
     }
 
     /// The logged command. Crate-private: applying it without its

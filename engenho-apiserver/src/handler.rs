@@ -1378,7 +1378,7 @@ impl ResourceHandler for StoreBackedHandler {
             } else {
                 Duration::ZERO
             },
-            sees_light: engenho_types::written::told_again(&self.group, &self.kind, namespace),
+            sees_light: engenho_types::written::may_be_told(&self.group, &self.kind, namespace),
         };
         // CompactedTooOld at registration is refused like a point ahead of
         // the store: an in-band 410, after which the client re-LISTs and

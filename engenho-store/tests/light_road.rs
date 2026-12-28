@@ -191,7 +191,7 @@ async fn every_reader_sees_kept_and_light_writes_in_one_order() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_watcher_that_saw_a_lost_light_write_is_told_to_list_again() {
+async fn a_watch_from_before_a_new_leader_lists_again() {
     let meshes = three(ROOM).await;
     let led = leader(&meshes).await;
     let mut newest = 0;
@@ -199,7 +199,9 @@ async fn a_watcher_that_saw_a_lost_light_write_is_told_to_list_again() {
         newest = meshes[led].propose(beat("n1", at)).await.unwrap().revision;
     }
     let stays = (led + 1) % 3;
-    until(async || (renewed(&meshes[stays], "n1").await == Some(4)).then_some(())).await;
+    for mesh in &meshes {
+        until(async || (renewed(mesh, "n1").await == Some(4)).then_some(())).await;
+    }
     let from = Revision(newest);
     let mut sees = meshes[stays]
         .watch_from(WatchOpts::from_revision(from))
@@ -222,11 +224,9 @@ async fn a_watcher_that_saw_a_lost_light_write_is_told_to_list_again() {
     let done = until(async || meshes[next_leader].propose(beat("n2", 9)).await.ok()).await;
     assert!(done.revision > newest);
 
-    let gone = next(&mut sees).await.unwrap_err();
-    let WatchGone::CompactedTooOld { compacted, .. } = gone else {
-        panic!("{gone}");
-    };
-    assert!(compacted >= from);
+    let (number, seen) = next(&mut sees).await.unwrap();
+    assert!(number > newest);
+    assert_eq!(seen["metadata"]["name"], "n2", "nothing it saw was lost");
     for mesh in &meshes {
         until(async || renewed(mesh, "n2").await).await;
         let again = mesh.watch_from(WatchOpts::from_revision(from)).await;

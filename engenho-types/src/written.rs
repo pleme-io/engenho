@@ -12,7 +12,7 @@ pub enum StatusRule {
     Absent,
     SeenAgain,
     SeenAgainBut(&'static [&'static str]),
-    FactsOnceEnded,
+    SeenAgainUntilEnded(&'static [&'static str]),
     Facts,
 }
 
@@ -29,10 +29,10 @@ macro_rules! kind_statuses {
     };
 }
 
-use StatusRule::{Absent, Facts, FactsOnceEnded, SeenAgain, SeenAgainBut};
+use StatusRule::{Absent, Facts, SeenAgain, SeenAgainBut, SeenAgainUntilEnded};
 
 pub const KIND_STATUSES: &[KindStatus] = kind_statuses! {
-    "" "Pod" => FactsOnceEnded,
+    "" "Pod" => SeenAgainUntilEnded(&["hostIP", "hostIPs", "podIP", "podIPs", "qosClass", "startTime"]),
     "" "Service" => Facts,
     "" "ConfigMap" => Absent,
     "" "Secret" => Absent,
@@ -98,6 +98,19 @@ pub fn told_again(group: &str, kind: &str, namespace: Option<&str>) -> bool {
         && namespace.is_none_or(|namespace| namespace == NODE_LEASE_NAMESPACE)
 }
 
+/// Whether some write of this kind may be told and not kept: the whole object,
+/// or the part of its status that is seen again.
+#[must_use]
+pub fn may_be_told(group: &str, kind: &str, namespace: Option<&str>) -> bool {
+    told_again(group, kind, namespace)
+        || KindStatus::lookup(group, kind).is_some_and(|row| {
+            matches!(
+                row.rule,
+                SeenAgain | SeenAgainBut(_) | SeenAgainUntilEnded(_)
+            )
+        })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WrittenPart {
     pub path: String,
@@ -140,7 +153,11 @@ impl Subject<'_> {
             None | Some(Absent | Facts) => false,
             Some(SeenAgain) => true,
             Some(SeenAgainBut(facts)) => !facts.contains(&field),
-            Some(FactsOnceEnded) => ![before, after].into_iter().flatten().any(has_ended),
+            Some(SeenAgainUntilEnded(facts)) => {
+                !facts.contains(&field)
+                    && ![before, after].into_iter().flatten().any(has_ended)
+                    && restarts(before) == restarts(after)
+            }
         };
         match (seen_again, self.class()) {
             (true, StateClass::Declared) => StateClass::Observed,
@@ -204,6 +221,18 @@ fn differing<'v>(old: &'v Value, new: &'v Value) -> Vec<&'v str> {
         .into_iter()
         .filter(|name| old.get(name) != new.get(name))
         .collect()
+}
+
+fn restarts(status: Option<&Value>) -> Vec<(&str, u64)> {
+    let mut counts: Vec<(&str, u64)> = ["containerStatuses", "initContainerStatuses"]
+        .iter()
+        .filter_map(|list| status?[*list].as_array())
+        .flatten()
+        .filter_map(|c| Some((c["name"].as_str()?, c["restartCount"].as_u64()?)))
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    counts.sort_unstable();
+    counts
 }
 
 fn has_ended(status: &Value) -> bool {

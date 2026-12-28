@@ -280,7 +280,7 @@ pub struct WatchOpts {
     /// watcher.
     pub bookmark_every: Duration,
     /// Whether this watcher may see a light write
-    /// (`engenho_types::written::told_again`). One that may is told to list
+    /// (`engenho_types::written::may_be_told`). One that may is told to list
     /// again when light writes were lost.
     pub sees_light: bool,
 }

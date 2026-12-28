@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 use crate::command::{LoggedCommand, ResourceCommand};
 use crate::mesh::{Registration, StoreBackend};
 use crate::network::{ForwardRefused, Forwarded, TellFailed};
-use crate::state::{Heard, News};
+use crate::state::{Heard, News, Road};
 use crate::type_config::{ApplyResult, RaftNodeId, TypeConfig};
 
 const TELLER_TICK: Duration = Duration::from_secs(1);
@@ -85,35 +85,30 @@ impl LightRoad {
         raft: &Raft<TypeConfig>,
         store: &StoreBackend,
         me: RaftNodeId,
-        command: &LoggedCommand,
-    ) -> Option<Forwarded> {
-        if !command.command().is_told_again() {
-            return None;
+        mut command: LoggedCommand,
+    ) -> Result<LoggedCommand, Forwarded> {
+        if !command.command().may_be_told() {
+            return Ok(command);
         }
-        let room = self.room();
-        if room == 0 {
-            if store.read(crate::state::ResourceCatalog::room).await == 0 {
-                return None;
+        if self.room() == 0 {
+            if store.read(crate::state::ResourceCatalog::room).await > 0 {
+                self.settle(raft, store, me).await.map_err(Err)?;
             }
-            return match self.settle(raft, store, me).await {
-                Ok(_) => None,
-                Err(refused) => Some(Err(refused)),
-            };
+            return Ok(command);
         }
         for _ in 0..RAISES {
-            let term = match self.settle(raft, store, me).await {
-                Ok(term) => term,
-                Err(refused) => return Some(Err(refused)),
-            };
-            if let Some(result) = store.apply_light(command, term).await {
-                self.told.send_modify(|n| *n += 1);
-                return Some(Ok(result));
+            let term = self.settle(raft, store, me).await.map_err(Err)?;
+            match store.choose_road(command, term).await {
+                Road::Kept(command) => return Ok(command),
+                Road::Light(result) => {
+                    self.told.send_modify(|n| *n += 1);
+                    return Err(Ok(result));
+                }
+                Road::NoNumber(back) => command = back,
             }
-            if let Err(refused) = self.raise(raft, store, me, term).await {
-                return Some(Err(refused));
-            }
+            self.raise(raft, store, me, term).await.map_err(Err)?;
         }
-        Some(Err(ForwardRefused::Failed(
+        Err(Err(ForwardRefused::Failed(
             "every number under the ceiling was given before this write had one".into(),
         )))
     }

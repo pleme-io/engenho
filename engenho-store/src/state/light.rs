@@ -2,10 +2,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use engenho_types::state_class::StateClass;
+
 use super::{ApplyOutcome, ResourceCatalog, Rules};
-use crate::command::{LoggedCommand, ResourceCommand, ResourceOp};
-use crate::resource::ResourceKey;
-use crate::revision::{Change, ChangeKind, Revision};
+use crate::command::{Held, LoggedCommand, ResourceOp, Upon, may_be_told};
+use crate::resource::{ResourceKey, ResourceValue};
+use crate::revision::{Change, ChangeKind, Revision, VersionMeta};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct News {
@@ -43,8 +45,51 @@ pub(crate) struct Ear {
     heard: Option<(u64, Revision)>,
 }
 
-pub(crate) fn told_again(key: &ResourceKey) -> bool {
+type Stored = (ResourceValue, VersionMeta);
+
+/// What stands between the objects a reader sees and the ones the log made.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Light {
+    /// For each object whose newest write is light, what the log holds of it.
+    under: BTreeMap<ResourceKey, Option<Stored>>,
+    /// Objects with a kept write on its way to the log: the leader gives them
+    /// no light write until it lands.
+    on_the_way: BTreeMap<ResourceKey, usize>,
+    /// The last entry that touched an object no log need ever hold.
+    touched: u64,
+}
+
+pub(crate) enum Road<T> {
+    Light(T),
+    Kept(LoggedCommand),
+    NoNumber(LoggedCommand),
+}
+
+impl<T> Road<T> {
+    pub(crate) fn told<U>(self, tell: impl FnOnce(T) -> U) -> Road<U> {
+        match self {
+            Self::Light(outcome) => Road::Light(tell(outcome)),
+            Self::Kept(command) => Road::Kept(command),
+            Self::NoNumber(command) => Road::NoNumber(command),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Laid {
+    pub(super) keys: Vec<ResourceKey>,
+    pub(super) lost: bool,
+}
+
+fn told_again(key: &ResourceKey) -> bool {
     engenho_types::written::told_again(&key.group, &key.kind, key.namespace.as_deref())
+}
+
+fn is_seen_again(change: &Change) -> bool {
+    change
+        .written()
+        .iter()
+        .all(|part| part.class == StateClass::Observed)
 }
 
 impl ResourceCatalog {
@@ -65,46 +110,174 @@ impl ResourceCatalog {
         self.last_applied_term <= term && self.history.light_revision(term).is_some()
     }
 
-    pub(crate) fn is_light(&self, key: &ResourceKey) -> bool {
-        self.room() > 0 && told_again(key)
+    /// The object as the log made it, whatever light writes lie on it.
+    pub(super) fn kept(&self, key: &ResourceKey) -> Option<&Stored> {
+        match self.light.under.get(key) {
+            Some(under) => under.as_ref(),
+            None => self.resources.get(key),
+        }
+    }
+
+    fn uncover(&mut self, key: &ResourceKey) -> bool {
+        let Some(under) = self.light.under.remove(key) else {
+            return false;
+        };
+        match under {
+            Some(kept) => self.resources.insert(key.clone(), kept),
+            None => self.resources.remove(key),
+        };
+        true
     }
 
     pub(super) fn raise_ceiling(&mut self, room: u64, term: u64) -> ApplyOutcome {
-        let mut told = self.drain_waiting();
-        let before = self.room();
-        told.lost |= self.history.raise(room, term);
-        if room == 0 && before > 0 {
-            self.resources.retain(|key, _| !told_again(key));
+        let numbers = self.history.numbers();
+        self.history.raise(room, term);
+        if term != numbers.term || room == 0 {
+            self.light.on_the_way.clear();
+        }
+        let mut told = Told::default();
+        if room == 0 {
+            for key in self.light.under.keys().cloned().collect::<Vec<_>>() {
+                told.lost |= self.uncover(&key);
+            }
         }
         ApplyOutcome {
             told,
-            reshaped: (room == 0) != (before == 0),
+            reshaped: (room == 0) != (numbers.room == 0),
             ..ApplyOutcome::no_change(ResourceOp::NoOp)
         }
     }
 
-    pub(super) fn light_key_of<'c>(&self, cmd: &'c ResourceCommand) -> Option<&'c ResourceKey> {
-        if self.room() == 0 {
-            return None;
+    /// Lay down what a kept write stands on, before it is applied.
+    pub(super) fn lay(
+        &mut self,
+        entry: &LoggedCommand,
+        term: u64,
+        index: u64,
+    ) -> Result<Laid, ApplyOutcome> {
+        let mut laid = Laid::default();
+        if self.light.under.is_empty() && self.room() == 0 && entry.upon().is_none() {
+            return Ok(laid);
         }
-        cmd.keys().into_iter().find(|key| told_again(key))
+        for key in entry.command().keys() {
+            if let Some(waits) = self.light.on_the_way.get_mut(key) {
+                *waits -= 1;
+                if *waits == 0 {
+                    self.light.on_the_way.remove(key);
+                }
+            }
+            if told_again(key) {
+                self.light.touched = index;
+            }
+        }
+        if entry.upon().is_some_and(|upon| upon.term != term) {
+            return Err(ApplyOutcome::no_change(ResourceOp::Conflict));
+        }
+        for held in entry.upon().iter().flat_map(|upon| &upon.held) {
+            if self.kept(&held.key).map(|(_, meta)| meta.mod_revision) != held.over {
+                continue;
+            }
+            self.light.under.remove(&held.key);
+            self.resources
+                .insert(held.key.clone(), (held.value.clone(), held.meta));
+            laid.keys.push(held.key.clone());
+        }
+        if !self.light.under.is_empty() {
+            for key in entry.command().keys() {
+                laid.lost |= self.uncover(key);
+            }
+        }
+        if laid.lost {
+            self.history.forget_light(self.history.head());
+        }
+        Ok(laid)
     }
 
-    pub(crate) fn apply_light(&mut self, entry: &LoggedCommand, term: u64) -> Option<ApplyOutcome> {
-        if !self.has_light_number(term) {
-            return None;
+    /// Which road the leader of `term` sends a write down: told now, or kept
+    /// by the log together with the light writes it stands on.
+    pub(crate) fn choose_road(&mut self, entry: LoggedCommand, term: u64) -> Road<ApplyOutcome> {
+        if self.unreadable_touched_by(entry.command()).is_some() {
+            return Road::Kept(entry);
         }
-        let rev = self.history.light_revision(term)?;
+        if let [key] = entry.command().keys()[..]
+            && !self.light.on_the_way.contains_key(key)
+            && (told_again(key) || self.resources.contains_key(key))
+        {
+            let Some(rev) = self
+                .has_light_number(term)
+                .then(|| self.history.light_revision(term))
+                .flatten()
+            else {
+                return Road::NoNumber(entry);
+            };
+            let key = key.clone();
+            if let Some(outcome) = self.try_light(&entry, &key, rev) {
+                return Road::Light(outcome);
+            }
+        }
+        let mut held = Vec::new();
+        for key in entry.command().keys() {
+            if !may_be_told(key) {
+                continue;
+            }
+            *self.light.on_the_way.entry(key.clone()).or_default() += 1;
+            if let Some(under) = self.light.under.get(key)
+                && let Some((value, meta)) = self.resources.get(key)
+            {
+                held.push(Held {
+                    key: key.clone(),
+                    value: value.clone(),
+                    meta: *meta,
+                    over: under.as_ref().map(|(_, meta)| meta.mod_revision),
+                });
+            }
+        }
+        Road::Kept(entry.stands_upon(Upon { term, held }))
+    }
+
+    fn try_light(
+        &mut self,
+        entry: &LoggedCommand,
+        key: &ResourceKey,
+        rev: Revision,
+    ) -> Option<ApplyOutcome> {
+        let before = self.resources.get(key).cloned();
         let outcome = self.decide(
             entry.command(),
             Rules::under(entry.semantics()),
             entry.deletion_generation(),
             rev,
         );
-        if let Some(change) = &outcome.change {
-            self.history.commit_light(change, &outcome.extra_changes);
+        let never_kept = before.is_none() || matches!(self.light.under.get(key), Some(None));
+        let Some(change) = &outcome.change else {
+            return (told_again(key) && never_kept).then_some(outcome);
+        };
+        let light = outcome.extra_changes.is_empty()
+            && match change.kind {
+                ChangeKind::Put => is_seen_again(change),
+                ChangeKind::Delete => told_again(key) && never_kept,
+            };
+        if !light {
+            match before {
+                Some(stored) => self.resources.insert(key.clone(), stored),
+                None => self.resources.remove(key),
+            };
+            return None;
         }
+        self.cover(key, change.kind, before);
+        self.history.commit_light(change, &[]);
         Some(outcome)
+    }
+
+    fn cover(&mut self, key: &ResourceKey, kind: ChangeKind, before: Option<Stored>) {
+        match kind {
+            ChangeKind::Put => {
+                self.light.under.entry(key.clone()).or_insert(before);
+            }
+            ChangeKind::Delete => {
+                self.light.under.remove(key);
+            }
+        }
     }
 
     pub(crate) fn news(&self, cursor: Option<Revision>, term: u64) -> Option<News> {
@@ -114,7 +287,7 @@ impl ResourceCatalog {
         let since = cursor.filter(|at| *at >= self.history.floor() && *at >= self.light_floor());
         let changes = match since.and_then(|at| self.history.since(at).ok()) {
             Some(after) => after
-                .filter(|change| told_again(&change.key))
+                .filter(|change| self.history.was_light(change.revision))
                 .map(|change| Change {
                     prior: None,
                     ..Change::clone(change)
@@ -122,9 +295,10 @@ impl ResourceCatalog {
                 .collect(),
             None => {
                 let mut all: Vec<Change> = self
-                    .resources
-                    .iter()
-                    .filter(|(key, _)| told_again(key))
+                    .light
+                    .under
+                    .keys()
+                    .filter_map(|key| self.resources.get_key_value(key))
                     .map(|(key, (value, meta))| Change {
                         revision: meta.mod_revision,
                         key: key.clone(),
@@ -156,6 +330,9 @@ impl ResourceCatalog {
         if news.term < numbers.term {
             return answered(Heard::Superseded);
         }
+        if self.light.touched > news.through {
+            return answered(Heard::NotYet);
+        }
         let Some(since) = news.since else {
             if numbers.room == 0 || news.term != numbers.term || news.upto > numbers.top {
                 return answered(Heard::NotYet);
@@ -182,21 +359,35 @@ impl ResourceCatalog {
         self.ear.waiting.clear();
         self.ear.heard = Some((news.term, news.upto));
         let named: BTreeSet<&ResourceKey> = news.changes.iter().map(|c| &c.key).collect();
-        let held = self.resources.len();
-        self.resources
-            .retain(|key, _| !told_again(key) || named.contains(key));
-        let mut told = Told {
-            lost: self.resources.len() != held,
-            ..Told::default()
-        };
+        let unnamed: Vec<ResourceKey> = self
+            .light
+            .under
+            .keys()
+            .filter(|key| !named.contains(key))
+            .cloned()
+            .collect();
+        let mut told = Told::default();
+        for key in &unnamed {
+            told.lost |= self.uncover(key);
+        }
         for change in news.changes {
-            let known = self.resources.get(&change.key).map(|(value, _)| value);
-            if known != Some(&change.value) {
-                self.take(change, &mut told);
-            }
+            self.replace(change, &mut told);
         }
         self.history.forget_light(news.upto);
         told
+    }
+
+    fn replace(&mut self, change: Change, told: &mut Told) {
+        let live = self.resources.get(&change.key);
+        if live.is_some_and(|(value, _)| *value == change.value) {
+            return;
+        }
+        let from_another_leader = self.light.under.contains_key(&change.key)
+            && live.is_some_and(|(_, meta)| meta.mod_revision >= change.revision);
+        if from_another_leader {
+            told.lost |= self.uncover(&change.key);
+        }
+        self.take(change, told);
     }
 
     pub(super) fn drain_waiting(&mut self) -> Told {
@@ -215,16 +406,23 @@ impl ResourceCatalog {
     }
 
     fn take(&mut self, mut change: Change, told: &mut Told) {
-        change.prior = match change.kind {
-            ChangeKind::Put => self
-                .resources
-                .insert(
-                    change.key.clone(),
-                    (change.value.clone(), change.version_meta),
-                )
-                .map(|(value, _)| value),
-            ChangeKind::Delete => self.resources.remove(&change.key).map(|(value, _)| value),
+        let before = self.resources.get(&change.key).cloned();
+        let settled = match &before {
+            Some((_, meta)) => meta.mod_revision >= change.revision,
+            None => change.kind == ChangeKind::Delete || !told_again(&change.key),
         };
+        if settled {
+            return;
+        }
+        match change.kind {
+            ChangeKind::Put => self.resources.insert(
+                change.key.clone(),
+                (change.value.clone(), change.version_meta),
+            ),
+            ChangeKind::Delete => self.resources.remove(&change.key),
+        };
+        change.prior = before.as_ref().map(|(value, _)| value.clone());
+        self.cover(&change.key, change.kind, before);
         if change.revision <= self.history.head() {
             told.lost = true;
             return;

@@ -98,8 +98,7 @@ use crate::image_cadence::ImageCadence;
 use crate::mesh::StoreError;
 use crate::owned_task::TaskStop;
 use crate::records::{RecordsHead, StoreOptions, StoreShape, record_key};
-use crate::revision::Change;
-use crate::state::{ResourceCatalog, RestRecord};
+use crate::state::{ResourceCatalog, RestRecord, Road};
 use crate::type_config::{ApplyResult, RaftNodeId, TypeConfig};
 use crate::watch_backend::{
     BookmarkTickable, BookmarkTicker, WatchGone, WatchOpts, WatchStream, WatcherRegistry,
@@ -781,14 +780,9 @@ impl FjallInner {
         &self,
         records: &fjall::PartitionHandle,
         state: &MaterializedState,
-        committed: &[Arc<Change>],
+        changed: &std::collections::BTreeSet<crate::resource::ResourceKey>,
         membership_changed: bool,
     ) -> Result<(), StorageError<RNodeId>> {
-        let changed: std::collections::BTreeSet<_> = committed
-            .iter()
-            .map(|c| &c.key)
-            .filter(|key| !state.catalog.is_light(key))
-            .collect();
         let mut batch = self
             .keyspace
             .batch()
@@ -1065,19 +1059,22 @@ impl FjallStore {
         s.vote.is_some() || s.last_applied.is_some()
     }
 
-    /// What refuses this write, when it touches a sealed kind this store cannot
-    /// seal now or a sealed value it cannot open.
-    pub(crate) async fn apply_light(
+    pub(crate) async fn choose_road(
         &self,
-        command: &crate::command::LoggedCommand,
+        command: crate::command::LoggedCommand,
         term: u64,
-    ) -> Option<ApplyResult> {
+    ) -> Road<ApplyResult> {
         let mut guard = self.inner.state.lock().await;
-        let outcome = guard.catalog.apply_light(command, term)?;
-        for change in outcome.changes() {
-            guard.watchers.fan_shared(change);
-        }
-        Some(crate::light_road::result_of(&guard.catalog, term, &outcome))
+        let guard = &mut *guard;
+        guard
+            .catalog
+            .choose_road(command, term)
+            .told(|catalog_outcome| {
+                for change in catalog_outcome.changes() {
+                    guard.watchers.fan_shared(change);
+                }
+                crate::light_road::result_of(&guard.catalog, term, &catalog_outcome)
+            })
     }
 
     pub(crate) async fn hear(&self, news: crate::state::News) -> crate::state::Heard {
@@ -1092,6 +1089,8 @@ impl FjallStore {
         &self.inner.news_gate
     }
 
+    /// What refuses this write, when it touches a sealed kind this store cannot
+    /// seal now or a sealed value it cannot open.
     pub(crate) async fn write_refusal(&self, cmd: &ResourceCommand) -> Option<(String, SealFault)> {
         if let Some(fault) = self.inner.sealer.write_fault()
             && let Some(key) = cmd.keys().into_iter().find(|key| is_sealed_kind(key))
@@ -1753,6 +1752,8 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         let records_were_behind = std::mem::replace(&mut state.records_behind, true);
         let mut reshaped = false;
         let mut lost = false;
+        let mut kept: std::collections::BTreeSet<crate::resource::ResourceKey> =
+            std::collections::BTreeSet::new();
 
         for entry in entries {
             let log_id = entry.log_id;
@@ -1794,6 +1795,10 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
                     let patch_error = outcome.patch_error.clone();
                     reshaped |= outcome.reshaped;
                     lost |= outcome.told.lost;
+                    if self.inner.records.is_some() {
+                        kept.extend(outcome.changes().map(|change| change.key.clone()));
+                        kept.extend(outcome.laid.iter().cloned());
+                    }
                     committed.extend(outcome.told.changes.iter().cloned());
                     // Every change the entry committed, first and the rest:
                     // a live watcher sees what a replaying one does.
@@ -1852,7 +1857,7 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
                     .map_err(|e| write_sm_err(&io_to_anyerror_dyn(&*e)))?;
             } else {
                 self.inner
-                    .persist_changes(records, &state, &committed, membership_changed)?;
+                    .persist_changes(records, &state, &kept, membership_changed)?;
             }
             state.records_behind = false;
         } else {

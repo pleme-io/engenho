@@ -53,9 +53,9 @@ use crate::ssa;
 use crate::watch_history::{self, Numbers, WatchHistory, Window};
 
 mod light;
-use light::Ear;
-pub(crate) use light::Told;
+use light::{Ear, Light};
 pub use light::{Heard, News};
+pub(crate) use light::{Road, Told};
 
 pub use crate::watch_history::DEFAULT_HISTORY_CAPACITY;
 
@@ -377,6 +377,7 @@ pub struct ApplyOutcome {
     pub extra_changes: Vec<Arc<Change>>,
     pub(crate) told: Told,
     pub(crate) reshaped: bool,
+    pub(crate) laid: Vec<ResourceKey>,
 }
 
 impl ApplyOutcome {
@@ -391,6 +392,7 @@ impl ApplyOutcome {
             patch_error: None,
             told: Told::default(),
             reshaped: false,
+            laid: Vec::new(),
         }
     }
 
@@ -500,6 +502,7 @@ pub(crate) struct ResourceCatalog {
     /// a cheap refcount bump (the catalog is cloned on snapshot/read paths).
     patch_env: Arc<dyn PatchSchemaEnv>,
     ear: Ear,
+    light: Light,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -572,6 +575,7 @@ impl Default for ResourceCatalog {
             unreadable: BTreeMap::new(),
             patch_env: default_patch_env(),
             ear: Ear::default(),
+            light: Light::default(),
         }
     }
 }
@@ -653,11 +657,7 @@ impl ResourceCatalog {
     ) -> Self {
         let mut resources = BTreeMap::new();
         let mut unreadable = BTreeMap::new();
-        let light = numbers.is_some_and(|n| n.room > 0);
         for (key, sealed) in stored {
-            if light && light::told_again(&key) {
-                continue;
-            }
             if is_envelope(&sealed.0) {
                 unreadable.insert(
                     key,
@@ -697,6 +697,7 @@ impl ResourceCatalog {
             unreadable,
             patch_env: default_patch_env(),
             ear: Ear::default(),
+            light: Light::default(),
         }
     }
 
@@ -706,7 +707,7 @@ impl ResourceCatalog {
         key: &ResourceKey,
         sealer: &SecretSealer,
     ) -> Result<Option<Vec<u8>>, RestImageError> {
-        let (value, meta) = if let Some((value, meta)) = self.resources.get(key) {
+        let (value, meta) = if let Some((value, meta)) = self.kept(key) {
             (render_at_rest(sealer, key, value)?, *meta)
         } else if let Some(entry) = self.unreadable.get(key) {
             (Cow::Borrowed(&entry.sealed.0), entry.sealed.1)
@@ -723,7 +724,7 @@ impl ResourceCatalog {
     pub(crate) fn keys(&self) -> impl Iterator<Item = &ResourceKey> {
         self.resources
             .keys()
-            .filter(|key| !self.is_light(key))
+            .filter(|key| self.kept(key).is_some())
             .chain(self.unreadable.keys())
     }
 
@@ -732,10 +733,10 @@ impl ResourceCatalog {
         mut render: impl FnMut(&'a ResourceKey, &'a ResourceValue) -> Result<Cow<'a, ResourceValue>, E>,
     ) -> Result<CatalogRepr<'a>, E> {
         let mut resources = Vec::with_capacity(self.resources.len() + self.unreadable.len());
-        for (key, (value, meta)) in &self.resources {
-            if self.is_light(key) {
+        for key in self.resources.keys() {
+            let Some((value, meta)) = self.kept(key) else {
                 continue;
-            }
+            };
             resources.push((key, (render(key, value)?, *meta)));
         }
         if !self.unreadable.is_empty() {
@@ -858,13 +859,26 @@ impl ResourceCatalog {
     /// carries — an entry written before the marker replays under V0, so
     /// replaying an old log reproduces its revisions exactly.
     pub fn apply_logged(&mut self, entry: &LoggedCommand, term: u64, index: u64) -> ApplyOutcome {
-        self.apply_under(
+        let told = self.drain_waiting();
+        let laid = match self.lay(entry, term, index) {
+            Ok(laid) => laid,
+            Err(refused) => {
+                self.last_applied_term = term;
+                self.last_applied_index = index;
+                return ApplyOutcome { told, ..refused };
+            }
+        };
+        let mut outcome = self.apply_under(
             entry.command(),
             entry.semantics(),
             entry.deletion_generation(),
             term,
             index,
-        )
+        );
+        outcome.told.changes.splice(0..0, told.changes);
+        outcome.told.lost |= told.lost || laid.lost;
+        outcome.laid = laid.keys;
+        outcome
     }
 
     /// Apply a single committed command. Pure function. Returns the
@@ -900,21 +914,11 @@ impl ResourceCatalog {
             self.last_applied_index = index;
             return self.raise_ceiling(*room, term);
         }
-        if let Some(key) = self.light_key_of(cmd) {
-            self.last_applied_term = term;
-            self.last_applied_index = index;
-            return ApplyOutcome::patch_rejected(format!(
-                "{} is told and not kept: write it alone",
-                key.label()
-            ));
-        }
-        let told = self.drain_waiting();
         // Tentatively reserve the next revision; only committed if the
         // mutation is real (not a no-op).
         let rev = self.history.next_revision();
         let rules = Rules::under(semantics);
-        let mut outcome = self.decide(cmd, rules, deletion_generation, rev);
-        outcome.told = told;
+        let outcome = self.decide(cmd, rules, deletion_generation, rev);
         self.last_applied_term = term;
         self.last_applied_index = index;
         if let Some(change) = &outcome.change {

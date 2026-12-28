@@ -28,7 +28,7 @@ use crate::pagination::PageAtRevision;
 use crate::read::{ReadConsistency, ReadRefused};
 use crate::records::StoreOptions;
 use crate::resource::{ListScope, ResourceKey, ResourceValue};
-use crate::state::{Heard, News, ResourceCatalog};
+use crate::state::{Heard, News, ResourceCatalog, Road};
 use crate::store::InMemoryStore;
 use crate::type_config::{ApplyResult, RaftNodeId, TypeConfig};
 
@@ -200,14 +200,10 @@ impl StoreBackend {
         }
     }
 
-    pub(crate) async fn apply_light(
-        &self,
-        command: &LoggedCommand,
-        term: u64,
-    ) -> Option<ApplyResult> {
+    pub(crate) async fn choose_road(&self, command: LoggedCommand, term: u64) -> Road<ApplyResult> {
         match self {
-            Self::Memory(s) => s.apply_light(command, term).await,
-            Self::Fjall(s) => s.apply_light(command, term).await,
+            Self::Memory(s) => s.choose_road(command, term).await,
+            Self::Fjall(s) => s.choose_road(command, term).await,
         }
     }
 
@@ -626,19 +622,30 @@ impl StoreMesh {
         if self.leader_known().0 != Some(self.node_id) {
             return self.forward(command).await;
         }
-        if let Some(answer) = self
-            .light
-            .take(&self.raft, &self.store, self.node_id, &command)
-            .await
-        {
-            return answer.map_err(|refused| StoreError::ClientWriteFailed(refused.to_string()));
-        }
+        let command = match self.take_light_road(command).await {
+            Ok(command) => command,
+            Err(answer) => return answer,
+        };
         let resp: ClientWriteResponse<TypeConfig> = self
             .raft
             .client_write(command)
             .await
             .map_err(|e| StoreError::ClientWriteFailed(e.to_string()))?;
         Ok(resp.data)
+    }
+
+    /// The command as the log must have it, or the answer when the light road
+    /// took it.
+    async fn take_light_road(
+        &self,
+        command: LoggedCommand,
+    ) -> Result<LoggedCommand, Result<ApplyResult, StoreError>> {
+        self.light
+            .take(&self.raft, &self.store, self.node_id, command)
+            .await
+            .map_err(|answer| {
+                answer.map_err(|refused| StoreError::ClientWriteFailed(refused.to_string()))
+            })
     }
 
     fn leader_known(&self) -> (Option<RaftNodeId>, Option<String>) {
@@ -668,14 +675,10 @@ impl StoreMesh {
                 continue;
             };
             if leader == self.node_id {
-                if let Some(answer) = self
-                    .light
-                    .take(&self.raft, &self.store, self.node_id, &command)
-                    .await
-                {
-                    return answer
-                        .map_err(|refused| StoreError::ClientWriteFailed(refused.to_string()));
-                }
+                let command = match self.take_light_road(command).await {
+                    Ok(command) => command,
+                    Err(answer) => return answer,
+                };
                 return self
                     .raft
                     .client_write(command)
@@ -1553,9 +1556,10 @@ async fn lead_write(
             StoreError::SecretUnreadable { subject, fault }.to_string(),
         ));
     }
-    if let Some(answer) = light.take(raft, store, me, &command).await {
-        return answer;
-    }
+    let command = match light.take(raft, store, me, command).await {
+        Ok(command) => command,
+        Err(answer) => return answer,
+    };
     match raft.client_write(command).await {
         Ok(resp) => Ok(resp.data),
         Err(e) => Err(match e.forward_to_leader() {
