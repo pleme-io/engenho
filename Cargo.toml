@@ -234,16 +234,22 @@ module_name_repetitions = "allow"
 #            `cargo build --release`), and any `cargo install`.
 #   stress   deep-test.yml's property-stress job, 4,096 cases per property
 #            (`cargo nextest run --cargo-profile stress`).
-#   dev      every other local and CI test run (cargo's defaults).
+#   dev      every other local and CI test run (cargo's defaults, with only the
+#            lines kept for a backtrace).
 #
 # ci/cargo-profiles.tlisp checks both sections below on every push (its suite
 # runs in test.yml's ci-contract-tests), and fails if a workflow env or a
 # .cargo/config overrides either from outside this file.
 
 # Third-party crates build without debuginfo in dev and test builds; the
-# workspace's own crates keep it. With wasmtime and cranelift linked into every
+# workspace's own crates keep their lines. With wasmtime and cranelift linked into every
 # engenho-kubelet test binary, full dependency debuginfo filled the release
 # gate's hosted runner ("No space left on device", run 40505058225).
+# A backtrace needs the lines and nothing more. With everything in it, each of
+# the ~160 test binaries took 2.3 GB to link, and a 29 GB builder stood still.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 debug = false
 
