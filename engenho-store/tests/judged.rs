@@ -19,6 +19,11 @@ use tokio::runtime::{Handle, Runtime};
 const MEMBERS: u64 = 3;
 const CLIENTS: u64 = 6;
 const RUN: Duration = Duration::from_secs(6);
+/// A slow disk does little in one run, so a run goes on until there is enough
+/// to judge, and gives up here.
+const LONGEST_RUN: Duration = Duration::from_secs(90);
+/// Fewer writes than this say nothing about a store.
+const ENOUGH: usize = 100;
 const PATIENCE: Duration = Duration::from_millis(1500);
 const SOON: Duration = Duration::from_secs(30);
 
@@ -227,6 +232,12 @@ impl World {
         first.mesh.initialize_with_voters(voters).await.unwrap();
         assert!(first.mesh.wait_for_leadership(SOON).await);
         Arc::new(world)
+    }
+
+    /// Whether what was done so far can be judged.
+    fn enough(&self) -> bool {
+        let wrote = writes_done(&self.acts.lock().unwrap());
+        wrote > ENOUGH && (!self.shape.moves || self.moved.load(Ordering::Relaxed) > 0)
     }
 
     fn number(&self, at: usize) -> u64 {
@@ -703,6 +714,9 @@ async fn run(seed: u64, shape: Shape) -> History {
         .collect();
     let trouble = tokio::spawn(Arc::clone(&world).trouble(Dice(dice.roll(u64::MAX))));
     tokio::time::sleep(RUN).await;
+    while !world.enough() && world.began.elapsed() < LONGEST_RUN {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     world.over.store(true, Ordering::Relaxed);
     trouble.await.unwrap();
     for client in clients {
@@ -817,14 +831,16 @@ fn pace(history: &History, register: &str) -> String {
     )
 }
 
+fn writes_done(acts: &[Act]) -> usize {
+    acts.iter()
+        .filter(|act| matches!(act.did, Did::Wrote { .. }))
+        .count()
+}
+
 async fn judged(shape: Shape) {
     for seed in seeds() {
         let history = run(seed, shape).await;
-        let wrote = history
-            .acts
-            .iter()
-            .filter(|act| matches!(act.did, Did::Wrote { .. }))
-            .count();
+        let wrote = writes_done(&history.acts);
         let watched: usize = history.watches.iter().map(|w| w.events.len()).sum();
         println!(
             "seed {seed} {shape:?}: {} acts, {wrote} writes done, {watched} events seen",
@@ -837,7 +853,7 @@ async fn judged(shape: Shape) {
             pace(&history, "seen")
         );
         assert!(
-            wrote > 100 && watched > 100,
+            wrote > ENOUGH && watched > ENOUGH,
             "seed {seed}: too little was done to judge"
         );
         let broken = history.judge();
