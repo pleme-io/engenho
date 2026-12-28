@@ -112,7 +112,7 @@ use crate::kakoi::{Asked, DefaultLimits, Kakoi, NativeSecurity, Node, Verdict};
 use crate::native_survival::{Handle, Projection, Record, Store, WorkloadLifetime};
 use crate::pod_volume::BindSource;
 use crate::private_mounts::NativeMounts;
-use engenho_config::{NativeFsGroup, NativeSlices};
+use engenho_config::{NativeFsGroup, NativeSeatbelt, NativeSlices};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -904,6 +904,7 @@ impl NativeContainer {
 /// Runs containers as native host processes out of Nix closures.
 pub struct NativeBackend {
     security: NativeSecurity,
+    seatbelt: NativeSeatbelt,
     slices: NativeSlices,
     mounts: NativeMounts,
     fs_group: NativeFsGroup,
@@ -975,6 +976,14 @@ impl NativeBackend {
     #[must_use]
     pub fn with_mounts(mut self, mounts: NativeMounts) -> Self {
         self.mounts = mounts;
+        self
+    }
+
+    /// Choose which pods a Mac holds with its own sandbox. The default is
+    /// [`NativeSeatbelt::Off`].
+    #[must_use]
+    pub fn with_seatbelt(mut self, seatbelt: NativeSeatbelt) -> Self {
+        self.seatbelt = seatbelt;
         self
     }
 
@@ -1099,7 +1108,7 @@ impl NativeBackend {
                     read_only_volumes: &read_only,
                     resources: &spec.resources,
                 },
-                &Node::measured(self.security, self.cgroups.default_bounds()),
+                &Node::measured(self.security, self.seatbelt, self.cgroups.default_bounds()),
             )
             .await
             .map_err(NativeError::Kakoi)
@@ -1151,6 +1160,7 @@ impl NativeBackend {
     pub fn new(isolation: Isolation, log_dir: impl Into<PathBuf>, cgroups: Cgroups) -> Self {
         Self {
             security: NativeSecurity::default(),
+            seatbelt: NativeSeatbelt::default(),
             slices: NativeSlices::default(),
             mounts: NativeMounts::default(),
             fs_group: NativeFsGroup::default(),

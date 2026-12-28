@@ -91,6 +91,7 @@ pub mod private_mounts;
 pub mod probe;
 pub mod pty;
 pub mod runtime_class;
+pub mod seatbelt;
 pub mod server;
 pub mod spdy;
 pub mod stream;

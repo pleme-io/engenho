@@ -102,6 +102,7 @@ pub(crate) struct BootConfig {
     pub(crate) deletion_generation: DeletionGeneration,
     pub(crate) custom_resource_schema: CustomResourceSchema,
     pub(crate) native_slices: engenho_config::NativeSlices,
+    pub(crate) native_seatbelt: engenho_config::NativeSeatbelt,
     /// `runtime.podman_binary`, read with `kubelet_backend`.
     pub(crate) podman_binary: Option<String>,
     /// `runtime.host_path_allowlist`.
@@ -233,6 +234,7 @@ impl BootConfig {
             deletion_generation,
             custom_resource_schema,
             native_slices,
+            native_seatbelt,
             podman_binary,
             host_path_allowlist,
             node_manifests_dir,
@@ -278,6 +280,7 @@ impl BootConfig {
             deletion_generation: *deletion_generation,
             custom_resource_schema: *custom_resource_schema,
             native_slices: *native_slices,
+            native_seatbelt: *native_seatbelt,
             podman_binary: podman_binary.clone(),
             host_path_allowlist: host_path_allowlist.clone(),
             node_manifests_dir: node_manifests_dir.clone(),

@@ -299,6 +299,13 @@ in
         zero is raised by one, as upstream does, so a controller filtering on a
         generation change sees the delete. `kept`: it is left as it was.
       '';
+      nativeSeatbelt = optional (types.enum [ "off" "declared" "every" ]) ''
+        Which native pods a Mac holds with its own sandbox: their files,
+        network, programs and signals. `off` (engenho's default): none.
+        `declared`: a pod annotated `kakoi.pleme.io/access`, to that access.
+        `every`: all of them. Needs `nativeSecurity` at `enforce`, and has no
+        effect off macOS.
+      '';
       nativeSlices = optional (types.enum [ "placed" "ignored" ]) ''
         Whether a native pod's `engenho.pleme.io/slice` annotation places its
         cgroup leaf under that systemd slice (`placed`, engenho's default: the
@@ -825,6 +832,7 @@ in
         deletion_generation = cfg.runtime.deletionGeneration;
         custom_resource_schema = cfg.runtime.customResourceSchema;
         native_slices = cfg.runtime.nativeSlices;
+        native_seatbelt = cfg.runtime.nativeSeatbelt;
         host_path_allowlist = cfg.runtime.hostPathAllowlist;
         node_manifests_dir = cfg.runtime.nodeManifestsDir;
         # DERIVED, never a second hand-list: an explicit `podmanBinary` wins,

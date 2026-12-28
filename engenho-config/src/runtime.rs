@@ -415,6 +415,25 @@ pub enum DeletionGeneration {
     Kept,
 }
 
+/// Which native pods a Mac holds with its own sandbox: their files, network,
+/// programs and signals.
+///
+/// `Off` is the default: a pod on a Mac sees what the daemon sees. `Declared`
+/// holds a pod that states its access, to that access. `Every` holds them all,
+/// and one that states nothing gets what it would on Linux. A Mac whose system
+/// does not offer the sandbox refuses a pod it must hold. Under
+/// [`NativeSecurity::Audit`] and [`NativeSecurity::Off`] nothing is held, and
+/// off macOS this has no effect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum NativeSeatbelt {
+    #[default]
+    Off,
+    Declared,
+    Every,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(missing_docs)]
@@ -727,6 +746,9 @@ pub struct RuntimeConfig {
     #[allow(missing_docs)]
     #[serde(default)]
     pub native_slices: NativeSlices,
+    #[allow(missing_docs)]
+    #[serde(default)]
+    pub native_seatbelt: NativeSeatbelt,
     /// Optional explicit podman binary path.
     ///
     /// Used by the shell-out backend, and by the `PodmanApi` backend ONLY on
@@ -811,6 +833,7 @@ impl TieredConfig for RuntimeConfig {
             deletion_generation: DeletionGeneration::Bumped,
             custom_resource_schema: CustomResourceSchema::Structural,
             native_slices: NativeSlices::Placed,
+            native_seatbelt: NativeSeatbelt::Off,
             podman_binary: None,
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::new(),
@@ -895,6 +918,7 @@ impl TieredConfig for RuntimeConfig {
             deletion_generation: DeletionGeneration::Bumped,
             custom_resource_schema: CustomResourceSchema::Structural,
             native_slices: NativeSlices::Placed,
+            native_seatbelt: NativeSeatbelt::Off,
             podman_binary: None,
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::from(DEFAULT_NODE_MANIFESTS_DIR),
@@ -977,6 +1001,7 @@ impl TieredConfig for RuntimeConfig {
             deletion_generation: self.deletion_generation,
             custom_resource_schema: self.custom_resource_schema,
             native_slices: self.native_slices,
+            native_seatbelt: self.native_seatbelt,
             // No "unset" sentinel on an enum whose safe arm is also a
             // meaningful value, so the overlay's value wins — same rule as
             // `durable` and `kubelet_backend` above. A node asking for
@@ -1307,6 +1332,7 @@ mod tests {
             deletion_generation: DeletionGeneration::Bumped,
             custom_resource_schema: CustomResourceSchema::Structural,
             native_slices: NativeSlices::Placed,
+            native_seatbelt: NativeSeatbelt::Off,
             podman_binary: None,
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::new(),
@@ -2138,6 +2164,30 @@ mod stored_crds_tests {
         }
         assert!(
             EngenhoConfig::from_yaml_with_defaults("runtime:\n  stored_crds: maybe\n").is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod native_seatbelt_tests {
+    use super::NativeSeatbelt;
+    use crate::EngenhoConfig;
+
+    #[test]
+    fn a_mac_holds_nothing_until_it_is_asked_and_a_wrong_word_is_refused() {
+        let cfg = EngenhoConfig::from_yaml_with_defaults("{}\n").unwrap();
+        assert_eq!(cfg.runtime.native_seatbelt, NativeSeatbelt::Off);
+        for (wire, want) in [
+            ("off", NativeSeatbelt::Off),
+            ("declared", NativeSeatbelt::Declared),
+            ("every", NativeSeatbelt::Every),
+        ] {
+            let yaml = ["runtime:\n  native_seatbelt: ", wire, "\n"].concat();
+            let cfg = EngenhoConfig::from_yaml_with_defaults(&yaml).unwrap();
+            assert_eq!(cfg.runtime.native_seatbelt, want);
+        }
+        assert!(
+            EngenhoConfig::from_yaml_with_defaults("runtime:\n  native_seatbelt: maybe\n").is_err()
         );
     }
 }

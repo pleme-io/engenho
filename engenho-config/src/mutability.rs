@@ -321,6 +321,7 @@ fn build() -> Vec<LeafSpec> {
         deletion_generation => restart,
         custom_resource_schema => restart,
         native_slices => restart,
+        native_seatbelt => restart,
         podman_binary => restart,
         host_path_allowlist => restart,
         node_manifests_dir => restart,

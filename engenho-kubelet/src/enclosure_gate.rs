@@ -62,6 +62,7 @@ impl EnclosureGate {
                         bounds: Vec::new(),
                         memory_bytes: 0,
                         landlock_abi: 0,
+                        seatbelt: None,
                     },
                 )
                 .await,

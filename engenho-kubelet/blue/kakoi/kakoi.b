@@ -476,6 +476,142 @@ def landlock_of(facts, own, scratch)
 end
 
 @doc """
+seatbelt_held?: Whether a Mac holds this container with the system's own sandbox, which the node's setting says: `declared` holds a pod that states its access, `every` holds them all.
+
+    seatbelt_held?({"mode" => "enforce", "seatbelt" => {"held" => "every"}}) #=> true
+    seatbelt_held?({"mode" => "enforce", "seatbelt" => {"held" => "declared"}}) #=> false
+    seatbelt_held?({"mode" => "enforce", "seatbelt" => {"held" => "declared"}, "access" => {}}) #=> true
+    seatbelt_held?({"mode" => "audit", "seatbelt" => {"held" => "every"}}) #=> false
+    seatbelt_held?({"mode" => "enforce"}) #=> false
+"""
+def seatbelt_held?(facts)
+  held = field(field(facts, "seatbelt", nil), "held", "off")
+  if field(facts, "mode", "enforce") != "enforce"
+    false
+  elsif held == "every"
+    true
+  elsif held == "declared"
+    field(facts, "access", nil) != nil or field(facts, "access_invalid", false)
+  else
+    false
+  end
+end
+
+@doc """
+mac_hidden_paths: What a held container on a Mac never reads: what Linux hides, and where a Mac keeps accounts, keys and other programs' temporary files.
+
+    member?("/Users", mac_hidden_paths) #=> true
+    member?("/Library/Keychains", mac_hidden_paths) #=> true
+"""
+def mac_hidden_paths()
+  append(
+    hidden_paths,
+    %w[
+      /var/root
+      /var/folders
+      /Library/Keychains
+      /Volumes
+      /Network
+      /tmp
+      /var/tmp
+    ]
+  )
+end
+
+@doc """
+mac_runtime_reads: What a program on a Mac needs to read at all: the system's own libraries, and what Linux programs need too.
+
+    member?("/usr/lib", mac_runtime_reads) #=> true
+    member?("/etc/ssl", mac_runtime_reads) #=> true
+"""
+def mac_runtime_reads()
+  append(
+    runtime_reads,
+    %w[
+      /usr/lib
+      /usr/share
+      /System/Library
+      /System/Volumes/Preboot/Cryptexes
+      /var/db/timezone
+    ]
+  )
+end
+
+@doc """
+seatbelt_rules: Each path of a held container on a Mac with one word: hidden, read, write, run or device. A later rule wins, so a volume under a hidden path is reached and the rest of it is not.
+
+    retsu::first(seatbelt_rules({}, [])) #=> {"path" => "/", "word" => "read"}
+    member?({"path" => "/", "word" => "read"}, seatbelt_rules({"access" => {"reads" => []}}, [])) #=> false
+    last(seatbelt_rules({"access" => {}}, ["/v"])) #=> {"path" => "/nix/store", "word" => "run"}
+"""
+def seatbelt_rules(facts, own)
+  access = field(facts, "access", nil)
+  read_only = field(facts, "read_only_volumes", [])
+  shut = narrowed(access, own)
+  writable = filter(
+    (v) -> not member?(v, read_only) and not member?(v, shut),
+    own
+  )
+  writes = if effect?(access, "filesystem")
+    field(access, "writes", [])
+  else
+    []
+  end
+  scratch = if access.nil?
+    %w[/tmp /var/tmp]
+  else
+    []
+  end
+  named = field(access, "reads", nil)
+  everywhere = if named.nil?
+    ["/"]
+  else
+    []
+  end
+  word = (paths, name) -> map((p) -> {"path" => p, "word" => name}, paths)
+  append(
+    word(everywhere, "read"),
+    word(mac_hidden_paths, "hidden"),
+    word(append(mac_runtime_reads, ["/nix/store"], own), "read"),
+    word(field(access, "reads", []), "read"),
+    word(append(scratch, writable, writes), "write"),
+    word(safe_devices, "device"),
+    word(reverse(exec_paths(access, own, scratch)), "run")
+  )
+end
+
+@doc """
+seatbelt_of: What a Mac's sandbox holds a container to, or nil where the node does not ask for it.
+
+    seatbelt_of({"mode" => "enforce"}, []) #=> nil
+    seatbelt_of({"mode" => "enforce", "seatbelt" => {"held" => "every"}}, []).network #=> true
+    seatbelt_of({"mode" => "enforce", "seatbelt" => {"held" => "every"}, "access" => {"effects" => ["clock"]}}, []).network #=> false
+"""
+def seatbelt_of(facts, own)
+  if seatbelt_held?(facts)
+    {
+      "network" => effect?(field(facts, "access", nil), "network"),
+      "rules" => seatbelt_rules(facts, own)
+    }
+  end
+end
+
+@doc """
+seatbelt_refusal: Why a Mac that must hold this container cannot start it, or nil. A pod that asks to be held never runs unheld.
+
+    seatbelt_refusal({"seatbelt" => {"ready" => true}}, nil) #=> nil
+    seatbelt_refusal({"seatbelt" => {"ready" => true}}, "why") #=> "why"
+    seatbelt_refusal({"seatbelt" => {"ready" => false}}, nil) #=> "this node holds pods with the macOS sandbox, and this version of macOS does not offer it"
+"""
+def seatbelt_refusal(facts, untrue)
+  if untrue != nil
+    untrue
+  elsif not field(field(facts, "seatbelt", nil), "ready", false)
+    "this node holds pods with the macOS sandbox, and this version of macOS does not offer it"
+  end
+end
+
+@doc """
 visible_paths: What a pod's enclosure must not hide: its volumes, and what it declares it reads, which only a kernel with Landlock can narrow back to exactly that.
 
     visible_paths({"landlock_abi" => 6, "access" => {"reads" => ["/run/secrets/x"]}}, ["/v"]) #=> ["/v", "/run/secrets/x"]
@@ -1121,6 +1257,9 @@ def verdict_text(refused, ids, confine, warnings, facts?)
         []
       end,
       "enclosed" => confine,
+      "seatbelt" => if refused.nil?
+        seatbelt_of(facts, own)
+      end,
       "landlock" => if confine
         landlock_of(facts, own, scratch_list(own))
       end,
@@ -1274,10 +1413,13 @@ def enclose(facts_text)
   facts = json_read(facts_text)
   mode = field(facts, "mode", "enforce")
   access = field(facts, "access", nil)
-  why = if field(facts, "access_invalid", false)
+  untrue = if field(facts, "access_invalid", false)
     "the annotation #{access_annotation} does not read as an access value"
-  elsif access_refusal(access) != nil
+  else
     access_refusal(access)
+  end
+  why = if untrue != nil
+    untrue
   else
     refusal(facts)
   end
@@ -1286,6 +1428,19 @@ def enclose(facts_text)
     verdict_text(outside, [nil, nil], false, [])
   elsif mode == "off"
     verdict_text(nil, declared_only(facts), false, [], facts)
+  elsif seatbelt_held?(facts)
+    broken = seatbelt_refusal(facts, untrue)
+    if broken != nil
+      verdict_text(broken, [nil, nil], false, [])
+    else
+      verdict_text(
+        nil,
+        [nil, nil],
+        false,
+        ["the macOS sandbox holds this pod's files, network, programs and signals; it runs as the daemon's own account, and shares its memory limits and shared memory"],
+        facts
+      )
+    end
   elsif not field(facts, "can_enforce", false)
     if field(facts, "kernel_decides", false)
       verdict_text(
@@ -2180,4 +2335,67 @@ test "an unprivileged daemon on Linux hands a declared uid to the kernel to refu
     }
   )
   assert elsewhere.uid.nil?
+end
+
+def on_a_mac(held, extra)
+  {
+    "mode" => field(extra, "mode", "enforce"),
+    "can_enforce" => false,
+    "seatbelt" => {"held" => held, "ready" => field(extra, "ready", true)},
+    "volumes" => field(extra, "volumes", []),
+    "read_only_volumes" => field(extra, "read_only_volumes", []),
+    "access" => field(extra, "access", nil),
+    "access_invalid" => field(extra, "access_invalid", false),
+    "declared" => field(extra, "declared", {})
+  }
+end
+
+def words_at(verdict, path)
+  map(
+    (r) -> r["word"],
+    filter((r) -> r["path"] == path, verdict.seatbelt["rules"])
+  )
+end
+
+test "a Mac holds a pod that states its access to that access"
+  access = {
+    "effects" => %w[filesystem clock],
+    "reads" => ["/cfg"],
+    "writes" => ["/data"]
+  }
+  v = answer(
+    on_a_mac("declared", {"volumes" => %w[/data /cfg], "access" => access})
+  )
+  assert v.refused.nil?
+  assert v.seatbelt["network"] == false
+  assert member?("write", words_at(v, "/data"))
+  assert not member?("write", words_at(v, "/cfg"))
+  assert words_at(v, "/") == []
+  assert words_at(v, "/tmp") == ["hidden"]
+  assert words_at(v, "/nix/store") == %w[read run]
+  assert not member?("run", words_at(v, "/data"))
+end
+
+test "a Mac leaves a pod with no access as it was unless every pod is held"
+  assert answer(on_a_mac("declared", {})).seatbelt.nil?
+  assert answer(on_a_mac("off", {"access" => {}})).seatbelt.nil?
+  every = answer(on_a_mac("every", {"volumes" => ["/data"]}))
+  assert every.seatbelt["network"]
+  assert member?("run", words_at(every, "/data"))
+  assert last(words_at(every, "/tmp")) == "run"
+end
+
+test "a Mac that must hold a pod and cannot refuses it"
+  v = answer(on_a_mac("every", {"ready" => false}))
+  assert contains?(v.refused, "does not offer it")
+  assert v.seatbelt.nil?
+  bad = answer(on_a_mac("declared", {"access_invalid" => true}))
+  assert contains?(bad.refused, "does not read as an access value")
+  audit = answer(on_a_mac("every", {"mode" => "audit", "ready" => false}))
+  assert audit.refused.nil?
+  assert audit.seatbelt.nil?
+end
+
+test "Linux is never handed a Mac's sandbox"
+  assert answer(enforced({"access" => {"effects" => ["clock"]}})).seatbelt.nil?
 end

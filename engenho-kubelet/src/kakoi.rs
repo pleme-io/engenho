@@ -13,7 +13,7 @@ use crate::backend::Confinement;
 use crate::blue_worker::BlueWorker;
 
 /// How a node treats a native container's security.
-pub use engenho_config::NativeSecurity;
+pub use engenho_config::{NativeSeatbelt, NativeSecurity};
 
 const FILES: &[(&str, &str)] = &[("kakoi/kakoi.b", include_str!("../blue/kakoi/kakoi.b"))];
 const ENTRY: &str = "use(\"kakoi\")\n";
@@ -60,6 +60,7 @@ struct Facts<'a> {
     runtime_gate: bool,
     landlock_abi: u32,
     read_only_volumes: &'a [String],
+    seatbelt: Option<Seatbelt>,
     kernel_decides: bool,
     grant: Option<&'a str>,
     access: Option<serde_json::Value>,
@@ -80,6 +81,15 @@ pub struct Guard {
     pub values: Vec<u32>,
 }
 
+/// How a Mac holds its pods, as `kakoi::enclose` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Seatbelt {
+    /// Which pods the node holds.
+    pub held: NativeSeatbelt,
+    /// Whether this macOS offers the sandbox.
+    pub ready: bool,
+}
+
 /// What this node can do for a pod, as `kakoi::enclose` reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
@@ -96,12 +106,14 @@ pub struct Node {
     pub runtime_gate: bool,
     /// The kernel's Landlock ABI, 0 where it has none.
     pub landlock_abi: u32,
+    /// The macOS sandbox, `None` off macOS.
+    pub seatbelt: Option<Seatbelt>,
 }
 
 impl Node {
     /// The node this daemon runs on, whose cgroups can write `bounds`.
     #[must_use]
-    pub fn measured(mode: NativeSecurity, bounds: Vec<&'static str>) -> Self {
+    pub fn measured(mode: NativeSecurity, held: NativeSeatbelt, bounds: Vec<&'static str>) -> Self {
         Self {
             mode,
             can_enforce: can_enforce(),
@@ -109,6 +121,10 @@ impl Node {
             memory_bytes: node_memory_bytes(),
             runtime_gate: false,
             landlock_abi: landlock_abi(),
+            seatbelt: cfg!(target_os = "macos").then(|| Seatbelt {
+                held,
+                ready: held != NativeSeatbelt::Off && crate::seatbelt::ready(),
+            }),
         }
     }
 }
@@ -187,6 +203,9 @@ pub struct Verdict {
     /// The capabilities the child keeps across its uid change, by blue's words.
     #[serde(default)]
     pub keep: Vec<String>,
+    /// What the macOS sandbox holds it to, `None` where it holds nothing.
+    #[serde(default)]
+    pub seatbelt: Option<crate::seatbelt::Held>,
     /// Give the child its own mount namespace with a read-only host.
     #[serde(default)]
     pub enclosed: bool,
@@ -297,6 +316,7 @@ impl Kakoi {
             node_memory_bytes: node.memory_bytes,
             runtime_gate: node.runtime_gate,
             landlock_abi: node.landlock_abi,
+            seatbelt: node.seatbelt,
             read_only_volumes,
             kernel_decides: cfg!(target_os = "linux"),
             grant: root_grant.as_deref(),
@@ -1223,7 +1243,8 @@ fn own_namespace(
     }
 }
 
-/// No enclosure can be entered off Linux; [`can_enforce`] said so first.
+/// No namespace can be entered off Linux; [`can_enforce`] said so first. A Mac
+/// holds the child with its own sandbox, where the verdict says so.
 #[cfg(not(target_os = "linux"))]
 pub fn enter_on_exec(
     cmd: &mut tokio::process::Command,
@@ -1243,10 +1264,14 @@ pub fn enter_on_exec(
     if let Some(gid) = verdict.gid {
         cmd.gid(gid);
     }
+    if let Some(held) = &verdict.seatbelt {
+        crate::seatbelt::hold_on_exec(cmd, held)?;
+    }
     Ok(())
 }
 
-/// No enclosure exists off Linux, so a command in a container takes its identity.
+/// No enclosure can be joined off Linux, so a command in a container takes its
+/// identity and is held as the container is.
 #[cfg(not(target_os = "linux"))]
 pub fn join_on_exec(
     cmd: &mut tokio::process::Command,
@@ -1279,7 +1304,31 @@ mod tests {
             memory_bytes: 68_719_476_736,
             runtime_gate: false,
             landlock_abi: 6,
+            seatbelt: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_mac_is_told_what_to_hold_and_the_profile_says_it() {
+        let mut mac = node(NativeSecurity::Enforce, false);
+        mac.seatbelt = Some(Seatbelt {
+            held: NativeSeatbelt::Declared,
+            ready: true,
+        });
+        let c = Confinement {
+            access: Some(r#"{"effects":["filesystem"],"reads":[],"writes":["/data"]}"#.to_string()),
+            ..Confinement::default()
+        };
+        let v = verdict_of(&c, &["/data".to_string()], &mac).await;
+        let held = v.seatbelt.expect("a pod that states its access is held");
+        assert!(!held.network);
+        let text = crate::seatbelt::profile(&held).expect("every word has a rule");
+        assert!(!text.contains("(allow network*)"), "{text}");
+        assert!(!text.contains(r#"(subpath "/")"#), "{text}");
+
+        mac.seatbelt = None;
+        let v = verdict_of(&c, &["/data".to_string()], &mac).await;
+        assert_eq!(v.seatbelt, None, "off a Mac nothing is asked of one");
     }
 
     async fn verdict_of(c: &Confinement, volumes: &[String], node: &Node) -> Verdict {
