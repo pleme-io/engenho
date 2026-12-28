@@ -303,6 +303,16 @@ pub trait ResourceHandler: Send + Sync + 'static {
     /// ([`crate::list_floor::await_revision`]).
     async fn current_revision(&self) -> Revision;
 
+    /// How old what a read shows may be.
+    async fn held_age(&self) -> engenho_store::HeldAge {
+        engenho_store::HeldAge::Newest
+    }
+
+    /// Hold everything there is before a read that asks for the newest.
+    async fn read_the_newest(&self) -> Result<(), ApiError> {
+        Ok(())
+    }
+
     /// LIST the items + the snapshot resourceVersion captured ATOMICALLY
     /// from the SAME catalog clone, with selectors applied apiserver-side.
     ///
@@ -1234,6 +1244,22 @@ impl ResourceHandler for StoreBackedHandler {
     async fn current_revision(&self) -> Revision {
         // A scalar read under the store's lock: no catalog clone (T3.2b).
         self.store.current_revision().await
+    }
+
+    async fn held_age(&self) -> engenho_store::HeldAge {
+        self.store.held_age().await
+    }
+
+    async fn read_the_newest(&self) -> Result<(), ApiError> {
+        self.store
+            .read_the_newest(crate::list_floor::LIST_WAIT_FOR_REVISION)
+            .await
+            .map_err(|refused| {
+                ApiError::ServiceUnavailable(format!(
+                    "the newest state is not known here: {refused}; ask with resourceVersion=0 \
+                     for what this member holds"
+                ))
+            })
     }
 
     async fn list_at(

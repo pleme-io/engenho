@@ -232,6 +232,19 @@ pub enum KubeletAuth {
     Off,
 }
 
+/// Who is asked when a read asks for the newest there is. `Majority`, the
+/// default, is upstream's meaning: a member that cannot reach most of the
+/// voters refuses. `Member` answers from the member that was asked, and the
+/// answer says how old it may be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum NewestReads {
+    #[default]
+    Majority,
+    Member,
+}
+
 /// Who may come through the etcd door. It shows every object there is, Secrets
 /// included, so `Certificate`, the default, asks for a client certificate the
 /// system's CA signed and lets in who may read everything by RBAC. `Anyone`
@@ -819,6 +832,9 @@ pub struct RuntimeConfig {
     pub etcd_clients: EtcdClients,
     #[allow(missing_docs)]
     #[serde(default)]
+    pub newest_reads: NewestReads,
+    #[allow(missing_docs)]
+    #[serde(default)]
     pub api_audit: ApiAudit,
     #[allow(missing_docs)]
     #[serde(default)]
@@ -967,6 +983,7 @@ impl TieredConfig for RuntimeConfig {
             kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
             etcd_clients: EtcdClients::Certificate,
+            newest_reads: NewestReads::Majority,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
             native_workloads: NativeWorkloads::Bound,
@@ -1063,6 +1080,7 @@ impl TieredConfig for RuntimeConfig {
             kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
             etcd_clients: EtcdClients::Certificate,
+            newest_reads: NewestReads::Majority,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
             native_workloads: NativeWorkloads::Bound,
@@ -1157,6 +1175,7 @@ impl TieredConfig for RuntimeConfig {
             kept_classes: self.kept_classes.clone(),
             kubelet_auth: self.kubelet_auth,
             etcd_clients: self.etcd_clients,
+            newest_reads: self.newest_reads,
             api_audit: self.api_audit,
             cert_rotation: self.cert_rotation,
             native_workloads: self.native_workloads,
@@ -1521,6 +1540,7 @@ mod tests {
             kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
             etcd_clients: EtcdClients::Certificate,
+            newest_reads: NewestReads::Majority,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
             native_workloads: NativeWorkloads::Bound,

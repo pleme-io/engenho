@@ -32,6 +32,7 @@
 
 pub mod accept;
 pub mod aggregated;
+mod answer_age;
 pub mod audit;
 pub mod authn;
 pub mod authz;
@@ -76,6 +77,7 @@ pub mod watch_start;
 pub mod webhook_admission;
 
 pub use aggregated::Aggregator;
+pub use answer_age::{NewestReads, SAID_AFTER};
 pub use authn::{
     AnonymousAuthenticator, Authenticator, AuthnError, BootstrapAdminTokenAuthenticator,
     ChainAuthenticator, RequestCreds, ServiceAccountTokenAuthenticator, X509Authenticator,

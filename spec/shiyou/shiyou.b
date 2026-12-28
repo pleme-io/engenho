@@ -375,6 +375,11 @@ def promises()
         "Affinity, spread and gates are judged by whoever places a pod, and a rule nobody can read refuses every node by name."
       ],
       [
+        :truth,
+        "a reader is told how old its answer is",
+        "A read of the newest asks the majority; any other carries its age, and says so in words once it is old."
+      ],
+      [
         :hands,
         "the etcd door knows who is asking",
         "It shows every object, so only a certificate of this system whose holder may read everything comes through."

@@ -37,6 +37,7 @@ pub enum RpcRequest {
     ),
     AddLearner(LearnerAsk, oneshot::Sender<LearnerVerdict>),
     Forward(LoggedCommand, oneshot::Sender<Forwarded>),
+    ReadIndex(oneshot::Sender<ReadIndex>),
     Tell(News, oneshot::Sender<Heard>),
 }
 
@@ -45,6 +46,10 @@ pub enum RpcRequest {
 pub struct TellFailed(pub String);
 
 pub type Forwarded = Result<ApplyResult, ForwardRefused>;
+
+/// The place in the log a member must have applied to hold everything that was
+/// committed when it asked.
+pub type ReadIndex = Result<Option<u64>, ForwardRefused>;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, thiserror::Error)]
 pub enum ForwardRefused {
@@ -86,6 +91,7 @@ pub enum RpcEnvelope {
     Vote(VoteRequest<RaftNodeId>),
     InstallSnapshot(InstallSnapshotRequest<TypeConfig>),
     Forward(LoggedCommand),
+    ReadIndex,
     Tell(News),
 }
 
@@ -131,6 +137,14 @@ impl RpcEnvelope {
                     .map_err(closed)?;
                 encoded(rx.await)
             }
+            Self::ReadIndex => {
+                let (tx, rx) = oneshot::channel();
+                inbox
+                    .send(RpcRequest::ReadIndex(tx))
+                    .await
+                    .map_err(closed)?;
+                encoded(rx.await)
+            }
             Self::Tell(news) => {
                 let (tx, rx) = oneshot::channel();
                 inbox
@@ -159,6 +173,15 @@ pub trait MeshNetwork: RaftNetworkFactory<TypeConfig> + Clone + Send + Sync + 's
         command: LoggedCommand,
     ) -> impl std::future::Future<Output = Forwarded> + Send {
         let _ = (leader, addr, command);
+        std::future::ready(Err(ForwardRefused::Unsupported))
+    }
+
+    fn read_index(
+        &self,
+        leader: RaftNodeId,
+        addr: String,
+    ) -> impl std::future::Future<Output = ReadIndex> + Send {
+        let _ = (leader, addr);
         std::future::ready(Err(ForwardRefused::Unsupported))
     }
 
@@ -217,6 +240,18 @@ impl MeshNetwork for InProcessRouter {
         let (tx, rx) = oneshot::channel();
         sender
             .send(RpcRequest::Forward(command, tx))
+            .await
+            .map_err(|_| unreachable())?;
+        rx.await.map_err(|_| unreachable())?
+    }
+
+    async fn read_index(&self, leader: RaftNodeId, _addr: String) -> ReadIndex {
+        let unreachable =
+            || ForwardRefused::Unreachable(format!("no in-process route to node {leader}"));
+        let sender = self.lookup(leader).await.ok_or_else(unreachable)?;
+        let (tx, rx) = oneshot::channel();
+        sender
+            .send(RpcRequest::ReadIndex(tx))
             .await
             .map_err(|_| unreachable())?;
         rx.await.map_err(|_| unreachable())?

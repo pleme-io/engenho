@@ -58,10 +58,11 @@
 //! replica's newest applied revision: on the leader of a single-voter store
 //! (engenho's deployed shape) that is the newest committed revision. With
 //! more than one voter, [`crate::StoreMesh`] fences a `Latest` read first:
-//! the replica confirms its leadership with a quorum (openraft's read index)
-//! and applies up to that index, or refuses with
-//! [`ReadRefused::NotLinearizable`]. A follower, or a leader deposed by a
-//! partition it has not noticed, refuses rather than serves its stale head.
+//! the leader confirms with a quorum that it still leads (openraft's read
+//! index), a follower asks the leader to, and the replica applies up to that
+//! index or refuses with [`ReadRefused::NotLinearizable`]. A replica that was
+//! cut off refuses rather than serve its stale head as the newest;
+//! [`crate::StoreMesh::held_age`] says how old that head may be.
 
 use crate::at_rest::SealFault;
 use crate::revision::{CompactedTooOld, Revision};

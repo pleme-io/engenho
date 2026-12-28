@@ -20,8 +20,8 @@ use tokio::task::JoinSet;
 use crate::command::LoggedCommand;
 use crate::mesh_join::{JoinAnswer, JoinGate, JoinRequest, Sealed};
 use crate::network::{
-    ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, RpcEnvelope, RpcRequest,
-    TellFailed, remote_answer,
+    ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, ReadIndex, RpcEnvelope,
+    RpcRequest, TellFailed, remote_answer,
 };
 use crate::owned_task::OwnedTask;
 use crate::peer_table::{Peer, PeerTable, PeerTableError};
@@ -479,6 +479,26 @@ struct Serving {
     spki: Spki,
 }
 
+impl QuicRouter {
+    async fn ask_the_leader<T: serde::de::DeserializeOwned>(
+        &self,
+        leader: RaftNodeId,
+        addr: String,
+        what: &RpcEnvelope,
+    ) -> Result<T, ForwardRefused> {
+        let network = QuicNetwork {
+            target: leader,
+            addr,
+            router: self.clone(),
+        };
+        match network.call::<T, ForwardRefused>(what, FORWARD_TTL).await {
+            Ok(answer) => Ok(answer),
+            Err(RPCError::RemoteError(remote)) => Err(remote.source),
+            Err(e) => Err(ForwardRefused::Unreachable(e.to_string())),
+        }
+    }
+}
+
 impl MeshNetwork for QuicRouter {
     async fn register(&self, _node_id: RaftNodeId, sender: mpsc::Sender<RpcRequest>) {
         let endpoint = self.inner.endpoint.clone();
@@ -506,19 +526,13 @@ impl MeshNetwork for QuicRouter {
     }
 
     async fn forward(&self, leader: RaftNodeId, addr: String, command: LoggedCommand) -> Forwarded {
-        let network = QuicNetwork {
-            target: leader,
-            addr,
-            router: self.clone(),
-        };
-        match network
-            .call::<ApplyResult, ForwardRefused>(&RpcEnvelope::Forward(command), FORWARD_TTL)
+        self.ask_the_leader(leader, addr, &RpcEnvelope::Forward(command))
             .await
-        {
-            Ok(result) => Ok(result),
-            Err(RPCError::RemoteError(remote)) => Err(remote.source),
-            Err(e) => Err(ForwardRefused::Unreachable(e.to_string())),
-        }
+    }
+
+    async fn read_index(&self, leader: RaftNodeId, addr: String) -> ReadIndex {
+        self.ask_the_leader(leader, addr, &RpcEnvelope::ReadIndex)
+            .await
     }
 
     async fn tell(&self, peer: RaftNodeId, addr: String, news: News) -> Result<Heard, TellFailed> {

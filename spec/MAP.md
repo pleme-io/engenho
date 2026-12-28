@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 61 | 137 | 13 | 0 |
+| 62 | 136 | 13 | 0 |
 
 ```mermaid
 flowchart LR
@@ -302,7 +302,7 @@ flowchart TD
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
-  join["join · 15<br/>a second machine joins with the binary we ship"]
+  join["join · 14<br/>a second machine joins with the binary we ship"]
   reach["reach · 4<br/>pods on two machines are one system to each other"]
   leave["leave · 11<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
@@ -417,7 +417,6 @@ flowchart TD
 - ⚪ **an engenho belongs to one system or to none**. It is let go by one before it asks another, and what it ran is given back first.
 - ⚪ **one life of a tie is tried for engenhos and for systems**. Joining a system and becoming a neighbour are the same five states in one piece of code.
 - ⚪ **an engenho with an old history is emptied before it is let in**. A store from another system is never read as this one's.
-- ⚪ **a reader is told how old its answer is**. A member that fell behind says so; a strict read asks the majority.
 - ⚪ **every member holds the history and serves the API**. An elastic machine is a full member from the moment it is admitted.
 - ⚪ **a watch begun at one member goes on at another**. One line of numbers behind every door: this is what makes many engenhos look like one etcd.
 - ⚪ **a member takes the history from any other and not only from the leader**. So the leader sends to the seats alone, and a large system costs it no more than a small one.
@@ -784,6 +783,7 @@ Each is held by a test of the same name.
 | hands | The mesh is in it, off until a config names the system and where to bind. |
 | hands | Each writes against the version it read, so the second is refused and looks again. |
 | truth | Affinity, spread and gates are judged by whoever places a pod, and a rule nobody can read refuses every node by name. |
+| truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |
 | truth | The spec is read by people and checks, so it is no input of the binary. |
 | truth | An object of its own holds each one, made only where none is, so the history says whose it is. |

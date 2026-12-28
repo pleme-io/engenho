@@ -124,6 +124,11 @@ impl ListWatchParams {
         }
     }
 
+    /// No `resourceVersion`: the newest there is, where `"0"` is any.
+    pub(crate) fn asks_for_the_newest(&self) -> bool {
+        self.resource_version.as_deref().is_none_or(str::is_empty)
+    }
+
     /// The `resourceVersionMatch` the client sent, with an empty value read
     /// as none (upstream tests `len(match) > 0`).
     fn version_match(&self) -> Option<&str> {
@@ -133,7 +138,7 @@ impl ListWatchParams {
     }
 
     /// Whether the client sent a `continue` token.
-    fn has_continue(&self) -> bool {
+    pub(crate) fn has_continue(&self) -> bool {
         self.continue_.as_deref().is_some_and(|c| !c.is_empty())
     }
 

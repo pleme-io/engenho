@@ -54,6 +54,7 @@ use engenho_types::patch::PatchType;
 use utoipa::OpenApi;
 
 use crate::accept::{self, Served};
+use crate::answer_age::{self, NewestReads};
 use crate::discovery;
 use crate::error::ApiError;
 use crate::field_validation::{
@@ -167,6 +168,7 @@ pub struct RouterState {
     /// answers a protobuf body 415 and a protobuf-only `Accept` 406, as for
     /// a kind with no vendored message.
     pub batch_protobuf: BatchProtobuf,
+    pub newest_reads: NewestReads,
 }
 
 /// Whether `batch/v1` (`Job`, `CronJob`) is served as protobuf.
@@ -266,12 +268,19 @@ impl RouterState {
             cert_renewals: None,
             api_face: engenho_types::ApiFace::VENDORED,
             batch_protobuf: BatchProtobuf::Served,
+            newest_reads: NewestReads::Majority,
         }
     }
 
     #[must_use]
     pub fn with_batch_protobuf(mut self, batch: BatchProtobuf) -> Self {
         self.batch_protobuf = batch;
+        self
+    }
+
+    #[must_use]
+    pub fn with_newest_reads(mut self, newest: NewestReads) -> Self {
+        self.newest_reads = newest;
         self
     }
 
@@ -1724,10 +1733,14 @@ async fn do_get(
     h: &Arc<dyn ResourceHandler>,
     ns: Option<&str>,
     name: &str,
+    p: &ListWatchParams,
+    newest: NewestReads,
     codec: ResponseCodec,
 ) -> Result<Response, ApiError> {
+    let age = answer_age::stand(h, p, newest).await?;
     let v = h.get(ns, name).await?;
-    render_object(codec, &handler_gvk(h), &h.printer(), StatusCode::OK, v)
+    let shown = render_object(codec, &handler_gvk(h), &h.printer(), StatusCode::OK, v)?;
+    Ok(answer_age::say(age, shown))
 }
 
 async fn do_create(
@@ -1910,10 +1923,14 @@ async fn do_list_or_watch(
     namespace: Option<String>,
     watch: bool,
     p: ListWatchParams,
+    newest: NewestReads,
     codec: ResponseCodec,
 ) -> Result<Response, ApiError> {
     let sel = p.selectors()?;
     if watch {
+        if p.asks_for_the_newest() && newest == NewestReads::Majority {
+            h.read_the_newest().await?;
+        }
         watch_response(h, namespace, p, sel, codec).await
     } else {
         p.validate_list()?;
@@ -1922,21 +1939,10 @@ async fn do_list_or_watch(
         // remainingItemCount fields emitted).
         let limit = p.limit()?;
         let continue_token = p.continue_token()?;
-        // A LIST that names a revision is served from state at least that
-        // fresh: wait for the store to reach it, or answer upstream's 504
-        // (crate::list_floor). A continued page reads the snapshot its token
-        // carries, which the first page already held to this floor.
-        if continue_token.is_none()
-            && let ResumePoint::At(floor) = p.resume_point()?
-        {
-            crate::list_floor::await_revision(
-                h.as_ref(),
-                floor,
-                crate::list_floor::LIST_WAIT_FOR_REVISION,
-            )
-            .await?;
-        }
-        if limit > 0 || continue_token.is_some() {
+        // A continued page reads the snapshot its token carries, which the
+        // first page already brought this member to.
+        let age = answer_age::stand(&h, &p, newest).await?;
+        let shown = if limit > 0 || continue_token.is_some() {
             let (items, rv, cont, remaining) = h
                 .list_page(namespace.as_deref(), &sel, limit, continue_token)
                 .await?;
@@ -1954,7 +1960,8 @@ async fn do_list_or_watch(
                 &h.printer(),
                 h.list_response(items, rv, None, None),
             )
-        }
+        }?;
+        Ok(answer_age::say(age, shown))
     }
 }
 
@@ -2953,7 +2960,15 @@ async fn resource_get_or_list(
         None => {
             let codec =
                 ResponseCodec::from_headers(&headers)?.including(p.include_object.as_deref());
-            do_list_or_watch(h, coords.namespace, info.is_watch(), p, codec).await
+            do_list_or_watch(
+                h,
+                coords.namespace,
+                info.is_watch(),
+                p,
+                state.newest_reads,
+                codec,
+            )
+            .await
         }
         // Instance GET → the shared `do_get` body. Bind the owned `Arc`,
         // pass it by reference (`do_get` takes `&Arc`).
@@ -2962,6 +2977,8 @@ async fn resource_get_or_list(
                 &h,
                 coords.namespace.as_deref(),
                 name,
+                &p,
+                state.newest_reads,
                 ResponseCodec::from_headers(&headers)?,
             )
             .await

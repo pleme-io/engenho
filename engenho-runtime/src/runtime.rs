@@ -503,6 +503,10 @@ impl Runtime {
                 engenho_apiserver::health::FailureReasons::Withheld
             }
         })
+        .with_newest_reads(match boot.newest_reads {
+            engenho_config::NewestReads::Majority => engenho_apiserver::NewestReads::Majority,
+            engenho_config::NewestReads::Member => engenho_apiserver::NewestReads::Member,
+        })
         .with_batch_protobuf(match boot.batch_protobuf {
             engenho_config::BatchProtobuf::Served => engenho_apiserver::BatchProtobuf::Served,
             engenho_config::BatchProtobuf::Refused => engenho_apiserver::BatchProtobuf::Refused,

@@ -546,6 +546,12 @@ in
         by RBAC. `anyone` asks nobody, and binds loopback only.
       '';
 
+      newestReads = optional (types.enum [ "majority" "member" ]) ''
+        Who is asked when a read names no `resourceVersion`. `majority`,
+        engenho's default, refuses where most of the voters cannot be reached;
+        `member` answers with what the member holds and says how old it may be.
+      '';
+
       kubeletAuth = optional (types.enum [ "required" "off" ]) ''
         Whether the kubelet API needs its in-memory bearer token. Workloads
         share the host's loopback, so a bind alone protects nothing.
@@ -954,6 +960,7 @@ in
         kept_classes = cfg.runtime.keptClasses;
         etcd_listen_addr = cfg.runtime.etcdListenAddr;
         etcd_clients = cfg.runtime.etcdClients;
+        newest_reads = cfg.runtime.newestReads;
         kubelet_auth = cfg.runtime.kubeletAuth;
         api_audit = cfg.runtime.apiAudit;
         cert_rotation = cfg.runtime.certRotation;

@@ -177,18 +177,17 @@ impl<N: MeshNetwork> MeshNetwork for FaultRouter<N> {
         addr: String,
         command: crate::command::LoggedCommand,
     ) -> crate::network::Forwarded {
-        let link = (self.local, leader);
-        match self.net.admit(link) {
-            Admit::Cut | Admit::Dropped => {
-                return Err(crate::network::ForwardRefused::Unreachable(format!(
-                    "fault router: forward cut on link {} -> {}",
-                    link.0, link.1
-                )));
-            }
-            Admit::Deliver(Some(by)) => tokio::time::sleep(by).await,
-            Admit::Deliver(None) => {}
-        }
+        self.crossed(leader, "forward")
+            .await
+            .map_err(crate::network::ForwardRefused::Unreachable)?;
         self.inner.forward(leader, addr, command).await
+    }
+
+    async fn read_index(&self, leader: RaftNodeId, addr: String) -> crate::network::ReadIndex {
+        self.crossed(leader, "read index")
+            .await
+            .map_err(crate::network::ForwardRefused::Unreachable)?;
+        self.inner.read_index(leader, addr).await
     }
 
     async fn tell(
@@ -197,18 +196,26 @@ impl<N: MeshNetwork> MeshNetwork for FaultRouter<N> {
         addr: String,
         news: crate::state::News,
     ) -> Result<crate::state::Heard, crate::network::TellFailed> {
-        let link = (self.local, peer);
-        match self.net.admit(link) {
-            Admit::Cut | Admit::Dropped => {
-                return Err(crate::network::TellFailed(format!(
-                    "fault router: news cut on link {} -> {}",
-                    link.0, link.1
-                )));
-            }
-            Admit::Deliver(Some(by)) => tokio::time::sleep(by).await,
-            Admit::Deliver(None) => {}
-        }
+        self.crossed(peer, "news")
+            .await
+            .map_err(crate::network::TellFailed)?;
         self.inner.tell(peer, addr, news).await
+    }
+}
+
+impl<N: MeshNetwork> FaultRouter<N> {
+    async fn crossed(&self, to: RaftNodeId, what: &str) -> Result<(), String> {
+        match self.net.admit((self.local, to)) {
+            Admit::Cut | Admit::Dropped => Err(format!(
+                "fault router: {what} cut on link {} -> {to}",
+                self.local
+            )),
+            Admit::Deliver(Some(by)) => {
+                tokio::time::sleep(by).await;
+                Ok(())
+            }
+            Admit::Deliver(None) => Ok(()),
+        }
     }
 }
 
@@ -314,7 +321,7 @@ pub fn fast_config(cluster_name: &str) -> Result<Arc<Config>, StoreError> {
 
 pub struct Cluster<N: MeshNetwork = InProcessRouter> {
     net: FaultNet,
-    nodes: Vec<StoreMesh>,
+    nodes: Vec<Arc<StoreMesh>>,
     routers: std::marker::PhantomData<N>,
 }
 
@@ -341,7 +348,8 @@ impl<N: MeshNetwork> Cluster<N> {
             .collect();
         let mut nodes = Vec::new();
         for (id, addr, inner) in routers {
-            nodes.push(StoreMesh::start(id, addr, net.over(id, inner), cfg.clone()).await?);
+            let node = StoreMesh::start(id, addr, net.over(id, inner), cfg.clone()).await?;
+            nodes.push(Arc::new(node));
         }
         nodes[0].initialize_with_voters(voters).await?;
         Ok(Self {
@@ -356,14 +364,24 @@ impl<N: MeshNetwork> Cluster<N> {
     }
 
     pub fn ids(&self) -> Vec<RaftNodeId> {
-        self.nodes.iter().map(StoreMesh::node_id).collect()
+        self.nodes.iter().map(|node| node.node_id()).collect()
     }
 
     pub fn others(&self, id: RaftNodeId) -> Vec<RaftNodeId> {
         self.ids().into_iter().filter(|n| *n != id).collect()
     }
 
+    /// The member itself, for what keeps one. [`Self::terminate`] needs it
+    /// back.
+    pub fn share(&self, id: RaftNodeId) -> Arc<StoreMesh> {
+        Arc::clone(self.held(id))
+    }
+
     pub fn node(&self, id: RaftNodeId) -> &StoreMesh {
+        self.held(id)
+    }
+
+    fn held(&self, id: RaftNodeId) -> &Arc<StoreMesh> {
         self.nodes
             .iter()
             .find(|n| n.node_id() == id)
@@ -412,15 +430,21 @@ impl<N: MeshNetwork> Cluster<N> {
             .iter()
             .position(|n| n.node_id() == id)
             .unwrap_or_else(|| panic!("no node {id} in this cluster"));
-        self.nodes.remove(at).terminate().await
+        ended(self.nodes.remove(at)).await
     }
 
     pub async fn terminate(self) -> Result<(), StoreError> {
         for node in self.nodes {
-            node.terminate().await?;
+            ended(node).await?;
         }
         Ok(())
     }
+}
+
+async fn ended(node: Arc<StoreMesh>) -> Result<(), StoreError> {
+    let node = Arc::into_inner(node)
+        .ok_or_else(|| StoreError::Fatal("a member is still held by somebody".into()))?;
+    node.terminate().await
 }
 
 fn address(id: RaftNodeId) -> String {

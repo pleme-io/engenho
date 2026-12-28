@@ -151,8 +151,9 @@ pub use runtime::{
     CustomResourceSchema, CustomVersions, DEFAULT_NODE_MANIFESTS_DIR, DeletionGeneration,
     EtcdClients, HealthReasons, KeptClass, KubeconfigVisibility, KubeletAuth, KubeletBackendKind,
     KubeletBackendRefusal, NativeCgroups, NativeFsGroup, NativeMounts, NativeSeatbelt,
-    NativeSecurity, NativeSlices, NativeWorkloads, OwnerCollection, RESERVED_RUNTIME_CLASSES,
-    RuntimeClassBinding, RuntimeConfig, SecretsAtRest, StoreShape, StoredCrds, TokenHolders,
+    NativeSecurity, NativeSlices, NativeWorkloads, NewestReads, OwnerCollection,
+    RESERVED_RUNTIME_CLASSES, RuntimeClassBinding, RuntimeConfig, SecretsAtRest, StoreShape,
+    StoredCrds, TokenHolders,
 };
 pub use scheduler::{SchedulerConfig, SchedulerStrategyKind};
 pub use teia::TeiaConfig;

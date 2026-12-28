@@ -151,10 +151,12 @@ async fn a_deposed_leader_serves_no_stale_latest_read<N: MeshNetwork>(cluster: C
         .node(follower)
         .get_consistent(&pod("x"), ReadConsistency::Latest, READ_WAIT)
         .await;
-    assert_eq!(
-        at_follower,
-        Err(ReadRefused::NotLinearizable { leader: Some(new) })
-    );
+    let at_follower = at_follower.expect("a follower asks the leader");
+    assert_eq!(at_follower.as_ref().and_then(image), Some("v2"));
+    assert!(matches!(
+        cluster.node(follower).held_age().await,
+        crate::HeldAge::AtMost(age) if age < ELECT
+    ));
 
     cluster.heal();
     assert!(

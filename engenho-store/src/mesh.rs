@@ -17,6 +17,7 @@ use openraft::raft::ClientWriteResponse;
 use openraft::{BasicNode, Config, Raft};
 use tokio::sync::mpsc;
 
+use crate::HeldAge;
 use crate::at_rest::SealFault;
 use crate::comeback::{self, Comeback};
 use crate::command::{LoggedCommand, Reason, ResourceCommand, TxnOp};
@@ -322,6 +323,12 @@ pub(crate) trait Registration: Send + Sync {
         command: LoggedCommand,
     ) -> BoxFuture<'_, Forwarded>;
 
+    fn read_index(
+        &self,
+        leader: RaftNodeId,
+        addr: String,
+    ) -> BoxFuture<'_, crate::network::ReadIndex>;
+
     fn tell(
         &self,
         peer: RaftNodeId,
@@ -344,6 +351,14 @@ impl<N: MeshNetwork> Registration for N {
         Box::pin(MeshNetwork::forward(self, leader, addr, command))
     }
 
+    fn read_index(
+        &self,
+        leader: RaftNodeId,
+        addr: String,
+    ) -> BoxFuture<'_, crate::network::ReadIndex> {
+        Box::pin(MeshNetwork::read_index(self, leader, addr))
+    }
+
     fn tell(
         &self,
         peer: RaftNodeId,
@@ -358,6 +373,8 @@ impl<N: MeshNetwork> Registration for N {
 /// trusts its own disk.
 const TRUST_AFTER: u32 = 10;
 const FORWARD_HOPS: usize = 3;
+/// How long a reader waits only to learn how old its answer is.
+const AGE_ASKED_WITHIN: Duration = Duration::from_millis(250);
 const FORWARD_CATCH_UP: Duration = Duration::from_secs(5);
 const FORWARD_ELECTION_PAUSE: Duration = Duration::from_millis(500);
 
@@ -376,6 +393,7 @@ pub struct StoreMesh {
     light: Arc<LightRoad>,
     teller: Option<OwnedTask>,
     comeback: Arc<Comeback>,
+    freshness: crate::freshness::Freshness,
     returning: Option<OwnedTask>,
     listening: std::sync::Mutex<Option<Listening>>,
     heard: std::sync::Mutex<Looks>,
@@ -674,6 +692,12 @@ impl StoreMesh {
                             let _ = reply.send(light_road::listen(&store, news).await);
                         });
                     }
+                    RpcRequest::ReadIndex(reply) => {
+                        let raft = raft_for_rpc.clone();
+                        admissions.spawn(async move {
+                            let _ = reply.send(lead_read(&raft, node_id).await);
+                        });
+                    }
                     RpcRequest::Forward(command, reply) => {
                         let light = Arc::clone(&light_for_rpc);
                         let raft = raft_for_rpc.clone();
@@ -729,6 +753,7 @@ impl StoreMesh {
 
         Ok(Self {
             raft,
+            freshness: crate::freshness::Freshness::default(),
             comeback,
             returning,
             store: backend,
@@ -1284,26 +1309,76 @@ impl StoreMesh {
         Ok(self.current_revision().await)
     }
 
+    /// Hold everything that was committed when this was called, or say that
+    /// the majority could not be asked. Who arrives while a round runs shares
+    /// the next one.
     async fn read_index(&self, wait: Duration) -> Result<(), ReadRefused> {
-        let deadline = tokio::time::Instant::now() + wait;
-        let read_at = match tokio::time::timeout(wait, self.raft.get_read_log_id()).await {
-            Ok(Ok((read_at, _applied))) => read_at,
-            Ok(Err(e)) => {
-                return Err(ReadRefused::NotLinearizable {
-                    leader: e.forward_to_leader().and_then(|f| f.leader_id),
-                });
-            }
-            Err(_) => return Err(ReadRefused::NotLinearizable { leader: None }),
+        let arrived = tokio::time::Instant::now();
+        let refused = match tokio::time::timeout(wait, self.brought_up_to(arrived)).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(refused)) => refused,
+            Err(_) => ReadRefused::NotLinearizable {
+                leader: self.leader_known().0,
+            },
         };
-        let index = read_at.map(|log_id| log_id.index);
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if self.wait_for_raft_applied(index, remaining).await {
-            Ok(())
-        } else {
-            Err(ReadRefused::NotLinearizable {
-                leader: Some(self.node_id),
-            })
+        self.freshness.in_vain();
+        Err(refused)
+    }
+
+    async fn brought_up_to(&self, moment: tokio::time::Instant) -> Result<(), ReadRefused> {
+        let _round = self.freshness.round.lock().await;
+        while !self.freshness.told_since(moment) {
+            let began = tokio::time::Instant::now();
+            match self.ask_for_the_read_index().await {
+                Ok(index) => {
+                    if !self.wait_for_raft_applied(index, Duration::MAX).await {
+                        return Err(ReadRefused::NotLinearizable { leader: None });
+                    }
+                    self.freshness.told(began);
+                }
+                Err(ForwardRefused::NotLeader { .. } | ForwardRefused::Unreachable(_)) => {
+                    tokio::time::sleep(FORWARD_ELECTION_PAUSE).await;
+                }
+                Err(ForwardRefused::Failed(_) | ForwardRefused::Unsupported) => {
+                    return Err(ReadRefused::NotLinearizable {
+                        leader: self.leader_known().0,
+                    });
+                }
+            }
         }
+        Ok(())
+    }
+
+    async fn ask_for_the_read_index(&self) -> crate::network::ReadIndex {
+        match self.leader_known() {
+            (Some(leader), Some(addr)) if leader != self.node_id => {
+                self.router.read_index(leader, addr).await
+            }
+            _ => lead_read(&self.raft, self.node_id).await,
+        }
+    }
+
+    /// How old what this member holds may be. The majority is asked when it
+    /// was not lately, and waited for only a moment: a member that is cut off
+    /// answers with the age it knows.
+    pub async fn held_age(&self) -> HeldAge {
+        if self.single_voter() {
+            return HeldAge::Newest;
+        }
+        if self.freshness.worth_asking() {
+            let _ = self.read_index(AGE_ASKED_WITHIN).await;
+        }
+        self.freshness.age()
+    }
+
+    /// Hold everything committed before this call.
+    ///
+    /// # Errors
+    ///
+    /// [`ReadRefused::NotLinearizable`] when the majority was not reached
+    /// within `wait`.
+    pub async fn read_the_newest(&self, wait: Duration) -> Result<(), ReadRefused> {
+        self.fence(ReadConsistency::Latest, wait).await
     }
 
     async fn wait_for_raft_applied(&self, index: Option<u64>, within: Duration) -> bool {
@@ -1829,6 +1904,7 @@ impl StoreMesh {
             light: _,
             teller,
             comeback: _,
+            freshness: _,
             returning,
             listening: _,
             heard: _,
@@ -1947,6 +2023,19 @@ mod single_voter_read;
 
 #[cfg(all(test, feature = "teia-nats"))]
 mod nats_reply_tests;
+
+async fn lead_read(raft: &Raft<TypeConfig>, me: RaftNodeId) -> crate::network::ReadIndex {
+    match raft.get_read_log_id().await {
+        Ok((read_at, _applied)) => Ok(read_at.map(|log_id| log_id.index)),
+        Err(e) => Err(match e.forward_to_leader() {
+            Some(forward) => ForwardRefused::NotLeader {
+                at: me,
+                leader: forward.leader_id,
+            },
+            None => ForwardRefused::Failed(e.to_string()),
+        }),
+    }
+}
 
 async fn lead_write(
     raft: &Raft<TypeConfig>,
