@@ -71,6 +71,13 @@ async fn answer(State(seen): State<Seen>, uri: Uri, Json(review): Json<Value>) -
     }))
 }
 
+/// Whether engenho itself wrote what was asked about.
+fn own(asked: &Value) -> bool {
+    asked["userInfo"]["username"]
+        .as_str()
+        .is_some_and(|who| who.starts_with("system:node:") || who.starts_with("system:kube-"))
+}
+
 struct Guard {
     server: ApiServer,
     seen: Seen,
@@ -407,10 +414,13 @@ async fn a_webhook_is_asked_about_a_status_and_an_exec() {
     )
     .await;
     assert!(
-        guard.seen.lock().unwrap().is_empty(),
+        guard.seen.lock().unwrap().iter().all(own),
         "a rule for a part does not name the object"
     );
-    let last = || guard.seen.lock().unwrap().last().cloned().unwrap();
+    let last = || {
+        let seen = guard.seen.lock().unwrap();
+        seen.iter().rfind(|asked| !own(asked)).cloned().unwrap()
+    };
     let merge = |path: &str, body: Value| {
         api.client
             .patch(["http://", &api.at.to_string(), path].concat())
@@ -1083,4 +1093,57 @@ async fn a_policy_written_as_expressions_may_change_an_object() {
     assert_eq!(said["metadata"]["annotations"]["containers"], "2");
 
     rt.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_webhook_is_asked_about_a_status_engenho_writes_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let guard = Guard::stand().await;
+    let (rt, api) = boot(dir.path(), AdmissionWebhooks::Enforce).await;
+    publish(&api, "guard", guard.server.local_addr()).await;
+    let mut parts = guard.configuration("ValidatingWebhookConfiguration", "/parts", "guard", true);
+    parts["webhooks"][0]["rules"] = json!([{
+        "operations": ["UPDATE"], "apiGroups": [""], "apiVersions": ["v1"],
+        "resources": ["pods/status"]
+    }]);
+    api.make(
+        &[HOOKS, "/validatingwebhookconfigurations"].concat(),
+        &parts,
+    )
+    .await;
+    // The guard refuses whatever says "forbidden", as this pod's name does.
+    for name in ["plain", "forbidden"] {
+        let (status, said) = api.make_pod(name, json!({})).await;
+        assert_eq!(status, StatusCode::CREATED, "{said}");
+    }
+    let asked = |name: &str| {
+        let seen = guard.seen.lock().unwrap();
+        seen.iter()
+            .find(|asked| own(asked) && asked["name"] == name)
+            .cloned()
+    };
+    let read = async |name: &str| {
+        let path = [PODS, "/", name].concat();
+        api.send(Method::GET, &path, None).await.1
+    };
+    for _ in 0..400 {
+        if read("plain").await["status"]["phase"] == "Running" && asked("forbidden").is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(read("plain").await["status"]["phase"], "Running");
+    let shown = asked("plain").expect("engenho's own write is put to it");
+    assert_eq!(shown["subResource"], "status");
+    assert_eq!(shown["object"]["kind"], "Pod");
+    assert_ne!(shown["object"]["status"], shown["oldObject"]["status"]);
+    asked("forbidden").expect("and so is the one it refuses");
+    let kept = read("forbidden").await;
+    assert_ne!(
+        kept["status"]["phase"], "Running",
+        "it is not written: {kept}"
+    );
+
+    rt.shutdown().await.unwrap();
+    guard.server.shutdown().await.unwrap();
 }

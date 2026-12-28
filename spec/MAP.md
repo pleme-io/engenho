@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 53 | 145 | 15 | 0 |
+| 54 | 144 | 15 | 0 |
 
 ```mermaid
 flowchart LR
@@ -298,7 +298,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 flowchart TD
   trial["trial · 5<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
-  face["face · 1<br/>a program written for Kubernetes finds what it was promised"]
+  face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
@@ -359,7 +359,6 @@ flowchart TD
 
 ### face: a program written for Kubernetes finds what it was promised
 
-- ⚪ **a webhook is asked about a status engenho writes itself**. A client's is put to it; what the kubelet and the controllers write into a status is not.
 
 ### inception: a system starts from nothing, and a second is introduced to it
 
@@ -789,6 +788,7 @@ Each is held by a test of the same name.
 | truth | And about a scale, an eviction and a token: what is written or opened under an object is put to the guards whose rules name that part. |
 | truth | `ValidatingAdmissionPolicy`, judged in the process; a warning reaches whoever asked. |
 | truth | A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch. |
+| truth | What the kubelet, the scheduler and the controllers write into one is put to it, under upstream's names for them. |
 | truth | `ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go. |
 | truth | Those that may change an object are asked first, then its schema is checked, then those that judge. |
 | truth | Callers wait in their own lines, by `FlowSchema` and `PriorityLevelConfiguration`; leases go first. |

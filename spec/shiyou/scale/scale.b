@@ -500,7 +500,7 @@ def rungs()
     },
     {
       name: :face,
-      owes: 1,
+      owes: 0,
       gives: "a program written for Kubernetes finds what it was promised"
     },
     {
@@ -645,12 +645,6 @@ def owed()
         "a store comes back from its copy outside the system",
         "Losing every voter loses minutes, not the system.",
         ["a copy of the store is taken while writes go on"]
-      ],
-      [
-        :face,
-        "a webhook is asked about a status engenho writes itself",
-        "A client's is put to it; what the kubelet and the controllers write into a status is not.",
-        []
       ],
       [
         :inception,

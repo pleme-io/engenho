@@ -351,6 +351,11 @@ def promises()
       ],
       [
         :truth,
+        "a webhook is asked about a status engenho writes itself",
+        "What the kubelet, the scheduler and the controllers write into one is put to it, under upstream's names for them."
+      ],
+      [
+        :truth,
         "a namespace given a share is refused past it",
         "`ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go."
       ],

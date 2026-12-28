@@ -636,6 +636,9 @@ impl Runtime {
                 Arc::new(move |admin: &ClientMaterial| publisher.renewed(admin))
             }),
         );
+        store.guarded_by(Arc::new(
+            engenho_controllers::controller_admission::StatusAdmission::new(&parts.admission),
+        ));
         let children = spawn_children(&parts);
         info!(count = children.len(), "children spawned");
         // From here the health endpoints report every spawned child, each

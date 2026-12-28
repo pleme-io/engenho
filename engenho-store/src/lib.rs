@@ -152,7 +152,7 @@ pub use drv_committal::{
     render_drv_resource,
 };
 pub use fjall_store::{FjallStore, Flushed, IMAGE_GATE, ImageInconsistency, ImageTripwire};
-pub use mesh::{MeshFlushed, Quiesced, StoreError, StoreMesh, default_config};
+pub use mesh::{Guard, MeshFlushed, Quiesced, StoreError, StoreMesh, default_config};
 #[cfg(feature = "mesh-quic")]
 pub use mesh_join::{JoinGate, JoinKey};
 #[cfg(feature = "teia-nats")]

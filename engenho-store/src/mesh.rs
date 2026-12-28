@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use futures::future::BoxFuture;
 
 use openraft::raft::ClientWriteResponse;
@@ -62,6 +63,23 @@ pub enum StoreError {
     DirectoryStillHeld { within: Duration },
     #[error("no linearizable read: this replica cannot confirm it is current; leader: {leader:?}")]
     NotLinearizable { leader: Option<RaftNodeId> },
+    /// This member's [`Guard`] did not let it through.
+    #[error("{0}")]
+    Refused(String),
+}
+
+/// Asked about every command this member proposes, before it is proposed.
+#[async_trait]
+pub trait Guard: Send + Sync {
+    /// `command` as it may be written.
+    ///
+    /// # Errors
+    /// Why it may not.
+    async fn admitted(
+        &self,
+        store: &StoreMesh,
+        command: ResourceCommand,
+    ) -> Result<ResourceCommand, String>;
 }
 
 engenho_substrate::impl_error_kind! {
@@ -76,6 +94,7 @@ engenho_substrate::impl_error_kind! {
         { SecretUnreadable { .. } } => "secret_unreadable",
         { DirectoryStillHeld { .. } } => "directory_still_held",
         { NotLinearizable { .. } } => "not_linearizable",
+        (Refused(_)) => "refused",
     }
 }
 
@@ -348,6 +367,7 @@ pub struct StoreMesh {
     returning: Option<OwnedTask>,
     listening: std::sync::Mutex<Option<Listening>>,
     heard: std::sync::Mutex<Looks>,
+    guard: std::sync::OnceLock<Arc<dyn Guard>>,
 }
 
 #[derive(Default)]
@@ -707,6 +727,7 @@ impl StoreMesh {
             teller: None,
             listening: std::sync::Mutex::new(None),
             heard: std::sync::Mutex::default(),
+            guard: std::sync::OnceLock::new(),
             rpc_pump,
             deletion_generation: crate::command::DeletionGeneration::Bumped,
         })
@@ -845,12 +866,26 @@ impl StoreMesh {
         Ok(())
     }
 
+    /// Put every command proposed from here on to `guard`. The first one
+    /// given stays; `false` when there was one.
+    ///
+    /// The store owns it, so it must not own the store.
+    pub fn guarded_by(&self, guard: Arc<dyn Guard>) -> bool {
+        self.guard.set(guard).is_ok()
+    }
+
     /// Replicate `cmd` and return what the state machine did with it.
     ///
     /// Every proposal is logged under [`crate::command::ApplySemantics::CURRENT`]:
     /// an identical `Put` or `Patch` comes back
     /// [`crate::ResourceOp::Unchanged`] with the revision untouched.
     pub async fn propose(&self, mut cmd: ResourceCommand) -> Result<ApplyResult, StoreError> {
+        if let Some(guard) = self.guard.get() {
+            cmd = guard
+                .admitted(self, cmd)
+                .await
+                .map_err(StoreError::Refused)?;
+        }
         if let Some((subject, fault)) = self.store.write_refusal(&cmd).await {
             return Err(StoreError::SecretUnreadable { subject, fault });
         }
@@ -1778,6 +1813,7 @@ impl StoreMesh {
             returning,
             listening: _,
             heard: _,
+            guard: _,
         } = self;
         if let Some(teller) = teller {
             let _ = teller.stop().await;

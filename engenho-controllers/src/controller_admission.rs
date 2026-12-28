@@ -5,18 +5,151 @@
 //! Deployment made. Upstream's controllers are clients like any other; here
 //! the one place they write through asks first, under the name upstream's
 //! controller has.
+//!
+//! A status is written in many places, by the kubelet and the scheduler too,
+//! so what is asked about it is asked where they all meet: [`StatusAdmission`]
+//! stands before the store.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-use engenho_store::StoreMesh;
-use engenho_store::command::ResourceCommand;
+use async_trait::async_trait;
+use engenho_store::command::{Reason, ResourceCommand};
 use engenho_store::patch_apply::{Gvk, MockPatchEnv, PatchBody, apply};
 use engenho_store::resource::ResourceKey;
+use engenho_store::{Guard, StoreMesh};
 use engenho_types::auth::UserInfo;
 use serde_json::{Value, json};
 
-use crate::admission::{AdmissionAction, AdmissionChain, AdmissionDecision, AdmissionRequest};
+use crate::admission::{
+    AdmissionAction, AdmissionChain, AdmissionDecision, AdmissionRequest, Under,
+};
 use crate::error::ControllerError;
+
+/// The object `command` makes of `current`, when it is one that writes an
+/// object and it can be told.
+fn after(command: &ResourceCommand, current: &Value) -> Option<Value> {
+    match command {
+        ResourceCommand::Put { value, .. } => Some(value.clone()),
+        ResourceCommand::Patch {
+            key,
+            patch,
+            patch_type,
+            ..
+        } => {
+            let body = PatchBody::from_raw(*patch_type, patch.clone()).ok()?;
+            let kind = Gvk::from(key);
+            apply(*patch_type, current, &body, &MockPatchEnv::new(), &kind).ok()
+        }
+        _ => None,
+    }
+}
+
+/// Puts a status engenho writes itself to what guards that kind's `status`,
+/// as a client's is.
+///
+/// It holds the chain weakly: the chain reads the store that owns this, and
+/// once the chain is gone nothing is asked.
+pub struct StatusAdmission(Weak<AdmissionChain>);
+
+impl StatusAdmission {
+    /// `chain` is asked for as long as somebody else keeps it.
+    #[must_use]
+    pub fn new(chain: &Arc<AdmissionChain>) -> Self {
+        Self(Arc::downgrade(chain))
+    }
+}
+
+/// Who writes a status, as upstream would name them.
+fn who(key: &ResourceKey, reason: Reason, current: &Value) -> UserInfo {
+    let node = match (key.kind.as_str(), key.group.as_str()) {
+        ("Node", "") => Some(key.name.as_str()),
+        ("Pod", "") => current.pointer("/spec/nodeName").and_then(Value::as_str),
+        _ => None,
+    };
+    let (username, group) = match (reason, node) {
+        (Reason::Scheduler, _) => ("system:kube-scheduler".to_string(), None),
+        (_, Some(node)) => (["system:node:", node].concat(), Some("system:nodes")),
+        (_, None) => ("system:kube-controller-manager".to_string(), None),
+    };
+    UserInfo {
+        username,
+        groups: group
+            .into_iter()
+            .chain(["system:authenticated"])
+            .map(String::from)
+            .collect(),
+        ..UserInfo::default()
+    }
+}
+
+#[async_trait]
+impl Guard for StatusAdmission {
+    async fn admitted(
+        &self,
+        store: &StoreMesh,
+        command: ResourceCommand,
+    ) -> Result<ResourceCommand, String> {
+        let (ResourceCommand::Put {
+            key,
+            expected,
+            reason: reason @ (Reason::Controller | Reason::Scheduler),
+            ..
+        }
+        | ResourceCommand::Patch {
+            key,
+            expected,
+            reason: reason @ (Reason::Controller | Reason::Scheduler),
+            ..
+        }) = &command
+        else {
+            return Ok(command);
+        };
+        let Some(chain) = self.0.upgrade() else {
+            return Ok(command);
+        };
+        let Some((current, meta)) = store.get_with_meta(key).await else {
+            return Ok(command);
+        };
+        let Some(mut after) = after(&command, &current) else {
+            return Ok(command);
+        };
+        let Some(status) = after.get("status") else {
+            return Ok(command);
+        };
+        if current.get("status") == Some(status) {
+            return Ok(command);
+        }
+        let mut shown = current.clone();
+        shown["status"] = status.clone();
+        let request = AdmissionRequest {
+            under: Some(Under {
+                subresource: "status",
+                sends: None,
+            }),
+            dry_run: false,
+            action: AdmissionAction::Patch,
+            key: key.clone(),
+            value: Some(shown),
+            user_info: who(key, *reason, &current),
+            current: Some(current),
+        };
+        match chain.review(request).await {
+            AdmissionDecision::Deny(why)
+            | AdmissionDecision::Refused(_, why)
+            | AdmissionDecision::Unanswered(why) => Err(why),
+            AdmissionDecision::Mutate(new) if new.get("status") != after.get("status") => {
+                after["status"] = new.get("status").cloned().unwrap_or_default();
+                Ok(ResourceCommand::Put {
+                    key: key.clone(),
+                    value: after,
+                    expected: expected.or(Some(meta.mod_revision)),
+                    reason: *reason,
+                })
+            }
+            AdmissionDecision::Allow | AdmissionDecision::Mutate(_) => Ok(command),
+        }
+    }
+}
 
 /// Puts one controller's writes to `chain`.
 #[derive(Clone)]
@@ -84,46 +217,29 @@ impl ControllerAdmission {
                 })
             }
             ResourceCommand::Patch {
-                key,
-                patch,
-                patch_type,
-                apply: applying,
+                ref key,
                 expected,
                 reason,
+                ..
             } => {
-                let changed = match store.get_with_meta(&key).await {
-                    Some((current, meta)) => {
-                        let gvk = Gvk::from(&key);
-                        let after = PatchBody::from_raw(patch_type, patch.clone())
-                            .ok()
-                            .and_then(|body| {
-                                apply(patch_type, &current, &body, &MockPatchEnv::new(), &gvk).ok()
-                            });
-                        match after {
-                            Some(after) => self
-                                .ask(AdmissionAction::Patch, &key, Some(&after), Some(current))
-                                .await?
-                                .map(|value| (value, meta.mod_revision)),
-                            None => None,
-                        }
-                    }
+                let changed = match store.get_with_meta(key).await {
+                    Some((current, meta)) => match after(&command, &current) {
+                        Some(after) => self
+                            .ask(AdmissionAction::Patch, key, Some(&after), Some(current))
+                            .await?
+                            .map(|value| (value, meta.mod_revision)),
+                        None => None,
+                    },
                     None => None,
                 };
                 Ok(match changed {
                     Some((value, at)) => ResourceCommand::Put {
-                        key,
+                        key: key.clone(),
                         value,
                         expected: expected.or(Some(at)),
                         reason,
                     },
-                    None => ResourceCommand::Patch {
-                        key,
-                        patch,
-                        patch_type,
-                        apply: applying,
-                        expected,
-                        reason,
-                    },
+                    None => command,
                 })
             }
             ResourceCommand::Delete { ref key, .. } => {
