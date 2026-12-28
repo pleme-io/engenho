@@ -5,7 +5,7 @@ use engenho_store::{InProcessRouter, StoreMesh, default_config};
 use serde::{Deserialize, Serialize};
 
 mod sized;
-use sized::{key, ms, pod, put, put_many, shape};
+use sized::{all_of, key, ms, pod, put_of, shape};
 
 const SIZES: &str = "ENGENHO_STORE_SIZES";
 const CHILD: &str = "ENGENHO_STORE_SIZE_CHILD";
@@ -184,11 +184,18 @@ fn bytes_under(dir: &Path) -> u64 {
         .sum()
 }
 
+async fn put(store: &StoreMesh, i: usize, round: usize) -> Duration {
+    let command = put_of(i, round);
+    let started = Instant::now();
+    store.propose(command).await.unwrap();
+    started.elapsed()
+}
+
 async fn measure(objects: usize) -> StoreSize {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path()).await;
 
-    let fill = put_many(&store, 0..objects, 0).await;
+    let fill = all_of(0..objects, |i| put(&store, i, 0)).await;
 
     let mut serial = Vec::with_capacity(SERIAL_WRITES);
     let written = bytes_written();
@@ -200,11 +207,9 @@ async fn measure(objects: usize) -> StoreSize {
         .zip(bytes_written())
         .map(|(before, after)| after - before);
 
-    let busy = put_many(
-        &store,
-        (0..CONCURRENT_WRITES).map(|n| n * 104_729 % objects),
-        2,
-    )
+    let busy = all_of((0..CONCURRENT_WRITES).map(|n| n * 104_729 % objects), |i| {
+        put(&store, i, 2)
+    })
     .await;
 
     let started = Instant::now();

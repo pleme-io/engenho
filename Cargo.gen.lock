@@ -29,7 +29,7 @@
     "engenho-runtime/Cargo.toml": "c5f853b3ae743cfa73b2096cd616565a722bc47e69af2c47d68c18d2fb29db62",
     "engenho-scheduler/Cargo.toml": "b8e178bbb3012942524cd91c4f5e3c1160e11d2ec81eb81ce5f18bd1504426d1",
     "engenho-serve/Cargo.toml": "e91e4b03ebb3c2537969e30bce65f374c368c8e5a668006970524d2687023cd6",
-    "engenho-store/Cargo.toml": "13ec1e00dfff9ead129b3b832b4a790280c7ce0687c7520393381e39a01e25bb",
+    "engenho-store/Cargo.toml": "360fb096c8f0100470c94e8f60ff2be4e8a7bb676206392e218367082f4f4d39",
     "engenho-substrate-core/Cargo.toml": "3bc0b7054258b721c4ac21dc36f7bf1b949352bb0d345171db6f812461d5bf8b",
     "engenho-substrate-incubator/Cargo.toml": "3b5f25d85008a0ae19c65ce9628ddbb8e11b5aafa63f9b6681d5d4e97dda8855",
     "engenho-substrate-props/Cargo.toml": "d5a75c33f45b46eddd6d7d4a7166e002f10b0787e57dc35bbbdd1521e126bec6",

@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use engenho_store::command::{Reason, ResourceCommand};
-use engenho_store::{ResourceKey, StoreMesh, StoreShape};
+use engenho_store::{ResourceKey, StoreShape};
 use futures::StreamExt;
 use serde_json::json;
 
@@ -48,27 +48,27 @@ pub fn pod(i: usize, round: usize) -> serde_json::Value {
     })
 }
 
-pub async fn put(store: &StoreMesh, i: usize, round: usize) -> Duration {
-    let command = ResourceCommand::Put {
+pub fn put_of(i: usize, round: usize) -> ResourceCommand {
+    ResourceCommand::Put {
         key: key(i),
         value: pod(i, round),
         expected: None,
         reason: Reason::Operator,
-    };
-    let started = Instant::now();
-    store.propose(command).await.unwrap();
-    started.elapsed()
+    }
 }
 
-pub async fn put_many(
-    store: &StoreMesh,
+/// Every id is written, several at a time, and how long all of them took.
+pub async fn all_of<F: Future>(
     ids: impl Iterator<Item = usize>,
-    round: usize,
+    write: impl Fn(usize) -> F,
 ) -> Duration {
     let started = Instant::now();
     futures::stream::iter(ids)
-        .for_each_concurrent(WRITERS, |i| async move {
-            put(store, i, round).await;
+        .for_each_concurrent(WRITERS, |i| {
+            let written = write(i);
+            async move {
+                written.await;
+            }
         })
         .await;
     started.elapsed()
