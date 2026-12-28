@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 56 | 142 | 14 | 0 |
+| 57 | 141 | 14 | 0 |
 
 ```mermaid
 flowchart LR
@@ -302,7 +302,7 @@ flowchart TD
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
-  join["join · 17<br/>a second machine joins with the binary we ship"]
+  join["join · 16<br/>a second machine joins with the binary we ship"]
   reach["reach · 4<br/>pods on two machines are one system to each other"]
   leave["leave · 12<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
@@ -423,7 +423,6 @@ flowchart TD
 - ⚪ **a watch begun at one member goes on at another**. One line of numbers behind every door: this is what makes many engenhos look like one etcd.
 - ⚪ **a member takes the history from any other and not only from the leader**. So the leader sends to the seats alone, and a large system costs it no more than a small one.
 - ⚪ **a service account token is good on every node**. One signing key for the system, usable through any member.
-- ⚪ **two schedulers cannot both place one pod**. The second is refused by the version it read.
 - ⚪ **two versions of engenho share one system while it is upgraded**. The history says which rules it was written under.
 
 ### reach: pods on two machines are one system to each other
@@ -788,6 +787,7 @@ Each is held by a test of the same name.
 | truth | What the kubelet, the scheduler and the controllers write into one is put to it, under upstream's names for them. |
 | hands | With less than the declared room left on its disk, what makes or grows an object is refused by name, and a person is told before that. |
 | hands | The mesh is in it, off until a config names the system and where to bind. |
+| hands | Each writes against the version it read, so the second is refused and looks again. |
 | truth | `ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go. |
 | truth | Those that may change an object are asked first, then its schema is checked, then those that judge. |
 | truth | Callers wait in their own lines, by `FlowSchema` and `PriorityLevelConfiguration`; leases go first. |

@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use engenho_controllers::node_lease::{heard_lease, too_soon_to_tell};
-use engenho_controllers::{Controller, ControllerError, ReconcileOutcome, ReconcileReport};
+use engenho_controllers::status::resource_version_of;
+use engenho_controllers::{Controller, ControllerError, Effect, ReconcileOutcome, ReconcileReport};
 use engenho_store::{
     StoreMesh,
     command::{Reason, ResourceCommand},
@@ -167,13 +168,11 @@ impl Scheduler {
                 "binding pod"
             );
             let patch = serde_json::json!({ "spec": { "nodeName": node_name } });
-            self.store
-                .propose(ResourceCommand::patch(
-                    pod_key.clone(),
-                    patch,
-                    Reason::Scheduler,
-                ))
-                .await?;
+            if !self.write(pod_key, pod_value, patch).await? {
+                report.moved += 1;
+                debug!(pod = %pod_key.label(), "the pod moved since it was read; not bound");
+                continue;
+            }
 
             // Charge the chosen node so a later pending pod in THIS SAME
             // tick can't also "fit" capacity that is now spoken for
@@ -251,14 +250,27 @@ impl Scheduler {
         let patch = serde_json::json!({
             "status": { "phase": "Pending", "conditions": [condition] }
         });
-        self.store
-            .propose(ResourceCommand::patch(
-                pod_key.clone(),
+        self.write(pod_key, pod, patch).await
+    }
+
+    /// Patch the pod as it was read. `false` when it moved since: whoever
+    /// moved it, another scheduler among them, woke this one with it.
+    async fn write(
+        &self,
+        key: &ResourceKey,
+        read: &Value,
+        patch: Value,
+    ) -> Result<bool, SchedulerError> {
+        let applied = self
+            .store
+            .propose(ResourceCommand::patch_cas(
+                key.clone(),
                 patch,
+                resource_version_of(read),
                 Reason::Scheduler,
             ))
             .await?;
-        Ok(true)
+        Ok(Effect::of(applied.op).landed())
     }
 
     /// Strategy in use (for telemetry / introspection).
@@ -341,6 +353,8 @@ pub struct TickReport {
     /// Pending pods left untouched because the scheduler observed no Node
     /// at all. Nothing is written for them.
     pub no_nodes_observed: usize,
+    /// Pending pods that moved between being read and being written.
+    pub moved: usize,
     pub bound: Vec<Binding>,
 }
 
@@ -348,10 +362,10 @@ impl TickReport {
     /// Pending pods this tick neither bound nor wrote a condition for.
     #[must_use]
     pub fn left_untouched(&self) -> usize {
-        self.no_nodes_observed.saturating_add(
-            self.unschedulable
-                .saturating_sub(self.unschedulable_written),
-        )
+        self.unschedulable
+            .saturating_sub(self.unschedulable_written)
+            .saturating_add(self.no_nodes_observed)
+            .saturating_add(self.moved)
     }
 
     /// This tick as the controller runtime counts it.
@@ -388,12 +402,13 @@ impl fmt::Display for TickReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} pending → {} bound, {} unschedulable ({} written), {} with no node observed",
+            "{} pending → {} bound, {} unschedulable ({} written), {} with no node observed, {} moved",
             self.pending_pods,
             self.bound.len(),
             self.unschedulable,
             self.unschedulable_written,
-            self.no_nodes_observed
+            self.no_nodes_observed,
+            self.moved
         )
     }
 }
@@ -488,6 +503,7 @@ mod tests {
             unschedulable,
             unschedulable_written: written,
             no_nodes_observed: no_nodes,
+            moved: 0,
             bound: (0..bound)
                 .map(|i| Binding {
                     pod_key: ResourceKey::namespaced("", "v1", "Pod", "default", i.to_string()),

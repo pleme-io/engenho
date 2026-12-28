@@ -520,7 +520,7 @@ def rungs()
     },
     {
       name: :join,
-      owes: 17,
+      owes: 16,
       gives: "a second machine joins with the binary we ship"
     },
     {
@@ -991,12 +991,6 @@ def owed()
         "a service account token is good on every node",
         "One signing key for the system, usable through any member.",
         ["a machine joins without holding the system key"]
-      ],
-      [
-        :join,
-        "two schedulers cannot both place one pod",
-        "The second is refused by the version it read.",
-        []
       ],
       [
         :join,

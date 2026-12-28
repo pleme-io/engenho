@@ -365,6 +365,11 @@ def promises()
         "The mesh is in it, off until a config names the system and where to bind."
       ],
       [
+        :hands,
+        "two schedulers cannot both place one pod",
+        "Each writes against the version it read, so the second is refused and looks again."
+      ],
+      [
         :truth,
         "a namespace given a share is refused past it",
         "`ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go."
