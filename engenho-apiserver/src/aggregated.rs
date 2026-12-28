@@ -9,18 +9,23 @@
 //!
 //! What is passed on is the path that was judged, written out again. The
 //! path as it was sent could be read differently there than it was here.
+//!
+//! A connection the caller takes over, as `kubectl exec` does, is taken over
+//! there too, and from then on its bytes are carried both ways unread.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use engenho_controllers::aggregated::{AskRemote, Remote, name_of, served_here};
 use engenho_controllers::outbound::{ServiceResolver, StoreServiceResolver};
 use engenho_store::{ResourceKey, StoreMesh};
 use engenho_types::auth::UserInfo;
+use hyper::upgrade::OnUpgrade;
+use hyper_util::rt::TokioIo;
 use serde_json::Value;
 
 use crate::coords::{RequestInfo, RequestTarget};
@@ -48,6 +53,9 @@ pub const REMOTE_HEADERS: [(&str, &str); 3] = [
     ("requestheader-group-headers", "X-Remote-Group"),
     ("requestheader-extra-headers-prefix", "X-Remote-Extra-"),
 ];
+
+/// How a browser, which cannot set `Authorization` on a WebSocket, sends it.
+const BEARER_PROTOCOL: &str = "base64url.bearer.authorization.k8s.io.";
 
 /// Headers that belong to one connection, or that say who is calling.
 const NOT_PASSED: [&str; 11] = [
@@ -160,6 +168,7 @@ impl Aggregator {
         body: Vec<u8>,
         within: Option<Duration>,
     ) -> Result<reqwest::Response, String> {
+        let taken_over = headers.contains_key(header::UPGRADE);
         let dial = self.resolver.address(&remote.service).await?;
         self.client
             .pass(Passed {
@@ -170,18 +179,23 @@ impl Aggregator {
                 any_certificate: remote.any_certificate,
                 headers,
                 body,
+                taken_over,
                 within,
             })
             .await
     }
 
     async fn pass_on(&self, remote: &Remote, request: Request<Body>) -> Result<Response, ApiError> {
-        let (parts, body) = request.into_parts();
-        if parts.headers.contains_key(header::UPGRADE) {
-            return Err(ApiError::BadRequest(
-                "a connection that is taken over is not passed on to another API server".into(),
-            ));
-        }
+        let (mut parts, body) = request.into_parts();
+        let taken = match parts.headers.get(header::UPGRADE).cloned() {
+            Some(into) => {
+                let ours = parts.extensions.remove::<OnUpgrade>().ok_or_else(|| {
+                    ApiError::BadRequest("this connection cannot be taken over".into())
+                })?;
+                Some((into, ours))
+            }
+            None => None,
+        };
         let info = RequestInfo::from_extensions(&parts.extensions)?;
         let user = parts
             .extensions
@@ -190,9 +204,14 @@ impl Aggregator {
             .unwrap_or_else(UserInfo::anonymous);
         let mut headers = passed_headers(&parts.headers);
         introduce(&mut headers, &user).map_err(ApiError::BadRequest)?;
+        if let Some((into, _)) = &taken {
+            headers.insert(header::UPGRADE, into.clone());
+            headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+        }
         let body = axum::body::to_bytes(body, LARGEST).await.map_err(|e| {
             ApiError::BadRequest(["the body was not read: ", &e.to_string()].concat())
         })?;
+        let endless = taken.is_some() || has_no_end(info);
         let answer = self
             .send(
                 remote,
@@ -203,7 +222,7 @@ impl Aggregator {
                 },
                 headers,
                 body.to_vec(),
-                (!has_no_end(info)).then_some(WITHIN),
+                (!endless).then_some(WITHIN),
             )
             .await
             .map_err(|why| {
@@ -218,7 +237,12 @@ impl Aggregator {
                     .concat(),
                 )
             })?;
-        Ok(given_back(answer))
+        match taken {
+            Some((_, ours)) if answer.status() == StatusCode::SWITCHING_PROTOCOLS => {
+                Ok(carried(answer, ours))
+            }
+            _ => Ok(given_back(answer)),
+        }
     }
 }
 
@@ -356,9 +380,30 @@ fn passed_headers(sent: &HeaderMap) -> HeaderMap {
         {
             continue;
         }
+        if name == header::SEC_WEBSOCKET_PROTOCOL {
+            if let Some(value) = without_credential(value) {
+                kept.append(name, value);
+            }
+            continue;
+        }
         kept.append(name, value.clone());
     }
     kept
+}
+
+/// The protocols a WebSocket offers, less the one that carries the caller's
+/// token.
+fn without_credential(offered: &HeaderValue) -> Option<HeaderValue> {
+    let offered: Vec<&str> = offered
+        .to_str()
+        .ok()?
+        .split(',')
+        .map(str::trim)
+        .filter(|one| !one.starts_with(BEARER_PROTOCOL))
+        .collect();
+    HeaderValue::from_str(&offered.join(", "))
+        .ok()
+        .filter(|left| !left.is_empty())
 }
 
 fn introduce(headers: &mut HeaderMap, user: &UserInfo) -> Result<(), String> {
@@ -383,6 +428,31 @@ fn introduce(headers: &mut HeaderMap, user: &UserInfo) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A connection both ends agreed to take over: its bytes go both ways until
+/// one of them is done.
+fn carried(answer: reqwest::Response, ours: OnUpgrade) -> Response {
+    let mut response = StatusCode::SWITCHING_PROTOCOLS.into_response();
+    for (name, value) in answer.headers() {
+        if name == header::UPGRADE || !NOT_PASSED.contains(&name.as_str()) {
+            response.headers_mut().append(name, value.clone());
+        }
+    }
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+    tokio::spawn(async move {
+        let (ours, theirs) = tokio::join!(ours, answer.upgrade());
+        match (ours, theirs) {
+            (Ok(ours), Ok(mut theirs)) => {
+                let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(ours), &mut theirs).await;
+            }
+            (Err(e), _) => tracing::warn!(error = %e, "the caller did not take over"),
+            (_, Err(e)) => tracing::warn!(error = %e, "the server did not take over"),
+        }
+    });
+    response
 }
 
 /// The answer as it arrives, so that a watch is seen event by event.
@@ -462,11 +532,16 @@ mod tests {
             ("connection", "keep-alive, x-mine"),
             ("x-mine", "1"),
             ("accept", "application/json"),
+            (
+                "sec-websocket-protocol",
+                "base64url.bearer.authorization.k8s.io.c2VjcmV0, v5.channel.k8s.io",
+            ),
         ] {
             sent.insert(name, HeaderValue::from_static(value));
         }
         let mut passed = passed_headers(&sent);
-        assert_eq!(passed.len(), 1, "{passed:?}");
+        assert_eq!(passed.len(), 2, "{passed:?}");
+        assert_eq!(passed["sec-websocket-protocol"], "v5.channel.k8s.io");
         introduce(
             &mut passed,
             &UserInfo {

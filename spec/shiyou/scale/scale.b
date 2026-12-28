@@ -500,7 +500,7 @@ def rungs()
     },
     {
       name: :face,
-      owes: 5,
+      owes: 4,
       gives: "a program written for Kubernetes finds what it was promised"
     },
     {
@@ -662,12 +662,6 @@ def owed()
         :face,
         "a policy written as expressions may change an object",
         "A `MutatingAdmissionPolicy` is not served; a webhook can do what it does.",
-        []
-      ],
-      [
-        :face,
-        "an exec on a group served by another server is carried",
-        "A connection that is taken over is refused there today; a request, a watch and a log are passed on.",
         []
       ],
       [

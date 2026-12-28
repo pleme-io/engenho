@@ -178,7 +178,8 @@ An `APIService` gives a version of a group to a Service of the cluster. engenho 
 | ✅ our own groups | a version engenho serves itself, and `authentication.k8s.io` and `authorization.k8s.io`, cannot be given to another server |
 | ✅ its questions | `TokenReview` answers whose a token is and at which audience; `system:auth-delegator` grants it |
 | ⚠️ `insecureSkipTLSVerify` | takes whatever certificate the server shows, as upstream does |
-| ⚪ not yet | an exec or another connection that is taken over; its schemas in the OpenAPI documents |
+| ✅ an exec | a connection that is taken over is carried both ways, and the token a browser offers as a WebSocket protocol is dropped |
+| ⚪ not yet | its schemas in the OpenAPI documents |
 
 A version a custom kind also serves goes to the other server, as upstream does. `runtime.aggregation: off` sends nothing, and each `APIService` says so.
 

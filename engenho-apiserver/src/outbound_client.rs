@@ -20,8 +20,9 @@ use serde_json::Value;
 const REMEMBERED: usize = 64;
 
 /// Whom a client is for: the address dialled for a host, the authorities its
-/// certificate must come from, and whether any certificate will do.
-type Trust = (Option<(String, SocketAddr)>, Option<String>, bool);
+/// certificate must come from, whether any certificate will do, and whether
+/// its connections are taken over, which HTTP/2 cannot do.
+type Trust = (Option<(String, SocketAddr)>, Option<String>, bool, bool);
 
 /// A request sent on as it came.
 #[allow(missing_docs)]
@@ -33,6 +34,8 @@ pub struct Passed<'a> {
     pub any_certificate: bool,
     pub headers: reqwest::header::HeaderMap,
     pub body: Vec<u8>,
+    /// Whether the connection is taken over when the server agrees.
+    pub taken_over: bool,
     /// How long the whole answer may take; `None` for one that has no end.
     pub within: Option<Duration>,
 }
@@ -68,6 +71,7 @@ impl OutboundClient {
                 Some((host, request.dial)),
                 request.ca_bundle,
                 request.any_certificate,
+                request.taken_over,
             )?
             .request(request.method, request.url)
             .headers(request.headers)
@@ -95,7 +99,7 @@ impl OutboundClient {
         }
         let host = url.host_str().unwrap_or_default().to_string();
         let answer = self
-            .client(to.dial.map(|at| (host, at)), ca_bundle, false)?
+            .client(to.dial.map(|at| (host, at)), ca_bundle, false, false)?
             .post(url)
             .timeout(within)
             .json(body)
@@ -113,9 +117,15 @@ impl OutboundClient {
         dial: Option<(String, SocketAddr)>,
         ca_bundle: Option<&str>,
         any_certificate: bool,
+        taken_over: bool,
     ) -> Result<reqwest::Client, String> {
         let ca_bundle = ca_bundle.filter(|b| !b.is_empty());
-        let trust = (dial, ca_bundle.map(str::to_string), any_certificate);
+        let trust = (
+            dial,
+            ca_bundle.map(str::to_string),
+            any_certificate,
+            taken_over,
+        );
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(client) = clients.get(&trust) {
             return Ok(client.clone());
@@ -128,6 +138,9 @@ impl OutboundClient {
         }
         if let Some((host, at)) = &trust.0 {
             builder = builder.no_proxy().resolve(host, *at);
+        }
+        if taken_over {
+            builder = builder.http1_only();
         }
         if any_certificate {
             builder = builder.danger_accept_invalid_certs(true);

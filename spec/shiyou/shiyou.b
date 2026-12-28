@@ -316,6 +316,11 @@ def promises()
       ],
       [
         :truth,
+        "an exec on a group served by another server is carried",
+        "The connection is taken over at both ends, and its bytes go both ways unread; the caller's token stays here."
+      ],
+      [
+        :truth,
         "a custom kind is converted by its own webhook",
         "Its versions are one set of objects, each kept once; a version that cannot be converted is refused and never relabelled."
       ],

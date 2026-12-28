@@ -100,6 +100,10 @@ engenho-store = { workspace = true, features = ["test-support"] }
 # (applied position vs the log's last entry) through the store's openraft
 # storage traits. Already in the graph via engenho-store; same pinned version.
 openraft = { workspace = true }
+# a_group_another_server_serves.rs takes a connection over. Both are in the
+# graph through engenho-apiserver.
+hyper = { workspace = true }
+hyper-util = { workspace = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"

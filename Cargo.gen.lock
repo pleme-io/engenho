@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "549f7a212da0411406b44d56e14a0eab151b999896af75a3749537726c670c54",
+  "cargo_lock_sha256": "c74cb914be17afeeb79b0f5e941aec4b847a946706091fcea78a0558d2093814",
   "manifest_sha256": {
     "Cargo.toml": "ae2aa21190e7df9f56b0c9835cc5bb5436bef5153e6d9e3b860174b7b5722ffd",
     "engenho-apiserver/Cargo.toml": "89b501b2a183b07826787ff15380e31638fda56d0f5a0fb2fdfddd94c9779e19",
@@ -26,7 +26,7 @@
     "engenho-mcp/Cargo.toml": "2d34bdb27493966f1ca44828393bae7c7b3efd4585e568e9a6e8f8a0b7919910",
     "engenho-oracle/Cargo.toml": "9b0da2a6c1d469c28eb0617b8d71df0b0bf6db7751596956e0bb74a6ac979984",
     "engenho-revoada/Cargo.toml": "ddc1cee69537a0bc6cbc42d785c59dbbdabdd3ec2c803248f16dfc44afdc1013",
-    "engenho-runtime/Cargo.toml": "3f93b290a7f74bd4b160483a466b2b0e956b7a44ad165aa183df6b471d91e57d",
+    "engenho-runtime/Cargo.toml": "e8c9ec732500ff2479b879b7c3553e7a8efa588766f31ea35b45154ac9b7112c",
     "engenho-scheduler/Cargo.toml": "b8e178bbb3012942524cd91c4f5e3c1160e11d2ec81eb81ce5f18bd1504426d1",
     "engenho-serve/Cargo.toml": "e91e4b03ebb3c2537969e30bce65f374c368c8e5a668006970524d2687023cd6",
     "engenho-store/Cargo.toml": "226225c9cd971b07b55de773b1d1a1b11f79d8895be5e1c0150770f69826bd43",

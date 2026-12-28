@@ -20,9 +20,12 @@ use engenho_apiserver::{
 use engenho_config::{EngenhoConfig, KubeletBackendKind};
 use engenho_kubelet::FakeBackend;
 use engenho_runtime::Runtime;
+use hyper::upgrade::OnUpgrade;
+use hyper_util::rt::TokioIo;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use shikumi::TieredConfig;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const VERSION: &str = "/apis/m.example/v1";
 const THINGS: &str = "/apis/m.example/v1/namespaces/default/things";
@@ -30,7 +33,7 @@ const API_SERVICE: &str = "/apis/apiregistration.k8s.io/v1/apiservices/v1.m.exam
 
 /// Says what it serves, and of any other request what reached it.
 async fn elsewhere(State(asked): State<Arc<AtomicUsize>>, request: Request) -> Response {
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let Some(shown) = parts.extensions.get::<VerifiedClientCert>() else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -47,6 +50,26 @@ async fn elsewhere(State(asked): State<Arc<AtomicUsize>>, request: Request) -> R
         .into_response();
     }
     asked.fetch_add(1, Ordering::SeqCst);
+    if parts.uri.path().ends_with("/exec") {
+        let said = |name: &str| parts.headers[name].to_str().unwrap().to_string();
+        let greeting = [&said("x-remote-user"), "\n"].concat();
+        let answer = Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .header("connection", "Upgrade")
+            .header("upgrade", said("upgrade"))
+            .header("sec-websocket-protocol", said("sec-websocket-protocol"))
+            .body(Body::empty())
+            .unwrap();
+        let ours = parts.extensions.remove::<OnUpgrade>().unwrap();
+        tokio::spawn(async move {
+            let mut line = TokioIo::new(ours.await.unwrap());
+            line.write_all(greeting.as_bytes()).await.unwrap();
+            let (mut hears, mut speaks) = tokio::io::split(line);
+            tokio::io::copy(&mut hears, &mut speaks).await.unwrap();
+            speaks.shutdown().await.unwrap();
+        });
+        return answer;
+    }
     if parts.uri.query().unwrap_or_default().contains("watch") {
         let (told, telling) = tokio::sync::mpsc::channel::<Result<String, std::io::Error>>(1);
         tokio::spawn(async move {
@@ -171,11 +194,9 @@ fn available(object: &Value) -> Option<bool> {
     Some(one["status"] == "True")
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_group_served_by_another_server_is_reached_through_engenho() {
-    let dir = tempfile::tempdir().unwrap();
-    let its_dir = tempfile::tempdir().unwrap();
-    let (rt, api) = boot(dir.path()).await;
+/// engenho, and a server it was told serves `m.example`.
+async fn joined(dir: &Path, its_dir: &Path) -> (Runtime, Api, ApiServer, Arc<AtomicUsize>) {
+    let (rt, api) = boot(dir).await;
 
     // It learns who may speak for callers from the cluster, as upstream's do.
     let published = api
@@ -185,7 +206,7 @@ async fn a_group_served_by_another_server_is_reached_through_engenho() {
         .as_str()
         .unwrap();
     assert_ne!(trusted, published["data"]["client-ca-file"]);
-    let ca = load_or_generate_ca(its_dir.path()).unwrap();
+    let ca = load_or_generate_ca(its_dir).unwrap();
     let asked = Arc::new(AtomicUsize::new(0));
     let its = ApiServer::serve_over_tls(
         "127.0.0.1:0".parse().unwrap(),
@@ -245,6 +266,14 @@ async fn a_group_served_by_another_server_is_reached_through_engenho() {
     )
     .await;
     api.until(API_SERVICE, |o| available(o) == Some(true)).await;
+    (rt, api, its, asked)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_served_by_another_server_is_reached_through_engenho() {
+    let dir = tempfile::tempdir().unwrap();
+    let its_dir = tempfile::tempdir().unwrap();
+    let (rt, api, its, asked) = joined(dir.path(), its_dir.path()).await;
 
     // It is told who asks by engenho, whatever the caller says of itself.
     let answer = api
@@ -377,4 +406,57 @@ async fn a_group_served_by_another_server_is_reached_through_engenho() {
     let (status, said) = api.send(Method::GET, THINGS, None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{said}");
     rt.shutdown().await.unwrap();
+}
+
+/// Bytes go both ways over a connection that is taken over, and a server
+/// that does not agree to it gives its answer instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_exec_on_a_group_served_by_another_server_is_carried() {
+    let dir = tempfile::tempdir().unwrap();
+    let its_dir = tempfile::tempdir().unwrap();
+    let (rt, api, its, _) = joined(dir.path(), its_dir.path()).await;
+    let take_over = |path: &str| {
+        api.request(Method::GET, &[THINGS, path].concat())
+            .header("connection", "Upgrade")
+            .header("upgrade", "websocket")
+            .header(
+                "sec-websocket-protocol",
+                "v5.channel.k8s.io, base64url.bearer.authorization.k8s.io.c2VjcmV0",
+            )
+            .send()
+    };
+    let agreed = take_over("/one/exec?command=sh").await.unwrap();
+    assert_eq!(agreed.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(agreed.headers()["upgrade"], "websocket");
+    assert_eq!(
+        agreed.headers()["sec-websocket-protocol"],
+        "v5.channel.k8s.io",
+        "the caller's token is not passed on"
+    );
+    let mut line = agreed.upgrade().await.unwrap();
+    let mut heard = vec![0; "engenho-admin\n".len()];
+    line.read_exact(&mut heard).await.unwrap();
+    assert_eq!(heard, b"engenho-admin\n");
+    let sent: Vec<u8> = (0..200_000_u32).map(|n| n.to_le_bytes()[0]).collect();
+    let (mut hears, mut speaks) = tokio::io::split(line);
+    let speaking = async {
+        speaks.write_all(&sent).await.unwrap();
+        speaks.shutdown().await.unwrap();
+    };
+    let mut back = Vec::new();
+    let hearing = async { hears.read_to_end(&mut back).await.unwrap() };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(speaking, hearing)
+    })
+    .await
+    .unwrap();
+    assert!(back == sent, "{} of {} came back", back.len(), sent.len());
+
+    let declined = take_over("/one/status").await.unwrap();
+    assert_eq!(declined.status(), StatusCode::ACCEPTED);
+    let said: Value = declined.json().await.unwrap();
+    assert_eq!(said["path"], [THINGS, "/one/status"].concat());
+
+    rt.shutdown().await.unwrap();
+    its.shutdown().await.unwrap();
 }
