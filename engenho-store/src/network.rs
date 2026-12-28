@@ -20,6 +20,7 @@ use openraft::raft::{
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::command::LoggedCommand;
+use crate::state::{Heard, News};
 use crate::type_config::{ApplyResult, RaftNodeId, TypeConfig};
 
 pub type RpcReply<T, E = RaftError<RaftNodeId>> = oneshot::Sender<Result<T, E>>;
@@ -36,7 +37,12 @@ pub enum RpcRequest {
     ),
     AddLearner(LearnerAsk, oneshot::Sender<LearnerVerdict>),
     Forward(LoggedCommand, oneshot::Sender<Forwarded>),
+    Tell(News, oneshot::Sender<Heard>),
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct TellFailed(pub String);
 
 pub type Forwarded = Result<ApplyResult, ForwardRefused>;
 
@@ -80,6 +86,7 @@ pub enum RpcEnvelope {
     Vote(VoteRequest<RaftNodeId>),
     InstallSnapshot(InstallSnapshotRequest<TypeConfig>),
     Forward(LoggedCommand),
+    Tell(News),
 }
 
 impl RpcEnvelope {
@@ -124,6 +131,14 @@ impl RpcEnvelope {
                     .map_err(closed)?;
                 encoded(rx.await)
             }
+            Self::Tell(news) => {
+                let (tx, rx) = oneshot::channel();
+                inbox
+                    .send(RpcRequest::Tell(news, tx))
+                    .await
+                    .map_err(closed)?;
+                encoded(rx.await.map(Ok::<_, ForwardRefused>))
+            }
         }
     }
 }
@@ -145,6 +160,16 @@ pub trait MeshNetwork: RaftNetworkFactory<TypeConfig> + Clone + Send + Sync + 's
     ) -> impl std::future::Future<Output = Forwarded> + Send {
         let _ = (leader, addr, command);
         std::future::ready(Err(ForwardRefused::Unsupported))
+    }
+
+    fn tell(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+        news: News,
+    ) -> impl std::future::Future<Output = Result<Heard, TellFailed>> + Send {
+        let _ = (peer, addr, news);
+        std::future::ready(Err(TellFailed("this mesh network carries no news".into())))
     }
 }
 
@@ -195,6 +220,17 @@ impl MeshNetwork for InProcessRouter {
             .await
             .map_err(|_| unreachable())?;
         rx.await.map_err(|_| unreachable())?
+    }
+
+    async fn tell(&self, peer: RaftNodeId, _addr: String, news: News) -> Result<Heard, TellFailed> {
+        let unreachable = || TellFailed(format!("no in-process route to node {peer}"));
+        let sender = self.lookup(peer).await.ok_or_else(unreachable)?;
+        let (tx, rx) = oneshot::channel();
+        sender
+            .send(RpcRequest::Tell(news, tx))
+            .await
+            .map_err(|_| unreachable())?;
+        rx.await.map_err(|_| unreachable())
     }
 }
 

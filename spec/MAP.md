@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 17 | 155 | 20 | 0 |
+| 21 | 151 | 20 | 0 |
 
 ```mermaid
 flowchart LR
@@ -296,7 +296,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 ```mermaid
 flowchart TD
   measure["measure · 1<br/>the size and speed of one store are known"]
-  light["light · 9<br/>news stops waiting in line behind decisions"]
+  light["light · 5<br/>news stops waiting in line behind decisions"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 7<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
@@ -312,13 +312,10 @@ flowchart TD
   reshape["reshape · 8<br/>a system is split, joined to another or redrawn while it serves"]
   split["split · 4<br/>one system writes faster than one log allows"]
   etcd_face["etcd_face · 2<br/>someone else's control plane keeps its state here"]
-  light --> keep
   keep --> inception
-  light --> inception
   keep --> bind
   inception --> bind
   inception --> join
-  light --> join
   join --> reach
   join --> leave
   light --> leave
@@ -340,7 +337,6 @@ flowchart TD
   span --> reshape
   bind --> reshape
   leave --> split
-  light --> etcd_face
 ```
 
 ### measure: the size and speed of one store are known
@@ -349,10 +345,6 @@ flowchart TD
 
 ### light: news stops waiting in line behind decisions
 
-- ⚪ **a version number never goes back though light writes are lost**. The quorum commits a ceiling, numbers under it are given from memory, and a new leader starts above it.
-- ⚪ **a fact that cannot be seen again is always kept by the quorum**. A job that finished, a volume that was bound, an outside id; and a status that allows an act, such as a disruption budget.
-- ⚪ **a watcher that saw a lost light write is told to list again**. The number was safe, but its memory holds what the store no longer does.
-- ⚪ **a heartbeat reaches its readers and no quorum log**. A node's lease is light. A leader's lease is a decision, and is kept.
 - ⚪ **a new leader waits one full silence before it calls a node lost**. It has not heard yet, which is not the same as silence.
 - ⚪ **a status that can be seen again is not kept by the quorum**. Load, readiness and conditions are told, and told again after a loss.
 - ⚪ **an event is forgotten in time and never kept by the quorum**. It is light, with an hour to live.
@@ -776,6 +768,10 @@ Each is held by a test of the same name.
 | truth | Writes a second, delay, memory, disk and time to start, at a thousand, ten thousand and a hundred thousand objects. Every later size is chosen from these. |
 | truth | Where a node asks for it, each object is its own record on disk. The whole state in one piece is still the default. |
 | truth | What is asked and what is seen differ inside one object, and a node's lease differs from a leader's. A status that cannot be seen again is told apart from one that can. |
+| truth | The quorum commits a ceiling, numbers under it are given from memory, and a new leader starts above it. |
+| truth | A job that finished, a volume that was bound, an outside id; and a status that allows an act, such as a disruption budget. |
+| truth | The number was safe, but its memory holds what the store no longer does. |
+| truth | A node's lease is light. A leader's lease is a decision, and is kept. Off until `runtime.light_room` leaves numbers for it. |
 | judgement | One copy of each cluster loop acts at a time. |
 | judgement | A pod no node can take says so, in the condition a scaler reads. |
 | judgement | A cordoned node takes no new pod, and the reason is the true one. |

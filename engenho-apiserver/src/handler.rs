@@ -1334,7 +1334,7 @@ impl ResourceHandler for StoreBackedHandler {
 
     async fn watch_stream(
         &self,
-        _namespace: Option<&str>,
+        namespace: Option<&str>,
         from: ResumePoint,
         allow_bookmarks: bool,
     ) -> Result<WatchStart, ApiError> {
@@ -1378,6 +1378,7 @@ impl ResourceHandler for StoreBackedHandler {
             } else {
                 Duration::ZERO
             },
+            sees_light: engenho_types::written::told_again(&self.group, &self.kind, namespace),
         };
         // CompactedTooOld at registration is refused like a point ahead of
         // the store: an in-band 410, after which the client re-LISTs and

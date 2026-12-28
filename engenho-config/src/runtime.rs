@@ -671,6 +671,12 @@ pub struct RuntimeConfig {
     #[allow(missing_docs)]
     #[serde(default)]
     pub store_shape: StoreShape,
+    /// How many version numbers each kept write leaves for light ones: writes
+    /// told to every member and never kept, such as a node's heartbeat. Zero,
+    /// the default, keeps every write in the log. The leader's setting decides,
+    /// and every member must know the setting before one turns it on.
+    #[serde(default)]
+    pub light_room: u64,
     #[allow(missing_docs)]
     #[serde(default)]
     pub kubelet_auth: KubeletAuth,
@@ -773,6 +779,7 @@ impl TieredConfig for RuntimeConfig {
             closure_local_builds: ClosureLocalBuilds::Trust,
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
+            light_room: 0,
             kubelet_auth: KubeletAuth::Required,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
@@ -855,6 +862,7 @@ impl TieredConfig for RuntimeConfig {
             closure_local_builds: ClosureLocalBuilds::Trust,
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
+            light_room: 0,
             kubelet_auth: KubeletAuth::Required,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
@@ -935,6 +943,7 @@ impl TieredConfig for RuntimeConfig {
             closure_local_builds: self.closure_local_builds,
             secrets_at_rest: self.secrets_at_rest,
             store_shape: self.store_shape,
+            light_room: self.light_room,
             kubelet_auth: self.kubelet_auth,
             api_audit: self.api_audit,
             cert_rotation: self.cert_rotation,
@@ -1263,6 +1272,7 @@ mod tests {
             closure_local_builds: ClosureLocalBuilds::Trust,
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
+            light_room: 0,
             kubelet_auth: KubeletAuth::Required,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,

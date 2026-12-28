@@ -2349,7 +2349,8 @@ async fn open_store(
         let options = engenho_store::StoreOptions { writes, shape };
         let mesh = StoreMesh::start_durable_with(node_id, listen, router, cfg, store_path, options)
             .await?
-            .with_deletion_generation(deletion_generation);
+            .with_deletion_generation(deletion_generation)
+            .with_light_room(boot.light_room);
         let fresh = !mesh.is_initialized().await;
         if fresh && forms {
             mesh.initialize_singleton().await?;
@@ -2368,7 +2369,8 @@ async fn open_store(
     } else {
         let mesh = StoreMesh::start(node_id, listen, router, cfg)
             .await?
-            .with_deletion_generation(deletion_generation);
+            .with_deletion_generation(deletion_generation)
+            .with_light_room(boot.light_room);
         if forms {
             mesh.initialize_singleton().await?;
         }

@@ -40,6 +40,7 @@ pub struct InMemoryStore {
     /// ticker; dropping the last store clone aborts it, and
     /// [`Self::quiesce_bookmarks`] aborts AND awaits it.
     bookmark_ticker: Arc<BookmarkTicker>,
+    news_gate: Arc<crate::light_road::NewsGate>,
 }
 
 impl Default for InMemoryStore {
@@ -51,6 +52,7 @@ impl Default for InMemoryStore {
         Self {
             inner,
             bookmark_ticker: Arc::new(ticker),
+            news_gate: Arc::default(),
         }
     }
 }
@@ -88,6 +90,31 @@ impl BookmarkTickable for Mutex<Inner> {
 impl InMemoryStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) async fn apply_light(
+        &self,
+        command: &crate::command::LoggedCommand,
+        term: u64,
+    ) -> Option<ApplyResult> {
+        let mut guard = self.inner.lock().await;
+        let outcome = guard.catalog.apply_light(command, term)?;
+        for change in outcome.changes() {
+            guard.watchers.fan_shared(change);
+        }
+        Some(crate::light_road::result_of(&guard.catalog, term, &outcome))
+    }
+
+    pub(crate) async fn hear(&self, news: crate::state::News) -> crate::state::Heard {
+        let mut guard = self.inner.lock().await;
+        let hearing = guard.catalog.hear(news);
+        let floor = guard.catalog.light_floor();
+        guard.watchers.fan_told(&hearing.told, floor);
+        hearing.answer
+    }
+
+    pub(crate) fn news_gate(&self) -> &crate::light_road::NewsGate {
+        &self.news_gate
     }
 
     /// Stop this store's bookmark ticker and wait until it has ended, so it
@@ -421,6 +448,10 @@ impl RaftStateMachine<TypeConfig> for InMemoryStore {
         I: IntoIterator<Item = Entry<TypeConfig>> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
+        let entries: Vec<_> = entries.into_iter().collect();
+        if let Some(last) = entries.last() {
+            self.news_gate.before(last.log_id.index).await;
+        }
         let mut guard = self.inner.lock().await;
         let mut results = Vec::new();
         for entry in entries {
@@ -446,6 +477,8 @@ impl RaftStateMachine<TypeConfig> for InMemoryStore {
                     // drop, never a block on a slow consumer).
                     let op = outcome.op;
                     let patch_error = outcome.patch_error.clone();
+                    let floor = guard.catalog.light_floor();
+                    guard.watchers.fan_told(&outcome.told, floor);
                     for change in outcome.changes() {
                         guard.watchers.fan_shared(change);
                     }

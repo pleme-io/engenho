@@ -390,6 +390,7 @@ async fn bookmark_case(mesh: Arc<StoreMesh>) {
             from: mesh.current_revision().await,
             buffer: 64,
             bookmark_every: Duration::from_millis(50),
+            sees_light: true,
         })
         .await
         .unwrap();

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::at_rest::SealWrites;
 use crate::resource::ResourceKey;
 use crate::revision::Revision;
+use crate::watch_history::Numbers;
 
 /// The form a durable store keeps its applied state in.
 ///
@@ -47,6 +48,8 @@ impl From<StoreShape> for StoreOptions {
 
 const HEAD_PREFIX: &[u8] = b"{\"shape\":";
 const RECORDS: &str = "records";
+const NUMBERED_RECORDS: &str = "numbered records";
+pub(crate) const NUMBERED_IMAGE: &str = "numbered image";
 const LONGEST_ORDERED_KEY: usize = 4096;
 const HASHED: u8 = 0xff;
 
@@ -56,6 +59,8 @@ pub(crate) struct RecordsHead {
     pub(crate) last_applied_term: u64,
     pub(crate) last_applied_index: u64,
     pub(crate) current_revision: Revision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) numbers: Option<Numbers>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -67,9 +72,15 @@ pub(crate) enum HeadRefused {
 }
 
 impl RecordsHead {
-    pub(crate) fn new(term: u64, index: u64, current_revision: Revision) -> Self {
+    pub(crate) fn new(
+        term: u64,
+        index: u64,
+        current_revision: Revision,
+        numbers: Option<Numbers>,
+    ) -> Self {
         Self {
-            shape: RECORDS.into(),
+            shape: numbers.map_or(RECORDS, |_| NUMBERED_RECORDS).into(),
+            numbers,
             last_applied_term: term,
             last_applied_index: index,
             current_revision,
@@ -85,10 +96,11 @@ impl RecordsHead {
             return Ok(None);
         }
         let Named { shape } = serde_json::from_slice(bytes)?;
-        if shape != RECORDS {
-            return Err(HeadRefused::Unknown(shape));
+        match shape.as_str() {
+            RECORDS | NUMBERED_RECORDS => Ok(Some(serde_json::from_slice(bytes)?)),
+            NUMBERED_IMAGE => Ok(None),
+            _ => Err(HeadRefused::Unknown(shape)),
         }
-        Ok(Some(serde_json::from_slice(bytes)?))
     }
 }
 
@@ -169,7 +181,7 @@ mod tests {
 
     #[test]
     fn a_head_is_told_from_an_image_and_from_a_form_not_known() {
-        let head = RecordsHead::new(3, 9, Revision(7));
+        let head = RecordsHead::new(3, 9, Revision(7), None);
         let bytes = serde_json::to_vec(&head).unwrap();
         assert_eq!(RecordsHead::read(&bytes).unwrap(), Some(head));
 

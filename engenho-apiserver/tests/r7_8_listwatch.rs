@@ -582,6 +582,7 @@ async fn bookmark_passthrough_and_optout() {
             from,
             buffer: 64,
             bookmark_every: Duration::from_millis(50),
+            sees_light: true,
         })
         .await
         .unwrap();
@@ -616,6 +617,7 @@ async fn bookmark_passthrough_and_optout() {
             from,
             buffer: 64,
             bookmark_every: Duration::ZERO,
+            sees_light: true,
         })
         .await
         .unwrap();

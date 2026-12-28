@@ -897,6 +897,7 @@ mod tests {
                 from: Revision::ZERO,
                 buffer: 2,
                 bookmark_every: Duration::ZERO,
+                sees_light: true,
             },
         );
         for rev in 1..=8 {
@@ -1141,6 +1142,7 @@ mod tests {
                 from,
                 buffer: 1024,
                 bookmark_every: Duration::ZERO,
+                sees_light: true,
             };
             if self.end_every_stream {
                 // The registry, and with it the stream's sender, is

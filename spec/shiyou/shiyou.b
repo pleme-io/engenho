@@ -169,6 +169,26 @@ def promises()
         "What is asked and what is seen differ inside one object, and a node's lease differs from a leader's. A status that cannot be seen again is told apart from one that can."
       ],
       [
+        :truth,
+        "a version number never goes back though light writes are lost",
+        "The quorum commits a ceiling, numbers under it are given from memory, and a new leader starts above it."
+      ],
+      [
+        :truth,
+        "a fact that cannot be seen again is always kept by the quorum",
+        "A job that finished, a volume that was bound, an outside id; and a status that allows an act, such as a disruption budget."
+      ],
+      [
+        :truth,
+        "a watcher that saw a lost light write is told to list again",
+        "The number was safe, but its memory holds what the store no longer does."
+      ],
+      [
+        :truth,
+        "a heartbeat reaches its readers and no quorum log",
+        "A node's lease is light. A leader's lease is a decision, and is kept. Off until `runtime.light_room` leaves numbers for it."
+      ],
+      [
         :judgement,
         "a cluster controller stands by on a learner and runs on the leader",
         "One copy of each cluster loop acts at a time."

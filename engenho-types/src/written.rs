@@ -91,6 +91,13 @@ pub const KIND_STATUSES: &[KindStatus] = kind_statuses! {
     "snapshot.storage.k8s.io" "VolumeSnapshotContent" => Facts,
 };
 
+#[must_use]
+pub fn told_again(group: &str, kind: &str, namespace: Option<&str>) -> bool {
+    group == "coordination.k8s.io"
+        && kind == "Lease"
+        && namespace.is_none_or(|namespace| namespace == NODE_LEASE_NAMESPACE)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WrittenPart {
     pub path: String,
@@ -116,10 +123,7 @@ impl KindStatus {
 impl Subject<'_> {
     #[must_use]
     pub fn class(self) -> StateClass {
-        if self.group == "coordination.k8s.io"
-            && self.kind == "Lease"
-            && self.namespace == Some(NODE_LEASE_NAMESPACE)
-        {
+        if self.namespace.is_some() && told_again(self.group, self.kind, self.namespace) {
             return StateClass::Observed;
         }
         StoredKind::lookup(self.group, self.kind).map_or(CUSTOM_RESOURCE_CLASS, |row| row.class)

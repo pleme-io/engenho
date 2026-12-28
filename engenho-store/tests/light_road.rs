@@ -1,0 +1,340 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use engenho_store::command::{Reason, ResourceCommand};
+use engenho_store::{
+    InProcessRouter, ResourceKey, Revision, StoreMesh, WatchGone, WatchOpts, WatchSignal,
+    WatchStream, default_config,
+};
+use serde_json::{Value, json};
+
+const ROOM: u64 = 16;
+const SOON: Duration = Duration::from_secs(20);
+
+fn lease(namespace: &str, name: &str) -> ResourceKey {
+    ResourceKey::namespaced("coordination.k8s.io", "v1", "Lease", namespace, name)
+}
+
+fn put(key: ResourceKey, value: Value) -> ResourceCommand {
+    ResourceCommand::put(key, value, Reason::Controller)
+}
+
+fn beat(node: &str, at: u64) -> ResourceCommand {
+    put(
+        lease("kube-node-lease", node),
+        json!({"spec": {"renewTime": at}}),
+    )
+}
+
+async fn three(room: u64) -> Vec<Arc<StoreMesh>> {
+    let router = InProcessRouter::new();
+    let mut meshes = Vec::new();
+    for id in 1..=3u64 {
+        let mesh = StoreMesh::start(
+            id,
+            format!("n{id}"),
+            router.clone(),
+            default_config("light").unwrap(),
+        )
+        .await
+        .unwrap()
+        .with_light_room(room);
+        meshes.push(Arc::new(mesh));
+    }
+    let voters = (1..=3u64).map(|id| (id, format!("n{id}"))).collect();
+    meshes[0].initialize_with_voters(voters).await.unwrap();
+    leader(&meshes).await;
+    meshes
+}
+
+async fn leader(meshes: &[Arc<StoreMesh>]) -> usize {
+    until(async || {
+        for (at, mesh) in meshes.iter().enumerate() {
+            if mesh.is_leader().await {
+                return Some(at);
+            }
+        }
+        None
+    })
+    .await
+}
+
+async fn until<T>(mut ask: impl AsyncFnMut() -> Option<T>) -> T {
+    tokio::time::timeout(SOON, async {
+        loop {
+            if let Some(answer) = ask().await {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("it never came")
+}
+
+async fn renewed(mesh: &StoreMesh, node: &str) -> Option<u64> {
+    let held = mesh.get(&lease("kube-node-lease", node)).await?;
+    held["spec"]["renewTime"].as_u64()
+}
+
+async fn next(watch: &mut WatchStream) -> Result<(u64, Value), WatchGone> {
+    loop {
+        let signal = tokio::time::timeout(SOON, watch.next())
+            .await
+            .expect("the watch is silent")
+            .expect("the watch ended with no reason");
+        if let WatchSignal::Event(event) = signal? {
+            return Ok((event.resource_version, event.object));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_heartbeat_reaches_its_readers_and_no_quorum_log() {
+    let meshes = three(ROOM).await;
+    let led = leader(&meshes).await;
+    let far = (led + 1) % 3;
+    meshes[far].propose(beat("n1", 0)).await.unwrap();
+    for mesh in &meshes {
+        until(async || renewed(mesh, "n1").await).await;
+    }
+
+    let mut watches = Vec::new();
+    for mesh in &meshes {
+        let from = mesh.current_revision().await;
+        watches.push(
+            mesh.watch_from(WatchOpts::from_revision(from))
+                .await
+                .unwrap(),
+        );
+    }
+    let before = meshes[led].last_applied_index().await;
+    let beats = 10 * ROOM;
+    for at in 1..=beats {
+        let from = &meshes[usize::try_from(at).unwrap() % 3];
+        let done = from.propose(beat("n1", at)).await.unwrap();
+        assert!(from.current_revision().await.get() >= done.revision);
+        assert_eq!(renewed(from, "n1").await, Some(at), "read your own write");
+    }
+    let logged = meshes[led].last_applied_index().await - before;
+    assert!(
+        logged <= beats / ROOM + 1,
+        "{beats} heartbeats logged {logged}"
+    );
+
+    for (at, watch) in watches.iter_mut().enumerate() {
+        let mut last = 0;
+        for expected in 1..=beats {
+            let (number, seen) = next(watch).await.unwrap();
+            assert_eq!(seen["spec"]["renewTime"], expected, "watch at node {at}");
+            assert!(number > last, "{number} after {last}");
+            last = number;
+        }
+    }
+
+    let logged = meshes[led].last_applied_index().await;
+    meshes[far]
+        .propose(put(lease("kube-system", "scheduler"), json!({"spec": {}})))
+        .await
+        .unwrap();
+    assert_eq!(meshes[led].last_applied_index().await, logged + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_reader_sees_kept_and_light_writes_in_one_order() {
+    let meshes = three(ROOM).await;
+    let led = leader(&meshes).await;
+    meshes[led].propose(beat("n1", 0)).await.unwrap();
+    for mesh in &meshes {
+        until(async || renewed(mesh, "n1").await).await;
+    }
+    let mut watches = Vec::new();
+    for mesh in &meshes {
+        let from = mesh.current_revision().await;
+        watches.push(
+            mesh.watch_from(WatchOpts::from_revision(from))
+                .await
+                .unwrap(),
+        );
+    }
+    let config = |at: u64| {
+        put(
+            ResourceKey::namespaced("", "v1", "ConfigMap", "default", "c"),
+            json!({"data": {"at": at}}),
+        )
+    };
+    for at in 1..=60 {
+        meshes[led].propose(beat("n1", at)).await.unwrap();
+        meshes[led].propose(config(at)).await.unwrap();
+    }
+    for watch in &mut watches {
+        let mut last = 0;
+        loop {
+            match next(watch).await {
+                Ok((number, seen)) => {
+                    assert!(number > last, "{number} after {last}");
+                    last = number;
+                    if seen["data"]["at"] == 60 {
+                        break;
+                    }
+                }
+                Err(gone) => {
+                    assert!(matches!(gone, WatchGone::CompactedTooOld { .. }), "{gone}");
+                    break;
+                }
+            }
+        }
+    }
+    for mesh in &meshes {
+        until(async || (renewed(mesh, "n1").await == Some(60)).then_some(())).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_watcher_that_saw_a_lost_light_write_is_told_to_list_again() {
+    let meshes = three(ROOM).await;
+    let led = leader(&meshes).await;
+    let mut newest = 0;
+    for at in 0..5 {
+        newest = meshes[led].propose(beat("n1", at)).await.unwrap().revision;
+    }
+    let stays = (led + 1) % 3;
+    until(async || (renewed(&meshes[stays], "n1").await == Some(4)).then_some(())).await;
+    let from = Revision(newest);
+    let mut sees = meshes[stays]
+        .watch_from(WatchOpts::from_revision(from))
+        .await
+        .unwrap();
+    let mut blind = meshes[stays]
+        .watch_from(WatchOpts {
+            sees_light: false,
+            ..WatchOpts::from_revision(from)
+        })
+        .await
+        .unwrap();
+
+    let next_leader = (led + 2) % 3;
+    until(async || {
+        meshes[next_leader].campaign().await.ok()?;
+        meshes[next_leader].is_leader().await.then_some(())
+    })
+    .await;
+    let done = until(async || meshes[next_leader].propose(beat("n2", 9)).await.ok()).await;
+    assert!(done.revision > newest);
+
+    let gone = next(&mut sees).await.unwrap_err();
+    let WatchGone::CompactedTooOld { compacted, .. } = gone else {
+        panic!("{gone}");
+    };
+    assert!(compacted >= from);
+    for mesh in &meshes {
+        until(async || renewed(mesh, "n2").await).await;
+        let again = mesh.watch_from(WatchOpts::from_revision(from)).await;
+        assert!(matches!(again, Err(WatchGone::CompactedTooOld { .. })));
+    }
+
+    let kept = put(
+        ResourceKey::namespaced("", "v1", "ConfigMap", "default", "c"),
+        json!({"data": {"x": "y"}}),
+    );
+    meshes[next_leader].propose(kept).await.unwrap();
+    loop {
+        let (number, seen) = next(&mut blind).await.unwrap();
+        assert!(number > newest);
+        if seen["data"]["x"] == "y" {
+            break;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_no_room_every_heartbeat_is_kept() {
+    let meshes = three(0).await;
+    let led = leader(&meshes).await;
+    meshes[led].propose(beat("n1", 0)).await.unwrap();
+    let before = meshes[led].last_applied_index().await;
+    for at in 1..=5 {
+        meshes[(led + 1) % 3].propose(beat("n1", at)).await.unwrap();
+    }
+    assert_eq!(meshes[led].last_applied_index().await, before + 5);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fact_that_cannot_be_seen_again_is_always_kept_by_the_quorum() {
+    let facts = [
+        (
+            "batch",
+            "Job",
+            json!({"status": {"succeeded": 1, "completionTime": "t"}}),
+        ),
+        (
+            "",
+            "PersistentVolumeClaim",
+            json!({"status": {"phase": "Bound"}}),
+        ),
+        (
+            "",
+            "PersistentVolume",
+            json!({"spec": {"claimRef": {"name": "c"}}}),
+        ),
+        (
+            "",
+            "Service",
+            json!({"status": {"loadBalancer": {"ingress": [{"ip": "1.2.3.4"}]}}}),
+        ),
+        (
+            "policy",
+            "PodDisruptionBudget",
+            json!({"status": {"disruptionsAllowed": 1}}),
+        ),
+        ("", "Pod", json!({"status": {"phase": "Succeeded"}})),
+        (
+            "coordination.k8s.io",
+            "Lease",
+            json!({"spec": {"holderIdentity": "me"}}),
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let open = async || {
+        let config = default_config("facts").unwrap();
+        let router = InProcessRouter::new();
+        let path = dir.path().join("store");
+        let (mesh, _) = StoreMesh::start_or_resume(1, "n1".into(), router, config, path)
+            .await
+            .unwrap();
+        let mesh = mesh.with_light_room(ROOM);
+        assert!(mesh.wait_for_leadership(SOON).await);
+        mesh
+    };
+    let key = |group: &str, kind: &str| {
+        ResourceKey::namespaced(group, "v1", kind, "default", kind.to_lowercase())
+    };
+
+    let mesh = open().await;
+    mesh.propose(beat("n1", 1)).await.unwrap();
+    let mut newest = 0;
+    for (group, kind, fact) in &facts {
+        let before = mesh.last_applied_index().await;
+        mesh.propose(put(key(group, kind), json!({"metadata": {}})))
+            .await
+            .unwrap();
+        let patch = ResourceCommand::patch(key(group, kind), fact.clone(), Reason::Controller);
+        newest = mesh.propose(patch).await.unwrap().revision;
+        assert_eq!(mesh.last_applied_index().await, before + 2, "{kind}");
+    }
+    assert_eq!(renewed(&mesh, "n1").await, Some(1));
+    mesh.terminate().await.unwrap();
+
+    let mesh = open().await;
+    assert_eq!(renewed(&mesh, "n1").await, None, "a heartbeat is not kept");
+    for (group, kind, fact) in &facts {
+        let held = mesh.get(&key(group, kind)).await.expect(kind);
+        let (part, said) = fact.as_object().unwrap().iter().next().unwrap();
+        for (field, value) in said.as_object().unwrap() {
+            assert_eq!(&held[part][field], value, "{kind}");
+        }
+    }
+    let again = mesh.propose(beat("n1", 2)).await.unwrap();
+    assert!(again.revision > newest, "{} after {newest}", again.revision);
+    mesh.terminate().await.unwrap();
+}

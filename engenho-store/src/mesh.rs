@@ -19,15 +19,16 @@ use tokio::sync::mpsc;
 use crate::at_rest::SealFault;
 use crate::command::{LoggedCommand, ResourceCommand, TxnOp};
 use crate::fjall_store::{FjallStore, Flushed, ImageTripwire};
+use crate::light_road::{self, LightRoad, NewsGate};
 use crate::network::{
-    ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, RpcRequest,
+    ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, RpcRequest, TellFailed,
 };
 use crate::owned_task::{OwnedTask, TaskStop};
 use crate::pagination::PageAtRevision;
 use crate::read::{ReadConsistency, ReadRefused};
 use crate::records::StoreOptions;
 use crate::resource::{ListScope, ResourceKey, ResourceValue};
-use crate::state::ResourceCatalog;
+use crate::state::{Heard, News, ResourceCatalog};
 use crate::store::InMemoryStore;
 use crate::type_config::{ApplyResult, RaftNodeId, TypeConfig};
 
@@ -94,7 +95,7 @@ pub enum MeshFlushed {
 /// test double; [`FjallStore`] is the durable backend that survives
 /// restart.
 #[derive(Clone)]
-enum StoreBackend {
+pub(crate) enum StoreBackend {
     Memory(InMemoryStore),
     Fjall(FjallStore),
 }
@@ -149,7 +150,7 @@ impl StoreBackend {
     /// [`InMemoryStore::read_catalog`]. Every catalog read on
     /// [`StoreMesh`] that is not one of the older per-backend pairs above
     /// goes through here, so a new accessor is written once, not twice.
-    async fn read<R>(&self, read: impl FnOnce(&ResourceCatalog) -> R) -> R {
+    pub(crate) async fn read<R>(&self, read: impl FnOnce(&ResourceCatalog) -> R) -> R {
         match self {
             Self::Memory(s) => s.read_catalog(read).await,
             Self::Fjall(s) => s.read_catalog(read).await,
@@ -196,6 +197,31 @@ impl StoreBackend {
         match self {
             Self::Memory(s) => s.quiesce_bookmarks().await,
             Self::Fjall(s) => s.quiesce_bookmarks().await,
+        }
+    }
+
+    pub(crate) async fn apply_light(
+        &self,
+        command: &LoggedCommand,
+        term: u64,
+    ) -> Option<ApplyResult> {
+        match self {
+            Self::Memory(s) => s.apply_light(command, term).await,
+            Self::Fjall(s) => s.apply_light(command, term).await,
+        }
+    }
+
+    pub(crate) async fn hear(&self, news: News) -> Heard {
+        match self {
+            Self::Memory(s) => s.hear(news).await,
+            Self::Fjall(s) => s.hear(news).await,
+        }
+    }
+
+    pub(crate) fn news_gate(&self) -> &NewsGate {
+        match self {
+            Self::Memory(s) => s.news_gate(),
+            Self::Fjall(s) => s.news_gate(),
         }
     }
 
@@ -252,7 +278,7 @@ impl Quiesced {
     }
 }
 
-trait Registration: Send + Sync {
+pub(crate) trait Registration: Send + Sync {
     fn deregister(&self, node: RaftNodeId) -> BoxFuture<'_, ()>;
 
     fn forward(
@@ -261,6 +287,13 @@ trait Registration: Send + Sync {
         addr: String,
         command: LoggedCommand,
     ) -> BoxFuture<'_, Forwarded>;
+
+    fn tell(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+        news: News,
+    ) -> BoxFuture<'_, Result<Heard, TellFailed>>;
 }
 
 impl<N: MeshNetwork> Registration for N {
@@ -276,6 +309,15 @@ impl<N: MeshNetwork> Registration for N {
     ) -> BoxFuture<'_, Forwarded> {
         Box::pin(MeshNetwork::forward(self, leader, addr, command))
     }
+
+    fn tell(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+        news: News,
+    ) -> BoxFuture<'_, Result<Heard, TellFailed>> {
+        Box::pin(MeshNetwork::tell(self, peer, addr, news))
+    }
 }
 
 const FORWARD_HOPS: usize = 3;
@@ -289,11 +331,13 @@ pub struct StoreMesh {
     store: StoreBackend,
     node_id: RaftNodeId,
     listen_addr: String,
-    router: Box<dyn Registration>,
+    router: Arc<dyn Registration>,
     /// Feeds peer RPCs from the router into `raft`, holding a `Raft` clone.
     /// Owned so [`Self::quiesce`] can abort AND await it.
     rpc_pump: OwnedTask,
     deletion_generation: crate::command::DeletionGeneration,
+    light: Arc<LightRoad>,
+    teller: Option<OwnedTask>,
 }
 
 impl StoreMesh {
@@ -425,6 +469,8 @@ impl StoreMesh {
 
         let raft_for_rpc = raft.clone();
         let store_for_rpc = backend.clone();
+        let light = Arc::new(LightRoad::default());
+        let light_for_rpc = Arc::clone(&light);
         let rpc_pump = OwnedTask::spawn(async move {
             let mut admissions = tokio::task::JoinSet::new();
             while let Some(req) = rx_rpc.recv().await {
@@ -436,11 +482,19 @@ impl StoreMesh {
                             let _ = reply.send(admit_learner(&raft, node_id, ask).await);
                         });
                     }
+                    RpcRequest::Tell(news, reply) => {
+                        let store = store_for_rpc.clone();
+                        admissions.spawn(async move {
+                            let _ = reply.send(light_road::listen(&store, news).await);
+                        });
+                    }
                     RpcRequest::Forward(command, reply) => {
+                        let light = Arc::clone(&light_for_rpc);
                         let raft = raft_for_rpc.clone();
                         let store = store_for_rpc.clone();
                         admissions.spawn(async move {
-                            let _ = reply.send(lead_write(&raft, &store, node_id, command).await);
+                            let _ = reply
+                                .send(lead_write(&raft, &store, &light, node_id, command).await);
                         });
                     }
                     RpcRequest::AppendEntries(rpc, reply) => {
@@ -461,7 +515,9 @@ impl StoreMesh {
             store: backend,
             node_id,
             listen_addr,
-            router: Box::new(router),
+            router: Arc::new(router),
+            light,
+            teller: None,
             rpc_pump,
             deletion_generation: crate::command::DeletionGeneration::Bumped,
         })
@@ -474,6 +530,23 @@ impl StoreMesh {
     #[must_use]
     pub fn with_deletion_generation(mut self, rule: crate::command::DeletionGeneration) -> Self {
         self.deletion_generation = rule;
+        self
+    }
+
+    /// How many version numbers each kept write leaves for light ones. Zero
+    /// keeps every write in the log. The leader's own setting decides.
+    #[must_use]
+    pub fn with_light_room(mut self, room: u64) -> Self {
+        self.light.set_room(room);
+        self.teller = (room > 0).then(|| {
+            OwnedTask::spawn(light_road::tell_the_rest(
+                self.raft.clone(),
+                self.store.clone(),
+                Arc::clone(&self.router),
+                Arc::clone(&self.light),
+                self.node_id,
+            ))
+        });
         self
     }
 
@@ -545,6 +618,13 @@ impl StoreMesh {
         if self.leader_known().0 != Some(self.node_id) {
             return self.forward(command).await;
         }
+        if let Some(answer) = self
+            .light
+            .take(&self.raft, &self.store, self.node_id, &command)
+            .await
+        {
+            return answer.map_err(|refused| StoreError::ClientWriteFailed(refused.to_string()));
+        }
         let resp: ClientWriteResponse<TypeConfig> = self
             .raft
             .client_write(command)
@@ -580,6 +660,14 @@ impl StoreMesh {
                 continue;
             };
             if leader == self.node_id {
+                if let Some(answer) = self
+                    .light
+                    .take(&self.raft, &self.store, self.node_id, &command)
+                    .await
+                {
+                    return answer
+                        .map_err(|refused| StoreError::ClientWriteFailed(refused.to_string()));
+                }
                 return self
                     .raft
                     .client_write(command)
@@ -651,7 +739,9 @@ impl StoreMesh {
                     }
                 }
             }
-            ResourceCommand::Patch { .. } | ResourceCommand::Delete { .. } => {}
+            ResourceCommand::Patch { .. }
+            | ResourceCommand::Delete { .. }
+            | ResourceCommand::Ceiling { .. } => {}
         }
     }
 
@@ -1173,8 +1263,10 @@ impl StoreMesh {
     ) -> bool {
         let deadline = tokio::time::Instant::now() + within;
         let mut metrics = self.raft.metrics();
+        let mut news = self.store.news_gate().subscribe();
         loop {
             metrics.borrow_and_update();
+            news.borrow_and_update();
             if self.current_revision().await >= target {
                 return true;
             }
@@ -1182,7 +1274,13 @@ impl StoreMesh {
             if remaining.is_zero() {
                 return false;
             }
-            match tokio::time::timeout(remaining, metrics.changed()).await {
+            let moved = async {
+                tokio::select! {
+                    changed = metrics.changed() => changed,
+                    changed = news.changed() => changed,
+                }
+            };
+            match tokio::time::timeout(remaining, moved).await {
                 Ok(Ok(())) => {}
                 // Raft has shut down (no more metrics will come) or the time
                 // is up: the catalog is as far as it will get in time.
@@ -1290,7 +1388,12 @@ impl StoreMesh {
             router: _,
             rpc_pump,
             deletion_generation: _,
+            light: _,
+            teller,
         } = self;
+        if let Some(teller) = teller {
+            let _ = teller.stop().await;
+        }
         let rpc_pump = rpc_pump.stop().await;
         let bookmark_ticker = store.quiesce_bookmarks().await;
         Quiesced {
@@ -1402,6 +1505,7 @@ mod nats_reply_tests;
 async fn lead_write(
     raft: &Raft<TypeConfig>,
     store: &StoreBackend,
+    light: &LightRoad,
     me: RaftNodeId,
     command: LoggedCommand,
 ) -> Forwarded {
@@ -1409,6 +1513,9 @@ async fn lead_write(
         return Err(ForwardRefused::Failed(
             StoreError::SecretUnreadable { subject, fault }.to_string(),
         ));
+    }
+    if let Some(answer) = light.take(raft, store, me, &command).await {
+        return answer;
     }
     match raft.client_write(command).await {
         Ok(resp) => Ok(resp.data),

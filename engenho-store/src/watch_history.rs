@@ -63,6 +63,8 @@ use std::collections::{VecDeque, vec_deque};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use crate::revision::{Change, CompactedTooOld, Revision};
 
 /// Default bound on the history ring. 8192 committed changes cover the
@@ -76,6 +78,13 @@ pub(crate) const DEFAULT_CAPACITY: NonZeroUsize = match NonZeroUsize::new(DEFAUL
     Some(capacity) => capacity,
     None => NonZeroUsize::MIN,
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Numbers {
+    pub(crate) room: u64,
+    pub(crate) top: Revision,
+    pub(crate) term: u64,
+}
 
 /// A run of retained changes, oldest first: one side of a
 /// [`WatchHistory::split`].
@@ -96,6 +105,8 @@ pub(crate) struct WatchHistory {
     head: Revision,
     /// The most changes `ring` may hold.
     capacity: NonZeroUsize,
+    numbers: Numbers,
+    light_floor: Revision,
 }
 
 impl Default for WatchHistory {
@@ -114,6 +125,8 @@ impl WatchHistory {
             floor: Revision::ZERO,
             head: Revision::ZERO,
             capacity,
+            numbers: Numbers::default(),
+            light_floor: Revision::ZERO,
         }
     }
 
@@ -125,12 +138,21 @@ impl WatchHistory {
     /// held described a ring that did not make the trip. Every change
     /// committed after the load lands above it and is replayable.
     #[must_use]
-    pub(crate) fn loaded_at(head: Revision, capacity: NonZeroUsize) -> Self {
+    pub(crate) fn loaded_at(
+        head: Revision,
+        capacity: NonZeroUsize,
+        numbers: Option<Numbers>,
+    ) -> Self {
         Self {
             ring: VecDeque::new(),
             floor: head,
             head,
             capacity,
+            numbers: numbers.unwrap_or(Numbers {
+                top: head,
+                ..Numbers::default()
+            }),
+            light_floor: head,
         }
     }
 
@@ -149,7 +171,47 @@ impl WatchHistory {
     /// The revision the next [`Self::commit`] records.
     #[must_use]
     pub(crate) fn next_revision(&self) -> Revision {
-        self.head.next()
+        self.numbers.top.max(self.head).next()
+    }
+
+    #[must_use]
+    pub(crate) fn numbers(&self) -> Numbers {
+        self.numbers
+    }
+
+    #[must_use]
+    pub(crate) fn light_floor(&self) -> Revision {
+        self.light_floor
+    }
+
+    #[must_use]
+    pub(crate) fn light_revision(&self, term: u64) -> Option<Revision> {
+        (self.numbers.term == term && self.head < self.numbers.top).then(|| self.head.next())
+    }
+
+    pub(crate) fn raise(&mut self, room: u64, term: u64) -> bool {
+        let base = self.numbers.top.max(self.head);
+        let forgets = room == 0 || term != self.numbers.term;
+        if forgets {
+            self.head = base;
+            self.light_floor = base;
+        }
+        self.numbers = Numbers {
+            room,
+            top: Revision(base.get() + room),
+            term,
+        };
+        forgets
+    }
+
+    pub(crate) fn forget_light(&mut self, upto: Revision) {
+        self.head = self.head.max(upto);
+        self.light_floor = self.light_floor.max(upto);
+    }
+
+    pub(crate) fn commit_light(&mut self, first: &Arc<Change>, rest: &[Arc<Change>]) {
+        debug_assert!(first.revision > self.head && first.revision <= self.numbers.top);
+        self.record(first.revision, first, rest);
     }
 
     /// The retained changes split at `rv`: those at or below it, then those
@@ -206,13 +268,18 @@ impl WatchHistory {
                 .all(|c| c.revision == revision),
             "every change of one commit carries the revision next_revision() named"
         );
+        self.record(revision, first, rest);
+        self.numbers.top = Revision(revision.get() + self.numbers.room);
+        revision
+    }
+
+    fn record(&mut self, revision: Revision, first: &Arc<Change>, rest: &[Arc<Change>]) {
         self.ring.push_back(Arc::clone(first));
         self.ring.extend(rest.iter().cloned());
         self.head = revision;
         while self.ring.len() > self.capacity.get() {
             self.evict_oldest_revision();
         }
-        revision
     }
 
     /// Drop every change of the oldest retained revision and raise the floor
@@ -356,7 +423,7 @@ mod tests {
 
     #[test]
     fn a_loaded_history_refuses_every_resume_point_below_its_head() {
-        let mut h = WatchHistory::loaded_at(Revision(57), cap(4));
+        let mut h = WatchHistory::loaded_at(Revision(57), cap(4), None);
         assert_eq!((h.floor(), h.head()), (Revision(57), Revision(57)));
         for from in [0, 1, 56] {
             assert_eq!(
@@ -459,7 +526,17 @@ mod tests {
             .iter()
             .filter_map(|field| field.split(':').next())
             .collect();
-        assert_eq!(names, ["ring", "floor", "head", "capacity"]);
+        assert_eq!(
+            names,
+            [
+                "ring",
+                "floor",
+                "head",
+                "capacity",
+                "numbers",
+                "light_floor"
+            ]
+        );
         for field in &body {
             assert!(
                 !field.starts_with("pub"),
@@ -495,7 +572,7 @@ mod tests {
             ops in prop::collection::vec(op(), 0..60),
         ) {
             let mut h = match loaded {
-                Some(head) => WatchHistory::loaded_at(Revision(head), cap(capacity)),
+                Some(head) => WatchHistory::loaded_at(Revision(head), cap(capacity), None),
                 None => WatchHistory::new(cap(capacity)),
             };
             let mut log: Vec<Arc<Change>> = Vec::new();

@@ -3161,6 +3161,7 @@ mod tests {
                 from: at,
                 buffer: self.buffer,
                 bookmark_every: std::time::Duration::ZERO,
+                sees_light: true,
             };
             Ok(WatchStart::Streaming(
                 engenho_store::watch_backend::WatcherRegistry::new().register_captured(
@@ -3403,6 +3404,7 @@ mod tests {
             from: Revision(10),
             buffer: 2,
             bookmark_every: std::time::Duration::ZERO,
+            sees_light: true,
         };
         let boundary = replay.last().map_or(Revision(10), |c| c.revision);
         engenho_store::watch_backend::WatcherRegistry::new()
@@ -3561,6 +3563,7 @@ mod tests {
                 from: Revision(10),
                 buffer: 16,
                 bookmark_every: std::time::Duration::from_nanos(1),
+                sees_light: true,
             },
         );
         registry.tick_bookmarks(
@@ -3760,6 +3763,7 @@ mod tests {
             from: Revision(10),
             buffer: 1,
             bookmark_every: std::time::Duration::from_millis(1),
+            sees_light: true,
         };
         let stream = registry.register_captured(Vec::new(), Revision(10), &opts);
         registry.tick_bookmarks(

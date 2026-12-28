@@ -50,7 +50,12 @@ use crate::read::{ReadConsistency, ReadPoint, ReadRefused};
 use crate::resource::{ListScope, ResourceKey, ResourceValue};
 use crate::revision::{Change, ChangeKind, CompactedTooOld, Revision, VersionMeta};
 use crate::ssa;
-use crate::watch_history::{self, WatchHistory, Window};
+use crate::watch_history::{self, Numbers, WatchHistory, Window};
+
+mod light;
+use light::Ear;
+pub(crate) use light::Told;
+pub use light::{Heard, News};
 
 pub use crate::watch_history::DEFAULT_HISTORY_CAPACITY;
 
@@ -370,6 +375,8 @@ pub struct ApplyOutcome {
     /// the wire. Empty for every single-key command, so no existing caller
     /// changes behaviour.
     pub extra_changes: Vec<Arc<Change>>,
+    pub(crate) told: Told,
+    pub(crate) reshaped: bool,
 }
 
 impl ApplyOutcome {
@@ -382,6 +389,8 @@ impl ApplyOutcome {
             extra_changes: Vec::new(),
             change: None,
             patch_error: None,
+            told: Told::default(),
+            reshaped: false,
         }
     }
 
@@ -395,10 +404,9 @@ impl ApplyOutcome {
     /// further key the same command touched at that revision.
     fn committed(op: ResourceOp, first: Arc<Change>, rest: Vec<Arc<Change>>) -> Self {
         Self {
-            op,
             change: Some(first),
-            patch_error: None,
             extra_changes: rest,
+            ..Self::no_change(op)
         }
     }
 
@@ -419,10 +427,8 @@ impl ApplyOutcome {
     #[must_use]
     pub fn patch_rejected(error: String) -> Self {
         Self {
-            op: ResourceOp::PatchRejected,
-            change: None,
             patch_error: Some(error),
-            extra_changes: Vec::new(),
+            ..Self::no_change(ResourceOp::PatchRejected)
         }
     }
 
@@ -437,10 +443,8 @@ impl ApplyOutcome {
     #[must_use]
     pub fn apply_conflict(causes_json: String) -> Self {
         Self {
-            op: ResourceOp::ApplyConflict,
-            change: None,
             patch_error: Some(causes_json),
-            extra_changes: Vec::new(),
+            ..Self::no_change(ResourceOp::ApplyConflict)
         }
     }
 }
@@ -495,6 +499,7 @@ pub(crate) struct ResourceCatalog {
     /// and reconstructed via [`Default`] on deserialize. `Arc` so `Clone` is
     /// a cheap refcount bump (the catalog is cloned on snapshot/read paths).
     patch_env: Arc<dyn PatchSchemaEnv>,
+    ear: Ear,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -527,6 +532,10 @@ struct Unreadable {
 
 #[derive(Serialize)]
 struct CatalogRepr<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shape: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    numbers: Option<Numbers>,
     resources: Vec<(&'a ResourceKey, (Cow<'a, ResourceValue>, VersionMeta))>,
     last_applied_term: u64,
     last_applied_index: u64,
@@ -562,6 +571,7 @@ impl Default for ResourceCatalog {
             history: WatchHistory::default(),
             unreadable: BTreeMap::new(),
             patch_env: default_patch_env(),
+            ear: Ear::default(),
         }
     }
 }
@@ -618,6 +628,8 @@ impl<'de> Deserialize<'de> for ResourceCatalog {
             /// survive the trip to disk.
             #[serde(default, rename = "compacted_revision")]
             _stale_floor: Revision,
+            #[serde(default)]
+            numbers: Option<Numbers>,
         }
         let h = Helper::deserialize(de)?;
         Ok(Self::at_rest(
@@ -625,6 +637,7 @@ impl<'de> Deserialize<'de> for ResourceCatalog {
             h.last_applied_term,
             h.last_applied_index,
             h.current_revision,
+            h.numbers,
         ))
     }
 }
@@ -636,10 +649,15 @@ impl ResourceCatalog {
         last_applied_term: u64,
         last_applied_index: u64,
         current_revision: Revision,
+        numbers: Option<Numbers>,
     ) -> Self {
         let mut resources = BTreeMap::new();
         let mut unreadable = BTreeMap::new();
+        let light = numbers.is_some_and(|n| n.room > 0);
         for (key, sealed) in stored {
+            if light && light::told_again(&key) {
+                continue;
+            }
             if is_envelope(&sealed.0) {
                 unreadable.insert(
                     key,
@@ -671,9 +689,14 @@ impl ResourceCatalog {
             resources,
             last_applied_term,
             last_applied_index,
-            history: WatchHistory::loaded_at(current_revision, watch_history::DEFAULT_CAPACITY),
+            history: WatchHistory::loaded_at(
+                current_revision,
+                watch_history::DEFAULT_CAPACITY,
+                numbers,
+            ),
             unreadable,
             patch_env: default_patch_env(),
+            ear: Ear::default(),
         }
     }
 
@@ -693,8 +716,15 @@ impl ResourceCatalog {
         Ok(Some(serde_json::to_vec(&(key, (value, meta)))?))
     }
 
+    pub(crate) fn kept_numbers(&self) -> Option<Numbers> {
+        Some(self.history.numbers()).filter(|numbers| numbers.room > 0)
+    }
+
     pub(crate) fn keys(&self) -> impl Iterator<Item = &ResourceKey> {
-        self.resources.keys().chain(self.unreadable.keys())
+        self.resources
+            .keys()
+            .filter(|key| !self.is_light(key))
+            .chain(self.unreadable.keys())
     }
 
     fn repr<'a, E>(
@@ -703,6 +733,9 @@ impl ResourceCatalog {
     ) -> Result<CatalogRepr<'a>, E> {
         let mut resources = Vec::with_capacity(self.resources.len() + self.unreadable.len());
         for (key, (value, meta)) in &self.resources {
+            if self.is_light(key) {
+                continue;
+            }
             resources.push((key, (render(key, value)?, *meta)));
         }
         if !self.unreadable.is_empty() {
@@ -711,7 +744,10 @@ impl ResourceCatalog {
             }
             resources.sort_by_key(|(key, _)| *key);
         }
+        let numbers = self.kept_numbers();
         Ok(CatalogRepr {
+            shape: numbers.map(|_| crate::records::NUMBERED_IMAGE),
+            numbers,
             resources,
             last_applied_term: self.last_applied_term,
             last_applied_index: self.last_applied_index,
@@ -859,11 +895,49 @@ impl ResourceCatalog {
             self.last_applied_index = index;
             return ApplyOutcome::patch_rejected(format!("{}: {fault}", key.label()));
         }
+        if let ResourceCommand::Ceiling { room } = cmd {
+            self.last_applied_term = term;
+            self.last_applied_index = index;
+            return self.raise_ceiling(*room, term);
+        }
+        if let Some(key) = self.light_key_of(cmd) {
+            self.last_applied_term = term;
+            self.last_applied_index = index;
+            return ApplyOutcome::patch_rejected(format!(
+                "{} is told and not kept: write it alone",
+                key.label()
+            ));
+        }
+        let told = self.drain_waiting();
         // Tentatively reserve the next revision; only committed if the
         // mutation is real (not a no-op).
         let rev = self.history.next_revision();
         let rules = Rules::under(semantics);
-        let outcome = match cmd {
+        let mut outcome = self.decide(cmd, rules, deletion_generation, rev);
+        outcome.told = told;
+        self.last_applied_term = term;
+        self.last_applied_index = index;
+        if let Some(change) = &outcome.change {
+            // Commit the revision + record history only for real
+            // mutations, in one step. The stamped revision is exactly
+            // `rev`. A transaction commits EVERY key it touched at the
+            // SAME revision (see `ResourceCommand::Txn`), so its extra
+            // changes go in with the first, whole; they are empty for
+            // every single-key command.
+            self.history.commit(change, &outcome.extra_changes);
+        }
+        outcome
+    }
+
+    fn decide(
+        &mut self,
+        cmd: &ResourceCommand,
+        rules: Rules,
+        deletion_generation: DeletionGeneration,
+        rev: Revision,
+    ) -> ApplyOutcome {
+        match cmd {
+            ResourceCommand::Ceiling { .. } => ApplyOutcome::no_change(ResourceOp::NoOp),
             ResourceCommand::Put {
                 key,
                 value,
@@ -905,19 +979,7 @@ impl ResourceCatalog {
                 failure,
                 ..
             } => self.apply_txn(compares, success, failure, rev),
-        };
-        self.last_applied_term = term;
-        self.last_applied_index = index;
-        if let Some(change) = &outcome.change {
-            // Commit the revision + record history only for real
-            // mutations, in one step. The stamped revision is exactly
-            // `rev`. A transaction commits EVERY key it touched at the
-            // SAME revision (see `ResourceCommand::Txn`), so its extra
-            // changes go in with the first, whole; they are empty for
-            // every single-key command.
-            self.history.commit(change, &outcome.extra_changes);
         }
-        outcome
     }
 
     pub(crate) fn unreadable_touched_by<'c>(

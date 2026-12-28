@@ -415,6 +415,14 @@ in
         `image` and start once before going back to one.
       '';
 
+      lightRoom = optional types.ints.unsigned ''
+        How many version numbers each kept write leaves for light ones: writes
+        told to every member and never kept in the log, such as a node's
+        heartbeat. `0`, engenho's default, keeps every write. The leader's
+        setting decides. An engenho that does not know light writes refuses
+        such a store by name: set `0` and write once before going back to one.
+      '';
+
       kubeletAuth = optional (types.enum [ "required" "off" ]) ''
         Whether the kubelet API needs its in-memory bearer token. Workloads
         share the host's loopback, so a bind alone protects nothing.
@@ -800,6 +808,7 @@ in
         closure_local_builds = cfg.runtime.closureLocalBuilds;
         secrets_at_rest = cfg.runtime.secretsAtRest;
         store_shape = cfg.runtime.storeShape;
+        light_room = cfg.runtime.lightRoom;
         kubelet_auth = cfg.runtime.kubeletAuth;
         api_audit = cfg.runtime.apiAudit;
         cert_rotation = cfg.runtime.certRotation;

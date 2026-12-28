@@ -495,7 +495,7 @@ def rungs()
     },
     {
       name: :light,
-      owes: 9,
+      owes: 5,
       gives: "news stops waiting in line behind decisions"
     },
     {
@@ -581,51 +581,21 @@ def owed()
       ],
       [
         :light,
-        "a version number never goes back though light writes are lost",
-        "The quorum commits a ceiling, numbers under it are given from memory, and a new leader starts above it.",
-        []
-      ],
-      [
-        :light,
-        "a fact that cannot be seen again is always kept by the quorum",
-        "A job that finished, a volume that was bound, an outside id; and a status that allows an act, such as a disruption budget.",
-        []
-      ],
-      [
-        :light,
-        "a watcher that saw a lost light write is told to list again",
-        "The number was safe, but its memory holds what the store no longer does.",
-        ["a version number never goes back though light writes are lost"]
-      ],
-      [
-        :light,
-        "a heartbeat reaches its readers and no quorum log",
-        "A node's lease is light. A leader's lease is a decision, and is kept.",
-        [
-          "a version number never goes back though light writes are lost",
-          "a fact that cannot be seen again is always kept by the quorum"
-        ]
-      ],
-      [
-        :light,
         "a new leader waits one full silence before it calls a node lost",
         "It has not heard yet, which is not the same as silence.",
-        ["a heartbeat reaches its readers and no quorum log"]
+        []
       ],
       [
         :light,
         "a status that can be seen again is not kept by the quorum",
         "Load, readiness and conditions are told, and told again after a loss.",
-        [
-          "a watcher that saw a lost light write is told to list again",
-          "a fact that cannot be seen again is always kept by the quorum"
-        ]
+        []
       ],
       [
         :light,
         "an event is forgotten in time and never kept by the quorum",
         "It is light, with an hour to live.",
-        ["a version number never goes back though light writes are lost"]
+        []
       ],
       [
         :light,
@@ -661,10 +631,7 @@ def owed()
         :keep,
         "a watch goes on after a restart",
         "History is on disk for a declared time, so a restart is not a storm of lists.",
-        [
-          "one change writes one change to disk",
-          "a watcher that saw a lost light write is told to list again"
-        ]
+        ["one change writes one change to disk"]
       ],
       [
         :keep,
@@ -783,7 +750,6 @@ def owed()
         "It starts above every number it may have given, and a uid names the system that made it.",
         [
           "a store comes back from its copy outside the system",
-          "a version number never goes back though light writes are lost",
           "a system is known by an id made from its founding key and a type it declares"
         ]
       ],
@@ -1077,10 +1043,7 @@ def owed()
         :join,
         "a watch begun at one member goes on at another",
         "One line of numbers behind every door: this is what makes many engenhos look like one etcd.",
-        [
-          "every member holds the history and serves the API",
-          "a watcher that saw a lost light write is told to list again"
-        ]
+        ["every member holds the history and serves the API"]
       ],
       [
         :join,
@@ -1625,10 +1588,7 @@ def owed()
         :etcd_face,
         "a kube apiserver we did not write runs on engenho",
         "Transactions, leases, compaction and copies. It needs one number for all keys, so it lives in a system that is not split.",
-        [
-          "the etcd door knows who is asking",
-          "a version number never goes back though light writes are lost"
-        ]
+        ["the etcd door knows who is asking"]
       ]
     ]
   )

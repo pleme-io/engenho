@@ -65,7 +65,7 @@ use tokio::sync::mpsc;
 
 use crate::owned_task::{OwnedTask, TaskStop};
 use crate::revision::{Change, CompactedTooOld, Revision};
-use crate::state::ResourceCatalog;
+use crate::state::{ResourceCatalog, Told};
 use crate::watch::{ChangeShape, WatchEvent};
 
 /// Default per-watcher buffer — mirrors the legacy broadcast capacity
@@ -279,6 +279,10 @@ pub struct WatchOpts {
     /// Bookmark cadence. `Duration::ZERO` disables bookmarks for this
     /// watcher.
     pub bookmark_every: Duration,
+    /// Whether this watcher may see a light write
+    /// (`engenho_types::written::told_again`). One that may is told to list
+    /// again when light writes were lost.
+    pub sees_light: bool,
 }
 
 impl Default for WatchOpts {
@@ -287,6 +291,7 @@ impl Default for WatchOpts {
             from: Revision::ZERO,
             buffer: WATCH_CHANNEL_CAPACITY,
             bookmark_every: DEFAULT_BOOKMARK_EVERY,
+            sees_light: true,
         }
     }
 }
@@ -310,6 +315,7 @@ impl WatchOpts {
             from,
             buffer: buffer.max(1),
             bookmark_every: Duration::ZERO,
+            sees_light: true,
         }
     }
 }
@@ -348,6 +354,7 @@ struct WatcherHandle {
     /// `true` once overflow has been armed — the handle is dead + will
     /// be reaped on the next sweep.
     overflowed: bool,
+    sees_light: bool,
 }
 
 impl WatcherHandle {
@@ -493,6 +500,12 @@ impl WatcherRegistry {
                 current,
             });
         }
+        if opts.sees_light && opts.from < catalog.light_floor() {
+            return Err(WatchGone::CompactedTooOld {
+                requested: opts.from,
+                compacted: catalog.light_floor(),
+            });
+        }
         // The ring's own `Arc`s: the replay shares each change, copying none.
         let replay = catalog.changes_after(opts.from).map_err(WatchGone::from)?;
         Ok(self.register_shared(replay.cloned(), current, opts))
@@ -584,6 +597,7 @@ impl WatcherRegistry {
             last_bookmarked_rev: None,
             gone: gone.clone(),
             overflowed: false,
+            sees_light: opts.sees_light,
         };
 
         // Feed the replay FIRST, in revision order, through the same
@@ -634,6 +648,23 @@ impl WatcherRegistry {
     ///
     /// Non-blocking: each delivery is `try_send`. Full → typed Gone +
     /// reap (never a silent drop, never a block). Closed → reap.
+    pub(crate) fn fan_told(&mut self, told: &Told, light_floor: Revision) {
+        if told.lost {
+            self.handles.retain(|h| {
+                if h.sees_light {
+                    h.gone.arm(WatchGone::CompactedTooOld {
+                        requested: h.last_seen,
+                        compacted: light_floor,
+                    });
+                }
+                !h.sees_light
+            });
+        }
+        for change in &told.changes {
+            self.fan_shared(change);
+        }
+    }
+
     pub(crate) fn fan_shared(&mut self, change: &Arc<Change>) {
         let boundary_floor = change.revision;
         self.handles.retain_mut(|h| {
@@ -1405,6 +1436,7 @@ mod tests {
                     from: Revision(0),
                     buffer: 8,
                     bookmark_every: Duration::from_millis(10),
+                    sees_light: true,
                 },
             )
             .unwrap();
@@ -1438,6 +1470,7 @@ mod tests {
                     from: Revision(0),
                     buffer: 8,
                     bookmark_every: Duration::from_secs(5),
+                    sees_light: true,
                 },
             )
             .unwrap();

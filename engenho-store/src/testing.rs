@@ -188,6 +188,26 @@ impl<N: MeshNetwork> MeshNetwork for FaultRouter<N> {
         }
         self.inner.forward(leader, addr, command).await
     }
+
+    async fn tell(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+        news: crate::state::News,
+    ) -> Result<crate::state::Heard, crate::network::TellFailed> {
+        let link = (self.local, peer);
+        match self.net.admit(link) {
+            Admit::Cut | Admit::Dropped => {
+                return Err(crate::network::TellFailed(format!(
+                    "fault router: news cut on link {} -> {}",
+                    link.0, link.1
+                )));
+            }
+            Admit::Deliver(Some(by)) => tokio::time::sleep(by).await,
+            Admit::Deliver(None) => {}
+        }
+        self.inner.tell(peer, addr, news).await
+    }
 }
 
 impl<N: MeshNetwork> RaftNetworkFactory<TypeConfig> for FaultRouter<N> {

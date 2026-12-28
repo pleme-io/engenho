@@ -159,7 +159,8 @@ impl ChildWrite {
             ResourceCommand::Put { .. }
             | ResourceCommand::Delete { .. }
             | ResourceCommand::Patch { .. }
-            | ResourceCommand::Txn { .. } => Self::Propose,
+            | ResourceCommand::Txn { .. }
+            | ResourceCommand::Ceiling { .. } => Self::Propose,
         }
     }
 }
@@ -173,7 +174,9 @@ impl ChildWrite {
 pub const fn child_write_target(command: &ResourceCommand) -> Option<&ResourceKey> {
     match command {
         ResourceCommand::Put { key, .. } | ResourceCommand::Delete { key, .. } => Some(key),
-        ResourceCommand::Patch { .. } | ResourceCommand::Txn { .. } => None,
+        ResourceCommand::Patch { .. }
+        | ResourceCommand::Txn { .. }
+        | ResourceCommand::Ceiling { .. } => None,
     }
 }
 

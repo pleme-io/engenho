@@ -396,6 +396,7 @@ struct FjallInner {
     /// `Some` when this store keeps one record for each object.
     records: Option<fjall::PartitionHandle>,
     sealer: SecretSealer,
+    news_gate: crate::light_road::NewsGate,
     /// In-RAM mirror of the state machine — hydrated on open,
     /// kept in lockstep with the disk partitions under one lock.
     state: Mutex<MaterializedState>,
@@ -762,6 +763,7 @@ impl FjallInner {
             catalog.last_applied_term,
             catalog.last_applied_index,
             catalog.revision(),
+            catalog.kept_numbers(),
         );
         batch.insert(&self.catalog, CATALOG_KEY, serde_json::to_vec(&head)?);
         batch.insert(
@@ -782,7 +784,11 @@ impl FjallInner {
         committed: &[Arc<Change>],
         membership_changed: bool,
     ) -> Result<(), StorageError<RNodeId>> {
-        let changed: std::collections::BTreeSet<_> = committed.iter().map(|c| &c.key).collect();
+        let changed: std::collections::BTreeSet<_> = committed
+            .iter()
+            .map(|c| &c.key)
+            .filter(|key| !state.catalog.is_light(key))
+            .collect();
         let mut batch = self
             .keyspace
             .batch()
@@ -988,6 +994,7 @@ impl FjallStore {
                     head.last_applied_term,
                     head.last_applied_index,
                     head.current_revision,
+                    head.numbers,
                 );
             } else {
                 found = Some(StoreShape::Image);
@@ -1028,6 +1035,7 @@ impl FjallStore {
             catalog,
             records,
             sealer,
+            news_gate: crate::light_road::NewsGate::default(),
             state: Mutex::new(MaterializedState::default()),
         };
         inner.settle(&mut state, found, &stale_seals)?;
@@ -1059,6 +1067,31 @@ impl FjallStore {
 
     /// What refuses this write, when it touches a sealed kind this store cannot
     /// seal now or a sealed value it cannot open.
+    pub(crate) async fn apply_light(
+        &self,
+        command: &crate::command::LoggedCommand,
+        term: u64,
+    ) -> Option<ApplyResult> {
+        let mut guard = self.inner.state.lock().await;
+        let outcome = guard.catalog.apply_light(command, term)?;
+        for change in outcome.changes() {
+            guard.watchers.fan_shared(change);
+        }
+        Some(crate::light_road::result_of(&guard.catalog, term, &outcome))
+    }
+
+    pub(crate) async fn hear(&self, news: crate::state::News) -> crate::state::Heard {
+        let mut guard = self.inner.state.lock().await;
+        let hearing = guard.catalog.hear(news);
+        let floor = guard.catalog.light_floor();
+        guard.watchers.fan_told(&hearing.told, floor);
+        hearing.answer
+    }
+
+    pub(crate) fn news_gate(&self) -> &crate::light_road::NewsGate {
+        &self.inner.news_gate
+    }
+
     pub(crate) async fn write_refusal(&self, cmd: &ResourceCommand) -> Option<(String, SealFault)> {
         if let Some(fault) = self.inner.sealer.write_fault()
             && let Some(key) = cmd.keys().into_iter().find(|key| is_sealed_kind(key))
@@ -1702,6 +1735,10 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         I: IntoIterator<Item = Entry<TypeConfig>> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
+        let entries: Vec<_> = entries.into_iter().collect();
+        if let Some(last) = entries.last() {
+            self.inner.news_gate.before(last.log_id.index).await;
+        }
         let mut state = self.inner.state.lock().await;
         let mut results = Vec::new();
         // Buffer the committed changes; we fan them to watchers AFTER
@@ -1714,6 +1751,8 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         let mut skipped: Vec<u64> = Vec::new();
 
         let records_were_behind = std::mem::replace(&mut state.records_behind, true);
+        let mut reshaped = false;
+        let mut lost = false;
 
         for entry in entries {
             let log_id = entry.log_id;
@@ -1753,6 +1792,9 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
                             .apply_logged(logged, log_id.leader_id.term, log_id.index);
                     let op = outcome.op;
                     let patch_error = outcome.patch_error.clone();
+                    reshaped |= outcome.reshaped;
+                    lost |= outcome.told.lost;
+                    committed.extend(outcome.told.changes.iter().cloned());
                     // Every change the entry committed, first and the rest:
                     // a live watcher sees what a replaying one does.
                     committed.extend(outcome.changes().cloned());
@@ -1799,7 +1841,7 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         // A membership change always forces a write — raft's own consistency
         // rests on it, and it is far too rare to be worth batching.
         if let Some(records) = &self.inner.records {
-            if records_were_behind {
+            if records_were_behind || reshaped {
                 self.inner
                     .write_records(
                         records,
@@ -1822,7 +1864,7 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
                     state.last_image_cost,
                 )
             });
-            if membership_changed || due {
+            if membership_changed || reshaped || due {
                 self.persist_applied_image(&mut state)?;
             }
         }
@@ -1842,9 +1884,12 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         // concurrent `watch_from` registration (which also runs under this
         // same `state` lock). Non-blocking try_send (overflow → typed Gone,
         // never silent, never blocks).
-        for change in &committed {
-            state.watchers.fan_shared(change);
-        }
+        let floor = state.catalog.light_floor();
+        let told = crate::state::Told {
+            lost,
+            changes: committed,
+        };
+        state.watchers.fan_told(&told, floor);
         drop(state);
         Ok(results)
     }

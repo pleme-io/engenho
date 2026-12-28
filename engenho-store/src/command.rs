@@ -182,6 +182,10 @@ pub enum ResourceCommand {
         failure: Vec<TxnOp>,
         reason: Reason,
     },
+
+    Ceiling {
+        room: u64,
+    },
 }
 
 impl ResourceCommand {
@@ -202,6 +206,16 @@ impl ResourceCommand {
                     TxnOp::Put { key, .. } | TxnOp::Delete { key, .. } => key,
                 }))
                 .collect(),
+            Self::Ceiling { .. } => Vec::new(),
+        }
+    }
+
+    pub(crate) fn is_told_again(&self) -> bool {
+        match self {
+            Self::Put { key, .. } | Self::Patch { key, .. } | Self::Delete { key, .. } => {
+                engenho_types::written::told_again(&key.group, &key.kind, key.namespace.as_deref())
+            }
+            Self::Txn { .. } | Self::Ceiling { .. } => false,
         }
     }
 

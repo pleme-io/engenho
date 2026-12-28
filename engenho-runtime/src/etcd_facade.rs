@@ -352,6 +352,7 @@ impl EtcdWatchStore for MeshEtcdStore {
                 // etcd sends no unsolicited progress markers; a bookmark
                 // would only be skipped on the way out.
                 bookmark_every: Duration::ZERO,
+                sees_light: true,
             })
             .await
             .map_err(|gone| watch_end(&gone))?;

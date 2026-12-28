@@ -21,10 +21,11 @@ use crate::command::LoggedCommand;
 use crate::mesh_join::{JoinAnswer, JoinGate, JoinRequest, Sealed};
 use crate::network::{
     ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, RpcEnvelope, RpcRequest,
-    remote_answer,
+    TellFailed, remote_answer,
 };
 use crate::owned_task::OwnedTask;
 use crate::peer_table::{Peer, PeerTable, PeerTableError};
+use crate::state::{Heard, News};
 use crate::type_config::{ApplyResult, RaftNodeId, TypeConfig};
 
 pub const ALPN: &[u8] = b"engenho-mesh/2";
@@ -518,6 +519,18 @@ impl MeshNetwork for QuicRouter {
             Err(RPCError::RemoteError(remote)) => Err(remote.source),
             Err(e) => Err(ForwardRefused::Unreachable(e.to_string())),
         }
+    }
+
+    async fn tell(&self, peer: RaftNodeId, addr: String, news: News) -> Result<Heard, TellFailed> {
+        let network = QuicNetwork {
+            target: peer,
+            addr,
+            router: self.clone(),
+        };
+        network
+            .call::<Heard, ForwardRefused>(&RpcEnvelope::Tell(news), FORWARD_TTL)
+            .await
+            .map_err(|e| TellFailed(e.to_string()))
     }
 }
 

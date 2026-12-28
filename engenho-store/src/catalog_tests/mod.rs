@@ -10,6 +10,7 @@
 //!
 //! Suites that need only the public surface (`StoreMesh`) stay in `tests/`.
 
+mod light_numbers;
 mod m0_1_cas_pagination;
 mod m1_etcd_txn;
 mod m1_mvcc_historical;
