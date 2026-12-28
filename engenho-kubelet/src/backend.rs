@@ -1140,6 +1140,17 @@ pub trait ContainerRuntime: Send + Sync {
         Ok(())
     }
 
+    /// Remove the logs of every pod not in `pods`, each named
+    /// `<namespace>_<pod>`, and say how many files went. A runtime whose logs
+    /// another program keeps removes none.
+    async fn forget_logs(
+        &self,
+        pods: &std::collections::BTreeSet<String>,
+    ) -> Result<usize, KubeletError> {
+        let _ = pods;
+        Ok(0)
+    }
+
     #[allow(missing_docs)]
     /// What this backend would not enforce for `spec`, for an event a reader
     /// sees. Empty for a backend that has its own confinement.
@@ -1399,6 +1410,8 @@ struct FakeState {
     /// The bound pod uids of every [`ContainerRuntime::release_unclaimed`]
     /// call, in order.
     releases: Vec<BTreeSet<String>>,
+    /// The pods of every [`ContainerRuntime::forget_logs`] call, in order.
+    logs_kept_for: Vec<BTreeSet<String>>,
 }
 
 /// How a [`FakeBackend`] exec fails without the command ever answering.
@@ -1530,6 +1543,11 @@ impl FakeBackend {
     /// The bound pod uids of every `release_unclaimed` call, in order.
     pub async fn releases(&self) -> Vec<BTreeSet<String>> {
         self.inner.lock().await.releases.clone()
+    }
+
+    /// The pods of every `forget_logs` call, in order.
+    pub async fn logs_kept_for(&self) -> Vec<BTreeSet<String>> {
+        self.inner.lock().await.logs_kept_for.clone()
     }
 
     /// Count of currently-running containers.
@@ -1704,6 +1722,11 @@ impl ContainerRuntime for FakeBackend {
     async fn release_unclaimed(&self, bound_pods: &BTreeSet<String>) -> Result<(), KubeletError> {
         self.inner.lock().await.releases.push(bound_pods.clone());
         Ok(())
+    }
+
+    async fn forget_logs(&self, pods: &BTreeSet<String>) -> Result<usize, KubeletError> {
+        self.inner.lock().await.logs_kept_for.push(pods.clone());
+        Ok(0)
     }
 
     async fn exec(

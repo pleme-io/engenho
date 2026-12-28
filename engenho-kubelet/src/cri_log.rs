@@ -288,8 +288,8 @@ pub fn render(buf: &[u8], opts: RenderOptions, ended: bool) -> Rendered {
     }
 }
 
-/// A shared CRI log file several streams append whole records to.
-pub type SharedLog = Arc<Mutex<std::fs::File>>;
+/// A shared CRI log several streams append whole records to.
+pub type SharedLog = Arc<Mutex<crate::log_file::LogFile>>;
 
 pub trait LogSink: Send + 'static {
     fn append(&mut self, bytes: &[u8]);
@@ -347,7 +347,7 @@ fn append(log: &SharedLog, out: &mut Vec<u8>) {
         return;
     }
     if let Ok(mut file) = log.lock() {
-        if let Err(e) = file.write_all(out) {
+        if let Err(e) = file.append(out) {
             tracing::warn!(error = %e, "container log write failed");
         }
     } else {

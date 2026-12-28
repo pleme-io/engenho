@@ -483,7 +483,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         for round in 0..400 {
             let path = dir.path().join(format!("{round}.log"));
-            let file = std::fs::File::create(&path).expect("log");
+            let file = crate::log_file::LogFile::start(&path, 1024).expect("log");
             let (sink, _) = framed_sink(Arc::new(std::sync::Mutex::new(file)), LogStream::Stdout);
             let (feed, fan) = fanout();
             let mut attacher = fan.subscribe();

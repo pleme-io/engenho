@@ -129,6 +129,13 @@ impl ContainerRuntime for EnclosureGate {
         self.inner.release_unclaimed(claimants).await
     }
 
+    async fn forget_logs(
+        &self,
+        pods: &std::collections::BTreeSet<String>,
+    ) -> Result<usize, KubeletError> {
+        self.inner.forget_logs(pods).await
+    }
+
     async fn exec(&self, container_id: &str, argv: &[String]) -> Result<ExecOutcome, KubeletError> {
         self.inner.exec(container_id, argv).await
     }
@@ -327,7 +334,9 @@ mod tests {
 
         let bound = std::collections::BTreeSet::from(["uid-a".to_string()]);
         gate.release_unclaimed(&bound).await.unwrap();
-        assert_eq!(fake.releases().await, vec![bound]);
+        assert_eq!(fake.releases().await, vec![bound.clone()]);
+        gate.forget_logs(&bound).await.unwrap();
+        assert_eq!(fake.logs_kept_for().await, vec![bound]);
 
         let id = gate
             .start(&spec(Confinement::default()))

@@ -109,6 +109,7 @@ use crate::cri::{ExitDisposition, RunState};
 use crate::error::KubeletError;
 use crate::image_source::ImageSource;
 use crate::kakoi::{Asked, DefaultLimits, Kakoi, NativeSecurity, Node, Verdict};
+use crate::log_file::{LogFile, MOST_BYTES};
 use crate::native_survival::{Handle, Projection, Record, Store, WorkloadLifetime};
 use crate::pod_volume::BindSource;
 use crate::private_mounts::NativeMounts;
@@ -369,6 +370,8 @@ impl std::fmt::Display for ContainerId<'_> {
 #[derive(Debug)]
 struct NativeContainer {
     log_path: PathBuf,
+    /// The log while this backend writes it.
+    log: Option<crate::cri_log::SharedLog>,
     /// Kept so `status` can report the closure a container came from without
     /// re-parsing the spec.
     program: PathBuf,
@@ -774,27 +777,15 @@ type OpenedLog = (
     Vec<tokio::sync::watch::Receiver<bool>>,
 );
 
-fn start_log(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut aside = path.as_os_str().to_owned();
-    aside.push(".previous");
-    match std::fs::rename(path, &aside) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => std::fs::File::create(path),
-    }
-}
-
-fn append_log(path: &Path) -> std::io::Result<OpenedLog> {
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
+fn append_log(path: &Path) -> std::io::Result<(crate::cri_log::SharedLog, OpenedLog)> {
+    let file = LogFile::resume(path, MOST_BYTES)?;
     let shared = Arc::new(std::sync::Mutex::new(file));
     let (log, out_written) =
         crate::cri_log::framed_sink(Arc::clone(&shared), crate::cri_log::LogStream::Stdout);
 
     let (log_err, err_written) =
-        crate::cri_log::framed_sink(shared, crate::cri_log::LogStream::Stderr);
-    Ok((log, log_err, vec![out_written, err_written]))
+        crate::cri_log::framed_sink(Arc::clone(&shared), crate::cri_log::LogStream::Stderr);
+    Ok((shared, (log, log_err, vec![out_written, err_written])))
 }
 
 /// Stop `child`: `SIGTERM`, `SIGKILL` once `grace` has passed, then reap.
@@ -910,6 +901,7 @@ pub struct NativeBackend {
     fs_group: NativeFsGroup,
     isolation: Isolation,
     log_dir: PathBuf,
+    owns_logs: bool,
     cgroups: Cgroups,
     state: Arc<Mutex<HashMap<String, NativeContainer>>>,
     survival: Option<Arc<Store>>,
@@ -1166,10 +1158,19 @@ impl NativeBackend {
             fs_group: NativeFsGroup::default(),
             isolation,
             log_dir: log_dir.into(),
+            owns_logs: false,
             cgroups,
             state: Arc::new(Mutex::new(HashMap::new())),
             survival: None,
         }
+    }
+
+    /// This backend, whose log directory no other daemon writes to: a log goes
+    /// when its pod does.
+    #[must_use]
+    pub fn owning_its_logs(mut self, owns: bool) -> Self {
+        self.owns_logs = owns;
+        self
     }
 
     /// This backend with `lifetime`. Under [`WorkloadLifetime::Outlive`] it
@@ -1239,6 +1240,7 @@ impl NativeBackend {
         let grace = record.grace();
         let stopped = |handle: Handle, leaf: Option<Leaf>| NativeContainer {
             log_path: record.log_path.clone(),
+            log: None,
             program: record.program.clone(),
             grace,
             verdict: record.verdict.clone(),
@@ -1257,7 +1259,7 @@ impl NativeBackend {
             return Some(stopped(handle, leaf));
         }
         let wired = store.readers(&record.id).and_then(|fifos| {
-            let (log, log_err, written) = append_log(&record.log_path)?;
+            let (shared, (log, log_err, written)) = append_log(&record.log_path)?;
             Ok((
                 wire_fifos(
                     fifos,
@@ -1266,9 +1268,10 @@ impl NativeBackend {
                     log_err,
                 )?,
                 written,
+                shared,
             ))
         });
-        let (wired, log_written) = match wired {
+        let (wired, log_written, log) = match wired {
             Ok(found) => found,
             Err(e) => {
                 tracing::warn!(container = %record.id, error = %e, "an outliving native workload's output cannot be reopened; it is stopped");
@@ -1278,6 +1281,7 @@ impl NativeBackend {
         tracing::info!(container = %record.id, pid = record.pid, "adopted a native workload a previous daemon started");
         Some(NativeContainer {
             log_path: record.log_path.clone(),
+            log: Some(log),
             program: record.program.clone(),
             grace,
             verdict: record.verdict.clone(),
@@ -1588,6 +1592,26 @@ impl ContainerRuntime for NativeBackend {
         }
     }
 
+    async fn forget_logs(
+        &self,
+        pods: &std::collections::BTreeSet<String>,
+    ) -> Result<usize, KubeletError> {
+        if !self.owns_logs {
+            return Ok(0);
+        }
+        let (dir, pods) = (self.log_dir.clone(), pods.clone());
+        let done = tokio::task::spawn_blocking(move || crate::log_file::forget(&dir, &pods))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        done.map_err(|e| {
+            NativeError::Log {
+                path: self.log_dir.clone(),
+                detail: e.to_string(),
+            }
+            .into()
+        })
+    }
+
     async fn release_unclaimed(
         &self,
         bound_pods: &std::collections::BTreeSet<String>,
@@ -1665,7 +1689,7 @@ impl ContainerRuntime for NativeBackend {
             detail: e.to_string(),
         })?;
         let log_path = self.log_dir.join(&id);
-        let file = start_log(&log_path).map_err(|e| NativeError::Log {
+        let file = LogFile::start(&log_path, MOST_BYTES).map_err(|e| NativeError::Log {
             path: log_path.clone(),
             detail: e.to_string(),
         })?;
@@ -1675,7 +1699,7 @@ impl ContainerRuntime for NativeBackend {
         let (log, out_written) =
             crate::cri_log::framed_sink(Arc::clone(&shared), crate::cri_log::LogStream::Stdout);
         let (log_err, err_written) =
-            crate::cri_log::framed_sink(shared, crate::cri_log::LogStream::Stderr);
+            crate::cri_log::framed_sink(Arc::clone(&shared), crate::cri_log::LogStream::Stderr);
 
         let mut cmd = workload_command(
             &program,
@@ -1801,6 +1825,7 @@ impl ContainerRuntime for NativeBackend {
             id.clone(),
             NativeContainer {
                 log_path,
+                log: Some(shared),
                 program,
                 grace: spec.termination_grace.duration(),
                 verdict,
@@ -1933,13 +1958,14 @@ impl ContainerRuntime for NativeBackend {
                     let exited = !c.run_state().is_running();
                     Some((
                         c.log_path.clone(),
+                        c.log.clone(),
                         exited.then(|| (c.stdio.clone(), c.log_written.clone())),
                     ))
                 }
                 None => None,
             }
         };
-        let Some((path, exited)) = found else {
+        let Some((path, log, exited)) = found else {
             // A typed error, never a silently-empty success — the same rule the
             // trait states for podman.
             return Err(NativeError::NoSuchContainer {
@@ -1965,7 +1991,15 @@ impl ContainerRuntime for NativeBackend {
                 .is_ok();
         }
         let from = opts.from_byte.unwrap_or(0);
-        let bytes = crate::cri_log::read_from(&path, from).map_err(|e| NativeError::Log {
+        let read = match log {
+            Some(log) => log
+                .lock()
+                .map_err(|_| std::io::Error::other("its writer panicked"))
+                .and_then(|log| log.from(from))
+                .and_then(|held| Ok((held.from, held.read()?))),
+            None => crate::cri_log::read_from(&path, from).map(|bytes| (from, bytes)),
+        };
+        let (from, bytes) = read.map_err(|e| NativeError::Log {
             path: path.clone(),
             detail: e.to_string(),
         })?;
@@ -2646,6 +2680,7 @@ mod tests {
             "ns_pod_c".to_string(),
             NativeContainer {
                 log_path: dir.path().join("log"),
+                log: None,
                 program: PathBuf::from("/bin/sh"),
                 grace: Duration::from_secs(1),
                 verdict: Verdict::default(),
@@ -2983,25 +3018,35 @@ mod tests {
 
     #[test]
     fn a_new_run_sets_the_last_words_of_the_one_before_aside() {
-        use std::io::{Read, Write};
+        use std::io::Read;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pod_app");
-        start_log(&path).unwrap().write_all(b"first\n").unwrap();
+        let start = || LogFile::start(&path, MOST_BYTES).unwrap();
+        start().append(b"first\n").unwrap();
         let mut reader = std::fs::File::open(&path).unwrap();
-        start_log(&path).unwrap().write_all(b"second\n").unwrap();
+        start().append(b"second\n").unwrap();
         let mut heard = String::new();
         reader.read_to_string(&mut heard).unwrap();
         assert_eq!(heard, "first\n");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "second\n");
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("pod_app.previous")).unwrap(),
-            "first\n"
-        );
-        start_log(&path).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("pod_app.previous")).unwrap(),
-            "second\n"
-        );
+        let previous = || std::fs::read_to_string(dir.path().join("pod_app.previous")).unwrap();
+        assert_eq!(previous(), "first\n");
+        start();
+        assert_eq!(previous(), "second\n");
+    }
+
+    #[tokio::test]
+    async fn only_a_backend_that_owns_its_logs_forgets_any() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("ns_gone_app");
+        std::fs::write(&log, "x").unwrap();
+        let pods = std::collections::BTreeSet::from(["ns_here".to_string()]);
+        let shares = NativeBackend::new(Isolation::HostProcess, dir.path(), Cgroups::Off);
+        assert_eq!(shares.forget_logs(&pods).await.unwrap(), 0);
+        assert!(log.exists());
+        let owns = shares.owning_its_logs(true);
+        assert_eq!(owns.forget_logs(&pods).await.unwrap(), 1);
+        assert!(!log.exists());
     }
 
     #[tokio::test]

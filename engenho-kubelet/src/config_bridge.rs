@@ -86,8 +86,16 @@ pub enum BackendRefused {
 /// Under the user's state dir rather than /var/log: this backend runs as
 /// whatever principal the daemon has, and a path it cannot write would turn
 /// every container start into a failure at the log-file step.
-fn native_log_dir() -> std::path::PathBuf {
-    log_dir("ENGENHO_NATIVE_LOG_DIR", "containers")
+///
+/// Also says whether the directory is this daemon's own. The one under the
+/// home directory is not: every daemon of one user would write there.
+fn native_log_dir(data_dir: Option<&std::path::Path>) -> (std::path::PathBuf, bool) {
+    const VAR: &str = "ENGENHO_NATIVE_LOG_DIR";
+    const LEAF: &str = "containers";
+    match data_dir {
+        Some(data_dir) if std::env::var_os(VAR).is_none() => (data_dir.join(LEAF), true),
+        _ => (log_dir(VAR, LEAF), std::env::var_os(VAR).is_some()),
+    }
 }
 
 /// Where the wasm backend keeps component logs, by the same rule.
@@ -178,6 +186,7 @@ pub fn make_container_runtime_on_node(
         engenho_config::NativeSlices::default(),
         engenho_config::NativeSeatbelt::default(),
         native_lifetime,
+        None,
     )
 }
 
@@ -206,6 +215,7 @@ pub fn make_container_runtime_with_classes(
     native_slices: engenho_config::NativeSlices,
     native_seatbelt: engenho_config::NativeSeatbelt,
     native_lifetime: crate::native_survival::WorkloadLifetime,
+    data_dir: Option<&std::path::Path>,
 ) -> Result<Arc<dyn ContainerRuntime>, BackendRefused> {
     let build = |runtime: &NodeRuntime, lifetime| {
         make_one_runtime(
@@ -221,6 +231,7 @@ pub fn make_container_runtime_with_classes(
             native_slices,
             native_seatbelt,
             lifetime,
+            data_dir,
         )
     };
     let mut router =
@@ -250,6 +261,7 @@ fn make_one_runtime(
     native_slices: engenho_config::NativeSlices,
     native_seatbelt: engenho_config::NativeSeatbelt,
     native_lifetime: crate::native_survival::WorkloadLifetime,
+    data_dir: Option<&std::path::Path>,
 ) -> Result<Arc<dyn ContainerRuntime>, BackendRefused> {
     if let Some(refused) = construction_refusal(kind) {
         return Err(refused);
@@ -260,6 +272,7 @@ fn make_one_runtime(
     {
         return Err(BackendRefused::OutliveUnsupported);
     }
+    let (native_logs, owns_logs) = native_log_dir(data_dir);
     let runtime: Arc<dyn ContainerRuntime> = match kind {
         KubeletBackendKind::PodmanApi => {
             // ── A MISSING SOCKET FALLS BACK, LOUDLY ───────────────────────
@@ -363,9 +376,10 @@ fn make_one_runtime(
                 // review rather than only in a doc comment: this backend confines
                 // nothing yet. See native_backend's module docs.
                 crate::native_backend::Isolation::HostProcess,
-                native_log_dir(),
+                native_logs,
                 crate::cgroup::Cgroups::select(native_cgroups, native_lifetime.home()),
             )
+            .owning_its_logs(owns_logs)
             .with_security(native_security)
             .with_mounts(native_mounts)
             .with_fs_group(native_fs_group)
@@ -487,6 +501,7 @@ mod tests {
             engenho_config::NativeSlices::default(),
             engenho_config::NativeSeatbelt::default(),
             crate::native_survival::WorkloadLifetime::Bound,
+            None,
         )
     }
 

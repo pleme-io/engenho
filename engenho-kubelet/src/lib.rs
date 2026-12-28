@@ -63,6 +63,7 @@ pub mod exec_session;
 pub mod image_source;
 pub mod kubelet;
 pub mod lifecycle;
+mod log_file;
 pub mod native_backend;
 pub mod native_survival;
 pub mod node_info;

@@ -2280,6 +2280,7 @@ fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, Runtime
                     }
                 }
             },
+            Some(&boot.data_dir),
         )?,
     )
 }

@@ -850,6 +850,24 @@ async fn only_a_pod_that_may_still_start_holds_on_to_an_adopted_container() {
         Some(&BTreeSet::from(["uid-live".to_string()])),
         "a terminal pod or one being deleted never claims what it was running"
     );
+    let kept = backend.logs_kept_for().await;
+    assert_eq!(
+        kept.len(),
+        1,
+        "an empty node is no evidence either: {kept:?}"
+    );
+    for pod in ["default_live", "default_done", "default_going"] {
+        assert!(kept[0].contains(pod), "{pod} is still here: {kept:?}");
+    }
+    store
+        .propose(ResourceCommand::delete(pod_key("done"), Reason::Operator))
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        kubelet.tick().await.unwrap();
+    }
+    let kept = backend.logs_kept_for().await;
+    assert!(!kept.last().unwrap().contains("default_done"), "{kept:?}");
 
     teardown(store, kubelet).await;
 }

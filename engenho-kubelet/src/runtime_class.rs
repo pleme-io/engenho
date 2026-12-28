@@ -101,6 +101,14 @@ impl ContainerRuntime for RuntimeClassRouter {
         Ok(())
     }
 
+    async fn forget_logs(&self, pods: &BTreeSet<String>) -> Result<usize, KubeletError> {
+        let mut gone = self.default.forget_logs(pods).await?;
+        for runtime in self.classes.values() {
+            gone += runtime.forget_logs(pods).await?;
+        }
+        Ok(gone)
+    }
+
     async fn exec(&self, container_id: &str, argv: &[String]) -> Result<ExecOutcome, KubeletError> {
         self.route(container_id).exec(container_id, argv).await
     }
@@ -255,9 +263,12 @@ mod tests {
         );
         assert_eq!(
             wasm.releases().await,
-            vec![bound],
+            vec![bound.clone()],
             "a class runtime never saw the release"
         );
+        r.forget_logs(&bound).await.expect("forget");
+        assert_eq!(default.logs_kept_for().await, vec![bound.clone()]);
+        assert_eq!(wasm.logs_kept_for().await, vec![bound]);
     }
 
     /// RED RUN (2026-10-27): the unknown arm falling back to the default

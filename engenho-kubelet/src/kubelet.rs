@@ -886,6 +886,8 @@ pub struct Kubelet {
     /// restart we re-derive by re-creating (a managed bound Pod with no
     /// live container converges back to running).
     local: Mutex<BTreeMap<ResourceKey, LocalPod>>,
+    /// The pods whose logs were last kept.
+    logs_kept_for: Mutex<BTreeSet<String>>,
     /// The last cumulative usage reading per container (and the node), from
     /// which `metrics.k8s.io` rates are taken.
     usage: crate::usage::Sampler,
@@ -954,6 +956,7 @@ impl Kubelet {
             last_sa_refresh: Mutex::new(None),
             node_name: node_name.into(),
             local: Mutex::new(BTreeMap::new()),
+            logs_kept_for: Mutex::new(BTreeSet::new()),
             usage: crate::usage::Sampler::default(),
         }
     }
@@ -2775,6 +2778,7 @@ impl Controller for Kubelet {
             if let Err(e) = self.backend.release_unclaimed(&claimants).await {
                 warn!(error = %e, "adopted containers no pod claims were not released");
             }
+            self.forget_logs(&bound).await;
         }
 
         // ── CLOSURE ROOTS. Level-triggered from the pods bound here, so a
@@ -3023,6 +3027,33 @@ impl Kubelet {
             .filter(|u| !u.is_empty())
             .map_or_else(|| key.label(), String::from);
         crate::closure_store::RootName::new(&identity, container)
+    }
+
+    /// A pod's logs go once it is neither bound here nor still being stopped.
+    /// The directory is read only when that set changes.
+    async fn forget_logs(&self, bound: &BTreeMap<ResourceKey, Value>) {
+        let pods: BTreeSet<String> = {
+            let local = self.local.lock().await;
+            let here = bound.keys().chain(local.keys());
+            here.map(|key| {
+                let namespace = key.namespace.as_deref().unwrap_or("default");
+                format!("{namespace}_{}", key.name)
+            })
+            .collect()
+        };
+        let mut kept = self.logs_kept_for.lock().await;
+        if *kept == pods {
+            return;
+        }
+        match self.backend.forget_logs(&pods).await {
+            Ok(files) => {
+                if files > 0 {
+                    info!(files, "removed the logs of pods that are gone");
+                }
+                *kept = pods;
+            }
+            Err(e) => warn!(error = %e, "the logs of pods that are gone were not removed"),
+        }
     }
 
     /// Reconcile the node's closure roots with the pods bound here: release
