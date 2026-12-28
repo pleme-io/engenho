@@ -347,8 +347,11 @@ pub struct StoreMesh {
     comeback: Arc<Comeback>,
     returning: Option<OwnedTask>,
     listening: std::sync::Mutex<Option<Listening>>,
-    heard: std::sync::Mutex<BTreeMap<ResourceKey, Look>>,
+    heard: std::sync::Mutex<Looks>,
 }
+
+#[derive(Default)]
+struct Looks(BTreeMap<ResourceKey, Look>);
 
 /// The mark an object carried when this member last looked at it.
 struct Look {
@@ -703,7 +706,7 @@ impl StoreMesh {
             light,
             teller: None,
             listening: std::sync::Mutex::new(None),
-            heard: std::sync::Mutex::new(BTreeMap::new()),
+            heard: std::sync::Mutex::default(),
             rpc_pump,
             deletion_generation: crate::command::DeletionGeneration::Bumped,
         })
@@ -1496,6 +1499,7 @@ impl StoreMesh {
             .heard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let all = &mut all.0;
         if let Some(heard) = all.get_mut(key) {
             if heard.mark != mark {
                 mark.clone_into(&mut heard.mark);
