@@ -1,9 +1,10 @@
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
 use engenho_store::command::{Reason, ResourceCommand};
 use engenho_store::{
-    InProcessRouter, ResourceKey, Revision, StoreMesh, WatchGone, WatchOpts, WatchSignal,
+    Format, InProcessRouter, ResourceKey, Revision, StoreMesh, WatchGone, WatchOpts, WatchSignal,
     WatchStream, default_config,
 };
 use engenho_types::written::{LightClass, STATUS_SEEN_AGAIN};
@@ -32,9 +33,19 @@ async fn three(room: u64) -> Vec<Arc<StoreMesh>> {
 }
 
 async fn three_that_keep(room: u64, always: &[LightClass]) -> Vec<Arc<StoreMesh>> {
-    let router = InProcessRouter::new();
+    let meshes = members_of(&InProcessRouter::new(), 1..=3, room, always).await;
+    begin(&meshes).await;
+    meshes
+}
+
+async fn members_of(
+    router: &InProcessRouter,
+    ids: RangeInclusive<u64>,
+    room: u64,
+    always: &[LightClass],
+) -> Vec<Arc<StoreMesh>> {
     let mut meshes = Vec::new();
-    for id in 1..=3u64 {
+    for id in ids {
         let mesh = StoreMesh::start(
             id,
             format!("n{id}"),
@@ -47,10 +58,16 @@ async fn three_that_keep(room: u64, always: &[LightClass]) -> Vec<Arc<StoreMesh>
         .with_light_room(room);
         meshes.push(Arc::new(mesh));
     }
-    let voters = (1..=3u64).map(|id| (id, format!("n{id}"))).collect();
-    meshes[0].initialize_with_voters(voters).await.unwrap();
-    leader(&meshes).await;
     meshes
+}
+
+async fn begin(meshes: &[Arc<StoreMesh>]) {
+    let voters = meshes
+        .iter()
+        .map(|mesh| (mesh.node_id(), mesh.listen_addr().to_owned()))
+        .collect();
+    meshes[0].initialize_with_voters(voters).await.unwrap();
+    leader(meshes).await;
 }
 
 async fn leader(meshes: &[Arc<StoreMesh>]) -> usize {
@@ -500,4 +517,66 @@ async fn a_setting_puts_any_class_back_on_the_strict_log() {
             Arc::into_inner(mesh).unwrap().terminate().await.unwrap();
         }
     }
+}
+
+fn namespace(name: &str) -> ResourceKey {
+    ResourceKey::cluster_scoped("", "v1", "Namespace", name)
+}
+
+async fn end_of_a_namespace(mesh: &StoreMesh, name: &str) -> bool {
+    let held = json!({"metadata": {"name": name}, "spec": {"finalizers": ["kubernetes"]}});
+    mesh.propose(put(namespace(name), held)).await.unwrap();
+    mesh.propose(ResourceCommand::delete(namespace(name), Reason::Operator))
+        .await
+        .unwrap();
+    mesh.get(&namespace(name)).await.is_none()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_rule_is_written_only_when_every_member_can_read_it() {
+    let router = InProcessRouter::new();
+    let mut meshes = members_of(&router, 1..=4, ROOM, &[]).await;
+    let guest = meshes.pop().unwrap();
+    let last = &meshes[2];
+    let old = Format::numbered(1);
+    last.read_only(old);
+    guest.read_only(old);
+    begin(&meshes).await;
+
+    let led = &meshes[leader(&meshes).await];
+    let from = &meshes[(leader(&meshes).await + 1) % 3];
+    assert_eq!(led.all_read().await, old);
+    from.propose(beat("n1", 0)).await.unwrap();
+    let before = led.last_applied_index().await;
+    for at in 1..=ROOM {
+        from.propose(beat("n1", at)).await.unwrap();
+    }
+    assert_eq!(
+        led.last_applied_index().await - before,
+        ROOM,
+        "each heartbeat is an entry the old member reads"
+    );
+    assert!(
+        end_of_a_namespace(from, "old").await,
+        "the rules of the oldest member decide"
+    );
+
+    last.read_only(Format::NEWEST);
+    until(async || (led.all_read().await == Format::NEWEST).then_some(())).await;
+    until(async || (from.all_read().await == Format::NEWEST).then_some(())).await;
+    assert!(!end_of_a_namespace(from, "new").await);
+    for at in 1..=ROOM {
+        from.propose(beat("n1", at)).await.unwrap();
+    }
+    let before = led.last_applied_index().await;
+    for at in 1..=ROOM {
+        from.propose(beat("n1", at)).await.unwrap();
+    }
+    assert!(led.last_applied_index().await - before <= 2);
+
+    let refused = led.admit(4, "n4".into()).await.unwrap_err().to_string();
+    assert!(refused.contains("start a newer engenho"), "{refused}");
+    guest.read_only(Format::NEWEST);
+    led.admit(4, "n4".into()).await.unwrap();
+    until(async || renewed(&guest, "n1").await.filter(|at| *at == ROOM)).await;
 }

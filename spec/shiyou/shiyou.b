@@ -376,6 +376,11 @@ def promises()
       ],
       [
         :truth,
+        "a new rule is written only when every member can read it",
+        "Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place."
+      ],
+      [
+        :truth,
         "a reader is told how old its answer is",
         "A read of the newest asks the majority; any other carries its age, and says so in words once it is old."
       ],

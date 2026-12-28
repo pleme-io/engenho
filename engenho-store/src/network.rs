@@ -20,6 +20,7 @@ use openraft::raft::{
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::command::LoggedCommand;
+use crate::format::Format;
 use crate::state::{Heard, News};
 use crate::type_config::{ApplyResult, RaftNodeId, TypeConfig};
 
@@ -39,6 +40,7 @@ pub enum RpcRequest {
     Forward(LoggedCommand, oneshot::Sender<Forwarded>),
     ReadIndex(oneshot::Sender<ReadIndex>),
     Tell(News, oneshot::Sender<Heard>),
+    Reads(oneshot::Sender<Format>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -70,6 +72,7 @@ pub enum ForwardRefused {
 pub struct LearnerAsk {
     pub node_id: RaftNodeId,
     pub addr: String,
+    pub reads: Format,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -93,6 +96,7 @@ pub enum RpcEnvelope {
     Forward(LoggedCommand),
     ReadIndex,
     Tell(News),
+    Reads,
 }
 
 impl RpcEnvelope {
@@ -153,6 +157,11 @@ impl RpcEnvelope {
                     .map_err(closed)?;
                 encoded(rx.await.map(Ok::<_, ForwardRefused>))
             }
+            Self::Reads => {
+                let (tx, rx) = oneshot::channel();
+                inbox.send(RpcRequest::Reads(tx)).await.map_err(closed)?;
+                encoded(rx.await.map(Ok::<_, ForwardRefused>))
+            }
         }
     }
 }
@@ -193,6 +202,17 @@ pub trait MeshNetwork: RaftNetworkFactory<TypeConfig> + Clone + Send + Sync + 's
     ) -> impl std::future::Future<Output = Result<Heard, TellFailed>> + Send {
         let _ = (peer, addr, news);
         std::future::ready(Err(TellFailed("this mesh network carries no news".into())))
+    }
+
+    /// What `peer` can read of the history. A member older than the question
+    /// does not answer it.
+    fn reads(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+    ) -> impl std::future::Future<Output = Result<Format, TellFailed>> + Send {
+        let _ = (peer, addr);
+        std::future::ready(Err(TellFailed("this mesh network does not ask".into())))
     }
 }
 
@@ -263,6 +283,17 @@ impl MeshNetwork for InProcessRouter {
         let (tx, rx) = oneshot::channel();
         sender
             .send(RpcRequest::Tell(news, tx))
+            .await
+            .map_err(|_| unreachable())?;
+        rx.await.map_err(|_| unreachable())
+    }
+
+    async fn reads(&self, peer: RaftNodeId, _addr: String) -> Result<Format, TellFailed> {
+        let unreachable = || TellFailed(format!("no in-process route to node {peer}"));
+        let sender = self.lookup(peer).await.ok_or_else(unreachable)?;
+        let (tx, rx) = oneshot::channel();
+        sender
+            .send(RpcRequest::Reads(tx))
             .await
             .map_err(|_| unreachable())?;
         rx.await.map_err(|_| unreachable())

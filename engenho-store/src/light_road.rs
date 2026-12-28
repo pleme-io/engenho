@@ -9,6 +9,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::command::{LoggedCommand, ResourceCommand};
+use crate::format::{Format, Readers};
 use crate::lease::Lease;
 use crate::mesh::{Registration, StoreBackend};
 use crate::network::{ForwardRefused, Forwarded, TellFailed};
@@ -72,6 +73,7 @@ impl NewsGate {
 #[derive(Debug)]
 pub(crate) struct LightRoad {
     lease: Arc<Lease>,
+    readers: Arc<Readers>,
     room: AtomicU64,
     always_kept: std::sync::OnceLock<BTreeSet<LightClass>>,
     raising: tokio::sync::Mutex<()>,
@@ -84,9 +86,10 @@ impl LightRoad {
         self.lease.bend_clock(ahead, percent);
     }
 
-    pub(crate) fn under(lease: Arc<Lease>) -> Self {
+    pub(crate) fn under(lease: Arc<Lease>, readers: Arc<Readers>) -> Self {
         Self {
             lease,
+            readers,
             room: AtomicU64::new(0),
             always_kept: std::sync::OnceLock::new(),
             raising: tokio::sync::Mutex::new(()),
@@ -117,7 +120,7 @@ impl LightRoad {
         if !command.command().may_be_told() {
             return Ok(command);
         }
-        if self.room() == 0 {
+        if self.room() == 0 || self.readers.all_read(raft, store).await < Format::LIGHT {
             if store.read(crate::state::ResourceCatalog::room).await > 0 {
                 self.settle(raft, store, me).await.map_err(Err)?;
             }
@@ -230,6 +233,12 @@ pub(crate) async fn tell_the_rest(
     loop {
         metrics.borrow_and_update();
         while tasks.try_join_next().is_some() {}
+        if led_term(&raft, me).is_ok()
+            && light.readers.all_read(&raft, &store).await < Format::LIGHT
+        {
+            tokio::time::sleep(TELLER_TICK).await;
+            continue;
+        }
         let settled = match led_term(&raft, me) {
             Ok(_) => light.settle(&raft, &store, me).await.ok(),
             Err(_) => None,
@@ -276,7 +285,7 @@ pub(crate) async fn tell_the_rest(
     }
 }
 
-fn members_but(raft: &Raft<TypeConfig>, me: RaftNodeId) -> BTreeMap<RaftNodeId, String> {
+pub(crate) fn members_but(raft: &Raft<TypeConfig>, me: RaftNodeId) -> BTreeMap<RaftNodeId, String> {
     raft.metrics()
         .borrow()
         .membership_config

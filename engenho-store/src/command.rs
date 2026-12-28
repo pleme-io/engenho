@@ -380,7 +380,7 @@ impl ResourceCommand {
 ///
 /// `Put`, `Patch` (server-side apply included) and `Delete` read it; `Txn`
 /// applies the same way under every version.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApplySemantics {
     /// Before T3.5: a `Put` or `Patch` that passes its precondition consumes
@@ -501,6 +501,14 @@ impl LoggedCommand {
             upon: None,
         }
         .with_deletion_generation(DeletionGeneration::Bumped)
+    }
+
+    /// The same command under rules no newer than `rules`, for members that
+    /// read no more than those.
+    #[must_use]
+    pub(crate) fn no_newer_than(mut self, rules: ApplySemantics) -> Self {
+        self.semantics = self.semantics.min(rules);
+        self
     }
 
     /// Mark what this entry's `Delete` does to the generation of an object

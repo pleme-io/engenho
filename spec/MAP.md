@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 62 | 141 | 13 | 0 |
+| 63 | 140 | 13 | 0 |
 
 ```mermaid
 flowchart LR
@@ -307,7 +307,7 @@ flowchart TD
   leave["leave · 11<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
-  renew["renew · 9<br/>a chart changes what machines are made of"]
+  renew["renew · 8<br/>a chart changes what machines are made of"]
   span["span · 21<br/>many systems answer as one, and a namespace can move between them"]
   reshape["reshape · 8<br/>a system is split, joined to another or redrawn while it serves"]
   split["split · 4<br/>one system writes faster than one log allows"]
@@ -476,7 +476,6 @@ flowchart TD
 - ⚪ **every ground a system can stand on starts and ends cleanly**. Given, tended and own are each raised and taken down on the simulated cloud.
 - ⚪ **a system on its own ground cannot remove what it stands on**. To delete or replace the ground takes a hand from outside.
 - ⚪ **a new image takes one machine before it takes the rest**. The first must be ready and stay ready; the image before it is kept.
-- ⚪ **a new rule is written only when every member can read it**. A leader on a newer engenho writes as the oldest member reads, so the older one can return until the last machine is new.
 - ⚪ **a new machine is ready before the one it replaces is asked to go**. One more is made, never one fewer, and an upgrade that stops half way is a whole system.
 - ⚪ **a seat is handed over and there is never one too few**. The new voter has caught up before it is counted, and the lead moves before the old voter goes.
 - ⚪ **a system of one is upgraded through a second**. Its one machine is replaced as any other is: the second follows, takes the seat, and the first goes.
@@ -789,6 +788,7 @@ Each is held by a test of the same name.
 | hands | The mesh is in it, off until a config names the system and where to bind. |
 | hands | Each writes against the version it read, so the second is refused and looks again. |
 | truth | Affinity, spread and gates are judged by whoever places a pod, and a rule nobody can read refuses every node by name. |
+| truth | Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place. |
 | truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |
 | truth | The spec is read by people and checks, so it is no input of the binary. |

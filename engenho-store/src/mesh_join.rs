@@ -1,6 +1,7 @@
 use engenho_control_types::pin::Spki;
 use serde::{Deserialize, Serialize};
 
+use crate::format::Format;
 use crate::network::LearnerVerdict;
 use crate::type_config::RaftNodeId;
 
@@ -65,6 +66,8 @@ pub(crate) struct JoinRequest {
     pub(crate) node_id: RaftNodeId,
     pub(crate) addr: String,
     pub(crate) nonce: String,
+    #[serde(default)]
+    pub(crate) reads: Format,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +105,7 @@ mod tests {
             node_id: 1 << 52,
             addr: "127.0.0.1:7946".into(),
             nonce: "00".into(),
+            reads: Format::NEWEST,
         }
     }
 

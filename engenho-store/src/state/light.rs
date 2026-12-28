@@ -113,6 +113,11 @@ fn custom_kinds(resources: &BTreeMap<ResourceKey, Stored>) -> CustomKinds {
 }
 
 impl ResourceCatalog {
+    /// Whether the history holds entries only a light-reading member reads.
+    pub(crate) fn had_light(&self) -> bool {
+        self.history.numbers().term > 0
+    }
+
     pub(crate) fn room(&self) -> u64 {
         self.history.numbers().room
     }

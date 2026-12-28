@@ -18,6 +18,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 use crate::command::LoggedCommand;
+use crate::format::Format;
 use crate::mesh_join::{JoinAnswer, JoinGate, JoinRequest, Sealed};
 use crate::network::{
     ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, ReadIndex, RpcEnvelope,
@@ -419,6 +420,7 @@ impl QuicRouter {
                 node_id: self.spki().mesh_node_id(),
                 addr: me.to_string(),
                 nonce: nonce.clone(),
+                reads: Format::NEWEST,
             };
             let sealed = gate.seal_request(&request).map_err(std::io::Error::other)?;
             let frame =
@@ -546,6 +548,18 @@ impl MeshNetwork for QuicRouter {
             .await
             .map_err(|e| TellFailed(e.to_string()))
     }
+
+    async fn reads(&self, peer: RaftNodeId, addr: String) -> Result<Format, TellFailed> {
+        let network = QuicNetwork {
+            target: peer,
+            addr,
+            router: self.clone(),
+        };
+        network
+            .call::<Format, ForwardRefused>(&RpcEnvelope::Reads, FORWARD_TTL)
+            .await
+            .map_err(|e| TellFailed(e.to_string()))
+    }
 }
 
 async fn accept(endpoint: quinn::Endpoint, serving: Arc<Serving>) {
@@ -651,6 +665,7 @@ fn judge(gate: &JoinGate, request: &JoinRequest, caller: Spki) -> Result<Learner
     Ok(LearnerAsk {
         node_id: request.node_id,
         addr: request.addr.clone(),
+        reads: request.reads,
     })
 }
 

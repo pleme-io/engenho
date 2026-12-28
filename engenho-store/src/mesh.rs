@@ -22,6 +22,7 @@ use crate::at_rest::SealFault;
 use crate::comeback::{self, Comeback};
 use crate::command::{LoggedCommand, Reason, ResourceCommand, TxnOp};
 use crate::fjall_store::{FjallStore, Flushed, ImageTripwire};
+use crate::format::{Format, Readers};
 use crate::lease::{Lease, Noting};
 use crate::light_road::{self, LightRoad, NewsGate};
 use crate::network::{
@@ -335,6 +336,8 @@ pub(crate) trait Registration: Send + Sync {
         addr: String,
         news: News,
     ) -> BoxFuture<'_, Result<Heard, TellFailed>>;
+
+    fn reads(&self, peer: RaftNodeId, addr: String) -> BoxFuture<'_, Result<Format, TellFailed>>;
 }
 
 impl<N: MeshNetwork> Registration for N {
@@ -367,6 +370,10 @@ impl<N: MeshNetwork> Registration for N {
     ) -> BoxFuture<'_, Result<Heard, TellFailed>> {
         Box::pin(MeshNetwork::tell(self, peer, addr, news))
     }
+
+    fn reads(&self, peer: RaftNodeId, addr: String) -> BoxFuture<'_, Result<Format, TellFailed>> {
+        Box::pin(MeshNetwork::reads(self, peer, addr))
+    }
 }
 
 /// How many of the longest elections a member waits for the others before it
@@ -391,6 +398,7 @@ pub struct StoreMesh {
     rpc_pump: OwnedTask,
     deletion_generation: crate::command::DeletionGeneration,
     light: Arc<LightRoad>,
+    readers: Arc<Readers>,
     teller: Option<OwnedTask>,
     comeback: Arc<Comeback>,
     freshness: crate::freshness::Freshness,
@@ -670,11 +678,14 @@ impl StoreMesh {
 
         router.register(node_id, tx_rpc).await;
 
+        let registry: Arc<dyn Registration> = Arc::new(router.clone());
+        let readers = Arc::new(Readers::new(node_id, Arc::clone(&registry)));
         let raft_for_rpc = raft.clone();
         let gate = Arc::clone(&comeback);
         let store_for_rpc = backend.clone();
-        let light = Arc::new(LightRoad::under(Arc::clone(&lease)));
+        let light = Arc::new(LightRoad::under(Arc::clone(&lease), Arc::clone(&readers)));
         let light_for_rpc = Arc::clone(&light);
+        let readers_for_rpc = Arc::clone(&readers);
         let rpc_pump = OwnedTask::spawn(async move {
             let mut admissions = tokio::task::JoinSet::new();
             while let Some(req) = rx_rpc.recv().await {
@@ -682,9 +693,15 @@ impl StoreMesh {
                 match req {
                     RpcRequest::AddLearner(ask, reply) => {
                         let raft = raft_for_rpc.clone();
+                        let store = store_for_rpc.clone();
+                        let readers = Arc::clone(&readers_for_rpc);
                         admissions.spawn(async move {
-                            let _ = reply.send(admit_learner(&raft, node_id, ask).await);
+                            let _ = reply
+                                .send(admit_learner(&raft, &store, &readers, node_id, ask).await);
                         });
+                    }
+                    RpcRequest::Reads(reply) => {
+                        let _ = reply.send(readers_for_rpc.own());
                     }
                     RpcRequest::Tell(news, reply) => {
                         let store = store_for_rpc.clone();
@@ -702,7 +719,10 @@ impl StoreMesh {
                         let light = Arc::clone(&light_for_rpc);
                         let raft = raft_for_rpc.clone();
                         let store = store_for_rpc.clone();
+                        let readers = Arc::clone(&readers_for_rpc);
                         admissions.spawn(async move {
+                            let rules = readers.all_read(&raft, &store).await.rules();
+                            let command = command.no_newer_than(rules);
                             let _ = reply
                                 .send(lead_write(&raft, &store, &light, node_id, command).await);
                         });
@@ -759,8 +779,9 @@ impl StoreMesh {
             store: backend,
             node_id,
             listen_addr,
-            router: Arc::new(router),
+            router: registry,
             light,
+            readers,
             teller: None,
             listening: std::sync::Mutex::new(None),
             heard: std::sync::Mutex::default(),
@@ -919,7 +940,8 @@ impl StoreMesh {
 
     /// Replicate `cmd` and return what the state machine did with it.
     ///
-    /// Every proposal is logged under [`crate::command::ApplySemantics::CURRENT`]:
+    /// Every proposal is logged under the newest rules every member reads
+    /// ([`Self::all_read`]):
     /// an identical `Put` or `Patch` comes back
     /// [`crate::ResourceOp::Unchanged`] with the revision untouched.
     pub async fn propose(&self, mut cmd: ResourceCommand) -> Result<ApplyResult, StoreError> {
@@ -933,8 +955,10 @@ impl StoreMesh {
             return Err(refused);
         }
         self.stamp_births(&mut cmd).await;
-        let command =
-            LoggedCommand::proposed(cmd).with_deletion_generation(self.deletion_generation);
+        let all_read = self.readers.all_read(&self.raft, &self.store).await;
+        let command = LoggedCommand::proposed(cmd)
+            .with_deletion_generation(self.deletion_generation)
+            .no_newer_than(all_read.rules());
         if self.leader_known().0 != Some(self.node_id) {
             return self.forward(command).await;
         }
@@ -1783,6 +1807,18 @@ impl StoreMesh {
             .unwrap_or_default()
     }
 
+    /// How much of the history's form every member reads, as this one knows it.
+    /// Nothing newer is written.
+    pub async fn all_read(&self) -> Format {
+        self.readers.all_read(&self.raft, &self.store).await
+    }
+
+    /// Say that this member reads no more than `format`, as an older engenho
+    /// does, so that nothing newer is written until it says otherwise.
+    pub fn read_only(&self, format: Format) {
+        self.readers.read_only(format);
+    }
+
     async fn has_vote(&self, node: RaftNodeId) -> bool {
         let members = self.members().await;
         members.iter().any(|(id, _, votes)| *id == node && *votes)
@@ -1830,12 +1866,13 @@ impl StoreMesh {
     ///
     /// # Errors
     ///
-    /// This member does not lead, or no quorum took the change.
+    /// This member does not lead, no quorum took the change, or `node` says it
+    /// cannot read what this system writes.
     pub async fn admit(&self, node: RaftNodeId, addr: String) -> Result<(), StoreError> {
-        self.raft
-            .add_learner(node, BasicNode { addr }, false)
+        let guest = self.readers.read_by(node, addr.clone()).await;
+        self.readers
+            .admit(&self.raft, &self.store, node, addr, guest)
             .await
-            .map(|_| ())
             .map_err(|e| StoreError::ClientWriteFailed(format!("admit node {node}: {e}")))
     }
 
@@ -1902,6 +1939,8 @@ impl StoreMesh {
             rpc_pump,
             deletion_generation: _,
             light: _,
+            // Its questions end with it, and hold nothing of the store.
+            readers: _,
             teller,
             comeback: _,
             freshness: _,
@@ -2063,7 +2102,13 @@ async fn lead_write(
     }
 }
 
-async fn admit_learner(raft: &Raft<TypeConfig>, me: RaftNodeId, ask: LearnerAsk) -> LearnerVerdict {
+async fn admit_learner(
+    raft: &Raft<TypeConfig>,
+    store: &StoreBackend,
+    readers: &Readers,
+    me: RaftNodeId,
+    ask: LearnerAsk,
+) -> LearnerVerdict {
     let (leader, nodes) = {
         let metrics = raft.metrics();
         let metrics = metrics.borrow();
@@ -2080,12 +2125,12 @@ async fn admit_learner(raft: &Raft<TypeConfig>, me: RaftNodeId, ask: LearnerAsk)
             leader: leader.and_then(|l| nodes.into_iter().find(|(id, _)| *id == l)),
         };
     }
-    if let Err(e) = raft
-        .add_learner(ask.node_id, BasicNode { addr: ask.addr }, false)
+    if let Err(refusal) = readers
+        .admit(raft, store, ask.node_id, ask.addr, ask.reads)
         .await
     {
         return LearnerVerdict::Refused {
-            reason: e.to_string(),
+            reason: refusal.to_string(),
         };
     }
     let members = raft

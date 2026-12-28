@@ -102,6 +102,7 @@ pub mod command;
 pub mod data_dir_lock;
 pub mod drv_committal;
 pub mod fjall_store;
+pub mod format;
 mod freshness;
 mod image_cadence;
 mod lease;
@@ -151,6 +152,7 @@ pub use drv_committal::{
     render_drv_resource,
 };
 pub use fjall_store::{FjallStore, Flushed, IMAGE_GATE, ImageInconsistency, ImageTripwire};
+pub use format::Format;
 pub use freshness::HeldAge;
 pub use mesh::{Guard, MeshFlushed, Quiesced, StoreError, StoreMesh, default_config};
 pub use mesh_join::{JoinGate, JoinKey};

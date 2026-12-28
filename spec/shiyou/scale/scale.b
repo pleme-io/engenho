@@ -594,7 +594,7 @@ def rungs()
       gives: "the system buys and returns its own machines"
     },
     {name: :warm, owes: 5, gives: "room is ready before it is needed"},
-    {name: :renew, owes: 9, gives: "a chart changes what machines are made of"},
+    {name: :renew, owes: 8, gives: "a chart changes what machines are made of"},
     {
       name: :span,
       owes: 21,
@@ -1293,12 +1293,6 @@ def owed()
           "a machine that leaves is drained first and forgotten after",
           "a second try at one claim buys one machine"
         ]
-      ],
-      [
-        :renew,
-        "a new rule is written only when every member can read it",
-        "A leader on a newer engenho writes as the oldest member reads, so the older one can return until the last machine is new.",
-        ["two versions of engenho share one system while it is upgraded"]
       ],
       [
         :renew,
