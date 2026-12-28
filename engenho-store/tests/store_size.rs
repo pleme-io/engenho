@@ -14,7 +14,7 @@ const SMALLEST: usize = 1000;
 const SERIAL_WRITES: usize = 256;
 const CONCURRENT_WRITES: usize = 2048;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct StoreSize {
     shape: String,
     objects: usize,
@@ -24,6 +24,7 @@ struct StoreSize {
     write_p99_ms: f64,
     write_max_ms: f64,
     writes_per_second: f64,
+    kib_written_per_write: Option<f64>,
     get_us: f64,
     list_ms: f64,
     memory_mib: Option<f64>,
@@ -31,6 +32,89 @@ struct StoreSize {
     disk_mib: f64,
     start_ms: f64,
     objects_after_start: usize,
+}
+
+/// The worst a store may measure. What is counted (bytes, memory) sits close to
+/// what was measured on 2026-12-28; what is timed is some five times wider,
+/// because the machine that measures has other work.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    memory_mib: f64,
+    memory_kib_per_object: f64,
+    kib_written_per_write: f64,
+    write_p50_ms: f64,
+    write_p99_ms: f64,
+    write_max_ms: f64,
+    writes_per_second: f64,
+    get_us: f64,
+    start_ms: f64,
+    start_us_per_object: f64,
+}
+
+const RECORDS: Limits = Limits {
+    memory_mib: 220.0,
+    memory_kib_per_object: 48.0,
+    kib_written_per_write: 24.0,
+    write_p50_ms: 8.0,
+    write_p99_ms: 30.0,
+    write_max_ms: 200.0,
+    writes_per_second: 120.0,
+    get_us: 100.0,
+    start_ms: 500.0,
+    start_us_per_object: 150.0,
+};
+
+const IMAGE: Limits = Limits {
+    memory_mib: 280.0,
+    memory_kib_per_object: 56.0,
+    kib_written_per_write: 2048.0,
+    write_max_ms: 10_000.0,
+    start_us_per_object: 250.0,
+    ..RECORDS
+};
+
+impl StoreSize {
+    fn worse_than(&self, limits: &Limits) -> Vec<String> {
+        #[allow(clippy::cast_precision_loss)]
+        let objects = self.objects as f64;
+        let memory = limits.memory_mib + limits.memory_kib_per_object * objects / 1024.0;
+        let start = limits.start_ms + limits.start_us_per_object * objects / 1000.0;
+        let most = [
+            ("memory_peak_mib", self.memory_peak_mib, memory),
+            (
+                "kib_written_per_write",
+                self.kib_written_per_write,
+                limits.kib_written_per_write,
+            ),
+            ("write_p50_ms", Some(self.write_p50_ms), limits.write_p50_ms),
+            ("write_p99_ms", Some(self.write_p99_ms), limits.write_p99_ms),
+            ("write_max_ms", Some(self.write_max_ms), limits.write_max_ms),
+            ("get_us", Some(self.get_us), limits.get_us),
+            ("start_ms", Some(self.start_ms), start),
+        ];
+        let slow = (self.writes_per_second < limits.writes_per_second).then(|| {
+            let least = limits.writes_per_second;
+            format!(
+                "writes_per_second {} is under {least}",
+                self.writes_per_second
+            )
+        });
+        most.into_iter()
+            .filter_map(|(name, said, limit)| {
+                let said = said?;
+                (said > limit).then(|| format!("{name} {said} is over {limit}"))
+            })
+            .chain(slow)
+            .collect()
+    }
+}
+
+fn limits(shape: &str) -> &'static Limits {
+    match shape {
+        "image" => &IMAGE,
+        "records" => &RECORDS,
+        other => panic!("no limits for {other}"),
+    }
 }
 
 async fn open(dir: &Path) -> StoreMesh {
@@ -56,6 +140,12 @@ fn memory_mib(field: &str) -> Option<f64> {
     Some(kib / 1024.0)
 }
 
+fn bytes_written() -> Option<u64> {
+    let io = std::fs::read_to_string("/proc/self/io").ok()?;
+    let line = io.lines().find(|l| l.starts_with("wchar:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
 fn bytes_under(dir: &Path) -> u64 {
     std::fs::read_dir(dir)
         .unwrap()
@@ -78,10 +168,14 @@ async fn measure(objects: usize) -> StoreSize {
     let fill = put_many(&store, 0..objects, 0).await;
 
     let mut serial = Vec::with_capacity(SERIAL_WRITES);
+    let written = bytes_written();
     for n in 0..SERIAL_WRITES {
         serial.push(put(&store, n * 7919 % objects, 1).await);
     }
     serial.sort_unstable();
+    let written = written
+        .zip(bytes_written())
+        .map(|(before, after)| after - before);
 
     let busy = put_many(
         &store,
@@ -130,6 +224,7 @@ async fn measure(objects: usize) -> StoreSize {
         write_p99_ms: ms(serial[SERIAL_WRITES * 99 / 100]),
         write_max_ms: ms(serial[SERIAL_WRITES - 1]),
         writes_per_second: CONCURRENT_WRITES as f64 / busy.as_secs_f64(),
+        kib_written_per_write: written.map(|w| w as f64 / 1024.0 / SERIAL_WRITES as f64),
         get_us: ms(get) * 1000.0,
         list_ms: ms(list),
         memory_mib: memory,
@@ -180,5 +275,50 @@ fn the_store_says_how_fast_and_how_large_it_can_be() {
         assert!(said.write_p50_ms <= said.write_p99_ms && said.write_p99_ms <= said.write_max_ms);
         assert!(said.writes_per_second > 0.0 && said.start_ms > 0.0);
         assert_eq!(said.memory_mib.is_some(), cfg!(target_os = "linux"));
+        let worse = said.worse_than(limits(&said.shape));
+        assert!(worse.is_empty(), "{objects} objects: {worse:?}");
+    }
+}
+
+#[test]
+fn a_slower_store_is_refused_before_it_ships() {
+    let good = StoreSize {
+        shape: "records".into(),
+        objects: 100_000,
+        object_bytes: 1219,
+        fill_seconds: 175.2,
+        write_p50_ms: 1.66,
+        write_p99_ms: 3.96,
+        write_max_ms: 6.37,
+        writes_per_second: 483.0,
+        kib_written_per_write: Some(12.0),
+        get_us: 19.1,
+        list_ms: 1601.0,
+        memory_mib: Some(4069.0),
+        memory_peak_mib: Some(4079.0),
+        disk_mib: 172.0,
+        start_ms: 3145.0,
+        objects_after_start: 100_000,
+    };
+    assert!(good.worse_than(&RECORDS).is_empty());
+    type Harm = (&'static str, fn(&mut StoreSize));
+    let harms: [Harm; 8] = [
+        ("memory_peak_mib", |s| s.memory_peak_mib = Some(5000.0)),
+        ("kib_written_per_write", |s| {
+            s.kib_written_per_write = Some(60.0);
+        }),
+        ("write_p50_ms", |s| s.write_p50_ms = 10.0),
+        ("write_p99_ms", |s| s.write_p99_ms = 61.0),
+        ("write_max_ms", |s| s.write_max_ms = 1685.0),
+        ("writes_per_second", |s| s.writes_per_second = 61.0),
+        ("get_us", |s| s.get_us = 1000.0),
+        ("start_ms", |s| s.start_ms = 20_000.0),
+    ];
+    for (name, harm) in harms {
+        let mut bad = good.clone();
+        harm(&mut bad);
+        let worse = bad.worse_than(limits("records"));
+        assert_eq!(worse.len(), 1, "{name}: {worse:?}");
+        assert!(worse[0].starts_with(name), "{worse:?}");
     }
 }

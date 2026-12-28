@@ -484,15 +484,10 @@ end
 @doc """
 rungs: the steps in the order they are built, each with what a person can do after it. `owes` is how many debts it has, so one cannot be dropped in silence: paying it or adding one changes this number too.
 
-    length(rungs) #=> 17
+    length(rungs) #=> 16
 """
 def rungs()
   [
-    {
-      name: :measure,
-      owes: 1,
-      gives: "the size and speed of one store are known"
-    },
     {
       name: :trial,
       owes: 9,
@@ -567,18 +562,12 @@ end
 @doc """
 owed: what must be built, in order. `name` is the test that will hold it, `after` what must come first. When a test by that name exists the check says so, and the debt becomes a promise.
 
-    owed[0][:rung] #=> :measure
+    owed[0][:rung] #=> :trial
 """
 def owed()
   map(
     (o) -> {rung: o[0], name: o[1], says: o[2], after: o[3]},
     [
-      [
-        :measure,
-        "a slower store is refused before it ships",
-        "The numbers are a check, so a gain stays gained.",
-        []
-      ],
       [
         :trial,
         "members join and leave while the judge looks on",

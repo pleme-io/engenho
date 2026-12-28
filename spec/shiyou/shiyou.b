@@ -160,6 +160,11 @@ def promises()
       ],
       [
         :truth,
+        "a slower store is refused before it ships",
+        "`store-size` measures both forms and fails past a limit: bytes written for each write, memory for each object, and wide limits on time."
+      ],
+      [
+        :truth,
         "a store of records writes only what changed",
         "Where a node asks for it, each object is its own record on disk. The whole state in one piece is still the default."
       ],

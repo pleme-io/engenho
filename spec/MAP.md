@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 30 | 155 | 19 | 0 |
+| 31 | 154 | 19 | 0 |
 
 ```mermaid
 flowchart LR
@@ -295,7 +295,6 @@ In building order. The name is the test that will hold it. An arrow means a step
 
 ```mermaid
 flowchart TD
-  measure["measure · 1<br/>the size and speed of one store are known"]
   trial["trial · 9<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 7<br/>a program written for Kubernetes finds what it was promised"]
@@ -337,10 +336,6 @@ flowchart TD
   bind --> reshape
   leave --> split
 ```
-
-### measure: the size and speed of one store are known
-
-- ⚪ **a slower store is refused before it ships**. The numbers are a check, so a gain stays gained.
 
 ### trial: what clients saw under faults is judged, and a rare failure can be played again
 
@@ -768,6 +763,7 @@ Each is held by a test of the same name.
 | truth | A second node can join, follow and write through the leader, in a build that has the mesh. |
 | truth | A build with no mesh says so instead of running alone in silence. |
 | truth | Writes a second, delay, memory, disk and time to start, at a thousand, ten thousand and a hundred thousand objects. Every later size is chosen from these. |
+| truth | `store-size` measures both forms and fails past a limit: bytes written for each write, memory for each object, and wide limits on time. |
 | truth | Where a node asks for it, each object is its own record on disk. The whole state in one piece is still the default. |
 | truth | What is asked and what is seen differ inside one object, and a node's lease differs from a leader's. A status that cannot be seen again is told apart from one that can. |
 | truth | The quorum commits a ceiling, numbers under it are given from memory, and a new leader starts above it. |
