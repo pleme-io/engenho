@@ -73,33 +73,56 @@ const IMAGE: Limits = Limits {
     ..RECORDS
 };
 
+/// What a store is held to. A build without optimisation is not what ships, and
+/// it runs beside every other test, so its times say nothing; what it counts does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    ToItsCounts,
+    ToItsTimesToo,
+}
+
+impl Held {
+    const fn of_this_build() -> Self {
+        if cfg!(debug_assertions) {
+            Self::ToItsCounts
+        } else {
+            Self::ToItsTimesToo
+        }
+    }
+}
+
 impl StoreSize {
-    fn worse_than(&self, limits: &Limits) -> Vec<String> {
+    fn worse_than(&self, limits: &Limits, held: Held) -> Vec<String> {
         #[allow(clippy::cast_precision_loss)]
         let objects = self.objects as f64;
         let memory = limits.memory_mib + limits.memory_kib_per_object * objects / 1024.0;
         let start = limits.start_ms + limits.start_us_per_object * objects / 1000.0;
-        let most = [
+        let counted = [
             ("memory_peak_mib", self.memory_peak_mib, memory),
             (
                 "kib_written_per_write",
                 self.kib_written_per_write,
                 limits.kib_written_per_write,
             ),
+        ];
+        let timed = [
             ("write_p50_ms", Some(self.write_p50_ms), limits.write_p50_ms),
             ("write_p99_ms", Some(self.write_p99_ms), limits.write_p99_ms),
             ("write_max_ms", Some(self.write_max_ms), limits.write_max_ms),
             ("get_us", Some(self.get_us), limits.get_us),
             ("start_ms", Some(self.start_ms), start),
         ];
-        let slow = (self.writes_per_second < limits.writes_per_second).then(|| {
+        let times = held == Held::ToItsTimesToo;
+        let slow = (times && self.writes_per_second < limits.writes_per_second).then(|| {
             let least = limits.writes_per_second;
             format!(
                 "writes_per_second {} is under {least}",
                 self.writes_per_second
             )
         });
-        most.into_iter()
+        counted
+            .into_iter()
+            .chain(timed.into_iter().filter(|_| times))
             .filter_map(|(name, said, limit)| {
                 let said = said?;
                 (said > limit).then(|| format!("{name} {said} is over {limit}"))
@@ -275,7 +298,7 @@ fn the_store_says_how_fast_and_how_large_it_can_be() {
         assert!(said.write_p50_ms <= said.write_p99_ms && said.write_p99_ms <= said.write_max_ms);
         assert!(said.writes_per_second > 0.0 && said.start_ms > 0.0);
         assert_eq!(said.memory_mib.is_some(), cfg!(target_os = "linux"));
-        let worse = said.worse_than(limits(&said.shape));
+        let worse = said.worse_than(limits(&said.shape), Held::of_this_build());
         assert!(worse.is_empty(), "{objects} objects: {worse:?}");
     }
 }
@@ -300,7 +323,7 @@ fn a_slower_store_is_refused_before_it_ships() {
         start_ms: 3145.0,
         objects_after_start: 100_000,
     };
-    assert!(good.worse_than(&RECORDS).is_empty());
+    assert!(good.worse_than(&RECORDS, Held::ToItsTimesToo).is_empty());
     type Harm = (&'static str, fn(&mut StoreSize));
     let harms: [Harm; 8] = [
         ("memory_peak_mib", |s| s.memory_peak_mib = Some(5000.0)),
@@ -317,8 +340,11 @@ fn a_slower_store_is_refused_before_it_ships() {
     for (name, harm) in harms {
         let mut bad = good.clone();
         harm(&mut bad);
-        let worse = bad.worse_than(limits("records"));
+        let worse = bad.worse_than(limits("records"), Held::ToItsTimesToo);
         assert_eq!(worse.len(), 1, "{name}: {worse:?}");
         assert!(worse[0].starts_with(name), "{worse:?}");
+        let counts = ["memory_peak_mib", "kib_written_per_write"].contains(&name);
+        let worse = bad.worse_than(limits("records"), Held::ToItsCounts);
+        assert_eq!(!worse.is_empty(), counts, "{name}: {worse:?}");
     }
 }
