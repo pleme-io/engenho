@@ -491,6 +491,23 @@ pub enum TokenHolders {
     Off,
 }
 
+/// What is done with what an installed admission webhook answers.
+///
+/// `Enforce` is the default and upstream's behaviour: a write it refuses is
+/// refused, whoever makes it. `Audit` asks it as a dry run while the write
+/// goes on and logs once each thing it would have refused or changed: a
+/// system that ran without this may hold webhooks nobody has ever obeyed.
+/// `Off` asks none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum AdmissionWebhooks {
+    #[default]
+    Enforce,
+    Audit,
+    Off,
+}
+
 /// Which objects go when the owner they name has gone.
 ///
 /// `Every` is the default and upstream's behaviour: any served kind. `Audit`
@@ -771,6 +788,9 @@ pub struct RuntimeConfig {
     pub owner_collection: OwnerCollection,
     #[allow(missing_docs)]
     #[serde(default)]
+    pub admission_webhooks: AdmissionWebhooks,
+    #[allow(missing_docs)]
+    #[serde(default)]
     pub stored_crds: StoredCrds,
     #[allow(missing_docs)]
     #[serde(default)]
@@ -868,6 +888,7 @@ impl TieredConfig for RuntimeConfig {
             health_reasons: HealthReasons::Withheld,
             token_holders: TokenHolders::Enforce,
             owner_collection: OwnerCollection::Every,
+            admission_webhooks: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -955,6 +976,7 @@ impl TieredConfig for RuntimeConfig {
             health_reasons: HealthReasons::Named,
             token_holders: TokenHolders::Enforce,
             owner_collection: OwnerCollection::Every,
+            admission_webhooks: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1040,6 +1062,7 @@ impl TieredConfig for RuntimeConfig {
             health_reasons: self.health_reasons,
             token_holders: self.token_holders,
             owner_collection: self.owner_collection,
+            admission_webhooks: self.admission_webhooks,
             stored_crds: self.stored_crds,
             batch_protobuf: self.batch_protobuf,
             deletion_generation: self.deletion_generation,
@@ -1373,6 +1396,7 @@ mod tests {
             health_reasons: HealthReasons::Withheld,
             token_holders: TokenHolders::Enforce,
             owner_collection: OwnerCollection::Every,
+            admission_webhooks: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1866,6 +1890,31 @@ mod native_workloads_tests {
     fn a_value_outside_the_two_is_refused_at_parse() {
         assert!(
             EngenhoConfig::from_yaml_with_defaults("runtime:\n  native_workloads: detached\n")
+                .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod admission_webhooks_tests {
+    use super::AdmissionWebhooks;
+    use crate::EngenhoConfig;
+
+    #[test]
+    fn a_webhook_is_obeyed_unless_a_node_says_otherwise() {
+        let cfg = EngenhoConfig::from_yaml_with_defaults("{}\n").unwrap();
+        assert_eq!(cfg.runtime.admission_webhooks, AdmissionWebhooks::Enforce);
+        for (wire, want) in [
+            ("enforce", AdmissionWebhooks::Enforce),
+            ("audit", AdmissionWebhooks::Audit),
+            ("off", AdmissionWebhooks::Off),
+        ] {
+            let yaml = ["runtime:\n  admission_webhooks: ", wire, "\n"].concat();
+            let cfg = EngenhoConfig::from_yaml_with_defaults(&yaml).unwrap();
+            assert_eq!(cfg.runtime.admission_webhooks, want);
+        }
+        assert!(
+            EngenhoConfig::from_yaml_with_defaults("runtime:\n  admission_webhooks: some\n")
                 .is_err()
         );
     }

@@ -406,8 +406,10 @@ impl Runtime {
         }
 
         // Admission chain dispatched on every API-boundary create / patch
-        // / delete. Controller writes (Reason::Controller) never flow through
-        // a handler, so they bypass admission.
+        // / delete. A controller's writes never flow through a handler: what
+        // the workload controllers write is put to the installed webhooks
+        // alone, by `Parts::admission`. The webhooks are last, because they
+        // judge the object as it will be stored.
         //
         // The ClusterIP defaulting webhook is the FIRST registered hook: on
         // Service create with no explicit `clusterIP` it allocates a free VIP
@@ -425,7 +427,7 @@ impl Runtime {
             engenho_kubelet::kakoi::RootGrantAdmission::new(boot.native_security),
         );
         let admission = Arc::new(AdmissionChain::new(
-            vec![cluster_ip_hook, root_grant_hook],
+            vec![cluster_ip_hook, root_grant_hook, webhooks(boot, &store)],
             AdmissionMode::FailClosed,
         ));
 
@@ -3909,6 +3911,8 @@ struct Parts {
     /// announce a parent they cannot reconcile (a template of the wrong
     /// shape) on that parent, and carry on with the rest.
     events: Arc<dyn EventSink>,
+    /// What the workload controllers' writes are put to.
+    admission: Arc<AdmissionChain>,
     scheduler: Arc<ConfiguredSchedulerLoop>,
     kubelet: KubeletSlot,
     kubelet_endpoint: KubeletEndpoint,
@@ -3918,6 +3922,19 @@ struct Parts {
     router: RouterState,
     /// Renews this node's leaves; it holds them, so a respawn keeps them.
     cert_renewal: crate::cert_renewal::CertRenewalController,
+}
+
+/// The admission webhooks installed in the cluster.
+fn webhooks(boot: &BootConfig, store: &Arc<StoreMesh>) -> Arc<dyn AdmissionWebhook> {
+    use engenho_controllers::admission_webhook::Asks;
+    Arc::new(engenho_apiserver::webhook_admission::installed_webhooks(
+        store,
+        match boot.admission_webhooks {
+            engenho_config::AdmissionWebhooks::Enforce => Asks::Enforce,
+            engenho_config::AdmissionWebhooks::Audit => Asks::Audit,
+            engenho_config::AdmissionWebhooks::Off => Asks::Off,
+        },
+    ))
 }
 
 /// A child's shared piece built afresh before it is respawned
@@ -3964,6 +3981,10 @@ impl Parts {
             windows,
             csi_drivers,
             events,
+            admission: Arc::new(AdmissionChain::new(
+                vec![webhooks(boot, store)],
+                AdmissionMode::FailClosed,
+            )),
             scheduler,
             kubelet: Arc::new(ArcSwap::new(kubelet)),
             kubelet_endpoint: KubeletEndpoint::default(),
@@ -4098,28 +4119,38 @@ impl Parts {
         let store = &self.store;
         let ns = || self.ns.clone();
         let events = || self.events.clone();
+        let admission = || self.admission.clone();
         match driver {
             Driver::Deployment => self.watch(
                 driver,
-                DeploymentController::new(store.clone(), ns()).with_event_sink(events()),
+                DeploymentController::new(store.clone(), ns())
+                    .with_event_sink(events())
+                    .with_admission(admission()),
             ),
             Driver::ReplicaSet => self.watch(
                 driver,
-                ReplicaSetController::new(store.clone(), ns()).with_event_sink(events()),
+                ReplicaSetController::new(store.clone(), ns())
+                    .with_event_sink(events())
+                    .with_admission(admission()),
             ),
             Driver::StatefulSet => self.watch(
                 driver,
-                StatefulSetController::new(store.clone(), ns()).with_event_sink(events()),
+                StatefulSetController::new(store.clone(), ns())
+                    .with_event_sink(events())
+                    .with_admission(admission()),
             ),
             Driver::DaemonSet => self.watch(
                 driver,
-                DaemonSetController::new(store.clone(), ns()).with_event_sink(events()),
+                DaemonSetController::new(store.clone(), ns())
+                    .with_event_sink(events())
+                    .with_admission(admission()),
             ),
             Driver::Job => self.watch(
                 driver,
                 JobController::new(store.clone(), ns())
                     .with_selector(self.boot.job_selector)
-                    .with_event_sink(events()),
+                    .with_event_sink(events())
+                    .with_admission(admission()),
             ),
             // CronJob: parses spec.schedule (5-field cron) against the
             // WallClock and creates a batch/v1 Job from the jobTemplate on
@@ -4127,7 +4158,8 @@ impl Parts {
             Driver::CronJob => self.watch(
                 driver,
                 CronJobController::new(store.clone(), Arc::new(WallClock), ns())
-                    .with_event_sink(events()),
+                    .with_event_sink(events())
+                    .with_admission(admission()),
             ),
             Driver::PodDisruptionBudget => self.watch(
                 driver,

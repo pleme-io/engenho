@@ -1,0 +1,340 @@
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::Uri;
+use base64::Engine as _;
+use engenho_apiserver::{ApiServer, ServerSanInputs, issue_server_material, load_or_generate_ca};
+use engenho_config::{AdmissionWebhooks, EngenhoConfig, KubeletBackendKind};
+use engenho_kubelet::FakeBackend;
+use engenho_runtime::Runtime;
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use shikumi::TieredConfig;
+
+type Seen = Arc<Mutex<Vec<Value>>>;
+
+/// Labels a pod `touched`; refuses one labelled `forbidden`, and the removal
+/// of one labelled `kept`.
+async fn answer(State(seen): State<Seen>, uri: Uri, Json(review): Json<Value>) -> Json<Value> {
+    let asked = &review["request"];
+    seen.lock().unwrap().push(asked.clone());
+    let label = |object: &str, name: &str| {
+        asked[object]["metadata"]["labels"][name].as_str() == Some("yes")
+    };
+    let mut response = json!({ "uid": asked["uid"], "allowed": true });
+    if uri.path() == "/touch" {
+        let labels = &asked["object"]["metadata"]["labels"];
+        let ops = if labels.is_object() {
+            json!([{ "op": "add", "path": "/metadata/labels/touched", "value": "yes" }])
+        } else {
+            json!([{ "op": "add", "path": "/metadata/labels", "value": { "touched": "yes" } }])
+        };
+        response["patchType"] = json!("JSONPatch");
+        response["patch"] =
+            json!(base64::engine::general_purpose::STANDARD.encode(ops.to_string()));
+    } else if label("object", "forbidden")
+        || (asked["operation"] == "DELETE" && label("oldObject", "kept"))
+    {
+        response["allowed"] = json!(false);
+        response["status"] = json!({ "message": "the guard says no" });
+    }
+    Json(json!({
+        "apiVersion": "admission.k8s.io/v1",
+        "kind": "AdmissionReview",
+        "response": response,
+    }))
+}
+
+struct Guard {
+    server: ApiServer,
+    seen: Seen,
+    authority: String,
+    _dir: tempfile::TempDir,
+}
+
+impl Guard {
+    /// A server only `authority` vouches for, as `guard.default.svc`.
+    async fn stand() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = load_or_generate_ca(dir.path()).unwrap();
+        let material = issue_server_material(
+            &ca,
+            &ServerSanInputs {
+                node_name: "guard",
+                listen_ip: None,
+                extra_sans: &["guard.default.svc".parse().unwrap()],
+            },
+        )
+        .unwrap();
+        let seen = Seen::default();
+        let app = axum::Router::new()
+            .fallback(axum::routing::post(answer))
+            .with_state(seen.clone());
+        let server = ApiServer::serve_over_tls("127.0.0.1:0".parse().unwrap(), app, material)
+            .await
+            .unwrap();
+        Self {
+            server,
+            seen,
+            authority: base64::engine::general_purpose::STANDARD.encode(ca.cert_pem()),
+            _dir: dir,
+        }
+    }
+
+    fn configuration(&self, kind: &str, path: &str, service: &str, trusted: bool) -> Value {
+        let mut client = json!({
+            "service": { "namespace": "default", "name": service, "path": path }
+        });
+        if trusted {
+            client["caBundle"] = json!(self.authority);
+        }
+        json!({
+            "apiVersion": "admissionregistration.k8s.io/v1",
+            "kind": kind,
+            "metadata": { "name": "guard" },
+            "webhooks": [{
+                "name": "guard.example.io",
+                "clientConfig": client,
+                "rules": [{
+                    "operations": ["CREATE", "DELETE"],
+                    "apiGroups": [""], "apiVersions": ["v1"], "resources": ["pods"]
+                }],
+                "failurePolicy": "Fail",
+                "sideEffects": "None",
+                "admissionReviewVersions": ["v1"]
+            }]
+        })
+    }
+}
+
+struct Api {
+    client: reqwest::Client,
+    at: SocketAddr,
+    token: String,
+}
+
+impl Api {
+    async fn send(&self, method: Method, path: &str, body: Option<&Value>) -> (StatusCode, Value) {
+        let mut request = self
+            .client
+            .request(method, ["http://", &self.at.to_string(), path].concat())
+            .bearer_auth(&self.token);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let answer = request.send().await.unwrap();
+        (answer.status(), answer.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn make(&self, path: &str, body: &Value) {
+        let (status, said) = self.send(Method::POST, path, Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{path}: {said}");
+    }
+
+    async fn make_pod(&self, name: &str, labels: Value) -> (StatusCode, Value) {
+        let pod = json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": { "name": name, "labels": labels },
+            "spec": { "containers": [{ "name": "main", "image": "podinfo:6" }] }
+        });
+        self.send(Method::POST, PODS, Some(&pod)).await
+    }
+}
+
+const PODS: &str = "/api/v1/namespaces/default/pods";
+const HOOKS: &str = "/apis/admissionregistration.k8s.io/v1";
+
+async fn boot(dir: &Path, webhooks: AdmissionWebhooks) -> (Runtime, Api) {
+    let mut cfg = EngenhoConfig::prescribed_default();
+    cfg.runtime.listen_addr = "127.0.0.1:0".into();
+    support::place(&mut cfg, dir);
+    cfg.runtime.node_name = "node-A".into();
+    cfg.runtime.kubelet_backend = KubeletBackendKind::Fake;
+    cfg.runtime.leadership_timeout_seconds = 10;
+    cfg.runtime.tls.enabled = false;
+    cfg.runtime.admission_webhooks = webhooks;
+    cfg.controllers.enable.deployment = true;
+    cfg.controllers.enable.replicaset = true;
+    cfg.controllers.fallback_interval_seconds = 1;
+    cfg.controllers.debounce_milliseconds = 20;
+    let rt = Runtime::start_with_backend(cfg, Arc::new(FakeBackend::new()))
+        .await
+        .unwrap();
+    let api = Api {
+        client: reqwest::Client::new(),
+        at: rt.local_addr(),
+        token: std::fs::read_to_string(dir.join("pki/admin.token"))
+            .unwrap()
+            .trim()
+            .to_string(),
+    };
+    (rt, api)
+}
+
+/// A Service of `name` whose one endpoint is the guard.
+async fn publish(api: &Api, name: &str, at: SocketAddr) {
+    api.make(
+        "/api/v1/namespaces/default/services",
+        &json!({
+            "apiVersion": "v1", "kind": "Service",
+            "metadata": { "name": name },
+            "spec": { "ports": [{ "name": "https", "port": 443 }] }
+        }),
+    )
+    .await;
+    api.make(
+        "/api/v1/namespaces/default/endpoints",
+        &json!({
+            "apiVersion": "v1", "kind": "Endpoints",
+            "metadata": { "name": name },
+            "subsets": [{
+                "addresses": [{ "ip": at.ip().to_string() }],
+                "ports": [{ "name": "https", "port": at.port() }]
+            }]
+        }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_admission_webhook_is_called_and_its_authority_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let guard = Guard::stand().await;
+    let (rt, api) = boot(dir.path(), AdmissionWebhooks::Enforce).await;
+    publish(&api, "guard", guard.server.local_addr()).await;
+    publish(&api, "stranger", guard.server.local_addr()).await;
+    let validating = "ValidatingWebhookConfiguration";
+    let validatings = [HOOKS, "/validatingwebhookconfigurations"].concat();
+    api.make(
+        &[HOOKS, "/mutatingwebhookconfigurations"].concat(),
+        &guard.configuration("MutatingWebhookConfiguration", "/touch", "guard", true),
+    )
+    .await;
+    api.make(
+        &validatings,
+        &guard.configuration(validating, "/judge", "guard", true),
+    )
+    .await;
+
+    let (status, pod) = api.make_pod("plain", json!({ "kept": "yes" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{pod}");
+    assert_eq!(pod["metadata"]["labels"]["touched"], "yes", "{pod}");
+
+    let (status, said) = api.make_pod("bad", json!({ "forbidden": "yes" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(
+        said["message"]
+            .as_str()
+            .unwrap()
+            .contains("the guard says no"),
+        "{said}"
+    );
+
+    let plain = [PODS, "/plain"].concat();
+    let (status, _) = api.send(Method::DELETE, &plain, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a delete is asked about too");
+    assert_eq!(api.send(Method::GET, &plain, None).await.0, StatusCode::OK);
+
+    api.make(
+        "/apis/apps/v1/namespaces/default/deployments",
+        &json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": { "name": "web" },
+            "spec": {
+                "replicas": 1,
+                "selector": { "matchLabels": { "app": "web" } },
+                "template": {
+                    "metadata": { "labels": { "app": "web" } },
+                    "spec": { "containers": [{ "name": "main", "image": "podinfo:6" }] }
+                }
+            }
+        }),
+    )
+    .await;
+    let mut made = Value::Null;
+    for _ in 0..200 {
+        let (_, pods) = api
+            .send(
+                Method::GET,
+                &[PODS, "?labelSelector=app%3Dweb"].concat(),
+                None,
+            )
+            .await;
+        if let Some(pod) = pods["items"].get(0) {
+            made = pod.clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        made["metadata"]["labels"]["touched"], "yes",
+        "what a controller makes is asked about too: {made}"
+    );
+    assert!(guard.seen.lock().unwrap().iter().any(|asked| {
+        asked["userInfo"]["username"] == "system:serviceaccount:kube-system:replicaset-controller"
+            && asked["name"] == made["metadata"]["name"]
+    }));
+
+    for (service, trusted, says) in [
+        ("guard", false, "certificate"),
+        ("stranger", true, "certificate"),
+    ] {
+        let one = [validatings.as_str(), "/guard"].concat();
+        let (status, said) = api.send(Method::DELETE, &one, None).await;
+        assert_eq!(status, StatusCode::OK, "it cannot guard itself: {said}");
+        api.make(
+            &validatings,
+            &guard.configuration(validating, "/judge", service, trusted),
+        )
+        .await;
+        let before = guard.seen.lock().unwrap().len();
+        let (status, said) = api.make_pod("untold", json!({})).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{said}");
+        let why = said["message"].as_str().unwrap();
+        assert!(
+            why.contains("failed calling webhook") && why.contains(says),
+            "{service}, trusted {trusted}: {why}"
+        );
+        assert!(
+            guard.seen.lock().unwrap()[before..]
+                .iter()
+                .all(|asked| asked["object"]["metadata"]["labels"]["touched"].is_null()),
+            "a server that is not the webhook is told nothing"
+        );
+    }
+
+    rt.shutdown().await.unwrap();
+    guard.server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_audited_webhook_is_asked_and_holds_nothing_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let guard = Guard::stand().await;
+    let (rt, api) = boot(dir.path(), AdmissionWebhooks::Audit).await;
+    publish(&api, "guard", guard.server.local_addr()).await;
+    api.make(
+        &[HOOKS, "/validatingwebhookconfigurations"].concat(),
+        &guard.configuration("ValidatingWebhookConfiguration", "/judge", "guard", true),
+    )
+    .await;
+    let (status, said) = api.make_pod("bad", json!({ "forbidden": "yes" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    for _ in 0..100 {
+        if !guard.seen.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(guard.seen.lock().unwrap()[0]["dryRun"], true);
+    rt.shutdown().await.unwrap();
+    guard.server.shutdown().await.unwrap();
+}

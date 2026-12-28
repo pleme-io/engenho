@@ -61,6 +61,7 @@ pub struct DeploymentController {
 }
 
 impl_sweep_event_sink!(DeploymentController);
+crate::sweep::impl_admission!(DeploymentController);
 
 impl DeploymentController {
     #[must_use]

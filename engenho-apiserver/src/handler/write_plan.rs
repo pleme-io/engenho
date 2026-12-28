@@ -545,6 +545,7 @@ impl StoreBackedHandler {
                     client_expected,
                     &now,
                     user_info,
+                    dry_run,
                     fields,
                 )
                 .await?
@@ -592,6 +593,7 @@ impl StoreBackedHandler {
         client_expected: Option<Revision>,
         now: &str,
         user_info: &UserInfo,
+        dry_run: DryRun,
         fields: &mut PatchFields,
     ) -> Result<Planned, ApiError> {
         // ── 2. LIFECYCLE, from what the store holds. ──────────────────────
@@ -690,7 +692,9 @@ impl StoreBackedHandler {
         self.default_and_validate(&mut candidate, name, lifecycle.prior())?;
 
         // ── 9. ADMISSION, over the whole candidate. ───────────────────────
-        let mut candidate = self.admit(&lifecycle, key, candidate, user_info).await?;
+        let mut candidate = self
+            .admit(&lifecycle, key, candidate, user_info, dry_run)
+            .await?;
 
         // ── 10. SERVER-OWNED FIELDS, after admission so no webhook moves them.
         self.stamp_server_owned(&mut candidate, namespace, name, &lifecycle, now);
@@ -821,6 +825,7 @@ impl StoreBackedHandler {
         key: &ResourceKey,
         candidate: Value,
         user_info: &UserInfo,
+        dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         let Some(chain) = &self.admission else {
             return Ok(candidate);
@@ -831,6 +836,7 @@ impl StoreBackedHandler {
             Some(candidate.clone()),
             lifecycle.prior().cloned(),
             user_info,
+            dry_run,
         );
         match chain.review(request).await {
             AdmissionDecision::Allow => Ok(candidate),
@@ -840,6 +846,7 @@ impl StoreBackedHandler {
                     .map_err(|e| e.admission_error(&self.version, &self.kind))
             }
             AdmissionDecision::Deny(reason) => Err(ApiError::Forbidden(reason)),
+            AdmissionDecision::Unanswered(why) => Err(ApiError::Internal(why)),
         }
     }
 

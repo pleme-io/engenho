@@ -30,6 +30,14 @@ pub enum ControllerError {
     #[error("reclaim: {0}")]
     Reclaim(#[from] ReclaimError),
 
+    /// An admission webhook refused what the controller would write.
+    #[error("{0}")]
+    Refused(String),
+
+    /// An admission webhook that had to answer did not.
+    #[error("{0}")]
+    Unanswered(String),
+
     /// The tick panicked, and the driver contained it (T2.7).
     ///
     /// Made only by the [`crate::WatchDriver`] around a whole tick of a
@@ -47,6 +55,8 @@ engenho_substrate::impl_error_kind! {
         (Shape(_)) => "shape",
         (Internal(_)) => "internal",
         (Reclaim(_)) => "reclaim",
+        (Refused(_)) => "refused",
+        (Unanswered(_)) => "unanswered",
         (Panicked(_)) => "panicked",
     }
 }
@@ -78,6 +88,9 @@ impl ControllerError {
     ///     snapshot, a store round-trip); the conservative default, as in
     ///     shigoto: an extra retry on the growing curve is cheaper than
     ///     wedging a controller over a condition that would have cleared.
+    ///   * `Refused` — Declarative: the webhook judged the object, and an
+    ///     Event on the parent says what it said.
+    ///   * `Unanswered` — Transient: nothing was judged.
     ///   * `Store` — by [`store_class`].
     ///   * `Reclaim` — by [`ReclaimError::class`].
     ///   * `Panicked` — Declarative: no targeted retry. A panic is a bug
@@ -90,10 +103,10 @@ impl ControllerError {
     pub const fn classify(&self) -> FailureKind {
         match self {
             Self::Store(e) => store_class(e),
-            Self::InvalidResource(_) | Self::Shape(_) | Self::Panicked(_) => {
+            Self::InvalidResource(_) | Self::Shape(_) | Self::Refused(_) | Self::Panicked(_) => {
                 FailureKind::Declarative
             }
-            Self::Internal(_) => FailureKind::Transient,
+            Self::Internal(_) | Self::Unanswered(_) => FailureKind::Transient,
             Self::Reclaim(e) => e.class(),
         }
     }
@@ -138,15 +151,19 @@ impl ControllerError {
     ///   * `Internal` — Item. It wraps a controller's own work on one
     ///     object (a directory it provisions, a tree it copies).
     ///   * `Reclaim` — Item. It is one volume's backing storage.
+    ///   * `Refused`, `Unanswered` — Item. A webhook is asked about one object.
     ///   * `Panicked` — Sweep. The panic ended the whole tick, sweep and all;
     ///     the driver makes it around the tick, never inside one.
     #[must_use]
     pub const fn scope(&self) -> ErrorScope {
         match self {
             Self::Store(e) => store_scope(e),
-            Self::InvalidResource(_) | Self::Shape(_) | Self::Internal(_) | Self::Reclaim(_) => {
-                ErrorScope::Item
-            }
+            Self::InvalidResource(_)
+            | Self::Shape(_)
+            | Self::Internal(_)
+            | Self::Refused(_)
+            | Self::Unanswered(_)
+            | Self::Reclaim(_) => ErrorScope::Item,
             Self::Panicked(_) => ErrorScope::Sweep,
         }
     }
@@ -236,6 +253,8 @@ mod tests {
                 ControllerError::Reclaim(ReclaimError::Unreclaimable(Unreclaimable::NoDeleter)),
                 "reclaim",
             ),
+            (ControllerError::Refused("x".into()), "refused"),
+            (ControllerError::Unanswered("x".into()), "unanswered"),
             (ControllerError::Panicked(PanicMessage::Opaque), "panicked"),
         ] {
             assert_eq!(e.kind(), k);
@@ -264,8 +283,11 @@ mod tests {
                 },
                 ControllerError::InvalidResource(_)
                 | ControllerError::Shape(_)
+                | ControllerError::Refused(_)
                 | ControllerError::Panicked(_) => FailureKind::Declarative,
-                ControllerError::Internal(_) => FailureKind::Transient,
+                ControllerError::Internal(_) | ControllerError::Unanswered(_) => {
+                    FailureKind::Transient
+                }
                 ControllerError::Reclaim(r) => match r {
                     ReclaimError::Unreclaimable(_) => FailureKind::Declarative,
                     ReclaimError::RemoveDir(_) | ReclaimError::CsiDelete { .. } => {
@@ -310,6 +332,8 @@ mod tests {
                 driver: m(),
                 reason: m(),
             })),
+            row(ControllerError::Refused(m())),
+            row(ControllerError::Unanswered(m())),
             row(ControllerError::Panicked(PanicMessage::Text(m()))),
         ]
     }
@@ -336,6 +360,8 @@ mod tests {
                 ControllerError::InvalidResource(_)
                 | ControllerError::Shape(_)
                 | ControllerError::Internal(_)
+                | ControllerError::Refused(_)
+                | ControllerError::Unanswered(_)
                 | ControllerError::Reclaim(_) => ErrorScope::Item,
                 ControllerError::Panicked(_) => ErrorScope::Sweep,
             };
@@ -347,7 +373,7 @@ mod tests {
     #[test]
     fn store_errors_and_panics_stop_a_sweep_and_nothing_else_does() {
         let rows = every_scope();
-        assert_eq!(rows.len(), 17, "one row per variant");
+        assert_eq!(rows.len(), 19, "one row per variant");
         for (e, want) in rows {
             assert_eq!(e.scope(), want, "{e:?}");
         }
@@ -356,7 +382,7 @@ mod tests {
     #[test]
     fn every_error_variant_maps_to_its_retry_class() {
         let rows = every_variant();
-        assert_eq!(rows.len(), 17, "one row per variant");
+        assert_eq!(rows.len(), 19, "one row per variant");
         for (e, want) in rows {
             assert_eq!(e.classify(), want, "{e:?}");
         }

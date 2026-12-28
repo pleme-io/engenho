@@ -319,6 +319,7 @@ mod tests {
 
     fn pod_req(image: &str) -> AdmissionRequest {
         AdmissionRequest {
+            dry_run: false,
             action: AdmissionAction::Put,
             key: ResourceKey::namespaced("", "v1", "Pod", "default", "x"),
             value: Some(json!({
@@ -331,6 +332,7 @@ mod tests {
 
     fn deployment_req(image: &str) -> AdmissionRequest {
         AdmissionRequest {
+            dry_run: false,
             action: AdmissionAction::Put,
             key: ResourceKey::namespaced("apps", "v1", "Deployment", "default", "x"),
             value: Some(json!({
@@ -347,6 +349,7 @@ mod tests {
 
     fn cronjob_req(image: &str) -> AdmissionRequest {
         AdmissionRequest {
+            dry_run: false,
             action: AdmissionAction::Put,
             key: ResourceKey::namespaced("batch", "v1", "CronJob", "default", "x"),
             value: Some(json!({
@@ -411,6 +414,7 @@ mod tests {
         let w = TameshiAttestationWebhook::new(v.clone());
         let r = w
             .review(&AdmissionRequest {
+                dry_run: false,
                 action: AdmissionAction::Put,
                 key: ResourceKey::namespaced("", "v1", "ConfigMap", "default", "cm"),
                 value: Some(json!({})),
@@ -432,6 +436,7 @@ mod tests {
         let w = TameshiAttestationWebhook::new(v.clone());
         let r = w
             .review(&AdmissionRequest {
+                dry_run: false,
                 action: AdmissionAction::Delete,
                 key: ResourceKey::namespaced("", "v1", "Pod", "default", "x"),
                 value: None,
@@ -450,6 +455,7 @@ mod tests {
         let w = TameshiAttestationWebhook::new(v);
         let r = w
             .review(&AdmissionRequest {
+                dry_run: false,
                 action: AdmissionAction::Patch,
                 key: ResourceKey::namespaced("", "v1", "Pod", "default", "x"),
                 value: Some(json!({"metadata": {"labels": {"new": "label"}}})),
@@ -477,6 +483,7 @@ mod tests {
         // "bad:1" intentionally unsigned.
         let w = TameshiAttestationWebhook::new(v);
         let req = AdmissionRequest {
+            dry_run: false,
             action: AdmissionAction::Put,
             key: ResourceKey::namespaced("", "v1", "Pod", "default", "x"),
             value: Some(json!({

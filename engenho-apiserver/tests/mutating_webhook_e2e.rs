@@ -99,7 +99,7 @@ async fn mutating_webhook_injects_sidecar_into_persisted_pod() {
     caller
         .set_response(
             ENDPOINT,
-            MockWebhookCaller::json_patch_review("inject-uid", &injector_ops()),
+            MockWebhookCaller::json_patch_review(MockWebhookCaller::ECHO, &injector_ops()),
         )
         .await;
 
@@ -272,7 +272,7 @@ async fn failure_policy_fail_rejects_pod_when_webhook_errors() {
         .await
         .unwrap();
 
-    // The webhook errors → failurePolicy=Fail → 403 + nothing committed.
+    // The webhook errors → failurePolicy=Fail → 500 + nothing committed.
     let resp = client
         .post(format!("http://{addr}/api/v1/namespaces/default/pods"))
         .json(&pod_body())
@@ -281,8 +281,8 @@ async fn failure_policy_fail_rejects_pod_when_webhook_errors() {
         .unwrap();
     assert_eq!(
         resp.status(),
-        reqwest::StatusCode::FORBIDDEN,
-        "failurePolicy=Fail + webhook error → 403"
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        "nothing was judged, so it is no refusal: upstream's 500"
     );
     assert!(
         store.get(&pod_key()).await.is_none(),

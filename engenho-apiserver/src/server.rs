@@ -120,7 +120,7 @@ impl ApiServer {
         let router: Router = build(state);
 
         match tls {
-            Some(material) => Self::start_tls(addr, router, material).await,
+            Some(material) => Self::serve_over_tls(addr, router, material).await,
             None => Self::start_plain(addr, router).await,
         }
     }
@@ -162,7 +162,12 @@ impl ApiServer {
     /// [`crate::pki::VerifiedClientCert`] extension; the authn middleware's
     /// X509 stage reads it. When `None`, the server runs with no client auth
     /// (the pre-authn behavior).
-    async fn start_tls(
+    /// Serve any `router` over TLS with `material`: what a server engenho
+    /// calls is stood up with in a test.
+    ///
+    /// # Errors
+    /// When the address cannot be bound or the material does not read.
+    pub async fn serve_over_tls(
         addr: SocketAddr,
         router: Router,
         material: TlsMaterial,

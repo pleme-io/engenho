@@ -37,7 +37,7 @@ A pod may carry blue's `access` value as the annotation `kakoi.pleme.io/access`.
 
 `runAsUser: 0`, `privileged`, `allowPrivilegeEscalation: true` and a `capabilities.add` other than `NET_BIND_SERVICE` need the pod annotation `kakoi.pleme.io/root`, whose value is the reason. With no grant that one pod is refused, by name. A grant keeps the daemon's identity and no enclosure.
 
-Only `system:masters` may add or change a grant, on a pod or in a workload's template (`kakoi::admit`, at the API boundary). A controller's own writes pass no admission, so a grant is caught where a template arrives. Under `audit` a write that `enforce` would refuse logs a warning instead.
+Only `system:masters` may add or change a grant, on a pod or in a workload's template (`kakoi::admit`, at the API boundary). A controller's own writes are put to the installed webhooks and not to this check, so a grant is caught where a template arrives. Under `audit` a write that `enforce` would refuse logs a warning instead.
 
 A `runAsUser` at pod level now reaches its containers, as Kubernetes specifies. It was silently dropped before.
 
@@ -114,6 +114,23 @@ The etcd facade serves every Secret, so it binds only when `runtime.etcd_listen_
 ## A token and who it was made for
 
 A ServiceAccount token names an account, and a pod's token names its pod. Every request asks the store whether both are still there with the uids they had, so a token stops working within a minute of either going. `runtime.token_holders` is `enforce` by default; `audit` lets the request pass and logs each case once, for bringing a running system across; `off` does not look. A member that is behind asks for the newest state before it refuses anybody. Every living namespace has a `default` account, made again if it is deleted. A token can be bound to a Pod only, and a request to bind one to another kind is refused by name.
+
+## The guards somebody installs
+
+Every create, update and delete is put to the admission webhooks installed in the cluster, whoever makes it: a client, or one of engenho's own controllers making a pod, under the name upstream's controller has (`system:serviceaccount:kube-system:replicaset-controller`).
+
+| | |
+|---|---|
+| ✅ who answers | with a `caBundle`, only a server one of its authorities vouches for, by the name `<service>.<namespace>.svc`; public authorities do not count |
+| ✅ where it is dialled | a ready endpoint of the Service, never its cluster IP, so it works where the kernel routes none |
+| ✅ no answer | `failurePolicy: Fail` refuses the write with a 500 and says why; `Ignore` lets it go on and logs |
+| ✅ order | the mutating ones, by name, then the validating ones over the object as it will be stored |
+| ✅ a way out | the webhook configurations themselves are never put to a webhook |
+| ⚪ not asked yet | a status, a scale, an exec; its `matchConditions` are not read, so it is asked every time its rules match |
+
+`runtime.admission_webhooks` is `enforce` by default. `audit` asks each one as a dry run while the write goes on, and logs once each thing it would have refused or changed: read that log before enforcing on a system that ran without this. `off` asks none.
+
+engenho checks certificates with rustls, which refuses one marked as an authority when a server presents it as its own. Upstream takes it.
 
 ## Secrets at rest
 

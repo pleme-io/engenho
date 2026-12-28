@@ -506,6 +506,7 @@ async fn reconcile_parent<T: OwnedChildrenReconciler + ?Sized>(
     // a child delete the store answered NoOp (already gone) is no change.
     let mut effect = Effect::Unchanged;
     let mut parent_written = false;
+    let mut refused = None;
     for mut command in delta.commands {
         parent_written |=
             matches!(&command, ResourceCommand::Patch { key, .. } if key == parent_key);
@@ -529,6 +530,13 @@ async fn reconcile_parent<T: OwnedChildrenReconciler + ?Sized>(
             }
             ChildWrite::Propose => {}
         }
+        let command = match this.sweep().admitted(store, command).await {
+            Ok(command) => command,
+            Err(e) => {
+                refused = Some(e);
+                break;
+            }
+        };
         effect = effect.and(Effect::of(store.propose(command).await?.op));
     }
 
@@ -556,7 +564,12 @@ async fn reconcile_parent<T: OwnedChildrenReconciler + ?Sized>(
         effect = effect.and(status.effect());
     }
 
-    Ok(ObjectOutcome::from(effect))
+    // The status above says what the parent has; the refusal is still the
+    // parent's failure.
+    match refused {
+        Some(e) => Err(e),
+        None => Ok(ObjectOutcome::from(effect)),
+    }
 }
 
 #[cfg(test)]

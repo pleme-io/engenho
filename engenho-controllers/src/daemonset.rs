@@ -88,6 +88,7 @@ pub struct DaemonSetController {
 }
 
 impl_sweep_event_sink!(DaemonSetController);
+crate::sweep::impl_admission!(DaemonSetController);
 
 impl DaemonSetController {
     /// Construct with optional namespace scope (`None` = all namespaces).

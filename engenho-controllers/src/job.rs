@@ -135,6 +135,7 @@ pub struct JobController {
 }
 
 impl_sweep_event_sink!(JobController);
+crate::sweep::impl_admission!(JobController);
 
 impl JobController {
     /// New controller with optional namespace scope.
@@ -473,6 +474,7 @@ pub struct CronJobController {
 }
 
 impl_sweep_event_sink!(CronJobController);
+crate::sweep::impl_admission!(CronJobController);
 
 impl CronJobController {
     /// New controller with the given clock + optional namespace scope.
@@ -774,10 +776,14 @@ impl CronJobController {
                 // it is left alone (I3). It still counts as active for
                 // Forbid, since its pods may still run.
                 for (k, _) in active.iter().filter(|(_, job)| !job.is_terminating()) {
-                    let applied = self
-                        .store
-                        .propose(ResourceCommand::delete(k.clone(), Reason::Controller))
+                    let command = self
+                        .sweep
+                        .admitted(
+                            &self.store,
+                            ResourceCommand::delete(k.clone(), Reason::Controller),
+                        )
                         .await?;
+                    let applied = self.store.propose(command).await?;
                     replaced = replaced.and(Effect::of(applied.op));
                 }
             }
@@ -789,15 +795,19 @@ impl CronJobController {
             return Ok(CronTickOutcome::Skipped);
         };
         let job_key = ResourceKey::namespaced("batch", "v1", "Job", job_ns, &job_name);
-        let created = self
-            .store
-            .propose(ResourceCommand::Put {
-                key: job_key,
-                value: job,
-                expected: None,
-                reason: Reason::Controller,
-            })
+        let command = self
+            .sweep
+            .admitted(
+                &self.store,
+                ResourceCommand::Put {
+                    key: job_key,
+                    value: job,
+                    expected: None,
+                    reason: Reason::Controller,
+                },
+            )
             .await?;
+        let created = self.store.propose(command).await?;
 
         // Patch status: lastScheduleTime + an active ref to the new Job.
         let active_ref = json!({

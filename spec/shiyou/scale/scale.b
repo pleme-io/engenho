@@ -500,7 +500,7 @@ def rungs()
     },
     {
       name: :face,
-      owes: 5,
+      owes: 7,
       gives: "a program written for Kubernetes finds what it was promised"
     },
     {
@@ -648,8 +648,14 @@ def owed()
       ],
       [
         :face,
-        "an admission webhook is called and its authority is checked",
-        "Today one can be made and is never asked, so a guard somebody installed guards nothing.",
+        "a webhook is asked about a status and an exec",
+        "What is written or opened under an object goes round the guards on it today.",
+        []
+      ],
+      [
+        :face,
+        "a webhook is asked only when its conditions hold",
+        "Its match conditions are not read, so it is asked too often and never too seldom.",
         []
       ],
       [
@@ -657,6 +663,12 @@ def owed()
         "a custom kind is converted by its own webhook",
         "Two versions of one kind are served, as its owner wrote.",
         []
+      ],
+      [
+        :face,
+        "a webhook knows a custom kind by its other versions",
+        "Its rules name one version, and an object written in another passes it.",
+        ["a custom kind is converted by its own webhook"]
       ],
       [
         :face,

@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 39 | 149 | 18 | 0 |
+| 40 | 151 | 17 | 0 |
 
 ```mermaid
 flowchart LR
@@ -298,7 +298,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 flowchart TD
   trial["trial · 5<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
-  face["face · 5<br/>a program written for Kubernetes finds what it was promised"]
+  face["face · 7<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
@@ -359,8 +359,10 @@ flowchart TD
 
 ### face: a program written for Kubernetes finds what it was promised
 
-- ⚪ **an admission webhook is called and its authority is checked**. Today one can be made and is never asked, so a guard somebody installed guards nothing.
+- ⚪ **a webhook is asked about a status and an exec**. What is written or opened under an object goes round the guards on it today.
+- ⚪ **a webhook is asked only when its conditions hold**. Its match conditions are not read, so it is asked too often and never too seldom.
 - ⚪ **a custom kind is converted by its own webhook**. Two versions of one kind are served, as its owner wrote.
+- ⚪ **a webhook knows a custom kind by its other versions**. Its rules name one version, and an object written in another passes it.
 - ⚪ **a group served by another server is reached through engenho**. Aggregation: the kind is stored today and does nothing.
 - ⚪ **a namespace given a share is refused past it**. The quota kinds are stored today, and nothing obeys them.
 - ⚪ **one busy caller cannot starve the rest**. Callers wait in their own lines, and leases and nodes go first.
@@ -557,7 +559,6 @@ Read from the code. When the code changes, the check says so.
 | the history a watch goes on from is lost at a restart | `engenho-store/src/state.rs` | a watch goes on after a restart |
 | callers have no lines of their own, so one can starve the rest | `engenho-apiserver/src` | one busy caller cannot starve the rest |
 | the etcd door refuses every write | `engenho-etcd/src/server.rs` | a kube apiserver we did not write runs on engenho |
-| an admission webhook somebody installs is never called | `engenho-runtime/src/runtime.rs` | an admission webhook is called and its authority is checked |
 | an api group served elsewhere is stored and never reached | `engenho-controllers/src/served_capability.rs` | a group served by another server is reached through engenho |
 
 ## Decided
@@ -788,6 +789,7 @@ Each is held by a test of the same name.
 | faces | Secrets are sealed on disk and still readable after a restart. |
 | hands | The daemon can be replaced while its pods run on, where a node asks for that. |
 | truth | A delete says whether it goes first, goes behind, or stays; a node may only log it while it is brought across. |
+| truth | Whoever writes, a controller too; a node may only log what one would have said while it is brought across. |
 | truth | Every request asks whether both are still there; a node may only log it while it is brought across. |
 | hands | `nix:x86_64-linux=<closure>,aarch64-darwin=<closure>`: a node takes its own, and one that has none is passed over. |
 | hands | A closure that cannot be had is named, never waited for in silence. |

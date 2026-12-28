@@ -735,15 +735,28 @@ impl StoreBackedHandler {
     /// (HTTP 403); `Allow` and `Mutate` both admit, and a `Mutate` value is
     /// discarded because there is no body for it to rewrite. The chain always
     /// runs when one is attached, so a policy can block deletes.
-    async fn admit_delete(&self, key: &ResourceKey, user_info: &UserInfo) -> Result<(), ApiError> {
+    async fn admit_delete(
+        &self,
+        key: &ResourceKey,
+        user_info: &UserInfo,
+        dry_run: DryRun,
+    ) -> Result<(), ApiError> {
         let Some(chain) = &self.admission else {
             return Ok(());
         };
         let current = self.store.get(key).await;
-        let request = admission_request(AdmissionAction::Delete, key, None, current, user_info);
+        let request = admission_request(
+            AdmissionAction::Delete,
+            key,
+            None,
+            current,
+            user_info,
+            dry_run,
+        );
         match chain.review(request).await {
             AdmissionDecision::Allow | AdmissionDecision::Mutate(_) => Ok(()),
             AdmissionDecision::Deny(reason) => Err(ApiError::Forbidden(reason)),
+            AdmissionDecision::Unanswered(why) => Err(ApiError::Internal(why)),
         }
     }
 
@@ -1493,7 +1506,7 @@ impl ResourceHandler for StoreBackedHandler {
         // a policy can block deletes. The Delete body is None; any Mutate
         // value is ignored (delete has no body to rewrite). The authenticated
         // identity travels into AdmissionRequest.user_info.
-        self.admit_delete(&key, user_info).await?;
+        self.admit_delete(&key, user_info, dry_run).await?;
         // Read the LIVE object BEFORE proposing the delete — this is the
         // body the K8s DELETE wire returns. The store's `ApplyResult`
         // carries only op+revision (NOT the removed object — see
@@ -2088,8 +2101,10 @@ fn admission_request(
     value: Option<Value>,
     current: Option<Value>,
     user_info: &UserInfo,
+    dry_run: DryRun,
 ) -> AdmissionRequest {
     AdmissionRequest {
+        dry_run: dry_run.is_dry(),
         action,
         key: key.clone(),
         value,

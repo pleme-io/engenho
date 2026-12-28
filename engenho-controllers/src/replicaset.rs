@@ -49,6 +49,7 @@ pub struct ReplicaSetController {
 }
 
 impl_sweep_event_sink!(ReplicaSetController);
+crate::sweep::impl_admission!(ReplicaSetController);
 
 impl ReplicaSetController {
     #[must_use]

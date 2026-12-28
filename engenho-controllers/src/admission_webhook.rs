@@ -31,26 +31,23 @@
 //! apiserver's `kubectl patch --type=json` path uses (solve-once: no second
 //! patch implementation).
 //!
-//! ## Honest scope (deferred surfaces are TYPED, never silent)
+//! ## What a webhook is asked
 //!
-//!   * `clientConfig.url` is supported. `clientConfig.service` is ALSO
-//!     supported now: the plugin resolves `{namespace, name, port, path}`
-//!     to the Service's allocated `ClusterIP` via the [`ServiceResolver`]
-//!     seam and synthesizes `https://<clusterIP>:<port><path>`, which the
-//!     [`WebhookCaller`] then calls (this is the brick the `ClusterIP`
-//!     allocator unblocks). A Service that has NO `ClusterIP` yet (headless,
-//!     or not-yet-allocated) yields a typed
-//!     [`WebhookError::ServiceUnresolvable`] the `failurePolicy` governs —
-//!     never a silent skip.
-//!   * `clientConfig.caBundle` TLS verification is DEFERRED to the production
-//!     [`WebhookCaller`] impl in the apiserver crate; this module records the
-//!     caBundle on the typed [`WebhookClientConfig`] + passes it to the caller.
-//!     The security control is surfaced, never dropped.
-//!   * `namespaceSelector` / `objectSelector` are matched best-effort against
-//!     the request object's own labels + namespace label set the caller may
-//!     thread in; an unparseable selector denies the match (conservative).
+//! Every create, update and delete of an object, whoever makes it: a client
+//! through the apiserver, or one of engenho's own controllers making a pod.
+//! The mutating ones run first, in the order of their names, each seeing what
+//! the ones before it changed; the validating ones then see the object that
+//! will be stored. The webhook configurations themselves are never put to a
+//! webhook, or a broken one could not be removed.
+//!
+//! Not asked yet, each owed in `spec/shiyou/scale`: subresources and
+//! `CONNECT`; `matchConditions` (the webhook is asked, and once per webhook
+//! the log says its conditions were not read); an object of a custom kind in
+//! a version its rules do not name.
 
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -65,6 +62,11 @@ use engenho_types::patch::PatchType;
 
 use crate::admission::{
     AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook,
+};
+pub use crate::label_selector::LabelSelector;
+use crate::label_selector::labels_of;
+pub use crate::outbound::{
+    Destination, MockServiceResolver, ServiceRef, ServiceResolver, StoreServiceResolver,
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -93,12 +95,17 @@ pub struct MutatingWebhook {
     /// `webhooks[].reinvocationPolicy` — `Never` (default) ⇒ called once;
     /// `IfNeeded` ⇒ may be reinvoked if a later webhook mutated the object.
     pub reinvocation_policy: ReinvocationPolicy,
-    /// `webhooks[].namespaceSelector` — best-effort label match on the
-    /// request namespace's labels. `None` ⇒ matches all namespaces.
+    /// `webhooks[].namespaceSelector` — matched against the labels of the
+    /// object's namespace, or of the object when it is a `Namespace`. Any
+    /// other cluster-scoped object matches. `None` ⇒ matches all namespaces.
     pub namespace_selector: Option<LabelSelector>,
-    /// `webhooks[].objectSelector` — best-effort label match on the request
-    /// object's own labels. `None` ⇒ matches all objects.
+    /// `webhooks[].objectSelector` — matched against the object and against
+    /// what it replaces: either is enough. `None` ⇒ matches all objects.
     pub object_selector: Option<LabelSelector>,
+    /// `webhooks[].sideEffects` — whether a dry run may ask it.
+    pub quiet_on_dry_run: bool,
+    /// `webhooks[].matchConditions` is not empty. They are not evaluated.
+    pub conditional: bool,
 }
 
 /// `clientConfig` — how to reach the webhook server.
@@ -106,30 +113,12 @@ pub struct MutatingWebhook {
 pub struct WebhookClientConfig {
     /// `clientConfig.url` — a fully-qualified `https://…/path` endpoint.
     pub url: Option<String>,
-    /// `clientConfig.service` — an in-cluster Service ref. Resolved to the
-    /// Service's allocated `ClusterIP` via a [`ServiceResolver`] when one is
-    /// wired (→ `https://<clusterIP>:<port><path>`); a Service with no VIP
-    /// yields a typed [`WebhookError::ServiceUnresolvable`]. A `url`, when
-    /// also set, takes precedence.
+    /// `clientConfig.service` — a Service of this cluster, dialled at one of
+    /// its ready endpoints. A `url`, when also set, takes precedence.
     pub service: Option<ServiceRef>,
-    /// `clientConfig.caBundle` — base64 PEM CA bundle for verifying the
-    /// webhook's serving cert. Threaded to the [`WebhookCaller`]; the actual
-    /// TLS verification is the caller's responsibility (DEFERRED in the
-    /// reqwest impl, surfaced never dropped).
+    /// `clientConfig.caBundle` — base64 PEM: the only authorities the
+    /// webhook's certificate may come from.
     pub ca_bundle: Option<String>,
-}
-
-/// `clientConfig.service` — `{namespace, name, path?, port?}`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ServiceRef {
-    /// Service namespace.
-    pub namespace: String,
-    /// Service name.
-    pub name: String,
-    /// URL path on the service (default `/`).
-    pub path: Option<String>,
-    /// Service port (default 443).
-    pub port: Option<u16>,
 }
 
 /// One `rules[]` entry — the (apiGroups, apiVersions, resources, operations)
@@ -142,8 +131,10 @@ pub struct RuleWithOperations {
     pub api_groups: Vec<String>,
     /// `apiVersions` — `v1` / `*`.
     pub api_versions: Vec<String>,
-    /// `resources` — plural resource name (`pods`) / `*`.
+    /// `resources` — plural resource name (`pods`) / `*` / `pods/*` / `*/*`.
     pub resources: Vec<String>,
+    /// `scope` — `Cluster` / `Namespaced` / `*`.
+    pub scope: String,
 }
 
 /// `failurePolicy` discriminant.
@@ -162,25 +153,6 @@ pub enum ReinvocationPolicy {
     Never,
     /// May reinvoke if a later webhook mutated the object.
     IfNeeded,
-}
-
-/// A label selector — `matchLabels` only (the common shape; `matchExpressions`
-/// is a typed follow-up). `None`-equivalent (match-all) is modeled by an
-/// `Option<LabelSelector>` at the use site, not by an empty selector here.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct LabelSelector {
-    /// `matchLabels` — every (k, v) must be present on the target.
-    pub match_labels: std::collections::BTreeMap<String, String>,
-}
-
-impl LabelSelector {
-    /// True iff every `matchLabels` pair is present in `labels`.
-    #[must_use]
-    pub fn matches(&self, labels: &std::collections::BTreeMap<String, String>) -> bool {
-        self.match_labels
-            .iter()
-            .all(|(k, v)| labels.get(k).is_some_and(|got| got == v))
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -227,11 +199,7 @@ pub enum WebhookError {
         /// What failed.
         reason: String,
     },
-    /// The `clientConfig.service` ref could not be resolved to a callable
-    /// `https://<clusterIP>:<port><path>` endpoint — the Service has no
-    /// allocated `ClusterIP` (it doesn't exist, is headless, or hasn't been
-    /// allocated yet). A typed deferral the `failurePolicy` governs — NOT a
-    /// silent skip.
+    /// Nothing ready serves the Service the webhook names.
     #[error(
         "webhook {webhook:?} clientConfig.service ({namespace}/{name}) is \
          unresolvable: {reason}"
@@ -284,6 +252,16 @@ pub trait WebhookConfigSource: Send + Sync {
     async fn validating_configs(&self) -> Vec<Value> {
         Vec::new()
     }
+
+    /// The labels of a namespace; `None` when it is not there.
+    async fn namespace_labels(&self, _namespace: &str) -> Option<BTreeMap<String, String>> {
+        None
+    }
+
+    /// The plural a custom kind is served under.
+    async fn custom_plural(&self, _group: &str, _kind: &str) -> Option<String> {
+        None
+    }
 }
 
 /// The HTTP(S) call-out seam. Production POSTs the `AdmissionReview` request
@@ -291,87 +269,20 @@ pub trait WebhookConfigSource: Send + Sync {
 /// `ca_bundle` + `timeout`); tests return a canned response.
 #[async_trait]
 pub trait WebhookCaller: Send + Sync {
-    /// POST `review_request` (a v1 `AdmissionReview` JSON) to the endpoint and
-    /// return the response `AdmissionReview` JSON.
-    ///
-    /// `endpoint` is the resolved `clientConfig.url`. `ca_bundle` is the
-    /// base64 PEM bundle (caller verifies). `timeout_seconds` bounds the call.
+    /// POST `review_request` (a v1 `AdmissionReview`) and return the reply.
+    /// With a `ca_bundle` (base64 PEM) the server's certificate must come from
+    /// one of its authorities and from no other.
     ///
     /// # Errors
-    /// A backend message string on any network/TLS/timeout/non-2xx failure —
-    /// the plugin wraps it into a typed [`WebhookError::CallFailed`].
+    /// What went wrong, whole: a refused connection, a certificate that does
+    /// not verify, a timeout, a reply that is not a 2xx.
     async fn call(
         &self,
-        endpoint: &str,
+        to: &Destination,
         ca_bundle: Option<&str>,
         timeout_seconds: u32,
         review_request: &Value,
     ) -> Result<Value, String>;
-}
-
-/// Resolves a `clientConfig.service` ref to the Service's allocated
-/// `ClusterIP`. Production reads the store (the `ClusterIP` allocator stamps
-/// `spec.clusterIP`); tests pass a static map. The seam keeps the plugin
-/// unit-testable with ZERO store: a Service ref resolves to a VIP through
-/// a mock.
-#[async_trait]
-pub trait ServiceResolver: Send + Sync {
-    /// The allocated `ClusterIP` (`spec.clusterIP`) for the Service
-    /// `namespace/name`, or `None` when it has no VIP (absent, headless,
-    /// or not-yet-allocated).
-    async fn cluster_ip(&self, namespace: &str, name: &str) -> Option<String>;
-}
-
-/// Production [`ServiceResolver`] — reads `spec.clusterIP` off the live
-/// Service object in the store. A `"None"` (headless) `ClusterIP` resolves
-/// to `None` (a headless Service has no VIP to call).
-pub struct StoreServiceResolver {
-    store: Arc<engenho_store::StoreMesh>,
-}
-
-impl StoreServiceResolver {
-    /// New resolver over `store`.
-    #[must_use]
-    pub fn new(store: Arc<engenho_store::StoreMesh>) -> Self {
-        Self { store }
-    }
-}
-
-#[async_trait]
-impl ServiceResolver for StoreServiceResolver {
-    async fn cluster_ip(&self, namespace: &str, name: &str) -> Option<String> {
-        let key =
-            engenho_store::resource::ResourceKey::namespaced("", "v1", "Service", namespace, name);
-        let svc = self.store.get(&key).await?;
-        let ip = svc
-            .get("spec")
-            .and_then(|s| s.get("clusterIP"))
-            .and_then(Value::as_str)?;
-        // Headless / empty has no callable VIP.
-        if ip == "None" || ip.is_empty() {
-            None
-        } else {
-            Some(ip.to_string())
-        }
-    }
-}
-
-/// Synthesize the `https://<clusterIP>:<port><path>` endpoint for a
-/// resolved Service ref. Pure — the typed pieces (`ip`, `port`, `path`)
-/// compose the canonical webhook URL (`clientConfig.service` defaults:
-/// port 443, path `/`). The `https://{ip}:{port}{path}` shape IS the
-/// value's render surface (★★ TYPED EMISSION — the URL builder).
-#[must_use]
-pub fn synthesize_service_endpoint(cluster_ip: &str, svc: &ServiceRef) -> String {
-    let port = svc.port.unwrap_or(443);
-    let path = svc.path.as_deref().unwrap_or("/");
-    // The path is expected to be absolute (`/mutate`); a missing leading
-    // slash is normalized so the URL is well-formed.
-    if path.starts_with('/') {
-        format!("https://{cluster_ip}:{port}{path}")
-    } else {
-        format!("https://{cluster_ip}:{port}/{path}")
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -394,7 +305,7 @@ fn parse_one_webhook(hook: &Value) -> Option<MutatingWebhook> {
     let cc = hook.get("clientConfig").unwrap_or(&Value::Null);
     let client_config = WebhookClientConfig {
         url: cc.get("url").and_then(Value::as_str).map(str::to_string),
-        service: cc.get("service").and_then(parse_service_ref),
+        service: cc.get("service").and_then(ServiceRef::read),
         ca_bundle: cc
             .get("caBundle")
             .and_then(Value::as_str)
@@ -418,8 +329,8 @@ fn parse_one_webhook(hook: &Value) -> Option<MutatingWebhook> {
         Some("IfNeeded") => ReinvocationPolicy::IfNeeded,
         _ => ReinvocationPolicy::Never,
     };
-    let namespace_selector = hook.get("namespaceSelector").and_then(parse_selector);
-    let object_selector = hook.get("objectSelector").and_then(parse_selector);
+    let namespace_selector = hook.get("namespaceSelector").map(LabelSelector::read);
+    let object_selector = hook.get("objectSelector").map(LabelSelector::read);
     Some(MutatingWebhook {
         name,
         client_config,
@@ -429,18 +340,14 @@ fn parse_one_webhook(hook: &Value) -> Option<MutatingWebhook> {
         reinvocation_policy,
         namespace_selector,
         object_selector,
-    })
-}
-
-fn parse_service_ref(svc: &Value) -> Option<ServiceRef> {
-    Some(ServiceRef {
-        namespace: svc.get("namespace").and_then(Value::as_str)?.to_string(),
-        name: svc.get("name").and_then(Value::as_str)?.to_string(),
-        path: svc.get("path").and_then(Value::as_str).map(str::to_string),
-        port: svc
-            .get("port")
-            .and_then(Value::as_u64)
-            .and_then(|p| u16::try_from(p).ok()),
+        quiet_on_dry_run: matches!(
+            hook.get("sideEffects").and_then(Value::as_str),
+            Some("None" | "NoneOnDryRun")
+        ),
+        conditional: hook
+            .get("matchConditions")
+            .and_then(Value::as_array)
+            .is_some_and(|c| !c.is_empty()),
     })
 }
 
@@ -460,16 +367,12 @@ fn parse_rule(rule: &Value) -> RuleWithOperations {
         api_groups: strs("apiGroups"),
         api_versions: strs("apiVersions"),
         resources: strs("resources"),
+        scope: rule
+            .get("scope")
+            .and_then(Value::as_str)
+            .unwrap_or("*")
+            .to_string(),
     }
-}
-
-fn parse_selector(sel: &Value) -> Option<LabelSelector> {
-    let ml = sel.get("matchLabels")?.as_object()?;
-    let match_labels = ml
-        .iter()
-        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-        .collect();
-    Some(LabelSelector { match_labels })
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -491,8 +394,17 @@ fn rule_field_matches(patterns: &[String], value: &str) -> bool {
     patterns.iter().any(|p| p == "*" || p == value)
 }
 
+/// `*` is every resource and none of their subresources; `pods/*` and `*/*`
+/// take the object and everything under it.
+fn resource_matches(patterns: &[String], resource: &str) -> bool {
+    patterns.iter().any(|p| {
+        let (of, under) = p.split_once('/').unwrap_or((p, ""));
+        (of == "*" || of == resource) && (under.is_empty() || under == "*")
+    })
+}
+
 /// Does `webhook`'s `rules` match `(group, version, resource, operation)`?
-/// A webhook matches if ANY of its rules matches on all four axes.
+/// A webhook matches if ANY of its rules matches on every axis.
 #[must_use]
 pub fn rules_match(
     webhook: &MutatingWebhook,
@@ -500,12 +412,18 @@ pub fn rules_match(
     version: &str,
     resource: &str,
     operation: &str,
+    namespaced: bool,
 ) -> bool {
     webhook.rules.iter().any(|r| {
         rule_field_matches(&r.operations, operation)
             && rule_field_matches(&r.api_groups, group)
             && rule_field_matches(&r.api_versions, version)
-            && rule_field_matches(&r.resources, resource)
+            && resource_matches(&r.resources, resource)
+            && match r.scope.as_str() {
+                "Cluster" => !namespaced,
+                "Namespaced" => namespaced,
+                _ => true,
+            }
     })
 }
 
@@ -519,35 +437,60 @@ pub fn rules_match(
 pub fn build_admission_review(request: &AdmissionRequest, resource: &str, uid: &str) -> Value {
     let key = &request.key;
     let user = &request.user_info;
+    let kind = json!({ "group": key.group, "version": key.version, "kind": key.kind });
+    let resource = json!({ "group": key.group, "version": key.version, "resource": resource });
+    let mut asked = json!({
+        "uid": uid,
+        "kind": kind,
+        "resource": resource,
+        "requestKind": kind,
+        "requestResource": resource,
+        "name": key.name,
+        "operation": operation_for(request.action),
+        "userInfo": {
+            "username": user.username,
+            "uid": user.uid,
+            "groups": user.groups,
+            "extra": user.extra,
+        },
+        "object": typed(request.value.as_ref(), key),
+        "oldObject": typed(request.current.as_ref(), key),
+        "dryRun": request.dry_run,
+        "options": {
+            "apiVersion": "meta.k8s.io/v1",
+            "kind": match request.action {
+                AdmissionAction::Put => "CreateOptions",
+                AdmissionAction::Patch => "UpdateOptions",
+                AdmissionAction::Delete => "DeleteOptions",
+            },
+        },
+    });
+    if let Some(namespace) = &key.namespace {
+        asked["namespace"] = json!(namespace);
+    }
     json!({
         "apiVersion": "admission.k8s.io/v1",
         "kind": "AdmissionReview",
-        "request": {
-            "uid": uid,
-            "kind": {
-                "group": key.group,
-                "version": key.version,
-                "kind": key.kind,
-            },
-            "resource": {
-                "group": key.group,
-                "version": key.version,
-                "resource": resource,
-            },
-            "name": key.name,
-            "namespace": key.namespace.clone().unwrap_or_default(),
-            "operation": operation_for(request.action),
-            "userInfo": {
-                "username": user.username,
-                "uid": user.uid,
-                "groups": user.groups,
-                "extra": user.extra,
-            },
-            "object": request.value.clone().unwrap_or(Value::Null),
-            "oldObject": request.current.clone().unwrap_or(Value::Null),
-            "dryRun": false,
-        }
+        "request": asked,
     })
+}
+
+/// `object` as the wire carries it: a webhook decodes by `kind` and
+/// `apiVersion`, which a stored object need not hold.
+fn typed(object: Option<&Value>, key: &engenho_store::resource::ResourceKey) -> Value {
+    let Some(mut object) = object.cloned() else {
+        return Value::Null;
+    };
+    if let Some(fields) = object.as_object_mut() {
+        let version = if key.group.is_empty() {
+            key.version.clone()
+        } else {
+            [key.group.as_str(), key.version.as_str()].join("/")
+        };
+        fields.entry("apiVersion").or_insert_with(|| json!(version));
+        fields.entry("kind").or_insert_with(|| json!(key.kind));
+    }
+    object
 }
 
 /// The parsed `response` half of a webhook's `AdmissionReview`.
@@ -672,35 +615,98 @@ pub fn apply_webhook_patch(
 /// closure.
 pub type Pluralizer = Box<dyn Fn(&str, &str, &str) -> Option<String> + Send + Sync>;
 
-/// The mutating-admission-webhook dispatch plugin.
+/// What is done with what the webhooks answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Asks {
+    /// It holds, as upstream's does.
+    #[default]
+    Enforce,
+    /// Each is asked as a dry run while the write goes on, and what it would
+    /// have refused or changed is logged, once for each case.
+    Audit,
+    /// None is asked.
+    Off,
+}
+
+/// Puts an object to the webhooks installed in the cluster.
 ///
-/// On every Put/Patch (CREATE/UPDATE) it lists the live
-/// `MutatingWebhookConfiguration`s, finds the webhooks whose `rules` match the
-/// request, builds an `AdmissionReview`, calls each in config+webhook order,
-/// and applies each returned `JSONPatch` to the object — feeding the mutated
-/// object forward to the next webhook. A `Deny` (`allowed: false`) short
-/// circuits with [`AdmissionDecision::Deny`]. Errors are governed per-webhook
-/// by `failurePolicy` (`Fail` ⇒ deny; `Ignore` ⇒ skip that webhook).
+/// It must come last in its chain: the validating webhooks judge the object
+/// as it will be stored, so nothing may change it after them.
 pub struct MutatingWebhookPlugin {
     source: Arc<dyn WebhookConfigSource>,
     caller: Arc<dyn WebhookCaller>,
-    /// Resolves a `clientConfig.service` ref to the Service's `ClusterIP`.
-    /// `None` ⇒ no resolver wired: a service ref yields a typed
-    /// [`WebhookError::ServiceUnresolvable`] (preserving the typed-deferral
-    /// for plugins constructed without store access).
+    /// Finds the server behind a `clientConfig.service`. Without one, a
+    /// webhook that names a Service cannot be reached.
     resolver: Option<Arc<dyn ServiceResolver>>,
-    /// Maps a kind to its plural resource for rule matching + the
-    /// `AdmissionReview.request.resource`. Production wires the catalog
-    /// pluralizer; tests pass a closure.
+    /// The plural of a built-in kind, for the rules and for
+    /// `AdmissionReview.request.resource`. A custom kind's comes from the
+    /// source.
     pluralize: Pluralizer,
+    asks: Asks,
+    asked: AtomicU64,
+    said: Arc<StdMutex<BTreeSet<String>>>,
+}
+
+/// What every webhook is told about one request.
+struct Occasion {
+    resource: String,
+    operation: &'static str,
+    /// `None` for a cluster-scoped object that is not a `Namespace`: a
+    /// namespace selector does not apply to it.
+    namespace: Option<BTreeMap<String, String>>,
+}
+
+/// A call ready to be made.
+struct Call {
+    webhook: MutatingWebhook,
+    to: Destination,
+    uid: String,
+    review: Value,
+}
+
+impl Call {
+    async fn make(&self, caller: &dyn WebhookCaller) -> Result<WebhookResponse, WebhookError> {
+        let reply = caller
+            .call(
+                &self.to,
+                self.webhook.client_config.ca_bundle.as_deref(),
+                self.webhook.timeout_seconds,
+                &self.review,
+            )
+            .await
+            .map_err(|message| WebhookError::CallFailed {
+                webhook: self.webhook.name.clone(),
+                message,
+            })?;
+        let response = read_admission_review(&self.webhook.name, &reply)?;
+        if response.uid != self.uid {
+            return Err(WebhookError::BadResponse {
+                webhook: self.webhook.name.clone(),
+                reason: "`response.uid` is not the uid it was asked with".into(),
+            });
+        }
+        Ok(response)
+    }
+}
+
+/// Whether a webhook may change the object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Mutating,
+    Validating,
+}
+
+/// The object on its way through, and whether a webhook changed it.
+struct Passage {
+    object: Option<Value>,
+    changed: bool,
 }
 
 impl MutatingWebhookPlugin {
     /// New plugin from the two seams + a pluralizer
-    /// `(group, version, kind) -> plural`. No [`ServiceResolver`] — a
-    /// `clientConfig.service` ref is a typed
-    /// [`WebhookError::ServiceUnresolvable`]. Use [`Self::with_resolver`] to
-    /// enable service-ref resolution against the allocated `ClusterIPs`.
+    /// `(group, version, kind) -> plural`. Without a [`ServiceResolver`]
+    /// ([`Self::with_resolver`]) a webhook that names a Service is
+    /// [`WebhookError::ServiceUnresolvable`].
     #[must_use]
     pub fn new(
         source: Arc<dyn WebhookConfigSource>,
@@ -712,305 +718,384 @@ impl MutatingWebhookPlugin {
             caller,
             resolver: None,
             pluralize,
+            asks: Asks::Enforce,
+            asked: AtomicU64::new(0),
+            said: Arc::default(),
         }
     }
 
-    /// Builder: attach a [`ServiceResolver`] so `clientConfig.service` refs
-    /// resolve to `https://<clusterIP>:<port><path>`.
+    /// Builder: reach a `clientConfig.service` through `resolver`.
     #[must_use]
     pub fn with_resolver(mut self, resolver: Arc<dyn ServiceResolver>) -> Self {
         self.resolver = Some(resolver);
         self
     }
 
-    /// The full dispatch over the request's (possibly already-mutated) value.
-    /// Returns the [`AdmissionDecision`] for the chain.
-    async fn dispatch(&self, request: &AdmissionRequest) -> AdmissionDecision {
+    /// Builder: what is done with the answers.
+    #[must_use]
+    pub fn with_asks(mut self, asks: Asks) -> Self {
+        self.asks = asks;
+        self
+    }
+
+    async fn installed(&self) -> [(Part, Vec<MutatingWebhook>); 2] {
+        let read = |configs: Vec<Value>| configs.iter().flat_map(parse_mutating_config).collect();
+        [
+            (Part::Mutating, read(self.source.mutating_configs().await)),
+            (
+                Part::Validating,
+                read(self.source.validating_configs().await),
+            ),
+        ]
+    }
+
+    async fn occasion(&self, request: &AdmissionRequest) -> Option<Occasion> {
         let key = &request.key;
-        let Some(resource) = (self.pluralize)(&key.group, &key.version, &key.kind) else {
-            // Unknown kind → no plural → cannot rule-match; admit unchanged.
-            return AdmissionDecision::Allow;
+        let resource = match (self.pluralize)(&key.group, &key.version, &key.kind) {
+            Some(plural) => plural,
+            None => self.source.custom_plural(&key.group, &key.kind).await?,
         };
-        let operation = operation_for(request.action);
-        let configs = self.source.mutating_configs().await;
-
-        // The object that flows through the webhook chain. CREATE/UPDATE carry
-        // a value; without one there's nothing to mutate → admit.
-        let Some(mut object) = request.value.clone() else {
-            return AdmissionDecision::Allow;
+        let namespace = match &key.namespace {
+            Some(namespace) => Some(
+                self.source
+                    .namespace_labels(namespace)
+                    .await
+                    .unwrap_or_default(),
+            ),
+            None if key.group.is_empty() && key.kind == "Namespace" => request
+                .value
+                .as_ref()
+                .or(request.current.as_ref())
+                .map(labels_of),
+            None => None,
         };
-        let gvk = Gvk::from(key);
-        let mut mutated = false;
-        let mut uid_counter = 0u64;
+        Some(Occasion {
+            resource,
+            operation: operation_for(request.action),
+            namespace,
+        })
+    }
 
-        for config in &configs {
-            for webhook in parse_mutating_config(config) {
-                if !rules_match(&webhook, &key.group, &key.version, &resource, operation) {
-                    continue;
-                }
-                if !self.selectors_match(&webhook, request, &object) {
-                    continue;
-                }
-                uid_counter += 1;
-                let uid = format!("{}-{}", request.key.label(), uid_counter);
-                // Build the review against the CURRENT (possibly mutated)
-                // object so a later webhook sees earlier injections.
-                let mut req_for_review = request.clone();
-                req_for_review.value = Some(object.clone());
-                let review_req = build_admission_review(&req_for_review, &resource, &uid);
-
-                match self.call_one(&webhook, &review_req).await {
-                    Ok(resp) => {
-                        if !resp.allowed {
-                            let reason = resp
-                                .message
-                                .unwrap_or_else(|| "request denied by webhook".to_string());
-                            return AdmissionDecision::Deny(format!("{}: {reason}", webhook.name));
-                        }
-                        if let Some(ops) = resp.patch {
-                            match apply_webhook_patch(&webhook.name, &object, &ops, &gvk) {
-                                Ok(new) => {
-                                    object = new;
-                                    mutated = true;
-                                }
-                                Err(e) => {
-                                    if let Some(d) = Self::govern_failure(&webhook, &e.to_string())
-                                    {
-                                        return d;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        if let Some(d) = Self::govern_failure(&webhook, &e.to_string()) {
-                            return d;
-                        }
-                    }
-                }
-            }
-        }
-
-        // ── VALIDATING PASS ───────────────────────────────────────────
-        //
-        // ★ AFTER every mutation, and that ORDER is the whole point. A
-        // validating webhook exists to judge the object the cluster will
-        // actually store; running it first would let a later mutating
-        // webhook rewrite the object into something the policy would have
-        // rejected — which is exactly the hole a policy engine is deployed
-        // to close.
-        //
-        // ★ A VALIDATING WEBHOOK MAY NOT MUTATE. Any patch in its response
-        // is IGNORED rather than applied. Upstream ignores it too, and
-        // honouring it would hand a policy webhook a privilege the object
-        // kind it was registered under explicitly withholds.
-        let validating = self.source.validating_configs().await;
-        for config in &validating {
-            for webhook in parse_mutating_config(config) {
-                if !rules_match(&webhook, &key.group, &key.version, &resource, operation) {
-                    continue;
-                }
-                if !self.selectors_match(&webhook, request, &object) {
-                    continue;
-                }
-                uid_counter += 1;
-                let uid = format!("{}-{}", request.key.label(), uid_counter);
-                let mut req_for_review = request.clone();
-                req_for_review.value = Some(object.clone());
-                let review_req = build_admission_review(&req_for_review, &resource, &uid);
-
-                match self.call_one(&webhook, &review_req).await {
-                    Ok(resp) => {
-                        if !resp.allowed {
-                            let reason = resp
-                                .message
-                                .unwrap_or_else(|| "request denied by webhook".to_string());
-                            return AdmissionDecision::Deny(format!("{}: {reason}", webhook.name));
-                        }
-                        // resp.patch deliberately unread — see above.
-                    }
-                    Err(e) => {
-                        if let Some(d) = Self::govern_failure(&webhook, &e.to_string()) {
-                            return d;
-                        }
-                    }
-                }
-            }
-        }
-
-        if mutated {
-            AdmissionDecision::Mutate(object)
-        } else {
-            AdmissionDecision::Allow
+    fn concerns(
+        webhook: &MutatingWebhook,
+        request: &AdmissionRequest,
+        object: Option<&Value>,
+        on: &Occasion,
+    ) -> bool {
+        let key = &request.key;
+        let holds = |selector: &LabelSelector, labels: &BTreeMap<String, String>| {
+            selector.unreadable() || selector.matches(labels)
+        };
+        rules_match(
+            webhook,
+            &key.group,
+            &key.version,
+            &on.resource,
+            on.operation,
+            key.namespace.is_some(),
+        ) && webhook.object_selector.as_ref().is_none_or(|selector| {
+            [object, request.current.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|o| holds(selector, &labels_of(o)))
+        }) && match (&webhook.namespace_selector, &on.namespace) {
+            (Some(selector), Some(labels)) => holds(selector, labels),
+            _ => true,
         }
     }
 
-    /// Resolve the endpoint + invoke the [`WebhookCaller`], parsing the
-    /// response. A `url` wins over a `service` ref; a `service` ref alone is
-    /// resolved through the [`ServiceResolver`]; neither is
-    /// [`WebhookError::NoEndpoint`]. The `caBundle` goes to the caller with
-    /// every call.
-    async fn call_one(
+    async fn call(
         &self,
         webhook: &MutatingWebhook,
-        review_req: &Value,
-    ) -> Result<WebhookResponse, WebhookError> {
+        request: &AdmissionRequest,
+        object: Option<&Value>,
+        on: &Occasion,
+    ) -> Result<Call, WebhookError> {
         // Bound by name with no `..`: a `clientConfig` field added to
         // WebhookClientConfig does not compile here (E0027) until the call
         // path consumes it, so a parsed security control cannot be dropped
-        // on the way to the caller.
+        // on the way to the caller. `Call::make` passes the bundle.
         let WebhookClientConfig {
             url,
             service,
-            ca_bundle,
+            ca_bundle: _,
         } = &webhook.client_config;
-        let endpoint = match (url, service) {
-            (Some(url), _) => url.clone(),
-            (None, Some(svc)) => self.resolve_service_endpoint(&webhook.name, svc).await?,
+        let to = match (url, service) {
+            (Some(url), _) => Destination::url(url),
+            (None, Some(service)) => self.find(&webhook.name, service).await?,
             (None, None) => {
                 return Err(WebhookError::NoEndpoint {
                     webhook: webhook.name.clone(),
                 });
             }
         };
-        let raw = self
-            .caller
-            .call(
-                &endpoint,
-                ca_bundle.as_deref(),
-                webhook.timeout_seconds,
-                review_req,
-            )
-            .await
-            .map_err(|message| WebhookError::CallFailed {
-                webhook: webhook.name.clone(),
-                message,
-            })?;
-        read_admission_review(&webhook.name, &raw)
+        let turn = self.asked.fetch_add(1, Ordering::Relaxed);
+        let uid = engenho_store::mint_uid(
+            &[
+                &request.key.label(),
+                &webhook.name,
+                &engenho_types::time::now_rfc3339_utc(),
+            ]
+            .map(String::as_str)
+            .join("\0"),
+            engenho_store::Revision(turn),
+        );
+        let mut asked = request.clone();
+        asked.value = object.cloned();
+        Ok(Call {
+            webhook: webhook.clone(),
+            to,
+            review: build_admission_review(&asked, &on.resource, &uid),
+            uid,
+        })
     }
 
-    /// Resolve a `clientConfig.service` ref to a callable
-    /// `https://<clusterIP>:<port><path>` endpoint. Requires a wired
-    /// [`ServiceResolver`]; without one (or when the Service has no
-    /// allocated `ClusterIP`) returns a typed
-    /// [`WebhookError::ServiceUnresolvable`] the `failurePolicy` governs.
-    async fn resolve_service_endpoint(
-        &self,
-        webhook_name: &str,
-        svc: &ServiceRef,
-    ) -> Result<String, WebhookError> {
-        let Some(resolver) = &self.resolver else {
-            return Err(WebhookError::ServiceUnresolvable {
-                webhook: webhook_name.to_string(),
-                namespace: svc.namespace.clone(),
-                name: svc.name.clone(),
-                reason: "no service resolver wired (supply clientConfig.url instead)".to_string(),
-            });
+    async fn find(&self, webhook: &str, service: &ServiceRef) -> Result<Destination, WebhookError> {
+        let found = match &self.resolver {
+            Some(resolver) => resolver.address(service).await,
+            None => Err("no service resolver wired (supply clientConfig.url instead)".to_string()),
         };
-        match resolver.cluster_ip(&svc.namespace, &svc.name).await {
-            Some(ip) => Ok(synthesize_service_endpoint(&ip, svc)),
-            None => Err(WebhookError::ServiceUnresolvable {
-                webhook: webhook_name.to_string(),
-                namespace: svc.namespace.clone(),
-                name: svc.name.clone(),
-                reason:
-                    "Service has no allocated ClusterIP (absent, headless, or not yet allocated)"
-                        .to_string(),
-            }),
-        }
+        found
+            .map(|address| Destination::service(service, address))
+            .map_err(|reason| WebhookError::ServiceUnresolvable {
+                webhook: webhook.to_string(),
+                namespace: service.namespace.clone(),
+                name: service.name.clone(),
+                reason,
+            })
     }
 
-    /// Best-effort `namespaceSelector` / `objectSelector` matching. An
-    /// `objectSelector` matches against the request object's own
-    /// `metadata.labels`. A `namespaceSelector` matches against any namespace
-    /// labels the request threads through `user_info.extra["namespaceLabels"]`
-    /// (the apiserver may populate this); absent ⇒ an empty label set ⇒ a
-    /// non-empty selector does NOT match (conservative). `None` selectors
-    /// match all.
-    fn selectors_match(
+    /// Ask one webhook about the object as it stands. `Err` ends the request.
+    async fn put_to(
         &self,
         webhook: &MutatingWebhook,
+        part: Part,
         request: &AdmissionRequest,
-        object: &Value,
-    ) -> bool {
-        if let Some(sel) = &webhook.object_selector {
-            let labels = object_labels(object);
-            if !sel.matches(&labels) {
-                return false;
-            }
+        on: &Occasion,
+        passage: &mut Passage,
+    ) -> Result<(), AdmissionDecision> {
+        if webhook.conditional && self.first_time(&["conditions", &webhook.name]) {
+            tracing::warn!(
+                webhook = %webhook.name,
+                "matchConditions are not evaluated: the webhook is asked every time its rules match"
+            );
         }
-        if let Some(sel) = &webhook.namespace_selector {
-            let labels = namespace_labels(request);
-            if !sel.matches(&labels) {
-                return false;
-            }
+        if request.dry_run && !webhook.quiet_on_dry_run {
+            return Err(AdmissionDecision::Deny(
+                [
+                    "admission webhook \"",
+                    &webhook.name,
+                    "\" does not support dry run",
+                ]
+                .concat(),
+            ));
         }
-        true
+        let answered = match self
+            .call(webhook, request, passage.object.as_ref(), on)
+            .await
+        {
+            Ok(call) => call.make(self.caller.as_ref()).await,
+            Err(e) => Err(e),
+        };
+        let applied = answered.and_then(|response| {
+            if !response.allowed {
+                return Ok(Err(AdmissionDecision::Deny(denied(webhook, &response))));
+            }
+            match (part, response.patch, passage.object.as_ref()) {
+                (Part::Validating, _, _) | (_, None, _) => Ok(Ok(None)),
+                (Part::Mutating, Some(_), None) => Err(WebhookError::PatchApply {
+                    webhook: webhook.name.clone(),
+                    reason: "it changes the object, and a delete has none".into(),
+                }),
+                (Part::Mutating, Some(ops), Some(object)) => {
+                    apply_webhook_patch(&webhook.name, object, &ops, &Gvk::from(&request.key))
+                        .map(|new| Ok(Some(new)))
+                }
+            }
+        });
+        match applied {
+            Ok(Ok(None)) => Ok(()),
+            Ok(Ok(Some(new))) => {
+                passage.changed |= passage.object.as_ref() != Some(&new);
+                passage.object = Some(new);
+                Ok(())
+            }
+            Ok(Err(refusal)) => Err(refusal),
+            Err(e) => match webhook.failure_policy {
+                FailurePolicy::Fail => Err(AdmissionDecision::Unanswered(
+                    [
+                        "failed calling webhook \"",
+                        &webhook.name,
+                        "\": ",
+                        &e.to_string(),
+                        " (failurePolicy=Fail)",
+                    ]
+                    .concat(),
+                )),
+                FailurePolicy::Ignore => {
+                    tracing::warn!(webhook = %webhook.name, error = %e, "failurePolicy=Ignore: the request went on without this webhook");
+                    Ok(())
+                }
+            },
+        }
     }
 
-    /// Per-webhook `failurePolicy`: `Fail` ⇒ `Some(Deny(...))`; `Ignore` ⇒
-    /// `None` (skip this webhook, keep going).
-    fn govern_failure(webhook: &MutatingWebhook, message: &str) -> Option<AdmissionDecision> {
-        match webhook.failure_policy {
-            FailurePolicy::Fail => Some(AdmissionDecision::Deny(format!(
-                "{}: {message} (failurePolicy=Fail)",
-                webhook.name
-            ))),
-            FailurePolicy::Ignore => None,
+    async fn enforce(
+        &self,
+        request: &AdmissionRequest,
+        installed: &[(Part, Vec<MutatingWebhook>); 2],
+        on: &Occasion,
+    ) -> Result<Passage, AdmissionDecision> {
+        let mut passage = Passage {
+            object: request.value.clone(),
+            changed: false,
+        };
+        for (part, webhooks) in installed {
+            let mut asked: Vec<(&MutatingWebhook, Option<Value>)> = Vec::new();
+            for webhook in webhooks {
+                if !Self::concerns(webhook, request, passage.object.as_ref(), on) {
+                    continue;
+                }
+                self.put_to(webhook, *part, request, on, &mut passage)
+                    .await?;
+                if webhook.reinvocation_policy == ReinvocationPolicy::IfNeeded {
+                    asked.push((webhook, passage.object.clone()));
+                }
+            }
+            if *part == Part::Mutating {
+                for (webhook, left) in asked {
+                    if left != passage.object
+                        && Self::concerns(webhook, request, passage.object.as_ref(), on)
+                    {
+                        self.put_to(webhook, *part, request, on, &mut passage)
+                            .await?;
+                    }
+                }
+            }
         }
+        Ok(passage)
+    }
+
+    /// Ask beside the write. The calls are resolved here and made in a task
+    /// that holds nothing of the store.
+    async fn audit(
+        &self,
+        request: &AdmissionRequest,
+        installed: &[(Part, Vec<MutatingWebhook>); 2],
+        on: &Occasion,
+    ) {
+        let mut request = request.clone();
+        request.dry_run = true;
+        for (_, webhooks) in installed {
+            for webhook in webhooks {
+                let what = [on.operation, " ", &on.resource].concat();
+                if !webhook.quiet_on_dry_run
+                    || !Self::concerns(webhook, &request, request.value.as_ref(), on)
+                {
+                    continue;
+                }
+                let call = self
+                    .call(webhook, &request, request.value.as_ref(), on)
+                    .await;
+                let caller = Arc::clone(&self.caller);
+                let said = Arc::clone(&self.said);
+                let object = request.key.label();
+                tokio::spawn(async move {
+                    let (name, answered) = match call {
+                        Ok(call) => (call.webhook.name.clone(), {
+                            let answered = call.make(caller.as_ref()).await;
+                            answered.map(|r| {
+                                (!r.allowed)
+                                    .then(|| denied(&call.webhook, &r))
+                                    .or_else(|| r.patch.map(|_| "it changes the object".into()))
+                            })
+                        }),
+                        Err(e) => (String::new(), Err(e)),
+                    };
+                    let would = match answered {
+                        Ok(None) => return,
+                        Ok(Some(said)) => said,
+                        Err(e) => e.to_string(),
+                    };
+                    if first(&said, &[&name, &what, &would]) {
+                        tracing::warn!(webhook = %name, request = %what, %object, %would, "under runtime.admission_webhooks: enforce");
+                    }
+                });
+            }
+        }
+    }
+
+    fn first_time(&self, of: &[&str]) -> bool {
+        first(&self.said, of)
     }
 }
 
-/// Read `metadata.labels` off an object as a string map.
-fn object_labels(object: &Value) -> std::collections::BTreeMap<String, String> {
-    object
-        .get("metadata")
-        .and_then(|m| m.get("labels"))
-        .and_then(Value::as_object)
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
-        })
-        .unwrap_or_default()
+/// How many different cases are remembered as said.
+const SAID: usize = 1024;
+
+fn first(said: &StdMutex<BTreeSet<String>>, of: &[&str]) -> bool {
+    let mut said = said
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    said.len() < SAID && said.insert(of.join("\0"))
 }
 
-/// Read namespace labels threaded via `user_info.extra["namespaceLabels"]`
-/// (each `"k=v"`), if the apiserver populated them.
-fn namespace_labels(request: &AdmissionRequest) -> std::collections::BTreeMap<String, String> {
-    request
-        .user_info
-        .extra
-        .get("namespaceLabels")
-        .map(|pairs| {
-            pairs
-                .iter()
-                .filter_map(|kv| {
-                    kv.split_once('=')
-                        .map(|(k, v)| (k.to_string(), v.to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+fn denied(webhook: &MutatingWebhook, response: &WebhookResponse) -> String {
+    match response.message.as_deref() {
+        Some(why) if !why.is_empty() => [
+            "admission webhook \"",
+            &webhook.name,
+            "\" denied the request: ",
+            why,
+        ]
+        .concat(),
+        _ => [
+            "admission webhook \"",
+            &webhook.name,
+            "\" denied the request without explanation",
+        ]
+        .concat(),
+    }
+}
+
+/// The configurations are never put to a webhook: one that refuses
+/// everything would refuse its own removal.
+fn exempt(key: &engenho_store::resource::ResourceKey) -> bool {
+    key.group == "admissionregistration.k8s.io"
 }
 
 #[async_trait]
 impl AdmissionWebhook for MutatingWebhookPlugin {
     fn name(&self) -> &'static str {
-        "mutating-admission-webhooks"
+        "admission-webhooks"
     }
 
     async fn review(
         &self,
         request: &AdmissionRequest,
     ) -> Result<AdmissionDecision, AdmissionError> {
-        // Only CREATE/UPDATE carry an object to mutate; DELETE is admit-through
-        // for the mutating plugin (validating webhooks for delete are a typed
-        // follow-up — this plugin is the MUTATING path).
-        match request.action {
-            AdmissionAction::Put | AdmissionAction::Patch => Ok(self.dispatch(request).await),
-            AdmissionAction::Delete => Ok(AdmissionDecision::Allow),
+        if self.asks == Asks::Off || exempt(&request.key) {
+            return Ok(AdmissionDecision::Allow);
         }
+        let installed = self.installed().await;
+        if installed.iter().all(|(_, webhooks)| webhooks.is_empty()) {
+            return Ok(AdmissionDecision::Allow);
+        }
+        let Some(on) = self.occasion(request).await else {
+            return Ok(AdmissionDecision::Allow);
+        };
+        if self.asks == Asks::Audit {
+            self.audit(request, &installed, &on).await;
+            return Ok(AdmissionDecision::Allow);
+        }
+        Ok(match self.enforce(request, &installed, &on).await {
+            Err(refusal) => refusal,
+            Ok(Passage {
+                object: Some(object),
+                changed: true,
+            }) => AdmissionDecision::Mutate(object),
+            Ok(_) => AdmissionDecision::Allow,
+        })
     }
 }
 
@@ -1023,6 +1108,8 @@ impl AdmissionWebhook for MutatingWebhookPlugin {
 pub struct StaticConfigSource {
     configs: Arc<Vec<Value>>,
     validating: Arc<Vec<Value>>,
+    namespaces: BTreeMap<String, BTreeMap<String, String>>,
+    plurals: BTreeMap<(String, String), String>,
 }
 
 impl StaticConfigSource {
@@ -1031,7 +1118,7 @@ impl StaticConfigSource {
     pub fn new(configs: Vec<Value>) -> Self {
         Self {
             configs: Arc::new(configs),
-            validating: Arc::new(Vec::new()),
+            ..Self::default()
         }
     }
 
@@ -1045,7 +1132,27 @@ impl StaticConfigSource {
         Self {
             configs: Arc::new(mutating),
             validating: Arc::new(validating),
+            ..Self::default()
         }
+    }
+
+    /// A namespace and its labels.
+    #[must_use]
+    pub fn namespace(mut self, name: &str, labels: &[(&str, &str)]) -> Self {
+        let labels = labels
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        self.namespaces.insert(name.to_string(), labels);
+        self
+    }
+
+    /// A custom kind and the plural it is served under.
+    #[must_use]
+    pub fn plural(mut self, group: &str, kind: &str, plural: &str) -> Self {
+        self.plurals
+            .insert((group.to_string(), kind.to_string()), plural.to_string());
+        self
     }
 }
 
@@ -1057,6 +1164,16 @@ impl WebhookConfigSource for StaticConfigSource {
 
     async fn validating_configs(&self) -> Vec<Value> {
         (*self.validating).clone()
+    }
+
+    async fn namespace_labels(&self, namespace: &str) -> Option<BTreeMap<String, String>> {
+        self.namespaces.get(namespace).cloned()
+    }
+
+    async fn custom_plural(&self, group: &str, kind: &str) -> Option<String> {
+        self.plurals
+            .get(&(group.to_string(), kind.to_string()))
+            .cloned()
     }
 }
 
@@ -1078,9 +1195,19 @@ struct MockCallerState {
     calls: Vec<(String, u32, Value)>,
     /// The `caBundle` each call carried, in call order.
     ca_bundles: Vec<Option<String>>,
+    /// The address each answered call was dialled at.
+    dialled: Vec<Option<std::net::SocketAddr>>,
 }
 
 impl MockWebhookCaller {
+    /// A canned reply carrying this uid answers with the uid it was asked.
+    pub const ECHO: &'static str = "echo";
+
+    /// The address each answered call was dialled at.
+    pub async fn dialled(&self) -> Vec<Option<std::net::SocketAddr>> {
+        self.inner.lock().await.dialled.clone()
+    }
+
     /// New empty caller — every endpoint errors with "no canned response".
     #[must_use]
     pub fn new() -> Self {
@@ -1157,45 +1284,16 @@ impl MockWebhookCaller {
     }
 }
 
-/// A [`ServiceResolver`] backed by a static `namespace/name → clusterIP`
-/// map. Lets a test prove service-ref resolution WITHOUT a real store.
-#[derive(Clone, Default)]
-pub struct MockServiceResolver {
-    map: std::collections::BTreeMap<String, String>,
-}
-
-impl MockServiceResolver {
-    /// New empty resolver (every ref resolves to `None`).
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Pin `namespace/name → clusterIP`.
-    #[must_use]
-    pub fn with(mut self, namespace: &str, name: &str, cluster_ip: &str) -> Self {
-        self.map
-            .insert(format!("{namespace}/{name}"), cluster_ip.to_string());
-        self
-    }
-}
-
-#[async_trait]
-impl ServiceResolver for MockServiceResolver {
-    async fn cluster_ip(&self, namespace: &str, name: &str) -> Option<String> {
-        self.map.get(&format!("{namespace}/{name}")).cloned()
-    }
-}
-
 #[async_trait]
 impl WebhookCaller for MockWebhookCaller {
     async fn call(
         &self,
-        endpoint: &str,
+        to: &Destination,
         ca_bundle: Option<&str>,
         timeout_seconds: u32,
         review_request: &Value,
     ) -> Result<Value, String> {
+        let endpoint = to.url.as_str();
         let mut state = self.inner.lock().await;
         state.calls.push((
             endpoint.to_string(),
@@ -1206,11 +1304,16 @@ impl WebhookCaller for MockWebhookCaller {
         if let Some(msg) = state.errors.get(endpoint) {
             return Err(msg.clone());
         }
-        state
+        state.dialled.push(to.dial);
+        let mut reply = state
             .responses
             .get(endpoint)
             .cloned()
-            .ok_or_else(|| format!("no canned response for endpoint {endpoint:?}"))
+            .ok_or_else(|| format!("no canned response for endpoint {endpoint:?}"))?;
+        if reply.pointer("/response/uid").and_then(Value::as_str) == Some(Self::ECHO) {
+            reply["response"]["uid"] = review_request["request"]["uid"].clone();
+        }
+        Ok(reply)
     }
 }
 
@@ -1235,6 +1338,7 @@ mod tests {
 
     fn pod_request() -> AdmissionRequest {
         AdmissionRequest {
+            dry_run: false,
             action: AdmissionAction::Put,
             key: ResourceKey::namespaced("", "v1", "Pod", "default", "podinfo"),
             value: Some(json!({
@@ -1316,7 +1420,7 @@ mod tests {
         caller
             .set_response(
                 endpoint,
-                MockWebhookCaller::json_patch_review("u", &sidecar_ops()),
+                MockWebhookCaller::json_patch_review(MockWebhookCaller::ECHO, &sidecar_ops()),
             )
             .await;
         let plugin = MutatingWebhookPlugin::new(source, caller.clone(), pluralizer());
@@ -1384,7 +1488,7 @@ mod tests {
 
         let decision = plugin.review(&pod_request()).await.unwrap();
         match decision {
-            AdmissionDecision::Deny(reason) => {
+            AdmissionDecision::Unanswered(reason) => {
                 assert!(reason.contains("inject.tatara-mesh.io"));
                 assert!(reason.contains("failurePolicy=Fail"));
                 assert!(reason.contains("connection refused"));
@@ -1422,7 +1526,10 @@ mod tests {
         caller
             .set_response(
                 endpoint,
-                MockWebhookCaller::deny_review("u", "pods must carry a mesh label"),
+                MockWebhookCaller::deny_review(
+                    MockWebhookCaller::ECHO,
+                    "pods must carry a mesh label",
+                ),
             )
             .await;
         let plugin = MutatingWebhookPlugin::new(source, caller, pluralizer());
@@ -1477,7 +1584,7 @@ mod tests {
         let plugin = MutatingWebhookPlugin::new(source, caller.clone(), pluralizer());
 
         match plugin.review(&pod_request()).await.unwrap() {
-            AdmissionDecision::Deny(reason) => {
+            AdmissionDecision::Unanswered(reason) => {
                 assert!(reason.contains("unresolvable"));
                 assert!(reason.contains("mesh/injector"));
             }
@@ -1507,7 +1614,7 @@ mod tests {
         caller
             .set_response(
                 ep,
-                MockWebhookCaller::deny_review("u", "no privileged pods"),
+                MockWebhookCaller::deny_review(MockWebhookCaller::ECHO, "no privileged pods"),
             )
             .await;
         let plugin = MutatingWebhookPlugin::new(source, caller.clone(), pluralizer());
@@ -1536,7 +1643,7 @@ mod tests {
         caller
             .set_response(
                 ep,
-                MockWebhookCaller::json_patch_review("u", &sidecar_ops()),
+                MockWebhookCaller::json_patch_review(MockWebhookCaller::ECHO, &sidecar_ops()),
             )
             .await;
         let plugin = MutatingWebhookPlugin::new(source, caller, pluralizer());
@@ -1562,11 +1669,14 @@ mod tests {
         caller
             .set_response(
                 mutate_ep,
-                MockWebhookCaller::json_patch_review("u", &sidecar_ops()),
+                MockWebhookCaller::json_patch_review(MockWebhookCaller::ECHO, &sidecar_ops()),
             )
             .await;
         caller
-            .set_response(validate_ep, MockWebhookCaller::allow_review("u"))
+            .set_response(
+                validate_ep,
+                MockWebhookCaller::allow_review(MockWebhookCaller::ECHO),
+            )
             .await;
         let plugin = MutatingWebhookPlugin::new(source, caller.clone(), pluralizer());
 
@@ -1598,17 +1708,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn service_ref_resolves_to_clusterip_url_and_calls() {
-        // The injector Service has an allocated ClusterIP; the plugin
-        // synthesizes https://<vip>:<port><path> + calls it.
+    async fn a_service_ref_is_dialled_at_its_endpoint_under_its_own_name() {
         let cfg = service_ref_config("mesh", "injector", 8443, "/mutate");
         let source = Arc::new(StaticConfigSource::new(vec![cfg]));
         let caller = Arc::new(MockWebhookCaller::new());
-        let resolved_endpoint = "https://10.96.0.5:8443/mutate";
+        let resolved_endpoint = "https://injector.mesh.svc/mutate";
         caller
             .set_response(
                 resolved_endpoint,
-                MockWebhookCaller::json_patch_review("u", &sidecar_ops()),
+                MockWebhookCaller::json_patch_review(MockWebhookCaller::ECHO, &sidecar_ops()),
             )
             .await;
         let resolver = Arc::new(MockServiceResolver::new().with("mesh", "injector", "10.96.0.5"));
@@ -1628,7 +1736,7 @@ mod tests {
                 .iter()
                 .any(|c| c["name"] == "aresta-proxy")
         );
-        // The call went to the SYNTHESIZED ClusterIP URL.
+        // Dialled at the endpoint, under the name its certificate carries.
         let calls = caller.calls().await;
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, resolved_endpoint);
@@ -1650,9 +1758,12 @@ mod tests {
         });
         let source = Arc::new(StaticConfigSource::new(vec![cfg]));
         let caller = Arc::new(MockWebhookCaller::new());
-        let resolved_endpoint = "https://10.96.0.9:443/";
+        let resolved_endpoint = "https://injector.mesh.svc/";
         caller
-            .set_response(resolved_endpoint, MockWebhookCaller::allow_review("u"))
+            .set_response(
+                resolved_endpoint,
+                MockWebhookCaller::allow_review(MockWebhookCaller::ECHO),
+            )
             .await;
         let resolver = Arc::new(MockServiceResolver::new().with("mesh", "injector", "10.96.0.9"));
         let plugin = MutatingWebhookPlugin::new(source, caller.clone(), pluralizer())
@@ -1663,8 +1774,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn service_ref_with_no_clusterip_is_typed_deferral() {
-        // A resolver that has no VIP for the ref (headless / absent) →
+    async fn a_service_ref_nothing_serves_is_said() {
+        // Nothing ready serves the Service →
         // typed ServiceUnresolvable → governed by failurePolicy=Fail → Deny.
         let cfg = service_ref_config("mesh", "injector", 8443, "/mutate");
         let source = Arc::new(StaticConfigSource::new(vec![cfg]));
@@ -1674,9 +1785,9 @@ mod tests {
             .with_resolver(resolver);
 
         match plugin.review(&pod_request()).await.unwrap() {
-            AdmissionDecision::Deny(reason) => {
+            AdmissionDecision::Unanswered(reason) => {
                 assert!(reason.contains("unresolvable"));
-                assert!(reason.contains("no allocated ClusterIP"));
+                assert!(reason.contains("no ready endpoint"));
             }
             other => panic!("expected Deny, got {other:?}"),
         }
@@ -1721,7 +1832,10 @@ mod tests {
         )]));
         let caller = Arc::new(MockWebhookCaller::new());
         caller
-            .set_response(url, MockWebhookCaller::allow_review("u"))
+            .set_response(
+                url,
+                MockWebhookCaller::allow_review(MockWebhookCaller::ECHO),
+            )
             .await;
         // The service ref WOULD resolve, so only precedence keeps it unused.
         let resolver = Arc::new(MockServiceResolver::new().with("mesh", "injector", "10.96.0.5"));
@@ -1753,7 +1867,10 @@ mod tests {
         )]));
         let caller = Arc::new(MockWebhookCaller::new());
         caller
-            .set_response(url, MockWebhookCaller::allow_review("u"))
+            .set_response(
+                url,
+                MockWebhookCaller::allow_review(MockWebhookCaller::ECHO),
+            )
             .await;
         let plugin = MutatingWebhookPlugin::new(source, caller.clone(), pluralizer());
         let _ = plugin.review(&pod_request()).await.unwrap();
@@ -1763,15 +1880,15 @@ mod tests {
             "the caBundle was dropped on the url path"
         );
 
-        // Path 2: a service ref resolved to its ClusterIP.
+        // Path 2: a service ref reached at its endpoint.
         let mut cfg = service_ref_config("mesh", "injector", 8443, "/mutate");
         cfg["webhooks"][0]["clientConfig"]["caBundle"] = json!(bundle);
         let source = Arc::new(StaticConfigSource::new(vec![cfg]));
         let caller = Arc::new(MockWebhookCaller::new());
         caller
             .set_response(
-                "https://10.96.0.5:8443/mutate",
-                MockWebhookCaller::allow_review("u"),
+                "https://injector.mesh.svc/mutate",
+                MockWebhookCaller::allow_review(MockWebhookCaller::ECHO),
             )
             .await;
         let resolver = Arc::new(MockServiceResolver::new().with("mesh", "injector", "10.96.0.5"));
@@ -1782,42 +1899,6 @@ mod tests {
             caller.ca_bundles().await,
             vec![Some(bundle.to_string())],
             "the caBundle was dropped on the service-ref path"
-        );
-    }
-
-    #[test]
-    fn synthesize_endpoint_builds_https_url() {
-        let svc = ServiceRef {
-            namespace: "mesh".into(),
-            name: "injector".into(),
-            path: Some("/mutate".into()),
-            port: Some(8443),
-        };
-        assert_eq!(
-            synthesize_service_endpoint("10.96.0.5", &svc),
-            "https://10.96.0.5:8443/mutate"
-        );
-        // Defaults.
-        let bare = ServiceRef {
-            namespace: "mesh".into(),
-            name: "injector".into(),
-            path: None,
-            port: None,
-        };
-        assert_eq!(
-            synthesize_service_endpoint("10.96.0.9", &bare),
-            "https://10.96.0.9:443/"
-        );
-        // Path missing a leading slash is normalized.
-        let noslash = ServiceRef {
-            namespace: "m".into(),
-            name: "i".into(),
-            path: Some("mutate".into()),
-            port: Some(443),
-        };
-        assert_eq!(
-            synthesize_service_endpoint("10.0.0.1", &noslash),
-            "https://10.0.0.1:443/mutate"
         );
     }
 
@@ -1849,7 +1930,7 @@ mod tests {
             .set_response(
                 ep_a,
                 MockWebhookCaller::json_patch_review(
-                    "ua",
+                    MockWebhookCaller::ECHO,
                     &json!([{"op": "add", "path": "/metadata/labels",
                              "value": {"mutated-by-a": "yes"}}]),
                 ),
@@ -1859,7 +1940,7 @@ mod tests {
             .set_response(
                 ep_b,
                 MockWebhookCaller::json_patch_review(
-                    "ub",
+                    MockWebhookCaller::ECHO,
                     &json!([{"op": "add", "path": "/spec/containers/-",
                              "value": {"name": "from-b", "image": "b:1"}}]),
                 ),
@@ -1895,7 +1976,7 @@ mod tests {
         caller
             .set_response(
                 endpoint,
-                MockWebhookCaller::json_patch_review("u", &sidecar_ops()),
+                MockWebhookCaller::json_patch_review(MockWebhookCaller::ECHO, &sidecar_ops()),
             )
             .await;
         let plugin = MutatingWebhookPlugin::new(source, caller.clone(), pluralizer());
@@ -1925,7 +2006,7 @@ mod tests {
             .set_response(
                 endpoint,
                 json!({
-                    "response": { "uid": "u", "allowed": true,
+                    "response": { "uid": MockWebhookCaller::ECHO, "allowed": true,
                                   "patchType": "SomeFuturePatch", "patch": "e30=" }
                 }),
             )
@@ -1934,32 +2015,268 @@ mod tests {
 
         // failurePolicy=Fail → the unsupported patchType denies (not silent).
         match plugin.review(&pod_request()).await.unwrap() {
-            AdmissionDecision::Deny(reason) => {
+            AdmissionDecision::Unanswered(reason) => {
                 assert!(reason.contains("SomeFuturePatch") || reason.contains("unsupported"));
             }
             other => panic!("expected Deny, got {other:?}"),
         }
     }
 
-    #[tokio::test]
-    async fn delete_is_admit_through() {
-        let endpoint = "https://x.svc/mutate";
-        let source = Arc::new(StaticConfigSource::new(vec![sidecar_inject_config(
-            endpoint,
-        )]));
-        let caller = Arc::new(MockWebhookCaller::new());
-        let plugin = MutatingWebhookPlugin::new(source, caller.clone(), pluralizer());
+    fn deleting() -> AdmissionRequest {
+        let mut request = pod_request();
+        request.action = AdmissionAction::Delete;
+        request.current = request.value.take();
+        request
+    }
 
-        let mut req = pod_request();
-        req.action = AdmissionAction::Delete;
-        req.value = None;
-        let decision = plugin.review(&req).await.unwrap();
-        assert!(matches!(decision, AdmissionDecision::Allow));
-        assert_eq!(
-            caller.calls().await.len(),
-            0,
-            "mutating plugin doesn't call on delete"
+    fn with(mut config: Value, fields: Value) -> Value {
+        for (key, value) in fields.as_object().unwrap() {
+            config["webhooks"][0][key] = value.clone();
+        }
+        config
+    }
+
+    const HOOK: &str = "https://hook.example/";
+
+    async fn answering(reply: Value) -> Arc<MockWebhookCaller> {
+        let caller = Arc::new(MockWebhookCaller::new());
+        caller.set_response(HOOK, reply).await;
+        caller
+    }
+
+    fn every(operation: &str) -> Value {
+        json!({ "rules": [{ "operations": [operation], "apiGroups": ["*"],
+                            "apiVersions": ["*"], "resources": ["*"] }] })
+    }
+
+    #[tokio::test]
+    async fn a_delete_is_put_to_the_webhooks_that_ask_for_it() {
+        let guard = with(validating_config(HOOK, "guard"), every("DELETE"));
+        let caller = answering(MockWebhookCaller::deny_review(
+            MockWebhookCaller::ECHO,
+            "it is kept",
+        ))
+        .await;
+        let plugin = MutatingWebhookPlugin::new(
+            Arc::new(StaticConfigSource::with_validating(vec![], vec![guard])),
+            caller.clone(),
+            pluralizer(),
         );
+        assert!(matches!(
+            plugin.review(&deleting()).await.unwrap(),
+            AdmissionDecision::Deny(why) if why.contains("it is kept")
+        ));
+        let asked = &caller.calls().await[0].2["request"];
+        assert_eq!(asked["operation"], "DELETE");
+        assert_eq!(asked["object"], Value::Null);
+        assert_eq!(asked["oldObject"]["metadata"]["name"], "podinfo");
+        assert_eq!(asked["options"]["kind"], "DeleteOptions");
+        assert!(matches!(
+            plugin.review(&pod_request()).await.unwrap(),
+            AdmissionDecision::Allow
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_namespace_selector_reads_the_namespaces_own_labels() {
+        let guard = with(
+            validating_config(HOOK, "guard"),
+            json!({ "namespaceSelector": { "matchExpressions": [
+                { "key": "guarded", "operator": "In", "values": ["yes"] }
+            ] } }),
+        );
+        for (label, calls) in [("yes", 1), ("no", 0)] {
+            let caller = answering(MockWebhookCaller::allow_review(MockWebhookCaller::ECHO)).await;
+            let source = StaticConfigSource::with_validating(vec![], vec![guard.clone()])
+                .namespace("default", &[("guarded", label)]);
+            let plugin = MutatingWebhookPlugin::new(Arc::new(source), caller.clone(), pluralizer());
+            plugin.review(&pod_request()).await.unwrap();
+            assert_eq!(caller.calls().await.len(), calls, "guarded={label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_custom_kind_is_put_to_a_webhook_under_its_plural() {
+        let guard = with(
+            validating_config(HOOK, "guard"),
+            json!({ "rules": [{ "operations": ["CREATE"], "apiGroups": ["demo.io"],
+                                "apiVersions": ["v1"], "resources": ["widgets"] }] }),
+        );
+        let caller = answering(MockWebhookCaller::allow_review(MockWebhookCaller::ECHO)).await;
+        let source = StaticConfigSource::with_validating(vec![], vec![guard])
+            .plural("demo.io", "Widget", "widgets");
+        let plugin =
+            MutatingWebhookPlugin::new(Arc::new(source), caller.clone(), Box::new(|_, _, _| None));
+        let mut request = pod_request();
+        request.key = ResourceKey::namespaced("demo.io", "v1", "Widget", "default", "w");
+        plugin.review(&request).await.unwrap();
+        assert_eq!(
+            caller.calls().await[0].2["request"]["resource"]["resource"],
+            "widgets"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_another_question_is_no_answer() {
+        let plugin = MutatingWebhookPlugin::new(
+            Arc::new(StaticConfigSource::new(vec![sidecar_inject_config(HOOK)])),
+            answering(MockWebhookCaller::allow_review("another")).await,
+            pluralizer(),
+        );
+        assert!(matches!(
+            plugin.review(&pod_request()).await.unwrap(),
+            AdmissionDecision::Unanswered(why) if why.contains("uid")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_is_said_to_be_one_and_kept_from_a_webhook_with_side_effects() {
+        let mut request = pod_request();
+        request.dry_run = true;
+        for (effects, asked) in [("None", 1), ("NoneOnDryRun", 1), ("Some", 0)] {
+            let caller = answering(MockWebhookCaller::allow_review(MockWebhookCaller::ECHO)).await;
+            let config = with(
+                sidecar_inject_config(HOOK),
+                json!({ "sideEffects": effects }),
+            );
+            let plugin = MutatingWebhookPlugin::new(
+                Arc::new(StaticConfigSource::new(vec![config])),
+                caller.clone(),
+                pluralizer(),
+            );
+            let refused = matches!(
+                plugin.review(&request).await.unwrap(),
+                AdmissionDecision::Deny(why) if why.contains("dry run")
+            );
+            let calls = caller.calls().await;
+            assert_eq!((calls.len(), refused), (asked, asked == 0), "{effects}");
+            assert!(calls.iter().all(|c| c.2["request"]["dryRun"] == true));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_webhook_that_asks_to_be_asked_again_sees_what_came_after_it() {
+        let later = "https://later.example/";
+        let caller = answering(MockWebhookCaller::allow_review(MockWebhookCaller::ECHO)).await;
+        caller
+            .set_response(
+                later,
+                MockWebhookCaller::json_patch_review(MockWebhookCaller::ECHO, &sidecar_ops()),
+            )
+            .await;
+        for (policy, calls) in [("IfNeeded", 3), ("Never", 2)] {
+            let first = with(
+                sidecar_inject_config(HOOK),
+                json!({ "reinvocationPolicy": policy }),
+            );
+            let plugin = MutatingWebhookPlugin::new(
+                Arc::new(StaticConfigSource::new(vec![
+                    first,
+                    sidecar_inject_config(later),
+                ])),
+                caller.clone(),
+                pluralizer(),
+            );
+            let before = caller.calls().await.len();
+            plugin.review(&pod_request()).await.unwrap();
+            let made = caller.calls().await.split_off(before);
+            assert_eq!(made.len(), calls, "{policy}");
+            if policy == "IfNeeded" {
+                let seen = made[2].2["request"]["object"]["spec"]["containers"].clone();
+                assert_eq!(seen.as_array().unwrap().len(), 2);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_webhook_cannot_guard_its_own_configuration() {
+        let caller = answering(MockWebhookCaller::deny_review(
+            MockWebhookCaller::ECHO,
+            "nothing passes",
+        ))
+        .await;
+        let guard = with(validating_config(HOOK, "guard"), every("*"));
+        let plugin = MutatingWebhookPlugin::new(
+            Arc::new(StaticConfigSource::with_validating(vec![], vec![guard])),
+            caller.clone(),
+            pluralizer(),
+        );
+        let mut request = deleting();
+        request.key = ResourceKey::cluster_scoped(
+            "admissionregistration.k8s.io",
+            "v1",
+            "ValidatingWebhookConfiguration",
+            "guard",
+        );
+        assert!(matches!(
+            plugin.review(&request).await.unwrap(),
+            AdmissionDecision::Allow
+        ));
+        assert!(caller.calls().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_audit_asks_as_a_dry_run_and_holds_nothing_back() {
+        let caller = answering(MockWebhookCaller::deny_review(
+            MockWebhookCaller::ECHO,
+            "no",
+        ))
+        .await;
+        let guard = with(
+            validating_config(HOOK, "guard"),
+            json!({ "sideEffects": "None" }),
+        );
+        let source = Arc::new(StaticConfigSource::with_validating(vec![], vec![guard]));
+        for (asks, calls) in [(Asks::Audit, 1), (Asks::Off, 1)] {
+            let plugin = MutatingWebhookPlugin::new(source.clone(), caller.clone(), pluralizer())
+                .with_asks(asks);
+            assert!(matches!(
+                plugin.review(&pod_request()).await.unwrap(),
+                AdmissionDecision::Allow
+            ));
+            for _ in 0..100 {
+                if !caller.calls().await.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let made = caller.calls().await;
+            assert_eq!(made.len(), calls, "{asks:?}");
+            assert_eq!(made[0].2["request"]["dryRun"], true);
+        }
+    }
+
+    #[test]
+    fn a_rule_is_held_to_its_scope_and_its_subresources() {
+        for (rule, pods, nodes) in [
+            (
+                json!({ "resources": ["*"], "scope": "Namespaced" }),
+                true,
+                false,
+            ),
+            (
+                json!({ "resources": ["*"], "scope": "Cluster" }),
+                false,
+                true,
+            ),
+            (json!({ "resources": ["pods", "nodes/*"] }), true, true),
+            (
+                json!({ "resources": ["pods/status", "*/scale"] }),
+                false,
+                false,
+            ),
+        ] {
+            let mut rule = rule;
+            for key in ["operations", "apiGroups", "apiVersions"] {
+                rule[key] = json!(["*"]);
+            }
+            let config = with(sidecar_inject_config(HOOK), json!({ "rules": [rule] }));
+            let webhook = &parse_mutating_config(&config)[0];
+            let asked =
+                |plural, namespaced| rules_match(webhook, "", "v1", plural, "CREATE", namespaced);
+            assert_eq!(asked("pods", true), pods, "{config}");
+            assert_eq!(asked("nodes", false), nodes, "{config}");
+        }
     }
 
     #[test]
@@ -1976,15 +2293,25 @@ mod tests {
                 api_groups: vec!["*".into()],
                 api_versions: vec!["*".into()],
                 resources: vec!["*".into()],
+                scope: "*".into(),
             }],
             failure_policy: FailurePolicy::Fail,
             timeout_seconds: 10,
             reinvocation_policy: ReinvocationPolicy::Never,
             namespace_selector: None,
             object_selector: None,
+            quiet_on_dry_run: true,
+            conditional: false,
         };
-        assert!(rules_match(&wh, "apps", "v1", "deployments", "CREATE"));
-        assert!(rules_match(&wh, "", "v1", "pods", "DELETE"));
+        assert!(rules_match(
+            &wh,
+            "apps",
+            "v1",
+            "deployments",
+            "CREATE",
+            true
+        ));
+        assert!(rules_match(&wh, "", "v1", "pods", "DELETE", true));
     }
 
     #[test]

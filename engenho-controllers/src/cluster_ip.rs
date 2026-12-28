@@ -621,6 +621,7 @@ mod tests {
 
     fn svc_request(svc: Value) -> AdmissionRequest {
         AdmissionRequest {
+            dry_run: false,
             action: AdmissionAction::Put,
             key: ResourceKey::namespaced("", "v1", "Service", "default", "podinfo"),
             value: Some(svc),
@@ -721,6 +722,7 @@ mod tests {
         let source = Arc::new(StaticServiceIpSource::new(vec![]));
         let wh = ClusterIpDefaultingWebhook::new("10.96.0.0/12", source);
         let req = AdmissionRequest {
+            dry_run: false,
             action: AdmissionAction::Put,
             key: ResourceKey::namespaced("", "v1", "Pod", "default", "p"),
             value: Some(json!({"kind": "Pod"})),

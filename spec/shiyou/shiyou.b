@@ -311,6 +311,11 @@ def promises()
       ],
       [
         :truth,
+        "an admission webhook is called and its authority is checked",
+        "Whoever writes, a controller too; a node may only log what one would have said while it is brought across."
+      ],
+      [
+        :truth,
         "a token dies with the account or pod it names",
         "Every request asks whether both are still there; a node may only log it while it is brought across."
       ],
@@ -453,13 +458,6 @@ def claims()
         "write_refused(\"Txn\")",
         :there,
         "a kube apiserver we did not write runs on engenho"
-      ],
-      [
-        "an admission webhook somebody installs is never called",
-        "engenho-runtime/src/runtime.rs",
-        "vec![cluster_ip_hook, root_grant_hook]",
-        :there,
-        "an admission webhook is called and its authority is checked"
       ],
       [
         "an api group served elsewhere is stored and never reached",

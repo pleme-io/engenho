@@ -178,7 +178,7 @@ pub use ssa::{
     ApplyConflicts, ApplyRefusal, Conflict, FieldSet, OnUnmergeable, PathElement, SsaOutcome,
     apply_ssa, apply_ssa_under,
 };
-pub use state::{ApplyOutcome, DEFAULT_HISTORY_CAPACITY, check_precondition, unchanged};
+pub use state::{ApplyOutcome, DEFAULT_HISTORY_CAPACITY, check_precondition, mint_uid, unchanged};
 pub use store::InMemoryStore;
 pub use type_config::{ApplyResult, RaftNodeId, TypeConfig};
 pub use watch::{ChangeShape, Projection, WatchEvent, WatchEventKind, project};

@@ -333,6 +333,13 @@ in
         `withheld`: upstream's `[-]<check> failed: reason withheld`, with
         the reason only in the daemon's log.
       '';
+      admissionWebhooks = optional (types.enum [ "enforce" "audit" "off" ]) ''
+        What is done with what an installed admission webhook answers.
+        `enforce` (engenho's default): a write it refuses is refused, as
+        upstream does. `audit`: it is asked as a dry run while the write goes
+        on, and what it would have refused or changed is logged once each.
+        `off`: none is asked.
+      '';
       ownerCollection = optional (types.enum [ "every" "audit" "pods_and_replica_sets" ]) ''
         Which objects go when the owner they name has gone. `every`
         (engenho's default): any served kind, as upstream does. `audit`:
@@ -841,6 +848,7 @@ in
         health_reasons = cfg.runtime.healthReasons;
         token_holders = cfg.runtime.tokenHolders;
         owner_collection = cfg.runtime.ownerCollection;
+        admission_webhooks = cfg.runtime.admissionWebhooks;
         stored_crds = cfg.runtime.storedCrds;
         batch_protobuf = cfg.runtime.batchProtobuf;
         deletion_generation = cfg.runtime.deletionGeneration;

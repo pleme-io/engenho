@@ -44,6 +44,9 @@ pub enum AdmissionDecision {
     Mutate(Value),
     /// Reject the request with a human-readable reason.
     Deny(String),
+    /// Reject it because a hook that had to answer did not. Nothing was
+    /// judged, so the same request may pass later.
+    Unanswered(String),
 }
 
 /// What action the request is performing (mirrors `ResourceCommand`'s
@@ -61,6 +64,8 @@ pub enum AdmissionAction {
 /// The complete admission request handed to a webhook.
 #[derive(Clone, Debug)]
 pub struct AdmissionRequest {
+    /// Nothing will be written: a hook must leave no trace either.
+    pub dry_run: bool,
     /// What's being done.
     pub action: AdmissionAction,
     /// The target resource.
@@ -161,6 +166,9 @@ impl AdmissionChain {
                 }
                 AdmissionDecision::Deny(reason) => {
                     return AdmissionDecision::Deny(format!("{}: {reason}", hook.name()));
+                }
+                AdmissionDecision::Unanswered(why) => {
+                    return AdmissionDecision::Unanswered(why);
                 }
             }
         }
@@ -271,6 +279,7 @@ mod tests {
 
     fn req(action: AdmissionAction, name: &str, value: Value) -> AdmissionRequest {
         AdmissionRequest {
+            dry_run: false,
             action,
             key: ResourceKey::namespaced("", "v1", "Pod", "default", name),
             value: Some(value),

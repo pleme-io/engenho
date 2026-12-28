@@ -47,6 +47,7 @@ pub mod metrics;
 pub mod object_body;
 pub mod openapi;
 pub mod openapi_v2;
+pub mod outbound_client;
 pub mod params;
 pub mod pki;
 pub mod pki_files;
@@ -126,6 +127,4 @@ pub use watch_end::{
     WatchEnd, WatchProgress,
 };
 pub use watch_start::{WatchRefusal, WatchStart};
-pub use webhook_admission::{
-    ReqwestWebhookCaller, StoreWebhookConfigSource, catalog_pluralizer, mutating_webhook_plugin,
-};
+pub use webhook_admission::{StoreWebhookConfigSource, catalog_pluralizer, installed_webhooks};

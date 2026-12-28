@@ -60,11 +60,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use engenho_store::{ResourceKey, ResourceValue};
+use engenho_store::command::ResourceCommand;
+use engenho_store::{ResourceKey, ResourceValue, StoreMesh};
 use serde_json::Value;
 use shigoto_types::failure::FailureKind;
 
+use crate::admission::AdmissionChain;
 use crate::controller::{ReconcileOutcome, ReconcileReport, ReconcileResult};
+use crate::controller_admission::ControllerAdmission;
 use crate::curve::Streak;
 use crate::effect::{Effect, Landed};
 use crate::error::{ControllerError, ErrorScope};
@@ -428,6 +431,7 @@ pub struct Sweep {
     component: &'static str,
     failure_reason: Reason,
     events: Arc<dyn EventSink>,
+    admission: Option<ControllerAdmission>,
     memory: tokio::sync::Mutex<BTreeMap<ResourceKey, Remembered>>,
 }
 
@@ -442,6 +446,7 @@ impl Sweep {
             component,
             failure_reason,
             events: Arc::new(NullEventSink),
+            admission: None,
             memory: tokio::sync::Mutex::new(BTreeMap::new()),
         }
     }
@@ -451,6 +456,28 @@ impl Sweep {
     pub fn with_event_sink(mut self, events: Arc<dyn EventSink>) -> Self {
         self.events = events;
         self
+    }
+
+    /// Builder: put what this controller writes to `chain` first.
+    #[must_use]
+    pub fn with_admission(mut self, chain: Arc<AdmissionChain>) -> Self {
+        self.admission = Some(ControllerAdmission::new(chain, self.component));
+        self
+    }
+
+    /// `command` as admission leaves it; unchanged when none is wired.
+    ///
+    /// # Errors
+    /// What refused it.
+    pub async fn admitted(
+        &self,
+        store: &StoreMesh,
+        command: ResourceCommand,
+    ) -> Result<ResourceCommand, ControllerError> {
+        match &self.admission {
+            Some(admission) => admission.admitted(store, command).await,
+            None => Ok(command),
+        }
     }
 
     /// Reconcile each of `objects` with `per_object`, isolating failures.
@@ -588,6 +615,25 @@ macro_rules! impl_sweep_event_sink {
     };
 }
 pub(crate) use impl_sweep_event_sink;
+
+/// The builder of a controller whose writes are put to the webhooks.
+macro_rules! impl_admission {
+    ($controller:ty) => {
+        impl $controller {
+            /// Builder: put every object this controller writes to `chain`
+            /// first, under upstream's name for the controller.
+            #[must_use]
+            pub fn with_admission(
+                mut self,
+                chain: ::std::sync::Arc<$crate::admission::AdmissionChain>,
+            ) -> Self {
+                self.sweep = self.sweep.with_admission(chain);
+                self
+            }
+        }
+    };
+}
+pub(crate) use impl_admission;
 
 /// `metadata.resourceVersion`, if the object carries one.
 fn resource_version(value: &ResourceValue) -> Option<String> {

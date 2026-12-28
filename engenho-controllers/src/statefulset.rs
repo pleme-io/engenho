@@ -65,6 +65,7 @@ pub struct StatefulSetController {
 }
 
 impl_sweep_event_sink!(StatefulSetController);
+crate::sweep::impl_admission!(StatefulSetController);
 
 impl StatefulSetController {
     /// Construct with optional namespace scope.
