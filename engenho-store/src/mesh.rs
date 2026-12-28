@@ -17,6 +17,7 @@ use openraft::{BasicNode, Config, Raft};
 use tokio::sync::mpsc;
 
 use crate::at_rest::SealFault;
+use crate::comeback::{self, Comeback};
 use crate::command::{LoggedCommand, Reason, ResourceCommand, TxnOp};
 use crate::fjall_store::{FjallStore, Flushed, ImageTripwire};
 use crate::lease::{Lease, Noting};
@@ -322,6 +323,9 @@ impl<N: MeshNetwork> Registration for N {
     }
 }
 
+/// How many of the longest elections a member waits for the others before it
+/// trusts its own disk.
+const TRUST_AFTER: u32 = 10;
 const FORWARD_HOPS: usize = 3;
 const FORWARD_CATCH_UP: Duration = Duration::from_secs(5);
 const FORWARD_ELECTION_PAUSE: Duration = Duration::from_millis(500);
@@ -340,6 +344,8 @@ pub struct StoreMesh {
     deletion_generation: crate::command::DeletionGeneration,
     light: Arc<LightRoad>,
     teller: Option<OwnedTask>,
+    comeback: Arc<Comeback>,
+    returning: Option<OwnedTask>,
     listening: std::sync::Mutex<Option<Listening>>,
     heard: std::sync::Mutex<BTreeMap<ResourceKey, Look>>,
 }
@@ -379,6 +385,8 @@ impl StoreMesh {
             store.clone(),
             store.clone(),
             StoreBackend::Memory(store),
+            Comeback::not_needed(),
+            None,
         )
         .await
     }
@@ -427,7 +435,92 @@ impl StoreMesh {
         store_path: impl Into<std::path::PathBuf>,
         options: impl Into<StoreOptions>,
     ) -> Result<Self, StoreError> {
-        let store = FjallStore::open_with(store_path, options)?;
+        let store_path = store_path.into();
+        let lost = comeback::read_mark(&store_path).map_err(|e| {
+            StoreError::Fatal(format!("read the mark of a store being filled: {e}"))
+        })?;
+        let store = FjallStore::open_with(&store_path, options)?;
+        Self::start_fjall(
+            node_id,
+            listen_addr,
+            router,
+            config,
+            store,
+            store_path,
+            lost,
+        )
+        .await
+    }
+
+    /// Start a member of a system that already runs, whatever became of its
+    /// disk. A store that is empty or cannot be read is set aside, and the
+    /// `others` fill this member again before it votes. Never for a member of
+    /// a system that has not started yet: nobody could fill it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start_durable_with`], or when the damaged store cannot be
+    /// moved.
+    pub async fn start_again<N: MeshNetwork>(
+        node_id: RaftNodeId,
+        listen_addr: String,
+        router: N,
+        config: Arc<Config>,
+        store_path: impl Into<std::path::PathBuf>,
+        options: impl Into<StoreOptions>,
+        others: BTreeMap<RaftNodeId, String>,
+    ) -> Result<Self, StoreError> {
+        let (path, options) = (store_path.into(), options.into());
+        let on_disk = |e: std::io::Error| StoreError::Fatal(format!("{}: {e}", path.display()));
+        let opened = FjallStore::open_unless_damaged(&path, options)?;
+        let empty = match &opened {
+            Ok(store) => !store.is_initialized().await,
+            Err(_) => true,
+        };
+        if empty {
+            comeback::write_mark(&path, &others).map_err(on_disk)?;
+        }
+        let store = match opened {
+            Ok(store) => store,
+            Err(why) => {
+                let to = comeback::set_aside(&path).map_err(on_disk)?;
+                tracing::error!(node_id, %why, to = %to.display(),
+                    "the store cannot be read; it is set aside and filled again by the others");
+                FjallStore::open_with(&path, options)?
+            }
+        };
+        let lost = comeback::read_mark(&path).map_err(on_disk)?;
+        Self::start_fjall(node_id, listen_addr, router, config, store, path, lost).await
+    }
+
+    async fn start_fjall<N: MeshNetwork>(
+        node_id: RaftNodeId,
+        listen_addr: String,
+        router: N,
+        config: Arc<Config>,
+        store: FjallStore,
+        path: std::path::PathBuf,
+        lost: Option<BTreeMap<RaftNodeId, String>>,
+    ) -> Result<Self, StoreError> {
+        let (comeback, mark) = if let Some(others) = lost {
+            (
+                Comeback::among(others, true),
+                Some(comeback::mark_of(&path)),
+            )
+        } else {
+            let known = store.membership().await;
+            let voters: std::collections::BTreeSet<_> = known.voter_ids().collect();
+            let others = known
+                .nodes()
+                .filter(|(id, _)| voters.contains(&node_id) && voters.contains(id))
+                .filter(|(id, _)| **id != node_id)
+                .map(|(id, node)| (*id, node.addr.clone()))
+                .collect();
+            (Comeback::among(others, false), None)
+        };
+        if !comeback.is_back() {
+            store.no_longer_leads().await;
+        }
         Self::start_with_backend(
             node_id,
             listen_addr,
@@ -436,6 +529,8 @@ impl StoreMesh {
             store.clone(),
             store.clone(),
             StoreBackend::Fjall(store),
+            comeback,
+            mark,
         )
         .await
     }
@@ -464,6 +559,7 @@ impl StoreMesh {
     /// Shared raft + rpc-task wiring. The store is passed three times
     /// — as the log store, the state machine, and the read-side
     /// backend handle — all clones of the same underlying store.
+    #[allow(clippy::too_many_arguments)]
     async fn start_with_backend<N, LS, SM>(
         node_id: RaftNodeId,
         listen_addr: String,
@@ -472,6 +568,8 @@ impl StoreMesh {
         log_store: LS,
         state_machine: SM,
         backend: StoreBackend,
+        comeback: Comeback,
+        mark: Option<std::path::PathBuf>,
     ) -> Result<Self, StoreError>
     where
         N: MeshNetwork,
@@ -488,6 +586,16 @@ impl StoreMesh {
             inner: router.clone(),
             lease: Arc::clone(&lease),
         };
+        let elect = config.enable_elect;
+        let config = if comeback.is_back() {
+            config
+        } else {
+            let mut silent = (*config).clone();
+            silent.enable_elect = false;
+            Arc::new(silent)
+        };
+        let trust_after = Duration::from_millis(config.election_timeout_max) * TRUST_AFTER;
+        let comeback = Arc::new(comeback);
         let raft = Raft::<TypeConfig>::new(node_id, config, network, log_store, state_machine)
             .await
             .map_err(|e| StoreError::Fatal(e.to_string()))?;
@@ -495,6 +603,7 @@ impl StoreMesh {
         router.register(node_id, tx_rpc).await;
 
         let raft_for_rpc = raft.clone();
+        let gate = Arc::clone(&comeback);
         let store_for_rpc = backend.clone();
         let light = Arc::new(LightRoad::under(Arc::clone(&lease)));
         let light_for_rpc = Arc::clone(&light);
@@ -524,6 +633,28 @@ impl StoreMesh {
                                 .send(lead_write(&raft, &store, &light, node_id, command).await);
                         });
                     }
+                    RpcRequest::Vote(rpc, reply) if comeback::asks_whom_we_follow(&rpc) => {
+                        let answer = raft_for_rpc.vote(rpc).await;
+                        let named = answer.map(|mut answer| {
+                            let vote = gate.names(answer.vote)?;
+                            answer.vote = vote;
+                            Some(answer)
+                        });
+                        if let Some(named) = named.transpose() {
+                            let _ = reply.send(named);
+                        }
+                    }
+                    RpcRequest::AppendEntries(rpc, reply)
+                        if !gate.hears(&rpc.vote, rpc.leader_commit.as_ref()) =>
+                    {
+                        drop(reply);
+                    }
+                    RpcRequest::InstallSnapshot(rpc, reply) if !gate.hears(&rpc.vote, None) => {
+                        drop(reply);
+                    }
+                    RpcRequest::Vote(_, reply) if !gate.is_back() => {
+                        drop(reply);
+                    }
                     RpcRequest::AppendEntries(rpc, reply) => {
                         let _ = reply.send(raft_for_rpc.append_entries(rpc).await);
                     }
@@ -541,8 +672,15 @@ impl StoreMesh {
             }
         });
 
+        let returning = (!comeback.is_back()).then(|| {
+            let way = Arc::clone(&comeback);
+            OwnedTask::spawn(way.run(router.clone(), raft.clone(), trust_after, elect, mark))
+        });
+
         Ok(Self {
             raft,
+            comeback,
+            returning,
             store: backend,
             node_id,
             listen_addr,
@@ -1498,7 +1636,29 @@ impl StoreMesh {
             .unwrap_or_default()
     }
 
+    /// Whether this member votes. One that started again does so only once the
+    /// others have filled it.
+    pub async fn came_back(&self, within: Duration) -> bool {
+        let mut back = self.comeback.subscribe();
+        tokio::time::timeout(within, back.wait_for(|back| *back))
+            .await
+            .is_ok_and(|seen| seen.is_ok())
+    }
+
+    /// From now on no write reaches this member's disk.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fill_disk(&self) {
+        if let StoreBackend::Fjall(store) = &self.store {
+            store.fill_disk();
+        }
+    }
+
     pub async fn campaign(&self) -> Result<(), StoreError> {
+        if !self.comeback.is_back() {
+            return Err(StoreError::Fatal(
+                "this member is being filled and stands for nothing yet".into(),
+            ));
+        }
         self.raft
             .trigger()
             .elect()
@@ -1549,11 +1709,16 @@ impl StoreMesh {
             deletion_generation: _,
             light: _,
             teller,
+            comeback: _,
+            returning,
             listening: _,
             heard: _,
         } = self;
         if let Some(teller) = teller {
             let _ = teller.stop().await;
+        }
+        if let Some(returning) = returning {
+            let _ = returning.stop().await;
         }
         let rpc_pump = rpc_pump.stop().await;
         let bookmark_ticker = store.quiesce_bookmarks().await;

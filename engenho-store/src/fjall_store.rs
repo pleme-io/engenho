@@ -389,6 +389,8 @@ struct FjallInner {
     /// See `crate::data_dir_lock`.
     _dir_lock: crate::data_dir_lock::DataDirLock,
     keyspace: fjall::Keyspace,
+    #[cfg(any(test, feature = "test-support"))]
+    full: std::sync::atomic::AtomicBool,
     log: fjall::PartitionHandle,
     meta: fjall::PartitionHandle,
     catalog: fjall::PartitionHandle,
@@ -949,6 +951,35 @@ impl FjallStore {
         // lock, which is a false conflict (caught by this crate's own tests).
         let dir_lock = crate::data_dir_lock::DataDirLock::acquire(&path)
             .map_err(|e| StoreError::Fatal(e.to_string()))?;
+        Self::open_held(path, StoreOptions { writes, shape }, dir_lock)
+    }
+
+    /// Whether the store at `path` can be read. A store another process holds
+    /// is an error, never damage.
+    ///
+    /// # Errors
+    ///
+    /// The directory is held, or a sealed entry needs a key this node lacks.
+    pub(crate) fn open_unless_damaged(
+        path: &std::path::Path,
+        options: StoreOptions,
+    ) -> Result<Result<Self, String>, StoreError> {
+        let dir_lock = crate::data_dir_lock::DataDirLock::acquire(path)
+            .map_err(|e| StoreError::Fatal(e.to_string()))?;
+        let open = || Self::open_held(path.to_path_buf(), options, dir_lock);
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(open)) {
+            Ok(Ok(store)) => Ok(Ok(store)),
+            Ok(Err(StoreError::Fatal(why))) => Ok(Err(why)),
+            Ok(Err(other)) => Err(other),
+            Err(_) => Ok(Err("reading it panicked".into())),
+        }
+    }
+
+    fn open_held(
+        path: PathBuf,
+        StoreOptions { writes, shape }: StoreOptions,
+        dir_lock: crate::data_dir_lock::DataDirLock,
+    ) -> Result<Self, StoreError> {
         let keyspace = fjall::Config::new(&path)
             .open()
             .map_err(|e| StoreError::Fatal(format!("fjall open {}: {e}", path.display())))?;
@@ -1024,6 +1055,8 @@ impl FjallStore {
         let mut inner = FjallInner {
             _dir_lock: dir_lock,
             keyspace,
+            #[cfg(any(test, feature = "test-support"))]
+            full: std::sync::atomic::AtomicBool::new(false),
             log,
             meta,
             catalog,
@@ -1054,6 +1087,26 @@ impl FjallStore {
     /// This is a pure in-RAM read; it never fails. The `Result` is
     /// kept for symmetry with the openraft storage surface + future
     /// disk-backed variants.
+    /// A leader that stopped starts as a follower. Raft would go on leading
+    /// with whatever the disk still held.
+    pub(crate) async fn no_longer_leads(&self) {
+        if let Some(vote) = &mut self.inner.state.lock().await.vote {
+            vote.committed = false;
+        }
+    }
+
+    pub(crate) async fn membership(&self) -> RMembership {
+        self.inner.state.lock().await.last_membership.clone()
+    }
+
+    /// From now on no write reaches this store's disk.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn fill_disk(&self) {
+        self.inner
+            .full
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub async fn is_initialized(&self) -> bool {
         let s = self.inner.state.lock().await;
         s.vote.is_some() || s.last_applied.is_some()
@@ -1289,6 +1342,12 @@ impl FjallStore {
         &self,
         entries: impl IntoIterator<Item = Entry<TypeConfig>>,
     ) -> Result<(), StorageError<RNodeId>> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.inner.full.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(write_logs_err(&std::io::Error::from(
+                std::io::ErrorKind::StorageFull,
+            )));
+        }
         for e in entries {
             let idx = e.log_id.index;
             let bytes = self
@@ -1536,6 +1595,12 @@ impl RaftLogStorage<TypeConfig> for FjallStore {
     }
 
     async fn save_vote(&mut self, vote: &Vote<RNodeId>) -> Result<(), StorageError<RNodeId>> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.inner.full.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(write_vote_err(&std::io::Error::from(
+                std::io::ErrorKind::StorageFull,
+            )));
+        }
         meta_put_json(&self.inner.meta, META_VOTE, vote, |e| {
             write_vote_err(&io_to_anyerror_dyn(e))
         })?;

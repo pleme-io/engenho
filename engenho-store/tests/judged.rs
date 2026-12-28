@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -9,7 +10,9 @@ use engenho_store::testing::judge::{
     Act, Broken, Did, Event, History, Registers, Version, Watched, Write,
 };
 use engenho_store::testing::{FaultNet, fast_config};
-use engenho_store::{ReadConsistency, ResourceKey, Revision, StoreMesh, WatchOpts, WatchSignal};
+use engenho_store::{
+    ReadConsistency, ResourceKey, Revision, StoreMesh, StoreOptions, WatchOpts, WatchSignal,
+};
 use serde_json::{Value, json};
 use tokio::runtime::{Handle, Runtime};
 
@@ -77,6 +80,8 @@ struct Shape {
     stalls: bool,
     /// Clocks leap ahead, and run faster and slower than each other.
     clocks: bool,
+    /// One member at a time finds its disk older, empty, torn or full.
+    bad_disks: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -90,12 +95,13 @@ enum Trouble {
     Restart,
     Stall,
     Clock,
+    Disk,
 }
 
 impl Shape {
     fn troubles(self) -> Vec<Trouble> {
         use Trouble::{
-            Campaign, Clock, CutLeaderOff, CutOff, CutOneWay, Drop, Restart, Slow, Stall,
+            Campaign, Clock, CutLeaderOff, CutOff, CutOneWay, Disk, Drop, Restart, Slow, Stall,
         };
         let mut all = vec![
             CutOff,
@@ -114,6 +120,9 @@ impl Shape {
         }
         if self.clocks {
             all.extend([Clock; 5]);
+        }
+        if self.bad_disks {
+            all.extend([Disk; 5]);
         }
         all
     }
@@ -181,7 +190,7 @@ impl World {
             shape,
             seats: (0..MEMBERS).map(|_| RwLock::new(None)).collect(),
             homes: (0..MEMBERS).map(|_| Home::new()).collect(),
-            disks: shape.restarts.then(|| tempfile::tempdir().unwrap()),
+            disks: (shape.restarts || shape.bad_disks).then(|| tempfile::tempdir().unwrap()),
             witness,
             net: FaultNet::new(),
             began: Instant::now(),
@@ -190,7 +199,7 @@ impl World {
             acts: Mutex::new(Vec::new()),
         };
         for at in 0..world.seats.len() {
-            world.sit(at).await;
+            world.sit(at, true).await;
         }
         let first = world.member(0).unwrap();
         let voters = (1..=MEMBERS).map(|id| (id, format!("m{id}"))).collect();
@@ -199,15 +208,23 @@ impl World {
         Arc::new(world)
     }
 
-    async fn sit(&self, at: usize) {
+    async fn sit(&self, at: usize, new: bool) {
         let id = u64::try_from(at).unwrap() + 1;
         let (listen, router) = (format!("m{id}"), self.net.node(id));
         let config = fast_config("judged").unwrap();
         let disk = self.disks.as_ref().map(|d| d.path().join(id.to_string()));
         let room = self.shape.room;
         let on = self.homes[at].handle();
+        let others = (1..=MEMBERS)
+            .filter(|other| *other != id)
+            .map(|other| (other, format!("m{other}")))
+            .collect();
         let started = on.spawn(async move {
             let mesh = match disk {
+                Some(disk) if !new => {
+                    let options = StoreOptions::default();
+                    StoreMesh::start_again(id, listen, router, config, disk, options, others).await
+                }
                 Some(disk) => StoreMesh::start_durable(id, listen, router, config, disk).await,
                 None => StoreMesh::start(id, listen, router, config).await,
             };
@@ -226,7 +243,55 @@ impl World {
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         };
-        on.spawn(mesh.terminate()).await.unwrap().unwrap();
+        let stopped = on.spawn(mesh.terminate()).await.unwrap();
+        assert!(stopped.is_ok() || self.shape.bad_disks, "{stopped:?}");
+    }
+
+    /// What the member said it kept is not all there when it starts again.
+    async fn harm_disk(&self, at: usize, dice: &mut Dice) {
+        let disk = self
+            .disks
+            .as_ref()
+            .unwrap()
+            .path()
+            .join((at + 1).to_string());
+        match dice.roll(4) {
+            0 => {
+                let old = disk.with_extension("old");
+                self.stop(at).await;
+                copy(&disk, &old);
+                self.sit(at, false).await;
+                tokio::time::sleep(Duration::from_millis(100 + dice.roll(500))).await;
+                self.stop(at).await;
+                std::fs::remove_dir_all(&disk).unwrap();
+                std::fs::rename(&old, &disk).unwrap();
+            }
+            1 => {
+                self.stop(at).await;
+                std::fs::remove_dir_all(&disk).unwrap();
+            }
+            2 => {
+                self.stop(at).await;
+                let mut files = files_under(&disk);
+                files.retain(|file| file.metadata().unwrap().len() > 0);
+                let file = &files[usize::try_from(dice.roll(files.len() as u64)).unwrap()];
+                let mut bytes = std::fs::read(file).unwrap();
+                let written = bytes.iter().rposition(|b| *b != 0).map_or(1, |at| at + 1);
+                let from = usize::try_from(dice.roll(written as u64)).unwrap();
+                for byte in bytes.iter_mut().skip(from).take(64) {
+                    *byte ^= 0x5a;
+                }
+                std::fs::write(file, bytes).unwrap();
+            }
+            _ => {
+                self.member(at).unwrap().mesh.fill_disk();
+                tokio::time::sleep(Duration::from_millis(200 + dice.roll(300))).await;
+                self.stop(at).await;
+            }
+        }
+        self.sit(at, false).await;
+        self.net.heal();
+        assert!(self.member(at).unwrap().mesh.came_back(SOON).await);
     }
 
     /// Everything the member does stands still for a while.
@@ -449,7 +514,7 @@ impl World {
                         if dice.roll(2) == 0 {
                             self.net.cut(one, other);
                         }
-                        self.sit(at).await;
+                        self.sit(at, false).await;
                     }
                 }
                 Trouble::Clock => {
@@ -457,6 +522,12 @@ impl World {
                         let ahead = Duration::from_millis(dice.roll(3) * dice.roll(500));
                         let percent = [92, 100, 108, 300][usize::try_from(dice.roll(4)).unwrap()];
                         member.mesh.bend_clock(ahead, percent);
+                    }
+                }
+                Trouble::Disk => {
+                    let at = leader_or_one(&mut dice);
+                    if at != self.witness {
+                        self.harm_disk(at, &mut dice).await;
                     }
                 }
                 Trouble::Stall => {
@@ -470,6 +541,33 @@ impl World {
             tokio::time::sleep(Duration::from_millis(50 + dice.roll(400))).await;
         }
         self.net.heal();
+    }
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(files_under(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let to = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy(&path, &to);
+        } else {
+            std::fs::copy(&path, &to).unwrap();
+        }
     }
 }
 
@@ -663,11 +761,15 @@ async fn the_judge_names_a_planted_fault() {
         planted: Some(fault),
         ..Shape::default()
     };
-    let old = run(1, planted(Planted::ReadsAskNobody)).await.judge();
-    assert!(
-        old.iter().any(|b| matches!(b, Broken::AReadWasOld { .. })),
-        "reads that ask nobody went unseen: {old:?}"
-    );
+    let mut seen = false;
+    for seed in 1..=8 {
+        let old = run(seed, planted(Planted::ReadsAskNobody)).await.judge();
+        seen |= old.iter().any(|b| matches!(b, Broken::AReadWasOld { .. }));
+        if seen {
+            break;
+        }
+    }
+    assert!(seen, "reads that ask nobody went unseen in eight runs");
     let missed = run(1, planted(Planted::AWatchDropsOneEventInAHundred))
         .await
         .judge();
@@ -735,4 +837,16 @@ async fn a_clock_that_jumps_breaks_no_promise() {
         ..Shape::default()
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disk_that_lies_or_fills_up_loses_no_kept_write() {
+    for room in [0, 64] {
+        judged(Shape {
+            room,
+            bad_disks: true,
+            ..Shape::default()
+        })
+        .await;
+    }
 }

@@ -158,7 +158,7 @@ rmcp                   = { version = "3.10", features = ["server", "transport-io
 chitchat               = "0.14"
 # Pinned: every bump is judged by engenho-store/tests/judged.rs. Before 0.9.26 a
 # leader told to campaign broke its own vote and took no more writes.
-openraft               = { version = "=0.9.26", features = ["serde", "storage-v2"] }
+openraft               = { version = "=0.9.26", features = ["serde", "storage-v2", "loosen-follower-log-revert"] }
 
 # Embedded LSM key-value store — the single durable backend for
 # engenho-store's openraft RaftLogStorage + RaftStateMachine. One

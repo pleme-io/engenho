@@ -490,7 +490,7 @@ def rungs()
   [
     {
       name: :trial,
-      owes: 7,
+      owes: 6,
       gives: "what clients saw under faults is judged, and a rare failure can be played again"
     },
     {
@@ -576,15 +576,9 @@ def owed()
       ],
       [
         :trial,
-        "a disk that lies or fills up loses no kept write",
-        "A torn write, a sync that did not happen and a full disk are each played, and the member refuses rather than guesses.",
-        []
-      ],
-      [
-        :trial,
         "a whole system runs again from one seed",
         "Network, clock and disk are ours in the run, so a rare failure is played again until it is understood.",
-        ["a disk that lies or fills up loses no kept write"]
+        []
       ],
       [
         :trial,

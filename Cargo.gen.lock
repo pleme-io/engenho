@@ -2,7 +2,7 @@
   "schema_version": 2,
   "cargo_lock_sha256": "d02513f939e9a906e954b3938e0c9ff6c5d6a6bda928f8560f3012d5d027e21f",
   "manifest_sha256": {
-    "Cargo.toml": "43fb6ea929b72b867cc01f535f2c5c9828d8643a485dce189b19156ee7393069",
+    "Cargo.toml": "db842dac19a187de17daada538c96513d19574666bc024466cfd8256cb00ee90",
     "engenho-apiserver/Cargo.toml": "89b501b2a183b07826787ff15380e31638fda56d0f5a0fb2fdfddd94c9779e19",
     "engenho-blue/Cargo.toml": "95d5812ff18bcbd975b8620b6ef05783dd781e937cabd4bb6a20eef929537ba3",
     "engenho-cluster-config-render/Cargo.toml": "bc169ce048b7e7a8cf50095ce64c234d529b0edfdde5df3bcf796262ac4b21f6",
@@ -8385,6 +8385,7 @@
             "package_key": "openraft-0.9.26",
             "kind": "normal",
             "features": [
+              "loosen-follower-log-revert",
               "serde",
               "storage-v2"
             ],
@@ -9190,6 +9191,7 @@
             "package_key": "openraft-0.9.26",
             "kind": "normal",
             "features": [
+              "loosen-follower-log-revert",
               "serde",
               "storage-v2"
             ],
@@ -19535,6 +19537,7 @@
         ],
         "build_dependencies": [],
         "features": [
+          "loosen-follower-log-revert",
           "serde",
           "storage-v2"
         ]

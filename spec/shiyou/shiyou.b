@@ -20,7 +20,7 @@ end
 @doc """
 law: the few sentences every change to engenho is judged by.
 
-    length(law) #=> 7
+    length(law) #=> 8
 """
 def law()
   [
@@ -28,6 +28,7 @@ def law()
     "the Kubernetes API is the contract, and everything under it is ours",
     "blue decides from facts and reaches nothing; Rust gathers the facts and applies the verdict",
     "what changes who may act is committed by a quorum; what only tells travels on the fabric",
+    "what can be merged later is told, told again and compared until all agree; only what cannot be merged waits for one order",
     "not seen is its own answer, never read as healthy, absent or zero",
     "every byte has a class, and every class has a way back",
     "a thing has one writer, and the writer stands outside it"
@@ -247,6 +248,11 @@ def promises()
         :truth,
         "a node whose clock is wrong is judged by the clock of who looks",
         "A renewal counts from the moment it was seen, so a node whose clock is years off is well while it renews, and lost once it is silent."
+      ],
+      [
+        :truth,
+        "a disk that lies or fills up loses no kept write",
+        "The judged runs give one member at a time a disk that is older, empty, torn or full. It asks the others whom they follow, is filled by that leader, and votes again only then. Two such members at once, or one while the leader is gone, may lose what only they held."
       ],
       [
         :truth,
