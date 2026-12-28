@@ -136,3 +136,57 @@ async fn a_status_put_replaces_the_whole_status_and_a_main_put_drops_omitted_spe
         "a main PUT keeps the stored .status"
     );
 }
+
+#[tokio::test]
+async fn a_rule_a_custom_kind_declares_about_its_fields_is_kept() {
+    let number = json!({ "type": "integer" });
+    let h = environments().await.with_crd_schema(json!({
+        "type": "object",
+        "properties": {
+            "spec": {
+                "type": "object",
+                "properties": { "min": number, "max": number },
+                "x-kubernetes-validations": [
+                    { "rule": "self.min <= self.max", "message": "min is above max" },
+                    { "rule": "!has(oldSelf.max) || self.max >= oldSelf.max",
+                      "message": "max never goes down" }
+                ]
+            },
+            "status": {
+                "type": "object",
+                "properties": { "phase": { "type": "string" } },
+                "x-kubernetes-validations": [
+                    { "rule": "self.phase in ['up', 'down']", "message": "no such phase" }
+                ]
+            }
+        }
+    }));
+    let who = UserInfo::default();
+    let said = |refused: Result<Value, engenho_apiserver::ApiError>| {
+        refused.expect_err("a broken rule is refused").to_string()
+    };
+    let of = |min: i64, max: i64| environment(json!({ "min": min, "max": max }), None);
+
+    let refused = h.create(Some(NS), body(of(3, 2)), &who, DryRun::Off).await;
+    assert!(said(refused).contains("min is above max"));
+    h.create(Some(NS), body(of(1, 5)), &who, DryRun::Off)
+        .await
+        .expect("one that keeps the rules");
+    let refused = h
+        .replace(Some(NS), "core1", body(of(1, 4)), &who, DryRun::Off)
+        .await;
+    assert!(said(refused).contains("max never goes down"));
+
+    let phase = |phase: &str| environment(json!({}), Some(json!({ "phase": phase })));
+    let refused = h
+        .put_status(Some(NS), "core1", phase("sideways"), &who, DryRun::Off)
+        .await;
+    assert!(said(refused).contains("no such phase"));
+    h.put_status(Some(NS), "core1", phase("up"), &who, DryRun::Off)
+        .await
+        .expect("a status that keeps them");
+    assert_eq!(
+        h.get(Some(NS), "core1").await.expect("get")["spec"],
+        json!({ "min": 1, "max": 5 })
+    );
+}

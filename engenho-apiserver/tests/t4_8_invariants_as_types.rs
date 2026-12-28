@@ -202,9 +202,7 @@ async fn patch_under_mutate_applies_the_admitted_patch() {
 
     hook.set_decision(
         &pod_key("p").label(),
-        AdmissionDecision::Mutate(serde_json::json!({
-            "metadata": { "labels": { "from": "admission" } }
-        })),
+        AdmissionDecision::Mutate(pod("p", "admission")),
     )
     .await;
     h.patch(

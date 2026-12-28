@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 45 | 151 | 16 | 0 |
+| 46 | 151 | 16 | 0 |
 
 ```mermaid
 flowchart LR
@@ -360,7 +360,7 @@ flowchart TD
 ### face: a program written for Kubernetes finds what it was promised
 
 - ⚪ **a webhook is asked about a status engenho writes itself**. A client's is put to it; what the kubelet and the controllers write into a status is not.
-- ⚪ **a rule a custom kind declares about its fields is kept**. `x-kubernetes-validations` is stored and shown, and an object that breaks it is taken.
+- ⚪ **a webhook may mend an object before it is judged**. An object that lacks what a webhook would have filled in is refused before it is asked.
 - ⚪ **a policy written as expressions is enforced**. A `ValidatingAdmissionPolicy` and its binding are stored, and nothing is refused by them.
 - ⚪ **an exec on a group served by another server is carried**. A connection that is taken over is refused there today; a request, a watch and a log are passed on.
 - ⚪ **the schemas of a group served by another server are shown**. The OpenAPI documents hold what engenho serves itself; discovery already lists both.
@@ -792,6 +792,7 @@ Each is held by a test of the same name.
 | truth | Its versions are one set of objects, each kept once; a version that cannot be converted is refused and never relabelled. |
 | truth | Whoever writes, a controller too; a node may only log what one would have said while it is brought across. |
 | truth | And about a scale, an eviction and a token: what is written or opened under an object is put to the guards whose rules name that part. |
+| truth | For its status too; what was stored before its rule can still be changed elsewhere. |
 | truth | A condition that has no answer refuses the request, unless the webhook says it may be done without. |
 | truth | An object written in one version is shown in the version the rules name, and what the webhook changes is converted back. |
 | truth | Every request asks whether both are still there; a node may only log it while it is brought across. |

@@ -654,8 +654,8 @@ def owed()
       ],
       [
         :face,
-        "a rule a custom kind declares about its fields is kept",
-        "`x-kubernetes-validations` is stored and shown, and an object that breaks it is taken.",
+        "a webhook may mend an object before it is judged",
+        "An object that lacks what a webhook would have filled in is refused before it is asked.",
         []
       ],
       [

@@ -331,6 +331,11 @@ def promises()
       ],
       [
         :truth,
+        "a rule a custom kind declares about its fields is kept",
+        "For its status too; what was stored before its rule can still be changed elsewhere."
+      ],
+      [
+        :truth,
         "a webhook is asked only when its conditions hold",
         "A condition that has no answer refuses the request, unless the webhook says it may be done without."
       ],

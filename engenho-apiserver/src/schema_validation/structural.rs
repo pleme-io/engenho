@@ -10,6 +10,8 @@ pub enum CauseReason {
     Invalid,
     TooLong,
     TooMany,
+    Forbidden,
+    Duplicate,
 }
 
 impl CauseReason {
@@ -22,6 +24,8 @@ impl CauseReason {
             Self::Invalid => "FieldValueInvalid",
             Self::TooLong => "FieldValueTooLong",
             Self::TooMany => "FieldValueTooMany",
+            Self::Forbidden => "FieldValueForbidden",
+            Self::Duplicate => "FieldValueDuplicate",
         }
     }
 }
@@ -60,12 +64,16 @@ pub fn admit(schema: &Value, candidate: &mut Value, prior: Option<&Value>) -> Ad
     prune(schema, candidate, "", true, &mut admission.pruned);
     default_and_drop_nulls(schema, candidate, true);
     validate(schema, candidate, prior, "", true, &mut admission.causes);
-    if !admission.causes.is_empty() && carries_rules(schema) {
-        admission.causes.push(FieldCause {
-            field: "<nil>".into(),
-            reason: CauseReason::Invalid,
-            message: RULES_UNCHECKED.into(),
-        });
+    if carries_rules(schema) {
+        if admission.causes.is_empty() {
+            admission.causes = super::rules::judge(schema, candidate, prior);
+        } else {
+            admission.causes.push(FieldCause {
+                field: "<nil>".into(),
+                reason: CauseReason::Invalid,
+                message: RULES_UNCHECKED.into(),
+            });
+        }
     }
     admission
 }
@@ -117,7 +125,7 @@ fn flag(schema: &Map<String, Value>, key: &str) -> bool {
     schema.get(key).and_then(Value::as_bool) == Some(true)
 }
 
-fn child(path: &str, key: &str) -> String {
+pub(super) fn child(path: &str, key: &str) -> String {
     if path.is_empty() {
         key.to_string()
     } else {
@@ -125,7 +133,7 @@ fn child(path: &str, key: &str) -> String {
     }
 }
 
-fn index(path: &str, i: usize) -> String {
+pub(super) fn index(path: &str, i: usize) -> String {
     let mut s = String::with_capacity(path.len() + 4);
     s.push_str(path);
     s.push('[');
@@ -317,7 +325,7 @@ fn value_text(v: &Value) -> String {
     }
 }
 
-fn shown(path: &str) -> &str {
+pub(super) fn shown(path: &str) -> &str {
     if path.is_empty() { "<root>" } else { path }
 }
 
@@ -358,7 +366,7 @@ fn count(schema: &Map<String, Value>, key: &str) -> Option<usize> {
         .and_then(|n| usize::try_from(n).ok())
 }
 
-fn list_map_keys(schema: &Map<String, Value>) -> Option<Vec<&str>> {
+pub(super) fn list_map_keys(schema: &Map<String, Value>) -> Option<Vec<&str>> {
     if schema.get("x-kubernetes-list-type").and_then(Value::as_str) != Some("map") {
         return None;
     }
@@ -368,7 +376,11 @@ fn list_map_keys(schema: &Map<String, Value>) -> Option<Vec<&str>> {
         .map(|keys| keys.iter().filter_map(Value::as_str).collect())
 }
 
-fn correlate<'a>(old: Option<&'a Value>, item: &Value, keys: Option<&[&str]>) -> Option<&'a Value> {
+pub(super) fn correlate<'a>(
+    old: Option<&'a Value>,
+    item: &Value,
+    keys: Option<&[&str]>,
+) -> Option<&'a Value> {
     let keys = keys?;
     old?.as_array()?
         .iter()

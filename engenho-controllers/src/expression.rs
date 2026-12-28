@@ -10,8 +10,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
+use base64::Engine as _;
 use cel::extractors::This;
-use cel::objects::{Key, Map};
+use cel::objects::{Key, Map, OptionalValue};
 use cel::{Context, Env, ExecutionError, Program, RuntimeOptions, Value as Cel, extensions};
 use serde_json::Value;
 use thiserror::Error;
@@ -101,6 +102,126 @@ fn seen(value: &Value) -> Cel {
     }
 }
 
+/// The words of the language that cannot be the name of a field.
+const WORDS: [&str; 21] = [
+    "true",
+    "false",
+    "null",
+    "in",
+    "as",
+    "break",
+    "const",
+    "continue",
+    "else",
+    "for",
+    "function",
+    "if",
+    "import",
+    "let",
+    "loop",
+    "package",
+    "namespace",
+    "return",
+    "var",
+    "void",
+    "while",
+];
+
+/// How a declared field is spelled in an expression.
+fn spelled(field: &str) -> String {
+    if WORDS.contains(&field) {
+        return ["__", field, "__"].concat();
+    }
+    field
+        .replace("__", "__underscores__")
+        .replace('.', "__dot__")
+        .replace('-', "__dash__")
+        .replace('/', "__slash__")
+}
+
+/// A value as the language is shown it.
+#[derive(Clone, Debug)]
+pub struct Seen(Cel);
+
+impl Seen {
+    /// A value nobody declared a type for.
+    #[must_use]
+    pub fn plain(value: &Value) -> Self {
+        Self(seen(value))
+    }
+
+    /// A value typed by an `openAPIV3Schema`. Of the metadata of a whole
+    /// object (`root`) only the name is there.
+    #[must_use]
+    pub fn shaped(schema: &Value, value: &Value, root: bool) -> Self {
+        Self(shaped(schema, value, root))
+    }
+
+    /// One that may not be there.
+    #[must_use]
+    pub fn maybe(value: Option<Self>) -> Self {
+        Self(Cel::Opaque(Arc::new(
+            value.map_or_else(OptionalValue::none, |v| OptionalValue::of(v.0)),
+        )))
+    }
+}
+
+fn shaped(schema: &Value, value: &Value, root: bool) -> Cel {
+    let of = |name: &str| schema.get(name).and_then(Value::as_str);
+    match value {
+        Value::Number(n) if of("type") == Some("number") => {
+            Cel::Float(n.as_f64().unwrap_or(f64::NAN))
+        }
+        Value::String(text) => match of("format") {
+            Some("date-time") => chrono::DateTime::parse_from_rfc3339(text)
+                .map_or_else(|_| seen(value), Cel::Timestamp),
+            Some("duration") => Scope::of(&[("text", value)])
+                .and_then(|scope| scope.answer("duration(text)"))
+                .unwrap_or_else(|_| seen(value)),
+            Some("byte") => base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .map_or_else(|_| seen(value), Cel::from),
+            _ => seen(value),
+        },
+        Value::Array(all) => {
+            let of = schema.get("items").unwrap_or(&Value::Null);
+            Cel::List(Arc::new(
+                all.iter().map(|one| shaped(of, one, false)).collect(),
+            ))
+        }
+        Value::Object(fields) => {
+            let declared = schema.get("properties");
+            let other = schema.get("additionalProperties").unwrap_or(&Value::Null);
+            let map = fields
+                .iter()
+                .map(|(name, field)| {
+                    if root && name == "metadata" {
+                        let named = ["name", "generateName"]
+                            .iter()
+                            .filter_map(|n| Some(((*n).to_string(), field.get(n)?.clone())))
+                            .collect();
+                        return (Key::from("metadata"), seen(&Value::Object(named)));
+                    }
+                    match declared.and_then(|d| d.get(name)) {
+                        Some(sub) => (Key::from(spelled(name)), shaped(sub, field, false)),
+                        None => (Key::from(name.as_str()), shaped(other, field, false)),
+                    }
+                })
+                .collect();
+            Cel::Map(Map { map: Arc::new(map) })
+        }
+        _ => seen(value),
+    }
+}
+
+/// Whether `source` names `name`.
+///
+/// # Errors
+/// It cannot be read.
+pub fn uses(source: &str, name: &str) -> Result<bool, ExpressionError> {
+    Ok(read(source)?.references().has_variable(name))
+}
+
 fn pattern(function: &str, source: &str) -> Result<regex::Regex, ExecutionError> {
     regex::Regex::new(source).map_err(|e| ExecutionError::function_error(function, e))
 }
@@ -129,13 +250,24 @@ impl Scope {
     /// # Errors
     /// The language could not be put together.
     pub fn of(names: &[(&str, &Value)]) -> Result<Self, ExpressionError> {
+        Self::seeing(
+            names
+                .iter()
+                .map(|(name, value)| (*name, Seen::plain(value)))
+                .collect(),
+        )
+    }
+
+    /// # Errors
+    /// The language could not be put together.
+    pub fn seeing(names: Vec<(&str, Seen)>) -> Result<Self, ExpressionError> {
         let mut context = Context::with_env(language()?);
         context
             .add_function("find", find)
             .and_then(|()| context.add_function("findAll", find_all))
             .map_err(|e| ExpressionError::Failed(e.to_string()))?;
         for (name, value) in names {
-            context.add_variable_from_value(*name, seen(value));
+            context.add_variable_from_value(name, value.0);
         }
         Ok(Self(context))
     }

@@ -710,9 +710,13 @@ impl StoreBackedHandler {
         self.default_and_validate(&mut candidate, name, lifecycle.prior())?;
 
         // ── 9. ADMISSION, over the whole candidate. ───────────────────────
+        let judged = candidate.clone();
         let mut candidate = self
             .admit(&lifecycle, key, candidate, user_info, dry_run)
             .await?;
+        if candidate != judged {
+            self.default_and_validate(&mut candidate, name, lifecycle.prior())?;
+        }
 
         // ── 10. SERVER-OWNED FIELDS, after admission so no webhook moves them.
         self.stamp_server_owned(&mut candidate, namespace, name, &lifecycle, now);
@@ -789,7 +793,7 @@ impl StoreBackedHandler {
     /// Flux's `GitRepository` CRD defaults `spec.timeout`; the object was
     /// stored without it and source-controller v1.8.5 panicked on the nil
     /// duration on every reconcile.
-    fn default_and_validate(
+    pub(super) fn default_and_validate(
         &self,
         candidate: &mut Value,
         name: &str,

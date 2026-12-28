@@ -19,7 +19,8 @@
 //!
 //! It does **not** implement: `format`, `pattern`, `enum`, numeric bounds
 //! (`minimum`/`maximum`), string/array length bounds, `oneOf`/`anyOf`/`allOf`,
-//! `x-kubernetes-validations` (CEL), or pruning of unknown fields.
+//! `x-kubernetes-validations`, or pruning of unknown fields. [`structural`],
+//! which is what runs by default, does all of them but the combinators.
 //! **Defaulting IS implemented** — see [`apply_defaults`], added 2026-09-15
 //! after a missing default crashed a controller in a loop.
 //! Each is a real upstream behaviour and each is absent here. The honest
@@ -44,6 +45,7 @@
 
 use serde_json::Value;
 
+mod rules;
 pub mod structural;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
