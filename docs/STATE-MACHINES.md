@@ -180,8 +180,8 @@ commit (quorum ack) ─▶ state-machine apply ─▶ resourceVersion = log inde
 WatchEvent{Added|Modified|Deleted} fan-out (broadcast; JetStream at F3)
 ```
 
-Reads are synchronous local lookups (eventual on followers, bounded by
-heartbeat). Idempotent deletes; patch-on-missing errors. Durability:
+A read of the newest is brought up to the leader's read index on any member; any
+other read is local and carries its age. Idempotent deletes; patch-on-missing errors. Durability:
 in-memory state machine now; `DurableInMemoryStore` + `PersistentLog`
 exist behind the API, wired at C4 (snapshot every 10k entries).
 
