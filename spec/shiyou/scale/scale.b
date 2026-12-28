@@ -500,7 +500,7 @@ def rungs()
     },
     {
       name: :face,
-      owes: 6,
+      owes: 7,
       gives: "a program written for Kubernetes finds what it was promised"
     },
     {
@@ -654,8 +654,14 @@ def owed()
       ],
       [
         :face,
-        "a webhook is asked only when its conditions hold",
-        "Its match conditions are not read, so it is asked too often and never too seldom.",
+        "a rule a custom kind declares about its fields is kept",
+        "`x-kubernetes-validations` is stored and shown, and an object that breaks it is taken.",
+        []
+      ],
+      [
+        :face,
+        "a policy written as expressions is enforced",
+        "A `ValidatingAdmissionPolicy` and its binding are stored, and nothing is refused by them.",
         []
       ],
       [

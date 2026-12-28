@@ -128,7 +128,8 @@ Every create, update and delete is put to the admission webhooks installed in th
 | ✅ a way out | the webhook configurations themselves are never put to a webhook |
 | ✅ a part of an object | a status, a scale, an exec, an attach, a port-forward, an eviction and a token request, by a rule that names it: `pods/exec`, `*/scale` |
 | ✅ a custom kind | a webhook whose rules name one version is asked about an object written in any, shown in the version it knows; `matchPolicy: Exact` turns that off |
-| ⚪ not asked yet | about a status engenho's own kubelet and controllers write; its `matchConditions` are not read, so it is asked every time its rules match |
+| ✅ its `matchConditions` | read as upstream reads them; one with no answer refuses the request, or passes the webhook by under `failurePolicy: Ignore`. `authorizer`, `url` and `quantity` are not served, so an expression that uses one has no answer |
+| ⚪ not asked yet | about a status engenho's own kubelet and controllers write |
 
 `runtime.admission_webhooks` is `enforce` by default. `audit` asks each one as a dry run while the write goes on, and logs once each thing it would have refused or changed: read that log before enforcing on a system that ran without this. `off` asks none.
 

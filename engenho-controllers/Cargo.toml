@@ -40,6 +40,10 @@ base64             = "0.22"
 # no new dependency closure (already in Cargo.lock).
 chrono             = { version = "0.4", default-features = false, features = ["clock"] }
 
+# The expression language of matchConditions, validation rules and policies.
+cel                = { version = "0.16", default-features = false, features = ["regex", "json", "chrono"] }
+regex              = "1"
+
 [dev-dependencies]
 # Upstream behaviour tables (I19): tests/oracle_gc.rs checks gc owner
 # resolution against Kubernetes v1.34.0 row by row. Dev-only, no new crates.

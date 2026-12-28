@@ -331,6 +331,11 @@ def promises()
       ],
       [
         :truth,
+        "a webhook is asked only when its conditions hold",
+        "A condition that has no answer refuses the request, unless the webhook says it may be done without."
+      ],
+      [
+        :truth,
         "a webhook knows a custom kind by its other versions",
         "An object written in one version is shown in the version the rules name, and what the webhook changes is converted back."
       ],

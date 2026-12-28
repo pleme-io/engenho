@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "d02513f939e9a906e954b3938e0c9ff6c5d6a6bda928f8560f3012d5d027e21f",
+  "cargo_lock_sha256": "549f7a212da0411406b44d56e14a0eab151b999896af75a3749537726c670c54",
   "manifest_sha256": {
     "Cargo.toml": "ae2aa21190e7df9f56b0c9835cc5bb5436bef5153e6d9e3b860174b7b5722ffd",
     "engenho-apiserver/Cargo.toml": "89b501b2a183b07826787ff15380e31638fda56d0f5a0fb2fdfddd94c9779e19",
@@ -12,7 +12,7 @@
     "engenho-control-client/Cargo.toml": "2bc4ee44336fcaead277a5f6a93440b3076f5a988450cd9afdfb9fcb58963de8",
     "engenho-control-server/Cargo.toml": "04f883c3bdc3cddb47558bdfaf37b00c3418e3c036ca405b400a9f4948f2b7e6",
     "engenho-control-types/Cargo.toml": "7c829b3b1bf788421930d9ca76ead15aadac4c7b36cadac51ba13c4dfdf458f4",
-    "engenho-controllers/Cargo.toml": "954ef744c98e1c84b6e8f86d1fdf781a7c9845a4a754803805cc097453fa9ef4",
+    "engenho-controllers/Cargo.toml": "c938f24c05c76c822af83e8cb961b4f18983c2963033ec198548309d87c91b90",
     "engenho-csi/Cargo.toml": "3c39cb1483e2bcb62a63b87a826fb365c2b971852859e9008352768538a919d3",
     "engenho-diff/Cargo.toml": "b58a040e9e4ade051db52e99e78ad8c20b3c48581751017f66b040081a64d311",
     "engenho-etcd/Cargo.toml": "e6b4272524396e9053cefa45975dd859304c62f4d5992133819fbb932e426884",
@@ -227,6 +227,92 @@
       },
       "anstyle-query-1.1.5": {
         "runtime_dependencies": [],
+        "build_dependencies": [],
+        "features": []
+      },
+      "antlr4rust-0.6.0": {
+        "runtime_dependencies": [
+          {
+            "name": "bit_set",
+            "package_key": "bit-set-0.11.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "byteorder",
+            "package_key": "byteorder-1.5.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "lazy_static",
+            "package_key": "lazy_static-1.5.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "murmur3",
+            "package_key": "murmur3-0.4.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "once_cell",
+            "package_key": "once_cell-1.21.4",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "parking_lot",
+            "package_key": "parking_lot-0.12.5",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "typed_arena",
+            "package_key": "typed-arena-2.0.2",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "uuid",
+            "package_key": "uuid-1.29.2",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
         "build_dependencies": [],
         "features": []
       },
@@ -2554,6 +2640,130 @@
           "parallel"
         ]
       },
+      "cel-0.16.1": {
+        "runtime_dependencies": [
+          {
+            "name": "antlr4rust",
+            "package_key": "antlr4rust-0.6.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "base64",
+            "package_key": "base64-0.22.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "chrono",
+            "package_key": "chrono-0.4.45",
+            "kind": "normal",
+            "features": [
+              "alloc",
+              "clock",
+              "serde"
+            ],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "chrono_tz",
+            "package_key": "chrono-tz-0.10.4",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "lazy_static",
+            "package_key": "lazy_static-1.5.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "nom",
+            "package_key": "nom-7.1.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "pastey",
+            "package_key": "pastey-0.2.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "host"
+          },
+          {
+            "name": "regex",
+            "package_key": "regex-1.13.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde",
+            "package_key": "serde-1.0.229",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde_json",
+            "package_key": "serde_json-1.0.157",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "thiserror",
+            "package_key": "thiserror-2.0.21",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "chrono",
+          "json",
+          "regex"
+        ]
+      },
       "cfg-if-1.0.5": {
         "runtime_dependencies": [],
         "build_dependencies": [],
@@ -2804,6 +3014,32 @@
           "winapi",
           "windows-link"
         ]
+      },
+      "chrono-tz-0.10.4": {
+        "runtime_dependencies": [
+          {
+            "name": "chrono",
+            "package_key": "chrono-0.4.45",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "phf",
+            "package_key": "phf-0.12.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
       },
       "ciborium-0.2.2": {
         "runtime_dependencies": [
@@ -6336,6 +6572,20 @@
             "tree": "target"
           },
           {
+            "name": "cel",
+            "package_key": "cel-0.16.1",
+            "kind": "normal",
+            "features": [
+              "chrono",
+              "json",
+              "regex"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
             "name": "chrono",
             "package_key": "chrono-0.4.45",
             "kind": "normal",
@@ -6390,6 +6640,16 @@
           {
             "name": "engenho_types",
             "package_key": "engenho-types-0.53.197",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "regex",
+            "package_key": "regex-1.13.1",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -19009,6 +19269,22 @@
         "build_dependencies": [],
         "features": []
       },
+      "murmur3-0.4.1": {
+        "runtime_dependencies": [
+          {
+            "name": "byteorder",
+            "package_key": "byteorder-1.5.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
       "nix-0.29.0": {
         "runtime_dependencies": [
           {
@@ -19963,6 +20239,38 @@
         "features": [
           "std"
         ]
+      },
+      "phf-0.12.1": {
+        "runtime_dependencies": [
+          {
+            "name": "phf_shared",
+            "package_key": "phf_shared-0.12.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "phf_shared-0.12.1": {
+        "runtime_dependencies": [
+          {
+            "name": "siphasher",
+            "package_key": "siphasher-1.0.6",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
       },
       "pin-project-1.1.13": {
         "runtime_dependencies": [
@@ -24771,6 +25079,14 @@
           "std"
         ]
       },
+      "siphasher-1.0.6": {
+        "runtime_dependencies": [],
+        "build_dependencies": [],
+        "features": [
+          "default",
+          "std"
+        ]
+      },
       "sized-chunks-0.6.5": {
         "runtime_dependencies": [
           {
@@ -29034,6 +29350,14 @@
           "http",
           "httparse",
           "sha1"
+        ]
+      },
+      "typed-arena-2.0.2": {
+        "runtime_dependencies": [],
+        "build_dependencies": [],
+        "features": [
+          "default",
+          "std"
         ]
       },
       "typenum-1.20.1": {
@@ -44029,6 +44353,9 @@
     "anstyle-query-1.1.5": {
       "edition": "2021"
     },
+    "antlr4rust-0.6.0": {
+      "edition": "2021"
+    },
     "anyerror-0.1.13": {
       "edition": "2021"
     },
@@ -44218,6 +44545,9 @@
     "cc-1.11.2": {
       "edition": "2021"
     },
+    "cel-0.16.1": {
+      "edition": "2021"
+    },
     "cfg-if-1.0.5": {
       "edition": "2018"
     },
@@ -44238,6 +44568,10 @@
     },
     "chrono-0.4.45": {
       "edition": "2021"
+    },
+    "chrono-tz-0.10.4": {
+      "edition": "2021",
+      "build_script": "build.rs"
     },
     "ciborium-0.2.2": {
       "edition": "2021"
@@ -45427,6 +45761,9 @@
       "edition": "2021",
       "proc_macro": true
     },
+    "murmur3-0.4.1": {
+      "edition": "2015"
+    },
     "nix-0.29.0": {
       "edition": "2021",
       "build_script": "build.rs"
@@ -45546,6 +45883,12 @@
       "edition": "2018"
     },
     "petgraph-0.8.3": {
+      "edition": "2021"
+    },
+    "phf-0.12.1": {
+      "edition": "2021"
+    },
+    "phf_shared-0.12.1": {
       "edition": "2021"
     },
     "pin-project-1.1.13": {
@@ -45974,6 +46317,9 @@
     "simdutf8-0.1.5": {
       "edition": "2018"
     },
+    "siphasher-1.0.6": {
+      "edition": "2018"
+    },
     "sized-chunks-0.6.5": {
       "edition": "2018"
     },
@@ -46246,6 +46592,9 @@
     },
     "tungstenite-0.24.0": {
       "edition": "2018"
+    },
+    "typed-arena-2.0.2": {
+      "edition": "2015"
     },
     "typenum-1.20.1": {
       "edition": "2018"

@@ -65,6 +65,7 @@ pub mod error;
 pub mod event_driven;
 pub mod event_recorder;
 pub mod event_retention;
+pub mod expression;
 pub mod gc;
 pub mod heartbeat;
 pub mod hpa;

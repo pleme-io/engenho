@@ -43,9 +43,10 @@
 //! What is written or opened under an object is put to the webhooks whose
 //! rules name that part: `pods/status`, `deployments/scale`, `pods/exec`.
 //!
-//! Not asked yet, each owed in `spec/shiyou/scale`: `matchConditions` (the
-//! webhook is asked, and once per webhook the log says its conditions were
-//! not read).
+//! `matchConditions` are expressions ([`crate::expression`]) over the object
+//! as the webhook would be shown it. One that is false means it is not asked;
+//! one that has no answer refuses the request, or is passed over where the
+//! `failurePolicy` is `Ignore`.
 //!
 //! A webhook whose rules name one version of a custom kind is asked about an
 //! object written in any: it is shown the object in the version it knows, and
@@ -70,6 +71,7 @@ use crate::admission::{
     AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook,
 };
 use crate::crd_conversion::{Converter, CustomKind, api_version};
+use crate::expression::{Condition, ExpressionError, Scope};
 pub use crate::label_selector::LabelSelector;
 use crate::label_selector::labels_of;
 pub use crate::outbound::{
@@ -114,8 +116,9 @@ pub struct MutatingWebhook {
     /// `webhooks[].matchPolicy` is `Exact`: only the versions its rules name.
     /// By default a kind they name in one version is asked about in all.
     pub exact: bool,
-    /// `webhooks[].matchConditions` is not empty. They are not evaluated.
-    pub conditional: bool,
+    /// `webhooks[].matchConditions` — all of them must hold, or the request
+    /// goes on without this webhook.
+    pub conditions: Vec<Condition>,
 }
 
 /// `clientConfig` — how to reach the webhook server.
@@ -233,6 +236,14 @@ pub enum WebhookError {
         webhook: String,
         /// Why.
         reason: String,
+    },
+    /// Whether its `matchConditions` hold could not be found out.
+    #[error("webhook {webhook:?} matchConditions: {reason}")]
+    Condition {
+        /// The webhook's `name`.
+        webhook: String,
+        /// Why.
+        reason: ExpressionError,
     },
     /// The `clientConfig` declared neither `url` nor `service` — invalid.
     #[error("webhook {webhook:?} clientConfig declares neither url nor service")]
@@ -365,10 +376,7 @@ fn parse_one_webhook(hook: &Value) -> Option<MutatingWebhook> {
             Some("None" | "NoneOnDryRun")
         ),
         exact: hook.get("matchPolicy").and_then(Value::as_str) == Some("Exact"),
-        conditional: hook
-            .get("matchConditions")
-            .and_then(Value::as_array)
-            .is_some_and(|c| !c.is_empty()),
+        conditions: Condition::listed(hook, "matchConditions"),
     })
 }
 
@@ -944,7 +952,18 @@ impl MutatingWebhookPlugin {
         object: Option<&Value>,
         on: &Occasion,
         version: &str,
-    ) -> Result<Call, WebhookError> {
+    ) -> Result<Option<Call>, WebhookError> {
+        let mut asked = request.clone();
+        asked.value = self.shown(webhook, request, on, object, version).await?;
+        asked.current = self
+            .shown(webhook, request, on, request.current.as_ref(), version)
+            .await?;
+        asked.key.version = version.to_string();
+        let uid = self.uid(webhook, request);
+        let review = build_admission_review(&asked, &on.resource, &on.version, &uid);
+        if !conditions_hold(webhook, &review["request"])? {
+            return Ok(None);
+        }
         // Bound by name with no `..`: a `clientConfig` field added to
         // WebhookClientConfig does not compile here (E0027) until the call
         // path consumes it, so a parsed security control cannot be dropped
@@ -963,8 +982,18 @@ impl MutatingWebhookPlugin {
                 });
             }
         };
+        Ok(Some(Call {
+            webhook: webhook.clone(),
+            to,
+            review,
+            object: asked.value,
+            uid,
+        }))
+    }
+
+    fn uid(&self, webhook: &MutatingWebhook, request: &AdmissionRequest) -> String {
         let turn = self.asked.fetch_add(1, Ordering::Relaxed);
-        let uid = engenho_store::mint_uid(
+        engenho_store::mint_uid(
             &[
                 &request.key.label(),
                 &webhook.name,
@@ -973,20 +1002,7 @@ impl MutatingWebhookPlugin {
             .map(String::as_str)
             .join("\0"),
             engenho_store::Revision(turn),
-        );
-        let mut asked = request.clone();
-        asked.value = self.shown(webhook, request, on, object, version).await?;
-        asked.current = self
-            .shown(webhook, request, on, request.current.as_ref(), version)
-            .await?;
-        asked.key.version = version.to_string();
-        Ok(Call {
-            webhook: webhook.clone(),
-            to,
-            review: build_admission_review(&asked, &on.resource, &on.version, &uid),
-            object: asked.value,
-            uid,
-        })
+        )
     }
 
     async fn find(&self, webhook: &str, service: &ServiceRef) -> Result<Destination, WebhookError> {
@@ -1012,22 +1028,6 @@ impl MutatingWebhookPlugin {
         version: &str,
         passage: &mut Passage,
     ) -> Result<(), AdmissionDecision> {
-        if webhook.conditional && self.first_time(&["conditions", &webhook.name]) {
-            tracing::warn!(
-                webhook = %webhook.name,
-                "matchConditions are not evaluated: the webhook is asked every time its rules match"
-            );
-        }
-        if request.dry_run && !webhook.quiet_on_dry_run {
-            return Err(AdmissionDecision::Deny(
-                [
-                    "admission webhook \"",
-                    &webhook.name,
-                    "\" does not support dry run",
-                ]
-                .concat(),
-            ));
-        }
         match self
             .answered(webhook, part, request, on, version, passage.object.as_ref())
             .await
@@ -1041,6 +1041,11 @@ impl MutatingWebhookPlugin {
             Ok(Answer::Refused(why)) => Err(AdmissionDecision::Deny(why)),
             Err(e @ WebhookError::Unconvertible { .. }) => {
                 Err(AdmissionDecision::Unanswered(e.to_string()))
+            }
+            Err(e @ WebhookError::Condition { .. })
+                if webhook.failure_policy == FailurePolicy::Fail =>
+            {
+                Err(AdmissionDecision::Deny(e.to_string()))
             }
             Err(e) => match webhook.failure_policy {
                 FailurePolicy::Fail => Err(AdmissionDecision::Unanswered(
@@ -1070,7 +1075,19 @@ impl MutatingWebhookPlugin {
         version: &str,
         object: Option<&Value>,
     ) -> Result<Answer, WebhookError> {
-        let call = self.call(webhook, request, object, on, version).await?;
+        let Some(call) = self.call(webhook, request, object, on, version).await? else {
+            return Ok(Answer::Fine);
+        };
+        if request.dry_run && !webhook.quiet_on_dry_run {
+            return Ok(Answer::Refused(
+                [
+                    "admission webhook \"",
+                    &webhook.name,
+                    "\" does not support dry run",
+                ]
+                .concat(),
+            ));
+        }
         let response = call.make(self.caller.as_ref()).await?;
         if !response.allowed {
             return Ok(Answer::Refused(denied(webhook, &response)));
@@ -1156,7 +1173,8 @@ impl MutatingWebhookPlugin {
                 let object = request.key.label();
                 tokio::spawn(async move {
                     let (name, answered) = match call {
-                        Ok(call) => (call.webhook.name.clone(), {
+                        Ok(None) => return,
+                        Ok(Some(call)) => (call.webhook.name.clone(), {
                             let answered = call.make(caller.as_ref()).await;
                             answered.map(|r| {
                                 (!r.allowed)
@@ -1178,10 +1196,31 @@ impl MutatingWebhookPlugin {
             }
         }
     }
+}
 
-    fn first_time(&self, of: &[&str]) -> bool {
-        first(&self.said, of)
+/// Whether a webhook's conditions hold over the request it would be sent.
+fn conditions_hold(webhook: &MutatingWebhook, asked: &Value) -> Result<bool, WebhookError> {
+    if webhook.conditions.is_empty() {
+        return Ok(true);
     }
+    let mut request = asked.clone();
+    let mut taken = |field: &str| {
+        request
+            .as_object_mut()
+            .and_then(|fields| fields.remove(field))
+            .unwrap_or(Value::Null)
+    };
+    let (object, old) = (taken("object"), taken("oldObject"));
+    Scope::of(&[
+        ("object", &object),
+        ("oldObject", &old),
+        ("request", &request),
+    ])
+    .and_then(|scope| Condition::all_hold(&webhook.conditions, &scope))
+    .map_err(|reason| WebhookError::Condition {
+        webhook: webhook.name.clone(),
+        reason,
+    })
 }
 
 /// How many different cases are remembered as said.
@@ -2339,6 +2378,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_webhook_is_asked_only_when_its_conditions_hold() {
+        for (policy, conditions, calls, refused) in [
+            (
+                "Fail",
+                json!(["object.metadata.name == 'podinfo'"]),
+                1,
+                false,
+            ),
+            (
+                "Fail",
+                json!(["true", "request.operation == 'DELETE'"]),
+                0,
+                false,
+            ),
+            (
+                "Fail",
+                json!(["request.userInfo.username != 'nobody'"]),
+                1,
+                false,
+            ),
+            ("Fail", json!(["oldObject == null"]), 1, false),
+            ("Fail", json!(["object.spec.nothing > 1"]), 0, true),
+            ("Ignore", json!(["object.spec.nothing > 1"]), 0, false),
+        ] {
+            let listed: Vec<Value> = conditions
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| json!({ "name": "one", "expression": e }))
+                .collect();
+            let caller = answering(MockWebhookCaller::allow_review(MockWebhookCaller::ECHO)).await;
+            let plugin = MutatingWebhookPlugin::new(
+                Arc::new(StaticConfigSource::new(vec![with(
+                    sidecar_inject_config(HOOK),
+                    json!({ "matchConditions": listed, "failurePolicy": policy }),
+                )])),
+                caller.clone(),
+                pluralizer(),
+            );
+            let decision = plugin.review(&pod_request()).await.unwrap();
+            assert_eq!(caller.calls().await.len(), calls, "{policy} {conditions}");
+            assert_eq!(
+                matches!(decision, AdmissionDecision::Deny(_)),
+                refused,
+                "{policy} {conditions}: {decision:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn an_answer_to_another_question_is_no_answer() {
         let plugin = MutatingWebhookPlugin::new(
             Arc::new(StaticConfigSource::new(vec![sidecar_inject_config(HOOK)])),
@@ -2524,7 +2613,7 @@ mod tests {
             object_selector: None,
             quiet_on_dry_run: true,
             exact: false,
-            conditional: false,
+            conditions: Vec::new(),
         };
         assert!(rules_match(
             &wh,
