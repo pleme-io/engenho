@@ -1279,10 +1279,8 @@ impl Kubelet {
         };
 
         // The heartbeat AS THE STORE HAS IT — absent when never written or lost.
-        let lease = self
-            .store
-            .get(&crate::node_lease::lease_key(&self.node_name))
-            .await;
+        let lease =
+            engenho_controllers::node_lease::heard_lease(&self.store, &self.node_name).await;
         let node_key = ResourceKey::cluster_scoped("", "v1", "Node", &self.node_name);
 
         match publish_ready(

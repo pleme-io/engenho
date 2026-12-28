@@ -261,6 +261,14 @@ pub fn age_since_rfc3339(stamp: &str) -> Option<std::time::Duration> {
     (Utc::now() - then).to_std().ok()
 }
 
+/// The stamp of a moment that was `ago`, by this machine's clock.
+#[must_use]
+pub fn micro_time_utc_ago(ago: std::time::Duration) -> String {
+    to_micro_time_utc(
+        chrono::Duration::from_std(ago).map_or(DateTime::UNIX_EPOCH, |ago| Utc::now() - ago),
+    )
+}
+
 #[cfg(test)]
 mod nano_render {
     use super::{parse_rfc3339_system_time, system_time_to_rfc3339_nano};

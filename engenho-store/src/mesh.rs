@@ -341,7 +341,18 @@ pub struct StoreMesh {
     light: Arc<LightRoad>,
     teller: Option<OwnedTask>,
     listening: std::sync::Mutex<Option<Listening>>,
+    heard: std::sync::Mutex<BTreeMap<ResourceKey, Look>>,
 }
+
+/// The mark an object carried when this member last looked at it.
+struct Look {
+    mark: String,
+    looked: tokio::time::Instant,
+    changed: Option<tokio::time::Instant>,
+}
+
+/// What nobody asked about for this long is forgotten.
+const HEARD_KEPT: Duration = Duration::from_secs(3600);
 
 struct Listening {
     term: u64,
@@ -539,6 +550,7 @@ impl StoreMesh {
             light,
             teller: None,
             listening: std::sync::Mutex::new(None),
+            heard: std::sync::Mutex::new(BTreeMap::new()),
             rpc_pump,
             deletion_generation: crate::command::DeletionGeneration::Bumped,
         })
@@ -1321,6 +1333,42 @@ impl StoreMesh {
         }
     }
 
+    /// How long ago, by this member's own clock, the mark an object carries
+    /// changed while this member looked on. `None` when it never saw a change,
+    /// so the first look says nothing. Clocks of other machines have no part
+    /// in it.
+    #[must_use]
+    pub fn changed_ago(&self, key: &ResourceKey, mark: &str) -> Option<Duration> {
+        let now = tokio::time::Instant::now();
+        let mut all = self
+            .heard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(heard) = all.get_mut(key) {
+            if heard.mark != mark {
+                mark.clone_into(&mut heard.mark);
+                heard.changed = Some(now);
+            }
+            heard.looked = now;
+            return heard.changed.map(|at| now - at);
+        }
+        all.retain(|_, heard| now - heard.looked < HEARD_KEPT);
+        let first = Look {
+            mark: mark.to_owned(),
+            looked: now,
+            changed: None,
+        };
+        all.insert(key.clone(), first);
+        None
+    }
+
+    /// The clock this member counts its lease on leaps `ahead`, and then runs
+    /// at `percent` of its speed.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn bend_clock(&self, ahead: Duration, percent: u32) {
+        self.light.bend_clock(ahead, percent);
+    }
+
     pub async fn is_leader(&self) -> bool {
         let metrics = self.raft.metrics().borrow().clone();
         metrics.current_leader == Some(self.node_id)
@@ -1502,6 +1550,7 @@ impl StoreMesh {
             light: _,
             teller,
             listening: _,
+            heard: _,
         } = self;
         if let Some(teller) = teller {
             let _ = teller.stop().await;

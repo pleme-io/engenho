@@ -8,7 +8,7 @@ use engenho_store::resource::ResourceKey;
 use crate::controller::{Controller, ReconcileOutcome, ReconcileReport};
 use crate::effect::{Effect, Refusal};
 use crate::error::ControllerError;
-use crate::node_lease::{GRACE_PERIOD, lease_key};
+use crate::node_lease::{GRACE_PERIOD, heard_lease};
 use crate::node_readiness::{ReadinessPublish, publish_ready};
 use crate::reads::{DeclaresReads, Reads, gvk};
 
@@ -63,7 +63,7 @@ impl Controller for NodeLifecycleController {
                 report.objects_skipped += 1;
                 continue;
             };
-            let lease = self.store.get(&lease_key(&name)).await;
+            let lease = heard_lease(&self.store, &name).await;
             let now = engenho_types::time::now_rfc3339_utc();
             record(
                 &mut report,
@@ -107,7 +107,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::node_lease::{find_ready_condition, lease_value};
+    use crate::node_lease::{find_ready_condition, lease_key, lease_value};
     use crate::status::resource_version_of;
 
     async fn boot(name: &str) -> Arc<StoreMesh> {
@@ -238,6 +238,27 @@ mod tests {
             .unwrap();
         let after = store.get(&node_key()).await.unwrap();
         assert_eq!(find_ready_condition(&after).unwrap()["status"], "True");
+    }
+
+    #[tokio::test]
+    async fn a_node_whose_clock_is_wrong_is_judged_by_the_clock_of_who_looks() {
+        let store = boot("node-lifecycle-wrong-clock").await;
+        seed_ready_node(&store).await;
+        let controller = NodeLifecycleController::new(store.clone()).with_silence(Duration::ZERO);
+        let renew = async |at: &str| {
+            put(&store, lease_key("node-A"), lease_value("node-A", at, 0)).await;
+            controller.tick().await.unwrap();
+            ready(&store).await["status"].clone()
+        };
+        assert_eq!(renew("2020-01-01T00:00:00Z").await, "Unknown");
+        assert_eq!(renew("2020-01-01T00:00:10Z").await, "True", "years behind");
+        assert_eq!(renew("2099-01-01T00:00:00Z").await, "True", "years ahead");
+
+        tokio::time::pause();
+        tokio::time::advance(GRACE_PERIOD + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        assert_eq!(renew("2099-01-01T00:00:00Z").await, "Unknown", "silent");
+        assert_eq!(renew("2020-01-01T00:00:00Z").await, "True", "set back");
     }
 
     async fn until<T>(mut ask: impl AsyncFnMut() -> Option<T>) -> T {

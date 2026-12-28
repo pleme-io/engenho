@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use engenho_controllers::node_lease::{lease_key, too_soon_to_tell};
+use engenho_controllers::node_lease::{heard_lease, too_soon_to_tell};
 use engenho_controllers::{Controller, ControllerError, ReconcileOutcome, ReconcileReport};
 use engenho_store::{
     StoreMesh,
@@ -200,7 +200,7 @@ impl Scheduler {
     /// Derive each Node's `Ready` condition from its Lease.
     ///
     /// This is the apiserver's Node read path, run by the scheduler: the
-    /// Lease is read by [`lease_key`] straight from the store and handed to
+    /// Lease is read by [`heard_lease`] straight from the store and handed to
     /// the one projection
     /// ([`engenho_controllers::node_lease::project_ready_condition`], through
     /// [`ObservedNode::project`]). The scheduler therefore places pods by the
@@ -214,7 +214,7 @@ impl Scheduler {
         let mut observed = Vec::with_capacity(nodes.len());
         for node in nodes {
             let lease = match node_name_of(&node) {
-                Some(name) => self.store.get(&lease_key(name)).await,
+                Some(name) => heard_lease(&self.store, name).await,
                 None => None,
             };
             let listened = self.store.listened_for();

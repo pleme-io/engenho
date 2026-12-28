@@ -79,6 +79,11 @@ pub(crate) struct LightRoad {
 }
 
 impl LightRoad {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn bend_clock(&self, ahead: Duration, percent: u32) {
+        self.lease.bend_clock(ahead, percent);
+    }
+
     pub(crate) fn under(lease: Arc<Lease>) -> Self {
         Self {
             lease,

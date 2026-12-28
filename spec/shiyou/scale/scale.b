@@ -490,7 +490,7 @@ def rungs()
   [
     {
       name: :trial,
-      owes: 8,
+      owes: 7,
       gives: "what clients saw under faults is judged, and a rare failure can be played again"
     },
     {
@@ -582,18 +582,9 @@ def owed()
       ],
       [
         :trial,
-        "a clock that jumps breaks no promise",
-        "Clocks move forward, back and at other speeds. A lease may end early, never late.",
-        []
-      ],
-      [
-        :trial,
         "a whole system runs again from one seed",
         "Network, clock and disk are ours in the run, so a rare failure is played again until it is understood.",
-        [
-          "a clock that jumps breaks no promise",
-          "a disk that lies or fills up loses no kept write"
-        ]
+        ["a disk that lies or fills up loses no kept write"]
       ],
       [
         :trial,

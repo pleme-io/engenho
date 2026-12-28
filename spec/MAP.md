@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 32 | 153 | 19 | 0 |
+| 34 | 152 | 19 | 0 |
 
 ```mermaid
 flowchart LR
@@ -295,7 +295,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 
 ```mermaid
 flowchart TD
-  trial["trial · 8<br/>what clients saw under faults is judged, and a rare failure can be played again"]
+  trial["trial · 7<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 7<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
@@ -341,7 +341,6 @@ flowchart TD
 
 - ⚪ **members join and leave while the judge looks on**. The set of voters changes under the same faults.
 - ⚪ **a disk that lies or fills up loses no kept write**. A torn write, a sync that did not happen and a full disk are each played, and the member refuses rather than guesses.
-- ⚪ **a clock that jumps breaks no promise**. Clocks move forward, back and at other speeds. A lease may end early, never late.
 - ⚪ **a whole system runs again from one seed**. Network, clock and disk are ours in the run, so a rare failure is played again until it is understood.
 - ⚪ **two versions serve one system while links are cut**. Every release is tried beside the one before it.
 - ⚪ **each small protocol is tried in every order**. Joining, handing over and splitting have few steps, so every order of them can be walked.
@@ -778,6 +777,8 @@ Each is held by a test of the same name.
 | truth | The others may have chosen a new one. Its lease is counted from the append it sent, and ends before theirs. The judge found this. |
 | truth | The judged runs also stop members and start them on the disk they had. A member that just started votes for nobody until the lease it may owe is over. |
 | truth | It slept while another was chosen, and still believes that it leads. The judged runs make a member stand still in the middle of its work. |
+| truth | A leader counts its lease on a clock that nobody sets and that goes on while the machine sleeps, so a lease may end early and never late. |
+| truth | A renewal counts from the moment it was seen, so a node whose clock is years off is well while it renews, and lost once it is silent. |
 | truth | A judge that never says no proves nothing. |
 | judgement | One copy of each cluster loop acts at a time. |
 | judgement | A pod no node can take says so, in the condition a scaler reads. |

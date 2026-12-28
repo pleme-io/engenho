@@ -75,6 +75,8 @@ struct Shape {
     restarts: bool,
     /// A member stops in the middle of what it does, and goes on later.
     stalls: bool,
+    /// Clocks leap ahead, and run faster and slower than each other.
+    clocks: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -87,11 +89,14 @@ enum Trouble {
     Campaign,
     Restart,
     Stall,
+    Clock,
 }
 
 impl Shape {
     fn troubles(self) -> Vec<Trouble> {
-        use Trouble::{Campaign, CutLeaderOff, CutOff, CutOneWay, Drop, Restart, Slow, Stall};
+        use Trouble::{
+            Campaign, Clock, CutLeaderOff, CutOff, CutOneWay, Drop, Restart, Slow, Stall,
+        };
         let mut all = vec![
             CutOff,
             CutLeaderOff,
@@ -106,6 +111,9 @@ impl Shape {
         }
         if self.stalls {
             all.extend([Stall; 5]);
+        }
+        if self.clocks {
+            all.extend([Clock; 5]);
         }
         all
     }
@@ -444,6 +452,13 @@ impl World {
                         self.sit(at).await;
                     }
                 }
+                Trouble::Clock => {
+                    for member in self.members() {
+                        let ahead = Duration::from_millis(dice.roll(3) * dice.roll(500));
+                        let percent = [92, 100, 108, 300][usize::try_from(dice.roll(4)).unwrap()];
+                        member.mesh.bend_clock(ahead, percent);
+                    }
+                }
                 Trouble::Stall => {
                     let during = Duration::from_millis(200 + dice.roll(900));
                     self.stall(leader_or_one(&mut dice), during);
@@ -710,4 +725,14 @@ async fn a_member_that_stalls_and_wakes_writes_nothing_as_leader() {
         })
         .await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clock_that_jumps_breaks_no_promise() {
+    judged(Shape {
+        room: 64,
+        clocks: true,
+        ..Shape::default()
+    })
+    .await;
 }

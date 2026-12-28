@@ -28,7 +28,7 @@
 
 use std::time::Duration;
 
-use engenho_store::{ResourceKey, ResourceValue};
+use engenho_store::{ResourceKey, ResourceValue, StoreMesh};
 use serde_json::json;
 
 /// How often a node renews its lease. Upstream's default.
@@ -70,6 +70,21 @@ pub fn lease_value(node: &str, renew_time: &str, transitions: u64) -> ResourceVa
 #[must_use]
 pub fn lease_key(node: &str) -> ResourceKey {
     ResourceKey::namespaced("coordination.k8s.io", "v1", "Lease", LEASE_NAMESPACE, node)
+}
+
+/// A node's lease, its renewal told in this machine's own time.
+///
+/// The node wrote `renewTime` by its own clock, which may be hours off. Once a
+/// renewal was seen here, its age is what passed here since.
+pub async fn heard_lease(store: &StoreMesh, node: &str) -> Option<ResourceValue> {
+    let key = lease_key(node);
+    let mut lease = store.get(&key).await?;
+    if let Some(renewed) = lease.pointer_mut("/spec/renewTime")
+        && let Some(ago) = renewed.as_str().and_then(|at| store.changed_ago(&key, at))
+    {
+        *renewed = engenho_types::time::micro_time_utc_ago(ago).into();
+    }
+    Some(lease)
 }
 
 /// A node's readiness, DERIVED from how stale its heartbeat is.

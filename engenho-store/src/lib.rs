@@ -96,6 +96,7 @@
 #![deny(private_interfaces)]
 
 pub mod at_rest;
+mod clock;
 pub mod command;
 pub mod data_dir_lock;
 pub mod drv_committal;

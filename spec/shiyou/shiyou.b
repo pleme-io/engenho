@@ -240,6 +240,16 @@ def promises()
       ],
       [
         :truth,
+        "a clock that jumps breaks no promise",
+        "A leader counts its lease on a clock that nobody sets and that goes on while the machine sleeps, so a lease may end early and never late."
+      ],
+      [
+        :truth,
+        "a node whose clock is wrong is judged by the clock of who looks",
+        "A renewal counts from the moment it was seen, so a node whose clock is years off is well while it renews, and lost once it is silent."
+      ],
+      [
+        :truth,
         "the judge names a planted fault",
         "A judge that never says no proves nothing."
       ],
