@@ -20,7 +20,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use engenho_types::generated_v1_34::Subresource;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::handler::ResourceHandler;
@@ -109,11 +109,11 @@ pub struct APIResourceList {
 }
 
 /// One resource row in an `APIResourceList`.
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct APIResource {
     /// The plural URL segment (curated; e.g. `endpoints`).
     pub name: String,
-    #[serde(rename = "singularName")]
+    #[serde(rename = "singularName", default)]
     pub singular_name: String,
     pub namespaced: bool,
     pub kind: String,
@@ -121,10 +121,10 @@ pub struct APIResource {
     /// kubectl short-name aliases (e.g. `["deploy"]`). Omitted when empty
     /// (matches kube-apiserver, which only emits `shortNames` for kinds
     /// that have one). This is what lets `kubectl get deploy` resolve.
-    #[serde(rename = "shortNames", skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "shortNames", default, skip_serializing_if = "Vec::is_empty")]
     pub short_names: Vec<String>,
     /// Resource categories (e.g. `["all"]`). Omitted when empty.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub categories: Vec<String>,
     /// The API group a subresource row belongs to when it DIFFERS from the
     /// parent's group — `Some("autoscaling")` for a `<plural>/scale` row
@@ -132,11 +132,11 @@ pub struct APIResource {
     /// group). Omitted (None) for the base row + the `/status` row (which
     /// inherit the parent's group/version). This is the K8s `group` field
     /// on `APIResource`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     /// The API version a subresource row belongs to when it differs from the
     /// parent's — `Some("v1")` for a `<plural>/scale` row. Omitted otherwise.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
 }
 
@@ -435,7 +435,7 @@ pub struct DiscoverySubresource {
 pub struct DiscoveryVersion {
     pub version: String,
     pub resources: Vec<DiscoveryResource>,
-    /// Always `Current` here — see the block comment.
+    /// `Current`, or `Stale` for a server that did not say what it serves.
     pub freshness: &'static str,
 }
 
@@ -549,6 +549,104 @@ pub fn wants_aggregated(accept: Option<&str>) -> bool {
     accept.is_some_and(|a| a.contains(AGGREGATED_DISCOVERY_ACCEPT))
 }
 
+/// The resources of one version, each with its subresources inside it.
+///
+/// The rows name both (`pods`, `pods/status`). Aggregated discovery nests the
+/// second, or a client would take `pods/status` for a resource it can list.
+fn nested(group: &str, version: &str, rows: Vec<APIResource>) -> Vec<DiscoveryResource> {
+    let kind_of = |row: &APIResource| DiscoveryGvk {
+        group: group.to_string(),
+        version: version.to_string(),
+        kind: row.kind.clone(),
+    };
+    let (mains, subs): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| !r.name.contains('/'));
+    mains
+        .into_iter()
+        .map(|main| DiscoveryResource {
+            subresources: subs
+                .iter()
+                .filter(|s| s.name.starts_with(&[main.name.as_str(), "/"].concat()))
+                .map(|s| DiscoverySubresource {
+                    subresource: s.name.rsplit('/').next().unwrap_or_default().to_string(),
+                    response_kind: kind_of(s),
+                    verbs: s.verbs.clone(),
+                })
+                .collect(),
+            response_kind: kind_of(&main),
+            resource: main.name,
+            scope: if main.namespaced {
+                "Namespaced"
+            } else {
+                "Cluster"
+            },
+            singular_resource: main.singular_name,
+            verbs: main.verbs,
+            short_names: main.short_names,
+            categories: main.categories,
+        })
+        .collect()
+}
+
+/// What another server says of a version it serves: its resources, or that
+/// it said nothing.
+pub(crate) struct Elsewhere {
+    pub(crate) group: String,
+    pub(crate) version: String,
+    pub(crate) resources: Option<Vec<APIResource>>,
+}
+
+impl APIGroupList {
+    /// List the versions other servers serve too.
+    pub(crate) fn join(&mut self, elsewhere: Vec<(String, String)>) {
+        for (group, version) in elsewhere {
+            let row = GroupVersionForDiscovery {
+                group_version: [group.as_str(), "/", &version].concat(),
+                version,
+            };
+            match self.groups.iter_mut().find(|g| g.name == group) {
+                Some(known) if known.versions.iter().any(|v| v.version == row.version) => {}
+                Some(known) => known.versions.push(row),
+                None => self.groups.push(APIGroup {
+                    name: group,
+                    versions: vec![row.clone()],
+                    preferred_version: row,
+                }),
+            }
+        }
+        self.groups.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+}
+
+impl APIGroupDiscoveryList {
+    /// List what other servers serve too. A version that is served both here
+    /// and elsewhere is shown as it is elsewhere, where its requests go.
+    pub(crate) fn join(&mut self, elsewhere: Vec<Elsewhere>) {
+        for one in elsewhere {
+            let shown = DiscoveryVersion {
+                freshness: if one.resources.is_some() {
+                    "Current"
+                } else {
+                    "Stale"
+                },
+                resources: nested(&one.group, &one.version, one.resources.unwrap_or_default()),
+                version: one.version,
+            };
+            match self.items.iter_mut().find(|g| g.metadata.name == one.group) {
+                Some(known) => {
+                    known.versions.retain(|v| v.version != shown.version);
+                    known.versions.push(shown);
+                }
+                None => self.items.push(DiscoveryGroup {
+                    metadata: DiscoveryGroupMeta { name: one.group },
+                    versions: vec![shown],
+                }),
+            }
+        }
+        self.items
+            .sort_by(|a, b| a.metadata.name.cmp(&b.metadata.name));
+    }
+}
+
 /// Fold the live handler set into an aggregated-discovery document.
 ///
 /// `core` selects the core group (`/api`) rather than the named groups
@@ -568,50 +666,12 @@ pub fn build_aggregated(state: &RouterState, core: bool) -> APIGroupDiscoveryLis
             continue;
         }
         let rows = rows_of(h.as_ref());
-        // `rows_of` yields the resource AND its subresources as separate
-        // rows (`pods`, `pods/status`); aggregated discovery NESTS the
-        // latter, so they are split here rather than emitted flat — a flat
-        // listing would make a client believe `pods/status` is a top-level
-        // resource it can LIST.
-        let (mains, subs): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| !r.name.contains('/'));
-        for m in mains {
-            let subresources = subs
-                .iter()
-                .filter(|s| s.name.starts_with(&[m.name.as_str(), "/"].concat()))
-                .map(|s| DiscoverySubresource {
-                    subresource: s.name.rsplit('/').next().unwrap_or_default().to_string(),
-                    response_kind: DiscoveryGvk {
-                        group: h.group().to_string(),
-                        version: h.version().to_string(),
-                        kind: s.kind.clone(),
-                    },
-                    verbs: s.verbs.clone(),
-                })
-                .collect();
-            by_group
-                .entry(h.group().to_string())
-                .or_default()
-                .entry(h.version().to_string())
-                .or_default()
-                .push(DiscoveryResource {
-                    resource: m.name.clone(),
-                    response_kind: DiscoveryGvk {
-                        group: h.group().to_string(),
-                        version: h.version().to_string(),
-                        kind: m.kind.clone(),
-                    },
-                    scope: if m.namespaced {
-                        "Namespaced"
-                    } else {
-                        "Cluster"
-                    },
-                    singular_resource: m.singular_name.clone(),
-                    verbs: m.verbs.clone(),
-                    short_names: m.short_names.clone(),
-                    categories: m.categories.clone(),
-                    subresources,
-                });
-        }
+        by_group
+            .entry(h.group().to_string())
+            .or_default()
+            .entry(h.version().to_string())
+            .or_default()
+            .extend(nested(h.group(), h.version(), rows));
     }
 
     let items = by_group
@@ -687,9 +747,17 @@ pub async fn api_groups(
         .get(axum::http::header::ACCEPT)
         .and_then(|v| v.to_str().ok());
     if accepts_aggregated_v2(accept) {
-        return aggregated_response(build_aggregated(&state, false));
+        let mut all = build_aggregated(&state, false);
+        if let Some(aggregator) = &state.aggregator {
+            all.join(aggregator.served().await);
+        }
+        return aggregated_response(all);
     }
-    Json(build_api_groups(&state)).into_response()
+    let mut all = build_api_groups(&state);
+    if let Some(aggregator) = &state.aggregator {
+        all.join(aggregator.versions().await);
+    }
+    Json(all).into_response()
 }
 
 /// `GET /apis/<group>/<version>` → that group/version's `APIResourceList`,

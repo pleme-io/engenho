@@ -500,7 +500,7 @@ def rungs()
     },
     {
       name: :face,
-      owes: 6,
+      owes: 7,
       gives: "a program written for Kubernetes finds what it was promised"
     },
     {
@@ -666,8 +666,14 @@ def owed()
       ],
       [
         :face,
-        "a group served by another server is reached through engenho",
-        "Aggregation: the kind is stored today and does nothing.",
+        "an exec on a group served by another server is carried",
+        "A connection that is taken over is refused there today; a request, a watch and a log are passed on.",
+        []
+      ],
+      [
+        :face,
+        "the schemas of a group served by another server are shown",
+        "The OpenAPI documents hold what engenho serves itself; discovery already lists both.",
         []
       ],
       [

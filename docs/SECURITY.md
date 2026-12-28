@@ -132,6 +132,22 @@ Every create, update and delete is put to the admission webhooks installed in th
 
 engenho checks certificates with rustls, which refuses one marked as an authority when a server presents it as its own. Upstream takes it.
 
+## API groups another server serves
+
+An `APIService` gives a version of a group to a Service of the cluster. engenho authenticates and authorizes a request for it as any other, then sends it on.
+
+| | |
+|---|---|
+| ✅ how it knows us | a client certificate from the front-proxy authority, which signs that one certificate and is not the cluster CA; `kube-system/extension-apiserver-authentication` publishes it |
+| ✅ who asks | `X-Remote-User`, `-Group` and `-Extra-*`, written by engenho; the caller's own copies, its `Impersonate-*` headers and its credential are dropped |
+| ✅ what is sent | the path that was authorized, written out again; a path that is not a resource is never sent, since discovery is open to anybody |
+| ✅ our own groups | a version engenho serves itself, and `authentication.k8s.io` and `authorization.k8s.io`, cannot be given to another server |
+| ✅ its questions | `TokenReview` answers whose a token is and at which audience; `system:auth-delegator` grants it |
+| ⚠️ `insecureSkipTLSVerify` | takes whatever certificate the server shows, as upstream does |
+| ⚪ not yet | an exec or another connection that is taken over; its schemas in the OpenAPI documents |
+
+A version a custom kind also serves goes to the other server, as upstream does. `runtime.aggregation: off` sends nothing, and each `APIService` says so.
+
 ## Secrets at rest
 
 `runtime.secrets_at_rest` is `encrypt` by default: a Secret is sealed in the state machine, the log and snapshots under `<dataDir>/store.keys/secrets-at-rest.key`, generated once per node and never regenerated. Back that file up, since nothing else opens the data. The first write of the store's image seals every Secret, and an older binary cannot read them, so going back means setting `off` and waiting for the log to purge. A LIST covering a Secret that cannot be read refuses rather than omits, and a sealed replay tail with a lost key blocks boot, by name, until the key is restored. Each node seals under its own key.

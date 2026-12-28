@@ -133,6 +133,7 @@
 #![warn(clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
 
+mod aggregation;
 pub mod boot;
 pub mod census;
 pub mod control;

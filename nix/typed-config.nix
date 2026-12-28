@@ -340,6 +340,13 @@ in
         on, and what it would have refused or changed is logged once each.
         `off`: none is asked.
       '';
+      aggregation = optional (types.enum [ "served" "off" ]) ''
+        Whether an API group another server serves is reached through
+        engenho. `served` (engenho's default): a request for a group an
+        APIService gives to a Service of the cluster is sent there, as
+        upstream does. `off`: the object is kept and says that nothing is
+        sent.
+      '';
       customVersions = optional (types.enum [ "one" "apart" ]) ''
         Whether the versions of a custom kind are one set of objects. `one`
         (engenho's default): an object is kept once and converted to the
@@ -856,6 +863,7 @@ in
         token_holders = cfg.runtime.tokenHolders;
         owner_collection = cfg.runtime.ownerCollection;
         custom_versions = cfg.runtime.customVersions;
+        aggregation = cfg.runtime.aggregation;
         admission_webhooks = cfg.runtime.admissionWebhooks;
         stored_crds = cfg.runtime.storedCrds;
         batch_protobuf = cfg.runtime.batchProtobuf;

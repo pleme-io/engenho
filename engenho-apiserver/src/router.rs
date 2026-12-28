@@ -148,6 +148,9 @@ pub struct RouterState {
     /// `None` ⇒ those families are absent from the scrape (a dashboard
     /// reads "no data"), never rendered as zeros it would chart as real.
     pub metrics_source: Option<Arc<dyn crate::metrics::MetricsSource>>,
+    /// Sends the groups other servers serve to them; `None` ⇒ only what
+    /// engenho serves itself is served.
+    pub aggregator: Option<Arc<crate::aggregated::Aggregator>>,
     /// The API audit log, wrapped around every route by [`build`].
     ///
     /// `None` ⇒ nothing is recorded. The runtime installs one unless
@@ -253,6 +256,7 @@ impl RouterState {
             readyz_store_read_timeout: crate::health::DEFAULT_STORE_READ_TIMEOUT,
             health_reasons: crate::health::FailureReasons::default(),
             metrics_source: None,
+            aggregator: None,
             audit_log: None,
             cert_renewals: None,
             api_face: engenho_types::ApiFace::VENDORED,
@@ -344,6 +348,14 @@ impl RouterState {
     #[must_use]
     pub fn with_authorizer(mut self, authorizer: Arc<dyn crate::authz::Authorizer>) -> Self {
         self.authorizer = authorizer;
+        self
+    }
+
+    /// Reach the groups other servers serve. Builder style, before any clone
+    /// of this state, because [`build`] reads it once.
+    #[must_use]
+    pub fn with_aggregator(mut self, aggregator: Arc<crate::aggregated::Aggregator>) -> Self {
+        self.aggregator = Some(aggregator);
         self
     }
 
@@ -492,7 +504,16 @@ pub fn build(state: RouterState) -> Router {
     let authorizer = state.authorizer.clone();
     let audit_log = state.audit_log.clone();
     let batch_protobuf = state.batch_protobuf;
+    let aggregator = state.aggregator.clone();
     let router = build_routes(state);
+    let router = match aggregator {
+        Some(aggregator) => router.layer(axum::middleware::from_fn(
+            move |req: axum::http::Request<Body>, next: axum::middleware::Next| {
+                crate::aggregated::aggregate(aggregator.clone(), req, next)
+            },
+        )),
+        None => router,
+    };
     let router = match batch_protobuf {
         BatchProtobuf::Served => router,
         BatchProtobuf::Refused => router.layer(axum::middleware::from_fn(refuse_batch_protobuf)),
@@ -670,6 +691,10 @@ fn route_table() -> Vec<(&'static str, axum::routing::MethodRouter<RouterState>)
         (
             "/apis/authentication.k8s.io/v1/selfsubjectreviews",
             axum::routing::post(self_subject_review),
+        ),
+        (
+            "/apis/authentication.k8s.io/v1/tokenreviews",
+            axum::routing::post(token_review),
         ),
         // ── authorization.k8s.io SubjectAccessReview family (Brick B) ──────
         // Discovery-light special routes (NOT store-backed kinds), modeled on
@@ -928,6 +953,75 @@ async fn self_subject_review(user_info: ExtractUserInfo) -> Result<Response, Api
         },
     };
     Ok((StatusCode::CREATED, Json(review)).into_response())
+}
+
+/// `authentication.k8s.io/v1.TokenReview`: whom a token speaks for. A server
+/// behind engenho asks it about the tokens it is sent.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct TokenReview {
+    #[serde(rename = "apiVersion")]
+    api_version: String,
+    kind: String,
+    spec: TokenReviewSpec,
+    #[serde(skip_deserializing)]
+    status: TokenReviewStatus,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct TokenReviewSpec {
+    token: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    audiences: Vec<String>,
+}
+
+#[derive(Default, serde::Serialize)]
+struct TokenReviewStatus {
+    authenticated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<UserInfo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    audiences: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// `POST /apis/authentication.k8s.io/v1/tokenreviews`. Who may ask is the
+/// authz layer's to say: it is granted by `system:auth-delegator`.
+async fn token_review(
+    State(state): State<RouterState>,
+    headers: axum::http::HeaderMap,
+    raw: axum::body::Bytes,
+) -> Result<Response, ApiError> {
+    let review: TokenReview = crate::authz::sar::decode_sar_body(&headers, &raw, "TokenReview")?;
+    if review.spec.token.is_empty() {
+        return Err(ApiError::BadRequest("spec.token is required".into()));
+    }
+    let status = match state
+        .authenticator
+        .review(&review.spec.token, &review.spec.audiences)
+        .await
+    {
+        Ok(Some((user, audiences))) => TokenReviewStatus {
+            authenticated: true,
+            user: Some(user),
+            audiences,
+            error: None,
+        },
+        Ok(None) => TokenReviewStatus::default(),
+        Err(why) => TokenReviewStatus {
+            error: Some(why.to_string()),
+            ..TokenReviewStatus::default()
+        },
+    };
+    let said = TokenReview {
+        api_version: "authentication.k8s.io/v1".into(),
+        kind: "TokenReview".into(),
+        spec: review.spec,
+        status,
+    };
+    Ok((StatusCode::CREATED, Json(said)).into_response())
 }
 
 async fn openapi_v2_document(

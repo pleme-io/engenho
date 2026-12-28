@@ -328,7 +328,7 @@ fn rules_status(rules: EffectiveRules) -> SubjectRulesReviewStatus {
 ///
 /// An empty body decodes to `T::default()` (a SAR POST with no spec asks "can I
 /// do nothing" → NoOpinion). A malformed body → a typed [`ApiError::BadRequest`].
-fn decode_sar_body<T: DeserializeOwned + Default>(
+pub(crate) fn decode_sar_body<T: DeserializeOwned + Default>(
     headers: &HeaderMap,
     raw: &[u8],
     kind: &str,

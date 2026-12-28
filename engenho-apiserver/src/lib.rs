@@ -31,6 +31,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 pub mod accept;
+pub mod aggregated;
 pub mod audit;
 pub mod authn;
 pub mod authz;
@@ -72,6 +73,7 @@ pub mod watch_end;
 pub mod watch_start;
 pub mod webhook_admission;
 
+pub use aggregated::Aggregator;
 pub use authn::{
     AnonymousAuthenticator, Authenticator, AuthnError, BootstrapAdminTokenAuthenticator,
     ChainAuthenticator, RequestCreds, ServiceAccountTokenAuthenticator, X509Authenticator,
@@ -105,10 +107,11 @@ pub use params::{
     status_410_line, to_k8s_watch_line,
 };
 pub use pki::{
-    ClientMaterial, ClusterCa, PkiError, SanEntry, SanParseError, ServerSanInputs, TlsMaterial,
-    VerifiedClientCert, client_verifier, issue_admin_client_material,
-    issue_admin_client_material_leased, issue_server_material, issue_server_material_leased,
-    load_or_generate_ca, load_shared_ca, parse_client_cert,
+    ClientMaterial, ClusterCa, FRONT_PROXY_NAME, FrontProxy, PkiError, SanEntry, SanParseError,
+    ServerSanInputs, TlsMaterial, VerifiedClientCert, client_verifier, client_verifier_of,
+    issue_admin_client_material, issue_admin_client_material_leased, issue_front_proxy,
+    issue_server_material, issue_server_material_leased, load_or_generate_ca, load_shared_ca,
+    parse_client_cert,
 };
 pub use pki_files::PkiFile;
 pub use pod_logs::{LogChunk, LogQuery, PodLogReader};

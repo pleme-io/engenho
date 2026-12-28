@@ -311,6 +311,11 @@ def promises()
       ],
       [
         :truth,
+        "a group served by another server is reached through engenho",
+        "It is told who asks by engenho alone, under a certificate no other caller can hold; a group engenho serves itself cannot be given away."
+      ],
+      [
+        :truth,
         "a custom kind is converted by its own webhook",
         "Its versions are one set of objects, each kept once; a version that cannot be converted is refused and never relabelled."
       ],
@@ -463,13 +468,6 @@ def claims()
         "write_refused(\"Txn\")",
         :there,
         "a kube apiserver we did not write runs on engenho"
-      ],
-      [
-        "an api group served elsewhere is stored and never reached",
-        "engenho-controllers/src/served_capability.rs",
-        "aggregation proxy",
-        :there,
-        "a group served by another server is reached through engenho"
       ]
     ]
   )

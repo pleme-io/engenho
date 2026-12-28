@@ -19,16 +19,65 @@ use serde_json::Value;
 /// How many differently trusted servers are remembered at once.
 const REMEMBERED: usize = 64;
 
-type Trust = (Option<(String, SocketAddr)>, Option<String>);
+/// Whom a client is for: the address dialled for a host, the authorities its
+/// certificate must come from, and whether any certificate will do.
+type Trust = (Option<(String, SocketAddr)>, Option<String>, bool);
+
+/// A request sent on as it came.
+#[allow(missing_docs)]
+pub struct Passed<'a> {
+    pub method: reqwest::Method,
+    pub url: reqwest::Url,
+    pub dial: SocketAddr,
+    pub ca_bundle: Option<&'a str>,
+    pub any_certificate: bool,
+    pub headers: reqwest::header::HeaderMap,
+    pub body: Vec<u8>,
+    /// How long the whole answer may take; `None` for one that has no end.
+    pub within: Option<Duration>,
+}
 
 /// Keeps one connection pool for each server and the authorities it is
 /// checked against.
 #[derive(Default)]
 pub struct OutboundClient {
     clients: Mutex<BTreeMap<Trust, reqwest::Client>>,
+    identity: Option<reqwest::Identity>,
 }
 
 impl OutboundClient {
+    /// A client that shows every server the certificate and key in `pem`.
+    ///
+    /// # Errors
+    /// They do not read.
+    pub fn known_by(pem: &str) -> Result<Self, String> {
+        Ok(Self {
+            clients: Mutex::default(),
+            identity: Some(reqwest::Identity::from_pem(pem.as_bytes()).map_err(|e| whole(&e))?),
+        })
+    }
+
+    /// Send `request` and give back whatever is answered, its body unread.
+    ///
+    /// # Errors
+    /// Nothing answered.
+    pub async fn pass(&self, request: Passed<'_>) -> Result<reqwest::Response, String> {
+        let host = request.url.host_str().unwrap_or_default().to_string();
+        let mut sent = self
+            .client(
+                Some((host, request.dial)),
+                request.ca_bundle,
+                request.any_certificate,
+            )?
+            .request(request.method, request.url)
+            .headers(request.headers)
+            .body(request.body);
+        if let Some(within) = request.within {
+            sent = sent.timeout(within);
+        }
+        sent.send().await.map_err(|e| whole(&e))
+    }
+
     /// POST `body` to `to` and read the JSON it answers.
     ///
     /// # Errors
@@ -46,7 +95,7 @@ impl OutboundClient {
         }
         let host = url.host_str().unwrap_or_default().to_string();
         let answer = self
-            .client(to.dial.map(|at| (host, at)), ca_bundle)?
+            .client(to.dial.map(|at| (host, at)), ca_bundle, false)?
             .post(url)
             .timeout(within)
             .json(body)
@@ -63,9 +112,10 @@ impl OutboundClient {
         &self,
         dial: Option<(String, SocketAddr)>,
         ca_bundle: Option<&str>,
+        any_certificate: bool,
     ) -> Result<reqwest::Client, String> {
         let ca_bundle = ca_bundle.filter(|b| !b.is_empty());
-        let trust = (dial, ca_bundle.map(str::to_string));
+        let trust = (dial, ca_bundle.map(str::to_string), any_certificate);
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(client) = clients.get(&trust) {
             return Ok(client.clone());
@@ -73,10 +123,15 @@ impl OutboundClient {
         let mut builder = reqwest::Client::builder()
             .use_rustls_tls()
             .redirect(reqwest::redirect::Policy::none());
+        if let Some(identity) = &self.identity {
+            builder = builder.identity(identity.clone());
+        }
         if let Some((host, at)) = &trust.0 {
             builder = builder.no_proxy().resolve(host, *at);
         }
-        if let Some(bundle) = ca_bundle {
+        if any_certificate {
+            builder = builder.danger_accept_invalid_certs(true);
+        } else if let Some(bundle) = ca_bundle {
             builder = builder.tls_built_in_root_certs(false);
             for authority in authorities(bundle)? {
                 builder = builder.add_root_certificate(authority);

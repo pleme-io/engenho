@@ -503,6 +503,20 @@ impl Runtime {
             engenho_config::BatchProtobuf::Served => engenho_apiserver::BatchProtobuf::Served,
             engenho_config::BatchProtobuf::Refused => engenho_apiserver::BatchProtobuf::Refused,
         });
+        let aggregator = match boot.aggregation {
+            engenho_config::Aggregation::Served => {
+                let (aggregator, published) = crate::aggregation::prepare(boot, store)?;
+                if !joins {
+                    crate::aggregation::publish(store, published).await?;
+                }
+                Some(aggregator)
+            }
+            engenho_config::Aggregation::Off => None,
+        };
+        let router_state = match &aggregator {
+            Some(aggregator) => router_state.with_aggregator(aggregator.clone()),
+            None => router_state,
+        };
         let router_state = match boot.api_audit {
             engenho_config::ApiAudit::Record => {
                 router_state.with_audit_log(Arc::new(engenho_apiserver::audit::AuditLog::open(
@@ -2992,7 +3006,10 @@ async fn put_cluster_role_binding(
 /// A serialize-failure during seeding (effectively impossible for the concrete
 /// typed structs) becomes a typed apiserver `ServerError` so boot fails loudly —
 /// never a silent skip.
-fn seed_serialize_err(kind: &str, e: &serde_json::Error) -> engenho_apiserver::ServerError {
+pub(crate) fn seed_serialize_err(
+    kind: &str,
+    e: &serde_json::Error,
+) -> engenho_apiserver::ServerError {
     engenho_apiserver::ServerError::Serve(std::io::Error::other(format!(
         "failed to serialize bootstrap {kind}: {e}"
     )))
@@ -4277,15 +4294,18 @@ impl Parts {
             ),
             // Served-capability honesty: truthful status conditions on the
             // kinds engenho advertises in discovery but does not implement
-            // (APIService, FlowSchema, PriorityLevelConfiguration). Without
-            // it an aggregated APIService registers successfully while every
-            // request to its group silently goes nowhere.
-            Driver::ServedCapability => self.watch(
-                driver,
-                engenho_controllers::served_capability::ServedCapabilityController::new(
-                    store.clone(),
-                ),
-            ),
+            // (FlowSchema, PriorityLevelConfiguration), and on every
+            // APIService whether the server it names answers.
+            Driver::ServedCapability => self.watch(driver, {
+                let served =
+                    engenho_controllers::served_capability::ServedCapabilityController::new(
+                        store.clone(),
+                    );
+                match &self.router.aggregator {
+                    Some(ask) => served.with_aggregation(ask.clone()),
+                    None => served,
+                }
+            }),
             // NetworkPolicy: translate every policy into enforcer rules AND
             // record whether they are actually enforced. Without it a
             // default-deny policy applies cleanly and restricts nothing, with
@@ -5680,7 +5700,10 @@ mod tests {
             Driver::Crd => vec![file!("engenho-controllers/src/crd.rs")],
             Driver::Scheduler => vec![file!("engenho-scheduler/src/scheduler.rs")],
             Driver::ServedCapability => {
-                vec![file!("engenho-controllers/src/served_capability.rs")]
+                vec![
+                    file!("engenho-controllers/src/served_capability.rs"),
+                    file!("engenho-controllers/src/aggregated.rs"),
+                ]
             }
             Driver::NetworkPolicy => {
                 vec![file!(

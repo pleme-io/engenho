@@ -539,6 +539,21 @@ pub enum CustomVersions {
     Apart,
 }
 
+/// Whether an API group another server serves is reached through engenho.
+///
+/// `Served` is the default and upstream's behaviour: a request for a group an
+/// `APIService` gives to a Service of the cluster is sent there. `Off` is how
+/// engenho was before: the object is kept, says that nothing is sent, and no
+/// request leaves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum Aggregation {
+    #[default]
+    Served,
+    Off,
+}
+
 /// Where a node's declared manifests live unless its config says otherwise
 /// (`runtime.node_manifests_dir`).
 pub const DEFAULT_NODE_MANIFESTS_DIR: &str = "/etc/engenho/manifests.d";
@@ -806,6 +821,9 @@ pub struct RuntimeConfig {
     pub custom_versions: CustomVersions,
     #[allow(missing_docs)]
     #[serde(default)]
+    pub aggregation: Aggregation,
+    #[allow(missing_docs)]
+    #[serde(default)]
     pub admission_webhooks: AdmissionWebhooks,
     #[allow(missing_docs)]
     #[serde(default)]
@@ -907,6 +925,7 @@ impl TieredConfig for RuntimeConfig {
             token_holders: TokenHolders::Enforce,
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
+            aggregation: Aggregation::Served,
             admission_webhooks: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
@@ -996,6 +1015,7 @@ impl TieredConfig for RuntimeConfig {
             token_holders: TokenHolders::Enforce,
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
+            aggregation: Aggregation::Served,
             admission_webhooks: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
@@ -1083,6 +1103,7 @@ impl TieredConfig for RuntimeConfig {
             token_holders: self.token_holders,
             owner_collection: self.owner_collection,
             custom_versions: self.custom_versions,
+            aggregation: self.aggregation,
             admission_webhooks: self.admission_webhooks,
             stored_crds: self.stored_crds,
             batch_protobuf: self.batch_protobuf,
@@ -1418,6 +1439,7 @@ mod tests {
             token_holders: TokenHolders::Enforce,
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
+            aggregation: Aggregation::Served,
             admission_webhooks: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
@@ -1958,6 +1980,25 @@ mod custom_versions_tests {
             CustomVersions::Apart
         );
         assert!(read("runtime:\n  custom_versions: many\n").is_err());
+    }
+}
+
+#[cfg(test)]
+mod aggregation_tests {
+    use super::Aggregation;
+    use crate::EngenhoConfig;
+
+    #[test]
+    fn another_servers_group_is_reached_unless_a_node_says_otherwise() {
+        let read = |yaml: &str| {
+            EngenhoConfig::from_yaml_with_defaults(yaml).map(|c| c.runtime.aggregation)
+        };
+        assert_eq!(read("{}\n").unwrap(), Aggregation::Served);
+        assert_eq!(
+            read("runtime:\n  aggregation: off\n").unwrap(),
+            Aggregation::Off
+        );
+        assert!(read("runtime:\n  aggregation: some\n").is_err());
     }
 }
 

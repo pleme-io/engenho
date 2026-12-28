@@ -117,6 +117,12 @@ engenho_substrate::impl_error_kind! {
 const CTX_CA: &str = "engenho cluster-ca v1";
 const CTX_SERVER: &str = "engenho apiserver-cert v1";
 const CTX_CLIENT: &str = "engenho admin-client-cert v1";
+const CTX_FRONT_PROXY: &str = "engenho front-proxy v1";
+const CTX_FRONT_PROXY_CA: &str = "engenho front-proxy-ca v1";
+const CTX_FRONT_PROXY_CLIENT: &str = "engenho front-proxy-client v1";
+
+/// The name engenho's certificate carries towards an API server behind it.
+pub const FRONT_PROXY_NAME: &str = "front-proxy-client";
 
 /// The seed every engenho cluster used to derive its keys from.
 ///
@@ -719,6 +725,58 @@ pub fn issue_admin_client_material_leased(
     })
 }
 
+/// How an API server behind engenho knows that it is engenho who calls.
+pub struct FrontProxy {
+    /// The authority that server trusts to say who asked.
+    pub ca_cert_pem: String,
+    /// The certificate engenho shows it.
+    pub client: ClientMaterial,
+}
+
+/// Issue the front-proxy authority and the one certificate it signs.
+///
+/// It is not the cluster CA: whoever holds a certificate of this authority
+/// may name any caller, so no other certificate may come from it. Its key
+/// comes from the CA's, so every node that shares the CA shares it, and it is
+/// written nowhere.
+///
+/// # Errors
+///
+/// [`PkiError::Crypto`] if a certificate cannot be signed.
+pub fn issue_front_proxy(ca: &ClusterCa) -> Result<FrontProxy, PkiError> {
+    let seed = blake3::derive_key(CTX_FRONT_PROXY, &ca.key.serialize_der());
+    let mut authority = CertificateParams::default();
+    authority.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    authority.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    authority.distinguished_name = DistinguishedName::new();
+    authority
+        .distinguished_name
+        .push(DnType::CommonName, "engenho-front-proxy-ca");
+    set_validity(&mut authority, &Lease::standing(1))?;
+    authority.serial_number = Some(SerialNumber::from(1u64));
+    let authority_key = cluster_keypair(CTX_FRONT_PROXY_CA, &seed)?;
+    let authority = authority.self_signed(&authority_key)?;
+
+    let mut leaf = CertificateParams::default();
+    leaf.is_ca = IsCa::NoCa;
+    leaf.distinguished_name = DistinguishedName::new();
+    leaf.distinguished_name
+        .push(DnType::CommonName, FRONT_PROXY_NAME);
+    leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    set_validity(&mut leaf, &Lease::standing(2))?;
+    leaf.serial_number = Some(SerialNumber::from(2u64));
+    let leaf_key = cluster_keypair(CTX_FRONT_PROXY_CLIENT, &seed)?;
+    let leaf = leaf.signed_by(&leaf_key, &authority, &authority_key)?;
+    Ok(FrontProxy {
+        ca_cert_pem: authority.pem(),
+        client: ClientMaterial {
+            cert_pem: leaf.pem(),
+            key_pem: leaf_key.serialize_pem(),
+        },
+    })
+}
+
 /// Build the OPTIONAL client-cert verifier rooted at the cluster CA.
 ///
 /// `allow_unauthenticated()` is the LOAD-BEARING call: a client that presents
@@ -737,6 +795,15 @@ pub fn issue_admin_client_material_leased(
 /// [`PkiError::ClientVerifier`] if the CA PEM can't be parsed into a root
 /// store or the `WebPkiClientVerifier` builder rejects the roots.
 pub fn client_verifier(ca: &ClusterCa) -> Result<Arc<dyn ClientCertVerifier>, PkiError> {
+    client_verifier_of(&ca.ca_cert_pem)
+}
+
+/// [`client_verifier`], for the authority whose certificate is `ca_cert_pem`.
+///
+/// # Errors
+///
+/// As [`client_verifier`].
+pub fn client_verifier_of(ca_cert_pem: &str) -> Result<Arc<dyn ClientCertVerifier>, PkiError> {
     // `WebPkiClientVerifier::builder(...).build()` reads the process-level
     // crypto provider; install `ring` idempotently first (same provider the
     // server config + reqwest use) so a fresh process that builds the verifier
@@ -745,7 +812,7 @@ pub fn client_verifier(ca: &ClusterCa) -> Result<Arc<dyn ClientCertVerifier>, Pk
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let mut roots = RootCertStore::empty();
-    let mut pem = ca.ca_cert_pem.as_bytes();
+    let mut pem = ca_cert_pem.as_bytes();
     for der in rustls_pemfile::certs(&mut pem) {
         let der: CertificateDer<'static> =
             der.map_err(|e| PkiError::ClientVerifier(format!("parse CA PEM: {e}")))?;

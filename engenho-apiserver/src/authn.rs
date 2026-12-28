@@ -313,6 +313,7 @@ pub const POD_UID_EXTRA: &str = "authentication.kubernetes.io/pod-uid";
 /// "no identity" — the worst case is `UserInfo::anonymous()`.
 pub struct ChainAuthenticator {
     stages: Vec<Box<dyn Authenticator>>,
+    accounts: Option<SaVerifier>,
     holders: Option<crate::token_holders::Holders>,
 }
 
@@ -329,6 +330,7 @@ impl ChainAuthenticator {
                 Box::new(BootstrapAdminTokenAuthenticator::new(admin_token)),
                 Box::new(AnonymousAuthenticator),
             ],
+            accounts: None,
             holders: None,
         }
     }
@@ -342,15 +344,21 @@ impl ChainAuthenticator {
         issuer: String,
         audience: String,
     ) -> Self {
+        let accounts = SaVerifier {
+            verifying,
+            issuer,
+            audience,
+        };
         Self {
             stages: vec![
                 Box::new(X509Authenticator),
-                Box::new(ServiceAccountTokenAuthenticator::with_key(
-                    verifying, issuer, audience,
-                )),
+                Box::new(ServiceAccountTokenAuthenticator {
+                    key: Some(accounts.clone()),
+                }),
                 Box::new(BootstrapAdminTokenAuthenticator::new(admin_token)),
                 Box::new(AnonymousAuthenticator),
             ],
+            accounts: Some(accounts),
             holders: None,
         }
     }
@@ -360,6 +368,7 @@ impl ChainAuthenticator {
     pub fn from_stages(stages: Vec<Box<dyn Authenticator>>) -> Self {
         Self {
             stages,
+            accounts: None,
             holders: None,
         }
     }
@@ -383,19 +392,69 @@ impl ChainAuthenticator {
         else {
             return Ok(user);
         };
-        // The token stage verified this bearer or the chain ended there, so its
-        // claims are ours to read.
-        if is_service_account_token(bearer) {
-            let claims = bearer
-                .split('.')
-                .nth(1)
-                .and_then(decode_jwt_payload)
-                .and_then(|mut claims| claims.remove("kubernetes.io"))
-                .and_then(|claims| serde_json::from_value(claims).ok())
-                .ok_or(AuthnError::ServiceAccountClaimsMissing)?;
-            holders.admit(&claims).await?;
-        }
+        holders_still_there(holders, bearer).await?;
         Ok(user)
+    }
+
+    /// Whom `token` speaks for at one of `audiences`, and at which of them;
+    /// at this API server when none is named. `None` for a token nobody here
+    /// issued.
+    ///
+    /// # Errors
+    /// Why a `ServiceAccount` token is not good.
+    pub async fn review(
+        &self,
+        token: &str,
+        audiences: &[String],
+    ) -> Result<Option<(UserInfo, Vec<String>)>, AuthnError> {
+        let creds = RequestCreds {
+            client_cert: None,
+            bearer: Some(token.to_string()),
+        };
+        let own = self.accounts.as_ref().map(|a| a.audience.clone());
+        let asked: Vec<String> = if audiences.is_empty() {
+            own.iter().cloned().collect()
+        } else {
+            audiences.to_vec()
+        };
+        if !is_service_account_token(token) {
+            let good_at: Vec<String> = asked
+                .into_iter()
+                .filter(|a| Some(a) == own.as_ref())
+                .collect();
+            let user = self.authenticate(&creds)?;
+            let known = user.username != UserInfo::anonymous().username;
+            let here = audiences.is_empty() || !good_at.is_empty();
+            return Ok((known && here).then_some((user, good_at)));
+        }
+        let accounts = self
+            .accounts
+            .as_ref()
+            .ok_or(AuthnError::ServiceAccountUnsupported)?;
+        let (mut user, mut good_at, mut refused) = (None, Vec::new(), None);
+        for audience in asked {
+            let judge = ServiceAccountTokenAuthenticator {
+                key: Some(SaVerifier {
+                    audience: audience.clone(),
+                    ..accounts.clone()
+                }),
+            };
+            match judge.authenticate(&creds) {
+                Ok(Some(who)) => {
+                    user.get_or_insert(who);
+                    good_at.push(audience);
+                }
+                Ok(None) => {}
+                Err(why) => refused = Some(why),
+            }
+        }
+        let Some(user) = user else {
+            return refused.map_or(Ok(None), Err);
+        };
+        if let Some(holders) = &self.holders {
+            holders_still_there(holders, token).await?;
+        }
+        Ok(Some((user, good_at)))
     }
 
     /// Run the chain. The terminal anonymous stage means a `None` is never the
@@ -418,6 +477,26 @@ impl ChainAuthenticator {
         // everything resolves to anonymous rather than a silent failure.
         Ok(UserInfo::anonymous())
     }
+}
+
+/// Whether the account and pod a verified `ServiceAccount` token was made for
+/// are still there. Any other token names neither.
+async fn holders_still_there(
+    holders: &crate::token_holders::Holders,
+    bearer: &str,
+) -> Result<(), AuthnError> {
+    if !is_service_account_token(bearer) {
+        return Ok(());
+    }
+    let claims = bearer
+        .split('.')
+        .nth(1)
+        .and_then(decode_jwt_payload)
+        .and_then(|mut claims| claims.remove("kubernetes.io"))
+        .and_then(|claims| serde_json::from_value(claims).ok())
+        .ok_or(AuthnError::ServiceAccountClaimsMissing)?;
+    holders.admit(&claims).await?;
+    Ok(())
 }
 
 /// Heuristic: is `token` STRUCTURALLY a ServiceAccount JWT? A JWT is three

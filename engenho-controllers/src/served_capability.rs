@@ -1,5 +1,8 @@
 //! ADVERTISED-BUT-INERT KINDS — making a no-op say so.
 //!
+//! `APIService` is one of them only with `runtime.aggregation: off`; its
+//! server is asked otherwise ([`crate::aggregated`]).
+//!
 //! ★ THE GAP THIS CLOSES. Three kinds are in the catalog and therefore in
 //! discovery, and nothing implements their behaviour: `APIService` (no
 //! aggregation proxy), `FlowSchema` and `PriorityLevelConfiguration` (no
@@ -42,6 +45,7 @@ use serde_json::{Value, json};
 use engenho_store::StoreMesh;
 use engenho_store::command::{Reason, ResourceCommand};
 
+use crate::aggregated::{Answered, AskRemote, say_which_are_reached};
 use crate::controller::{Controller, ReconcileOutcome, ReconcileReport};
 use crate::effect::Effect;
 use crate::error::ControllerError;
@@ -357,13 +361,27 @@ impl InertKind {
 /// the root of six separate gaps in this codebase.
 pub struct ServedCapabilityController {
     store: Arc<StoreMesh>,
+    ask: Option<Arc<dyn AskRemote>>,
+    answered: Answered,
 }
 
 impl ServedCapabilityController {
     /// New controller over `store`.
     #[must_use]
     pub fn new(store: Arc<StoreMesh>) -> Self {
-        Self { store }
+        Self {
+            store,
+            ask: None,
+            answered: Answered::default(),
+        }
+    }
+
+    /// Groups other servers serve are reached: an `APIService` says whether
+    /// its server answers `ask`, instead of that nothing is proxied.
+    #[must_use]
+    pub fn with_aggregation(mut self, ask: Arc<dyn AskRemote>) -> Self {
+        self.ask = Some(ask);
+        self
     }
 }
 
@@ -376,6 +394,7 @@ impl DeclaresReads for ServedCapabilityController {
                 let (group, version) = kind.group_version();
                 gvk(group, version, kind.kind_name())
             })
+            .chain([gvk("", "v1", "Service"), gvk("", "v1", "Endpoints")])
             .collect()
     }
 }
@@ -390,7 +409,13 @@ impl Controller for ServedCapabilityController {
         let mut report = ReconcileReport::default();
         let now = engenho_types::time::now_rfc3339_utc();
 
+        if let Some(ask) = &self.ask {
+            say_which_are_reached(&self.store, ask.as_ref(), &self.answered, &mut report).await;
+        }
         for kind in InertKind::all() {
+            if self.ask.is_some() && kind == InertKind::ApiService {
+                continue;
+            }
             let (group, version) = kind.group_version();
             let objects = self
                 .store

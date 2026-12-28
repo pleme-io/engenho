@@ -147,7 +147,7 @@ pub use reconcilers::{
 };
 pub use revoada::{RevoadaConfig, TopologyConfig, TopologyStrategyKind};
 pub use runtime::{
-    AdmissionWebhooks, ApiAudit, BatchProtobuf, CertRotation, ClosureLocalBuilds,
+    AdmissionWebhooks, Aggregation, ApiAudit, BatchProtobuf, CertRotation, ClosureLocalBuilds,
     CustomResourceSchema, CustomVersions, DEFAULT_NODE_MANIFESTS_DIR, DeletionGeneration,
     HealthReasons, KeptClass, KubeconfigVisibility, KubeletAuth, KubeletBackendKind,
     KubeletBackendRefusal, NativeCgroups, NativeFsGroup, NativeMounts, NativeSeatbelt,
