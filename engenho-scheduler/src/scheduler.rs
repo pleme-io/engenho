@@ -138,16 +138,16 @@ impl Scheduler {
                 Filtered::Feasible(feasible) => self.strategy.pick(pod_value, &feasible).await,
                 Filtered::Infeasible(diagnosis) => {
                     report.unschedulable += 1;
-                    warn!(
-                        pod = %pod_key.label(),
-                        %diagnosis,
-                        "no node passes every filter; staying Pending"
-                    );
                     if self
                         .mark_unschedulable(pod_key, pod_value, &diagnosis)
                         .await?
                     {
                         report.unschedulable_written += 1;
+                        warn!(
+                            pod = %pod_key.label(),
+                            %diagnosis,
+                            "no node passes every filter; staying Pending"
+                        );
                     }
                     continue;
                 }
