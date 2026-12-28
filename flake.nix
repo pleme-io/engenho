@@ -151,6 +151,7 @@
         };
       }).checks.${system}.tests;
       storeSizes = [ 1000 10000 100000 ];
+      storeCatchUpSizes = [ 10000 50000 ];
       storeTests = system: (substrate.rust.workspace {
         src = ./.;
         inherit prose;
@@ -165,8 +166,9 @@
         inherit prose;
         member = "engenho";
         tests.cargo = {
-          runs = [{ args = [ "-p" "engenho-store" "--profile" "measure" "--test" "store_size" "--" "--nocapture" ]; }];
+          runs = map (test: { args = [ "-p" "engenho-store" "--profile" "measure" "--test" test "--" "--nocapture" ]; }) [ "store_size" "store_catch_up" ];
           env.ENGENHO_STORE_SIZES = lib.concatMapStringsSep "," toString storeSizes;
+          env.ENGENHO_STORE_CATCH_UP_SIZES = lib.concatMapStringsSep "," toString storeCatchUpSizes;
           env.ENGENHO_STORE_SHAPE = shape;
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
