@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "b6ae0948800b76d6203ddd4be7f55e0e6ecd8850f194d86b04a08c2ecd173b44",
+  "cargo_lock_sha256": "d02513f939e9a906e954b3938e0c9ff6c5d6a6bda928f8560f3012d5d027e21f",
   "manifest_sha256": {
-    "Cargo.toml": "bf9171f076941b8203cc173c34f34a2878e18bfacd8b5cfa8632a6ae30217dd1",
+    "Cargo.toml": "43fb6ea929b72b867cc01f535f2c5c9828d8643a485dce189b19156ee7393069",
     "engenho-apiserver/Cargo.toml": "89b501b2a183b07826787ff15380e31638fda56d0f5a0fb2fdfddd94c9779e19",
     "engenho-blue/Cargo.toml": "95d5812ff18bcbd975b8620b6ef05783dd781e937cabd4bb6a20eef929537ba3",
     "engenho-cluster-config-render/Cargo.toml": "bc169ce048b7e7a8cf50095ce64c234d529b0edfdde5df3bcf796262ac4b21f6",
@@ -29,7 +29,7 @@
     "engenho-runtime/Cargo.toml": "3f93b290a7f74bd4b160483a466b2b0e956b7a44ad165aa183df6b471d91e57d",
     "engenho-scheduler/Cargo.toml": "b8e178bbb3012942524cd91c4f5e3c1160e11d2ec81eb81ce5f18bd1504426d1",
     "engenho-serve/Cargo.toml": "e91e4b03ebb3c2537969e30bce65f374c368c8e5a668006970524d2687023cd6",
-    "engenho-store/Cargo.toml": "273289f403e635a092fbdc62b93cc16fb34424552154017d435e2d4da1c912d4",
+    "engenho-store/Cargo.toml": "226225c9cd971b07b55de773b1d1a1b11f79d8895be5e1c0150770f69826bd43",
     "engenho-substrate-core/Cargo.toml": "3bc0b7054258b721c4ac21dc36f7bf1b949352bb0d345171db6f812461d5bf8b",
     "engenho-substrate-incubator/Cargo.toml": "3b5f25d85008a0ae19c65ce9628ddbb8e11b5aafa63f9b6681d5d4e97dda8855",
     "engenho-substrate-props/Cargo.toml": "d5a75c33f45b46eddd6d7d4a7166e002f10b0787e57dc35bbbdd1521e126bec6",
@@ -8382,7 +8382,7 @@
           },
           {
             "name": "openraft",
-            "package_key": "openraft-0.9.22",
+            "package_key": "openraft-0.9.26",
             "kind": "normal",
             "features": [
               "serde",
@@ -9187,7 +9187,7 @@
           },
           {
             "name": "openraft",
-            "package_key": "openraft-0.9.22",
+            "package_key": "openraft-0.9.26",
             "kind": "normal",
             "features": [
               "serde",
@@ -13206,7 +13206,7 @@
           },
           {
             "name": "hashbrown",
-            "package_key": "hashbrown-0.15.5",
+            "package_key": "hashbrown-0.17.1",
             "kind": "normal",
             "features": [
               "default-hasher",
@@ -19346,7 +19346,7 @@
         "build_dependencies": [],
         "features": []
       },
-      "openraft-0.9.22": {
+      "openraft-0.9.26": {
         "runtime_dependencies": [
           {
             "name": "anyerror",
@@ -19477,13 +19477,29 @@
               "io-util",
               "macros",
               "rt",
-              "rt-multi-thread",
               "sync",
               "time"
             ],
             "uses_default_features": false,
             "optional": false,
             "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tokio",
+            "package_key": "tokio-1.54.1",
+            "kind": "normal",
+            "features": [
+              "io-util",
+              "macros",
+              "rt",
+              "rt-multi-thread",
+              "sync",
+              "time"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": "cfg(not(target_family = \"wasm\"))",
             "tree": "target"
           },
           {
@@ -27033,7 +27049,7 @@
           },
           {
             "name": "getrandom",
-            "package_key": "getrandom-0.3.4",
+            "package_key": "getrandom-0.4.3",
             "kind": "normal",
             "features": [],
             "uses_default_features": false,
@@ -45466,7 +45482,7 @@
     "opaque-debug-0.3.1": {
       "edition": "2018"
     },
-    "openraft-0.9.22": {
+    "openraft-0.9.26": {
       "edition": "2021",
       "quirks": [
         {
