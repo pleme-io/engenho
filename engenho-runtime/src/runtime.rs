@@ -440,8 +440,26 @@ impl Runtime {
         // existed and worked, and the runtime called the keyless constructor.
         // A capability that is only reachable through the call site nobody
         // audits is indistinguishable from an absent one.
-        let authenticator: Arc<ChainAuthenticator> =
-            Arc::new(build_authenticator(&boot.data_dir, admin_token));
+        let authenticator: Arc<ChainAuthenticator> = Arc::new(
+            build_authenticator(&boot.data_dir, admin_token).with_holders(
+                engenho_apiserver::token_holders::Holders::new(
+                    Arc::new(engenho_apiserver::token_holders::StoreTokenHolders(
+                        store.clone(),
+                    )),
+                    match boot.token_holders {
+                        engenho_config::TokenHolders::Enforce => {
+                            engenho_apiserver::token_holders::HolderCheck::Enforce
+                        }
+                        engenho_config::TokenHolders::Audit => {
+                            engenho_apiserver::token_holders::HolderCheck::Audit
+                        }
+                        engenho_config::TokenHolders::Off => {
+                            engenho_apiserver::token_holders::HolderCheck::Off
+                        }
+                    },
+                ),
+            ),
+        );
 
         // Build the RouterState HERE (not inside ApiServer::start) so the
         // SAME table is shared with the CrdController's DynamicHandlerSink.
@@ -1969,6 +1987,7 @@ const SA_ISSUER: &str = "https://kubernetes.default.svc";
 /// honest shape — and the thing that must change first when engenho grows a
 /// second node.
 struct RuntimeSaProjector {
+    store: Arc<StoreMesh>,
     signing: ed25519_dalek::SigningKey,
     issuer: String,
     audience: String,
@@ -1991,14 +2010,30 @@ impl engenho_kubelet::ServiceAccountProjector for RuntimeSaProjector {
             .as_secs();
         let now = i64::try_from(now).map_err(|e| e.to_string())?;
 
+        // A pod whose account is not there yet names its own uid in its place,
+        // which `token_holders::gone` reads as held by the pod.
+        let account = self
+            .store
+            .get(&ResourceKey::namespaced(
+                "",
+                "v1",
+                "ServiceAccount",
+                namespace,
+                service_account,
+            ))
+            .await;
+        let account_uid = account
+            .as_ref()
+            .and_then(|a| a.pointer("/metadata/uid"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(pod_uid);
+
         let token = engenho_apiserver::sa_token::issue(
             &self.signing,
             &self.issuer,
             namespace,
             service_account,
-            // The SA object's uid is not resolved here; the pod's identity is
-            // what a reader needs to trace a request back to a workload.
-            pod_uid,
+            account_uid,
             std::slice::from_ref(&self.audience),
             Some(engenho_apiserver::sa_token::NamedUid {
                 name: pod_name.to_string(),
@@ -4487,6 +4522,7 @@ fn build_kubelet(
     let sa_projector: Arc<dyn engenho_kubelet::ServiceAccountProjector> =
         match (sa_key.as_ref(), ca_pem_for_sa.as_ref()) {
             (Some(kp), Some(ca)) => Arc::new(RuntimeSaProjector {
+                store: store.clone(),
                 signing: kp.signing.clone(),
                 issuer: SA_ISSUER.to_string(),
                 audience: SA_ISSUER.to_string(),

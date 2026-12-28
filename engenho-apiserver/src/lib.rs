@@ -63,6 +63,7 @@ pub mod scale;
 pub mod schema_validation;
 pub mod server;
 pub mod table;
+pub mod token_holders;
 pub mod typed_decode;
 pub mod validation;
 pub mod watch_end;

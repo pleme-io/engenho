@@ -111,6 +111,10 @@ The kubelet API (`/exec`, `/containerLogs`, `/pods`) needs a bearer token that i
 
 The etcd facade serves every Secret, so it binds only when `runtime.etcd_listen_addr` names an address.
 
+## A token and who it was made for
+
+A ServiceAccount token names an account, and a pod's token names its pod. Every request asks the store whether both are still there with the uids they had, so a token stops working within a minute of either going. `runtime.token_holders` is `enforce` by default; `audit` lets the request pass and logs each case once, for bringing a running system across; `off` does not look. A member that is behind asks for the newest state before it refuses anybody. Every living namespace has a `default` account, made again if it is deleted. A token can be bound to a Pod only, and a request to bind one to another kind is refused by name.
+
 ## Secrets at rest
 
 `runtime.secrets_at_rest` is `encrypt` by default: a Secret is sealed in the state machine, the log and snapshots under `<dataDir>/store.keys/secrets-at-rest.key`, generated once per node and never regenerated. Back that file up, since nothing else opens the data. The first write of the store's image seals every Secret, and an older binary cannot read them, so going back means setting `off` and waiting for the log to purge. A LIST covering a Secret that cannot be read refuses rather than omits, and a sealed replay tail with a lost key blocks boot, by name, until the key is restored. Each node seals under its own key.

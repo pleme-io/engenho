@@ -82,6 +82,11 @@ pub enum AuthnError {
          namespace and service account"
     )]
     ServiceAccountClaimsMissing,
+
+    /// A `ServiceAccount` token verified, and the account or pod it was made
+    /// for is no longer there.
+    #[error("service account token rejected: {0}")]
+    ServiceAccountGone(#[from] crate::token_holders::Gone),
 }
 
 engenho_substrate::impl_error_kind! {
@@ -89,6 +94,7 @@ engenho_substrate::impl_error_kind! {
         ServiceAccountUnsupported => "service_account_unsupported",
         (ServiceAccountRejected(_)) => "service_account_rejected",
         ServiceAccountClaimsMissing => "service_account_claims_missing",
+        (ServiceAccountGone(_)) => "service_account_gone",
     }
 }
 
@@ -241,7 +247,16 @@ impl Authenticator for ServiceAccountTokenAuthenticator {
                 .map(|k| k.serviceaccount.uid.clone())
                 .unwrap_or_default(),
             groups: crate::sa_token::groups_for(&namespace),
-            extra: std::collections::BTreeMap::new(),
+            extra: claims
+                .kubernetes
+                .and_then(|k| k.pod)
+                .map(|pod| {
+                    std::collections::BTreeMap::from([
+                        (POD_NAME_EXTRA.to_string(), vec![pod.name]),
+                        (POD_UID_EXTRA.to_string(), vec![pod.uid]),
+                    ])
+                })
+                .unwrap_or_default(),
         }))
     }
 }
@@ -286,6 +301,11 @@ impl Authenticator for AnonymousAuthenticator {
     }
 }
 
+/// Where upstream names the pod a token is bound to, in `UserInfo.extra`.
+pub const POD_NAME_EXTRA: &str = "authentication.kubernetes.io/pod-name";
+/// Where upstream names that pod's uid.
+pub const POD_UID_EXTRA: &str = "authentication.kubernetes.io/pod-uid";
+
 /// The typed authenticator chain. Runs its stages in order; the first stage
 /// returning `Ok(Some(UserInfo))` wins. A stage's `Err` short-circuits the
 /// chain (a typed-bad credential is terminal — a 401, not a fall-through).
@@ -293,6 +313,7 @@ impl Authenticator for AnonymousAuthenticator {
 /// "no identity" — the worst case is `UserInfo::anonymous()`.
 pub struct ChainAuthenticator {
     stages: Vec<Box<dyn Authenticator>>,
+    holders: Option<crate::token_holders::Holders>,
 }
 
 impl ChainAuthenticator {
@@ -308,6 +329,7 @@ impl ChainAuthenticator {
                 Box::new(BootstrapAdminTokenAuthenticator::new(admin_token)),
                 Box::new(AnonymousAuthenticator),
             ],
+            holders: None,
         }
     }
 
@@ -329,13 +351,51 @@ impl ChainAuthenticator {
                 Box::new(BootstrapAdminTokenAuthenticator::new(admin_token)),
                 Box::new(AnonymousAuthenticator),
             ],
+            holders: None,
         }
     }
 
     /// Build a chain from explicit stages (test seam + future composition).
     #[must_use]
     pub fn from_stages(stages: Vec<Box<dyn Authenticator>>) -> Self {
-        Self { stages }
+        Self {
+            stages,
+            holders: None,
+        }
+    }
+
+    /// Ask whether a token's account and pod are still there, too.
+    #[must_use]
+    pub fn with_holders(mut self, holders: crate::token_holders::Holders) -> Self {
+        self.holders = Some(holders);
+        self
+    }
+
+    /// Run the chain, then ask whether the `ServiceAccount` token that decided
+    /// it still speaks for somebody.
+    ///
+    /// # Errors
+    /// As [`Self::authenticate`], and [`AuthnError::ServiceAccountGone`].
+    pub async fn admit(&self, creds: &RequestCreds) -> Result<UserInfo, AuthnError> {
+        let user = self.authenticate(creds)?;
+        let (Some(holders), None, Some(bearer)) =
+            (&self.holders, &creds.client_cert, &creds.bearer)
+        else {
+            return Ok(user);
+        };
+        // The token stage verified this bearer or the chain ended there, so its
+        // claims are ours to read.
+        if is_service_account_token(bearer) {
+            let claims = bearer
+                .split('.')
+                .nth(1)
+                .and_then(decode_jwt_payload)
+                .and_then(|mut claims| claims.remove("kubernetes.io"))
+                .and_then(|claims| serde_json::from_value(claims).ok())
+                .ok_or(AuthnError::ServiceAccountClaimsMissing)?;
+            holders.admit(&claims).await?;
+        }
+        Ok(user)
     }
 
     /// Run the chain. The terminal anonymous stage means a `None` is never the

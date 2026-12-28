@@ -333,6 +333,12 @@ in
         `withheld`: upstream's `[-]<check> failed: reason withheld`, with
         the reason only in the daemon's log.
       '';
+      tokenHolders = optional (types.enum [ "enforce" "audit" "off" ]) ''
+        What happens to a request whose ServiceAccount token was made for an
+        account or a pod that is no longer there. `enforce` (engenho's
+        default): refused, as upstream does. `audit`: let through and logged
+        once for each case. `off`: not looked at.
+      '';
       nativeMounts = optional (types.enum [ "off" "per_pod" "every_pod" ]) ''
         Whether a native pod gets a mount namespace of its own, where each
         `volumeMount` is bind-mounted at its `mountPath` and seen by that pod
@@ -827,6 +833,7 @@ in
         cert_rotation = cfg.runtime.certRotation;
         native_workloads = cfg.runtime.nativeWorkloads;
         health_reasons = cfg.runtime.healthReasons;
+        token_holders = cfg.runtime.tokenHolders;
         stored_crds = cfg.runtime.storedCrds;
         batch_protobuf = cfg.runtime.batchProtobuf;
         deletion_generation = cfg.runtime.deletionGeneration;

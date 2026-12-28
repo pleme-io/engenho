@@ -475,6 +475,22 @@ pub enum HealthReasons {
     Withheld,
 }
 
+/// What happens to a request whose `ServiceAccount` token was made for an
+/// account or a pod that is no longer there.
+///
+/// `Enforce` is the default and upstream's behaviour: it is refused. `Audit`
+/// lets it pass and logs each case once, for bringing a running system across.
+/// `Off` does not look: a token lives until its time is up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum TokenHolders {
+    #[default]
+    Enforce,
+    Audit,
+    Off,
+}
+
 /// Where a node's declared manifests live unless its config says otherwise
 /// (`runtime.node_manifests_dir`).
 pub const DEFAULT_NODE_MANIFESTS_DIR: &str = "/etc/engenho/manifests.d";
@@ -733,6 +749,9 @@ pub struct RuntimeConfig {
     pub health_reasons: HealthReasons,
     #[allow(missing_docs)]
     #[serde(default)]
+    pub token_holders: TokenHolders,
+    #[allow(missing_docs)]
+    #[serde(default)]
     pub stored_crds: StoredCrds,
     #[allow(missing_docs)]
     #[serde(default)]
@@ -828,6 +847,7 @@ impl TieredConfig for RuntimeConfig {
             cert_rotation: CertRotation::Renew,
             native_workloads: NativeWorkloads::Bound,
             health_reasons: HealthReasons::Withheld,
+            token_holders: TokenHolders::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -913,6 +933,7 @@ impl TieredConfig for RuntimeConfig {
             cert_rotation: CertRotation::Renew,
             native_workloads: NativeWorkloads::Bound,
             health_reasons: HealthReasons::Named,
+            token_holders: TokenHolders::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -996,6 +1017,7 @@ impl TieredConfig for RuntimeConfig {
             cert_rotation: self.cert_rotation,
             native_workloads: self.native_workloads,
             health_reasons: self.health_reasons,
+            token_holders: self.token_holders,
             stored_crds: self.stored_crds,
             batch_protobuf: self.batch_protobuf,
             deletion_generation: self.deletion_generation,
@@ -1327,6 +1349,7 @@ mod tests {
             cert_rotation: CertRotation::Renew,
             native_workloads: NativeWorkloads::Bound,
             health_reasons: HealthReasons::Withheld,
+            token_holders: TokenHolders::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1821,6 +1844,30 @@ mod native_workloads_tests {
         assert!(
             EngenhoConfig::from_yaml_with_defaults("runtime:\n  native_workloads: detached\n")
                 .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod token_holders_tests {
+    use super::TokenHolders;
+    use crate::EngenhoConfig;
+
+    #[test]
+    fn a_dead_holders_token_is_refused_unless_a_node_says_otherwise() {
+        let cfg = EngenhoConfig::from_yaml_with_defaults("{}\n").unwrap();
+        assert_eq!(cfg.runtime.token_holders, TokenHolders::Enforce);
+        for (wire, want) in [
+            ("enforce", TokenHolders::Enforce),
+            ("audit", TokenHolders::Audit),
+            ("off", TokenHolders::Off),
+        ] {
+            let yaml = ["runtime:\n  token_holders: ", wire, "\n"].concat();
+            let cfg = EngenhoConfig::from_yaml_with_defaults(&yaml).unwrap();
+            assert_eq!(cfg.runtime.token_holders, want);
+        }
+        assert!(
+            EngenhoConfig::from_yaml_with_defaults("runtime:\n  token_holders: maybe\n").is_err()
         );
     }
 }

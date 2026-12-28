@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 37 | 151 | 19 | 0 |
+| 38 | 150 | 19 | 0 |
 
 ```mermaid
 flowchart LR
@@ -298,7 +298,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 flowchart TD
   trial["trial · 5<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
-  face["face · 7<br/>a program written for Kubernetes finds what it was promised"]
+  face["face · 6<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
@@ -363,7 +363,6 @@ flowchart TD
 - ⚪ **a custom kind is converted by its own webhook**. Two versions of one kind are served, as its owner wrote.
 - ⚪ **a group served by another server is reached through engenho**. Aggregation: the kind is stored today and does nothing.
 - ⚪ **what an owner made goes when the owner goes, whatever its kind**. Pods and replica sets are collected today, and nothing else is.
-- ⚪ **a token dies with the account or pod it names**. Today it lives until its time is up.
 - ⚪ **a namespace given a share is refused past it**. The quota kinds are stored today, and nothing obeys them.
 - ⚪ **one busy caller cannot starve the rest**. Callers wait in their own lines, and leases and nodes go first.
 
@@ -790,6 +789,7 @@ Each is held by a test of the same name.
 | faces | A disruption budget stops an eviction and is named in the refusal. |
 | faces | Secrets are sealed on disk and still readable after a restart. |
 | hands | The daemon can be replaced while its pods run on, where a node asks for that. |
+| truth | Every request asks whether both are still there; a node may only log it while it is brought across. |
 | hands | `nix:x86_64-linux=<closure>,aarch64-darwin=<closure>`: a node takes its own, and one that has none is passed over. |
 | hands | A closure that cannot be had is named, never waited for in silence. |
 | whole | What ships is known by name, and drafts stay out of it. |

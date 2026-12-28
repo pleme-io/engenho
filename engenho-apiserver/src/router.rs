@@ -764,7 +764,7 @@ async fn authn_middleware(
             .cloned(),
         bearer: bearer_from_headers(req.headers()),
     };
-    match authenticator.authenticate(&creds) {
+    match authenticator.admit(&creds).await {
         Ok(user_info) => {
             req.extensions_mut().insert(user_info.clone());
             let mut response = next.run(req).await;
@@ -2251,23 +2251,13 @@ async fn do_token_request(
         .unwrap_or(TOKEN_LIFETIME_DEFAULT_SECS);
     let lifetime = clamp_token_lifetime(requested);
 
-    // Bind to a Pod when asked. Only Pod is honoured: binding to a kind whose
-    // lifetime we do not track would be a promise the runtime cannot keep.
-    let bound = spec
+    let bound = match spec
         .and_then(|s| s.get("boundObjectRef"))
-        .filter(|b| b.get("kind").and_then(serde_json::Value::as_str) == Some("Pod"))
-        .map(|b| crate::sa_token::NamedUid {
-            name: b
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            uid: b
-                .get("uid")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-        });
+        .filter(|b| !b.is_null())
+    {
+        Some(asked) => Some(bound_pod(state, namespace, asked).await?),
+        None => None,
+    };
 
     // ONE clock read. `exp` and `status.expirationTimestamp` are both derived
     // from it, so the token and the advertised expiry cannot disagree.
@@ -2313,6 +2303,54 @@ async fn do_token_request(
         },
     });
     Ok((StatusCode::CREATED, Json(body)).into_response())
+}
+
+/// The pod a token is asked to be bound to, by the uid it has now.
+///
+/// Only a pod is taken: a token bound to a kind nobody asks about would be a
+/// token that is bound to nothing, so another kind is refused by name.
+async fn bound_pod(
+    state: &RouterState,
+    namespace: &str,
+    asked: &serde_json::Value,
+) -> Result<crate::sa_token::NamedUid, ApiError> {
+    let text = |field: &str| {
+        asked
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+    };
+    if text("kind") != "Pod" {
+        return Err(ApiError::BadRequest(
+            ["a token can be bound to a Pod, and not to a ", text("kind")].concat(),
+        ));
+    }
+    let name = text("name");
+    let pod = state
+        .lookup("", "v1", "pods")?
+        .get(Some(namespace), name)
+        .await?;
+    let uid = pod
+        .pointer("/metadata/uid")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if !text("uid").is_empty() && text("uid") != uid {
+        return Err(ApiError::ResourceVersionConflict(
+            [
+                "the pod ",
+                name,
+                " has the uid ",
+                uid,
+                ", and the token was asked for ",
+                text("uid"),
+            ]
+            .concat(),
+        ));
+    }
+    Ok(crate::sa_token::NamedUid {
+        name: name.to_string(),
+        uid: uid.to_string(),
+    })
 }
 
 // ── shared subresource do_* bodies (status/scale; both URL families) ────

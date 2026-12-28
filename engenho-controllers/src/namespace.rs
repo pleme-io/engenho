@@ -74,6 +74,9 @@ use crate::status::write_status_cas;
 /// its contents are gone. Stamped at create (apiserver) + cleared here.
 const KUBERNETES_FINALIZER: &str = "kubernetes";
 
+/// The account a pod runs under when it names none.
+const DEFAULT_ACCOUNT: &str = "default";
+
 /// The typed catalog-reflection surface: every served NAMESPACED kind,
 /// from [`RESOURCE_CATALOG`] where `namespaced == true`. The cascade
 /// iterates this mechanically — adding a namespaced kind to the catalog
@@ -145,6 +148,30 @@ impl NamespaceController {
             }
         }
         kinds
+    }
+
+    /// Give a living namespace its `default` account, and give it back when
+    /// somebody deletes it, as upstream's controller manager does.
+    async fn keep_default_account(
+        &self,
+        ns_name: &str,
+        report: &mut ReconcileReport,
+    ) -> Result<(), ControllerError> {
+        let key = ResourceKey::namespaced("", "v1", "ServiceAccount", ns_name, DEFAULT_ACCOUNT);
+        if self.store.get(&key).await.is_some() {
+            return Ok(());
+        }
+        let account = serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "ServiceAccount",
+            "metadata": { "name": DEFAULT_ACCOUNT, "namespace": ns_name },
+        });
+        let out = self
+            .store
+            .propose(ResourceCommand::put(key, account, Reason::Controller))
+            .await?;
+        report.record(Effect::of(out.op));
+        Ok(())
     }
 
     /// Sweep one Terminating namespace: delete every namespaced object in
@@ -289,9 +316,13 @@ impl Controller for NamespaceController {
         report.objects_examined = namespaces.len();
 
         for (key, ns_obj) in namespaces {
+            if !ns_obj.is_terminating() {
+                self.keep_default_account(&key.name, &mut report).await?;
+                continue;
+            }
             // Only act on Terminating namespaces that still hold the
             // kubernetes finalizer (the ones we own the teardown of).
-            if !ns_obj.is_terminating() || !Self::holds_kubernetes_finalizer(&ns_obj) {
+            if !Self::holds_kubernetes_finalizer(&ns_obj) {
                 continue;
             }
             let ns_name = &key.name;
@@ -496,7 +527,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn non_terminating_namespace_untouched() {
+    async fn a_living_namespace_keeps_its_default_account_and_a_dying_one_loses_it() {
         let store = test_store().await;
         let c = NamespaceController::new(store.clone(), None);
         let ns_key = ResourceKey::cluster_scoped("", "v1", "Namespace", "live");
@@ -510,8 +541,43 @@ mod tests {
             }),
         )
         .await;
+        let account = ResourceKey::namespaced("", "v1", "ServiceAccount", "live", "default");
+        c.tick().await.unwrap();
+        let first = store.get(&account).await.expect("the account is made");
+        let uid = first.pointer("/metadata/uid").cloned();
+        assert!(uid.is_some());
+
         let out = c.tick().await.unwrap();
-        assert_eq!(out.objects_changed, 0, "active namespace untouched");
-        assert!(store.get(&ns_key).await.is_some(), "still present");
+        assert_eq!(
+            out.objects_changed, 0,
+            "an account that is there is left alone"
+        );
+        assert_eq!(
+            store.get(&account).await.unwrap().pointer("/metadata/uid"),
+            uid.as_ref()
+        );
+
+        store
+            .propose(ResourceCommand::delete(account.clone(), Reason::Operator))
+            .await
+            .unwrap();
+        c.tick().await.unwrap();
+        assert!(store.get(&account).await.is_some(), "it is given back");
+
+        store
+            .propose(ResourceCommand::delete(ns_key.clone(), Reason::Operator))
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            c.tick().await.unwrap();
+        }
+        assert!(
+            store.get(&account).await.is_none(),
+            "it goes with its namespace"
+        );
+        assert!(
+            store.get(&ns_key).await.is_none(),
+            "and nothing holds the namespace"
+        );
     }
 }

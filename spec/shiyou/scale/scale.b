@@ -500,7 +500,7 @@ def rungs()
     },
     {
       name: :face,
-      owes: 7,
+      owes: 6,
       gives: "a program written for Kubernetes finds what it was promised"
     },
     {
@@ -668,12 +668,6 @@ def owed()
         :face,
         "what an owner made goes when the owner goes, whatever its kind",
         "Pods and replica sets are collected today, and nothing else is.",
-        []
-      ],
-      [
-        :face,
-        "a token dies with the account or pod it names",
-        "Today it lives until its time is up.",
         []
       ],
       [

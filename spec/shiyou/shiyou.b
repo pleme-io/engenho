@@ -305,6 +305,11 @@ def promises()
         "The daemon can be replaced while its pods run on, where a node asks for that."
       ],
       [
+        :truth,
+        "a token dies with the account or pod it names",
+        "Every request asks whether both are still there; a node may only log it while it is brought across."
+      ],
+      [
         :hands,
         "one pod names a build for each kind of machine",
         "`nix:x86_64-linux=<closure>,aarch64-darwin=<closure>`: a node takes its own, and one that has none is passed over."
