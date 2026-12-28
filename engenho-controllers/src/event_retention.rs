@@ -116,7 +116,10 @@ mod tests {
     fn ev(name: &str, stamp: &str) -> (ResourceKey, ResourceValue) {
         (
             ResourceKey::namespaced("", "v1", "Event", "default", name),
-            json!({"metadata": {"name": name}, "lastTimestamp": stamp}),
+            json!({
+                "metadata": {"name": name, "creationTimestamp": stamp},
+                "lastTimestamp": stamp,
+            }),
         )
     }
 
