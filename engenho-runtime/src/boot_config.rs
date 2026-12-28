@@ -24,6 +24,7 @@
 //! [`Runtime::config`](crate::Runtime::config); nothing reads a field
 //! through it.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -31,12 +32,14 @@ use std::time::Duration;
 use engenho_config::{
     ApiAudit, BatchProtobuf, CertRotation, ClosureLocalBuilds, ClusterConfig, ConsistencyConfig,
     ConsistencyTierKind, ControllerEnable, ControllersConfig, CustomResourceSchema, DatapathMode,
-    DeletionGeneration, EngenhoConfig, Fabric, HealthReasons, JobSelector, KubeconfigVisibility,
-    KubeletAuth, KubeletBackendKind, LegacyTeiaSection, NativeCgroups, NativeFsGroup, NativeMounts,
-    NativeSecurity, NativeWorkloads, NetworkingConfig, ReconcilersConfig, RevoadaConfig,
-    RuntimeConfig, SchedulerConfig, SecretsAtRest, SharedCluster, StoreShape, StoredCrds,
-    TlsConfig, TopologyConfig, TopologyStrategyKind,
+    DeletionGeneration, EngenhoConfig, Fabric, HealthReasons, JobSelector, KeptClass,
+    KubeconfigVisibility, KubeletAuth, KubeletBackendKind, LegacyTeiaSection, NativeCgroups,
+    NativeFsGroup, NativeMounts, NativeSecurity, NativeWorkloads, NetworkingConfig,
+    ReconcilersConfig, RevoadaConfig, RuntimeConfig, SchedulerConfig, SecretsAtRest, SharedCluster,
+    StoreShape, StoredCrds, TlsConfig, TopologyConfig, TopologyStrategyKind,
 };
+
+use engenho_types::written::LightClass;
 
 use crate::health::Windows;
 
@@ -88,6 +91,7 @@ pub(crate) struct BootConfig {
     pub(crate) secrets_at_rest: SecretsAtRest,
     pub(crate) store_shape: StoreShape,
     pub(crate) light_room: u64,
+    pub(crate) always_kept: BTreeSet<LightClass>,
     pub(crate) kubelet_auth: KubeletAuth,
     pub(crate) api_audit: ApiAudit,
     pub(crate) cert_rotation: CertRotation,
@@ -218,6 +222,7 @@ impl BootConfig {
             secrets_at_rest,
             store_shape,
             light_room,
+            kept_classes,
             kubelet_auth,
             api_audit,
             cert_rotation,
@@ -262,6 +267,7 @@ impl BootConfig {
             secrets_at_rest: *secrets_at_rest,
             store_shape: *store_shape,
             light_room: *light_room,
+            always_kept: kept_classes.iter().copied().map(light_class).collect(),
             kubelet_auth: *kubelet_auth,
             api_audit: *api_audit,
             cert_rotation: *cert_rotation,
@@ -475,6 +481,15 @@ impl MeshFabric {
 }
 
 /// `consistency`: the store's own tier is run; any other is refused.
+const fn light_class(kept: KeptClass) -> LightClass {
+    match kept {
+        KeptClass::Heartbeat => LightClass::Heartbeat,
+        KeptClass::Event => LightClass::Event,
+        KeptClass::Status => LightClass::Status,
+        KeptClass::CustomStatus => LightClass::CustomStatus,
+    }
+}
+
 fn read_consistency(consistency: &ConsistencyConfig) -> Result<(), Unhonoured> {
     let ConsistencyConfig { default_tier } = consistency;
     match default_tier {

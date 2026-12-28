@@ -96,12 +96,13 @@ impl InMemoryStore {
         &self,
         command: crate::command::LoggedCommand,
         term: u64,
+        always_kept: &std::collections::BTreeSet<engenho_types::written::LightClass>,
     ) -> Road<ApplyResult> {
         let mut guard = self.inner.lock().await;
         let guard = &mut *guard;
         guard
             .catalog
-            .choose_road(command, term)
+            .choose_road(command, term, always_kept)
             .told(|catalog_outcome| {
                 for change in catalog_outcome.changes() {
                     guard.watchers.fan_shared(change);

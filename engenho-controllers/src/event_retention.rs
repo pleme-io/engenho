@@ -2,10 +2,7 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use engenho_store::{
-    ResourceKey, ResourceValue, StoreMesh,
-    command::{Reason, ResourceCommand, TxnOp},
-};
+use engenho_store::{ResourceKey, ResourceValue, StoreMesh, command::Reason};
 use tracing::debug;
 
 use crate::controller::ReconcileReport;
@@ -100,26 +97,14 @@ pub(crate) async fn expire_events(
     if doomed.is_empty() {
         return Ok(());
     }
-    let stamp = engenho_types::time::now_rfc3339_utc();
-    for chunk in doomed.chunks(DELETES_PER_TXN.get()) {
-        let success = chunk
-            .iter()
-            .map(|key| TxnOp::Delete {
-                key: key.clone(),
-                deletion_timestamp: Some(stamp.clone()),
-            })
-            .collect();
-        let applied = store
-            .propose(ResourceCommand::Txn {
-                compares: Vec::new(),
-                success,
-                failure: Vec::new(),
-                reason: Reason::GarbageCollector,
-            })
-            .await?;
+    let expired = doomed.len();
+    let done = store
+        .forget(doomed, Reason::GarbageCollector, DELETES_PER_TXN)
+        .await?;
+    for applied in done {
         report.record(Effect::of(applied.op));
     }
-    debug!(expired = doomed.len(), "events past retention deleted");
+    debug!(expired, "events past retention deleted");
     Ok(())
 }
 
@@ -195,5 +180,46 @@ mod tests {
             json!({"metadata": {"name": "untimed"}}),
         )];
         assert!(EventRetention::default().expired(&events, now()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_event_is_forgotten_in_time_and_never_kept_by_the_quorum() {
+        use engenho_store::command::ResourceCommand;
+        use engenho_store::{InProcessRouter, default_config};
+        const ROOM: u64 = 16;
+        const EVENTS: u64 = 160;
+        let config = default_config("events").unwrap();
+        let store = StoreMesh::start(1, "n1".into(), InProcessRouter::new(), config)
+            .await
+            .unwrap()
+            .with_light_room(ROOM);
+        store.initialize_singleton().await.unwrap();
+        assert!(store.wait_for_leadership(Duration::from_secs(20)).await);
+        let tell = async |(key, value)| {
+            store
+                .propose(ResourceCommand::put(key, value, Reason::Controller))
+                .await
+                .unwrap();
+        };
+        let fresh = engenho_types::time::now_rfc3339_utc();
+        tell(ev("new", &fresh)).await;
+        let before = store.last_applied_index().await;
+        for at in 0..EVENTS {
+            tell(ev(&format!("old-{at}"), "2020-01-01T00:00:00Z")).await;
+        }
+        let held = store.list("", "v1", "Event", None).await.len();
+        assert_eq!(held as u64, EVENTS + 1);
+        let mut report = ReconcileReport::default();
+        expire_events(&store, None, EventRetention::default(), &mut report)
+            .await
+            .unwrap();
+        let left = store.list("", "v1", "Event", None).await;
+        assert_eq!(left.len(), 1, "an hour is over for the rest");
+        assert_eq!(left[0].0.name, "new");
+        let logged = store.last_applied_index().await - before;
+        assert!(
+            logged <= 2 * EVENTS / ROOM + 2,
+            "{EVENTS} events, born and ended, logged {logged}"
+        );
     }
 }

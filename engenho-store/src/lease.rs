@@ -1,0 +1,217 @@
+//! How long a leader may still believe that it is the only one.
+//!
+//! A follower refuses its vote until the leader's lease has run out, counted
+//! from the last append it took. The leader counts from the moment it sent that
+//! append, so its own count ends first. Asked to vote itself, it counts anew.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use openraft::error::{InstallSnapshotError, RPCError, RaftError};
+use openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
+use openraft::raft::{
+    AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest, InstallSnapshotResponse,
+    VoteRequest, VoteResponse,
+};
+use openraft::{BasicNode, RaftMetrics};
+
+use crate::type_config::{RaftNodeId, TypeConfig};
+
+/// Clocks of two machines may run at speeds that differ, by far less than this.
+const SURE_PART: (u32, u32) = (9, 10);
+
+#[derive(Debug)]
+struct Counted {
+    since: Instant,
+    answered: BTreeMap<RaftNodeId, (u64, Instant)>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Lease {
+    /// How long a follower keeps its vote from others.
+    promised: Duration,
+    started: Instant,
+    counted: Mutex<Counted>,
+}
+
+impl Lease {
+    pub(crate) fn new(promised: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            promised,
+            started: now,
+            counted: Mutex::new(Counted {
+                since: now,
+                answered: BTreeMap::new(),
+            }),
+        }
+    }
+
+    fn counted(&self) -> MutexGuard<'_, Counted> {
+        self.counted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn answered(&self, peer: RaftNodeId, term: u64, sent: Instant) {
+        let mut counted = self.counted();
+        if sent < counted.since {
+            return;
+        }
+        let last = counted.answered.entry(peer).or_insert((term, sent));
+        *last = (*last).max((term, sent));
+    }
+
+    /// Someone asks this member for its vote.
+    pub(crate) fn count_anew(&self) {
+        let mut counted = self.counted();
+        counted.since = Instant::now();
+        counted.answered.clear();
+    }
+
+    /// Whether a member that just started may still owe its silence to a leader
+    /// it followed before it stopped.
+    pub(crate) fn may_owe_silence(&self) -> bool {
+        self.started.elapsed() <= self.promised
+    }
+
+    fn holds(&self, me: RaftNodeId, term: u64, voters: &[BTreeSet<RaftNodeId>]) -> bool {
+        let sure = self.promised * SURE_PART.0 / SURE_PART.1;
+        let counted = self.counted();
+        let stands = |voter: &RaftNodeId| {
+            *voter == me
+                || counted
+                    .answered
+                    .get(voter)
+                    .is_some_and(|(at, sent)| *at == term && sent.elapsed() < sure)
+        };
+        voters
+            .iter()
+            .all(|config| config.iter().filter(|v| stands(v)).count() > config.len() / 2)
+    }
+
+    /// Whether `me` leads, and no other member can have been chosen since.
+    pub(crate) fn held_by(
+        &self,
+        me: RaftNodeId,
+        metrics: &RaftMetrics<RaftNodeId, BasicNode>,
+    ) -> bool {
+        let voters = metrics.membership_config.membership().get_joint_config();
+        metrics.current_leader == Some(me) && self.holds(me, metrics.current_term, voters)
+    }
+}
+
+/// A network that notes in the lease which append each peer answered.
+#[derive(Clone)]
+pub(crate) struct Noting<N> {
+    pub(crate) inner: N,
+    pub(crate) lease: std::sync::Arc<Lease>,
+}
+
+impl<N: RaftNetworkFactory<TypeConfig>> RaftNetworkFactory<TypeConfig> for Noting<N> {
+    type Network = NotingLink<N::Network>;
+
+    async fn new_client(&mut self, target: RaftNodeId, node: &BasicNode) -> Self::Network {
+        NotingLink {
+            target,
+            inner: self.inner.new_client(target, node).await,
+            lease: std::sync::Arc::clone(&self.lease),
+        }
+    }
+}
+
+pub(crate) struct NotingLink<I> {
+    target: RaftNodeId,
+    inner: I,
+    lease: std::sync::Arc<Lease>,
+}
+
+impl<I: RaftNetwork<TypeConfig>> RaftNetwork<TypeConfig> for NotingLink<I> {
+    async fn append_entries(
+        &mut self,
+        rpc: AppendEntriesRequest<TypeConfig>,
+        option: RPCOption,
+    ) -> Result<
+        AppendEntriesResponse<RaftNodeId>,
+        RPCError<RaftNodeId, BasicNode, RaftError<RaftNodeId>>,
+    > {
+        let term = rpc.vote.leader_id().term;
+        let sent = Instant::now();
+        let answer = self.inner.append_entries(rpc, option).await?;
+        if !matches!(answer, AppendEntriesResponse::HigherVote(_)) {
+            self.lease.answered(self.target, term, sent);
+        }
+        Ok(answer)
+    }
+
+    async fn install_snapshot(
+        &mut self,
+        rpc: InstallSnapshotRequest<TypeConfig>,
+        option: RPCOption,
+    ) -> Result<
+        InstallSnapshotResponse<RaftNodeId>,
+        RPCError<RaftNodeId, BasicNode, RaftError<RaftNodeId, InstallSnapshotError>>,
+    > {
+        self.inner.install_snapshot(rpc, option).await
+    }
+
+    async fn vote(
+        &mut self,
+        rpc: VoteRequest<RaftNodeId>,
+        option: RPCOption,
+    ) -> Result<VoteResponse<RaftNodeId>, RPCError<RaftNodeId, BasicNode, RaftError<RaftNodeId>>>
+    {
+        self.inner.vote(rpc, option).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(3600);
+
+    fn voters(ids: &[RaftNodeId]) -> BTreeSet<RaftNodeId> {
+        ids.iter().copied().collect()
+    }
+
+    #[test]
+    fn a_lease_needs_a_fresh_answer_from_a_quorum_of_every_set_of_voters() {
+        let lease = Lease::new(LONG);
+        let now = Instant::now();
+        assert!(lease.holds(1, 5, &[voters(&[1])]), "alone it is a quorum");
+        assert!(!lease.holds(1, 5, &[voters(&[1, 2, 3])]));
+        lease.answered(2, 4, now);
+        assert!(!lease.holds(1, 5, &[voters(&[1, 2, 3])]), "an older term");
+        lease.answered(2, 5, now);
+        assert!(lease.holds(1, 5, &[voters(&[1, 2, 3])]));
+        assert!(lease.holds(1, 5, &[voters(&[1, 2])]));
+        assert!(!lease.holds(1, 5, &[voters(&[1, 2, 3]), voters(&[3, 4, 5])]));
+        assert!(
+            !lease.holds(1, 5, &[voters(&[2, 3, 4])]),
+            "it does not vote"
+        );
+    }
+
+    #[test]
+    fn a_lease_ends_in_time_and_when_a_vote_is_asked_for() {
+        let three = [voters(&[1, 2, 3])];
+        let lease = Lease::new(Duration::from_millis(1));
+        lease.answered(2, 1, Instant::now());
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(!lease.holds(1, 1, &three), "it ran out");
+        assert!(!lease.may_owe_silence());
+
+        let lease = Lease::new(LONG);
+        assert!(lease.may_owe_silence());
+        let sent = Instant::now();
+        lease.answered(2, 1, sent);
+        assert!(lease.holds(1, 1, &three));
+        std::thread::sleep(Duration::from_millis(1));
+        lease.count_anew();
+        assert!(!lease.holds(1, 1, &three));
+        lease.answered(3, 1, sent);
+        assert!(!lease.holds(1, 1, &three), "sent before the vote was asked");
+        lease.answered(3, 1, Instant::now());
+        assert!(lease.holds(1, 1, &three));
+    }
+}

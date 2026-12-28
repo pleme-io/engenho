@@ -200,8 +200,28 @@ def promises()
       ],
       [
         :truth,
+        "an event is forgotten in time and never kept by the quorum",
+        "It is light, with an hour to live."
+      ],
+      [
+        :truth,
+        "a custom kind says how its state may travel",
+        "Its definition carries `engenho.io/status-seen-again`: `all`, or `all but` the fields that are facts. Strict until its owner says so."
+      ],
+      [
+        :truth,
+        "a setting puts any class back on the strict log",
+        "`runtime.kept_classes` names heartbeats, events, statuses or custom statuses, and `runtime.light_room` turns the whole way off."
+      ],
+      [
+        :truth,
         "what clients saw is judged against one order",
         "Clients write, read and watch while links are cut and leaders change. Each write has its own number, so every answer can be checked against the order the members ended with."
+      ],
+      [
+        :truth,
+        "a leader that no quorum answers takes no light write",
+        "The others may have chosen a new one. Its lease is counted from the append it sent, and ends before theirs. The judge found this."
       ],
       [
         :truth,
@@ -368,13 +388,6 @@ def claims()
         "The ring is never persisted",
         :there,
         "a watch goes on after a restart"
-      ],
-      [
-        "a class of state cannot be given its own way of travelling",
-        "engenho-runtime/src/boot_config.rs",
-        "Unhonoured::ConsistencyTier {",
-        :there,
-        "a setting puts any class back on the strict log"
       ],
       [
         "callers have no lines of their own, so one can starve the rest",

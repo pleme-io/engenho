@@ -91,24 +91,77 @@ pub const KIND_STATUSES: &[KindStatus] = kind_statuses! {
     "snapshot.storage.k8s.io" "VolumeSnapshotContent" => Facts,
 };
 
-#[must_use]
-pub fn told_again(group: &str, kind: &str, namespace: Option<&str>) -> bool {
-    group == "coordination.k8s.io"
-        && kind == "Lease"
-        && namespace.is_none_or(|namespace| namespace == NODE_LEASE_NAMESPACE)
+/// The classes of write that may be told and not kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LightClass {
+    /// A node's lease.
+    Heartbeat,
+    /// An event, which has an hour to live.
+    Event,
+    /// The part of a built-in kind's status that is seen again.
+    Status,
+    /// The part of a custom kind's status that its owner says is seen again.
+    CustomStatus,
 }
 
-/// Whether some write of this kind may be told and not kept: the whole object,
-/// or the part of its status that is seen again.
+impl LightClass {
+    pub const ALL: [Self; 4] = [
+        Self::Heartbeat,
+        Self::Event,
+        Self::Status,
+        Self::CustomStatus,
+    ];
+
+    /// The class that some write of this kind may have, if any.
+    #[must_use]
+    pub fn of(group: &str, kind: &str, namespace: Option<&str>) -> Option<Self> {
+        match (group, kind) {
+            ("coordination.k8s.io", "Lease") => namespace
+                .is_none_or(|namespace| namespace == NODE_LEASE_NAMESPACE)
+                .then_some(Self::Heartbeat),
+            ("" | "events.k8s.io", "Event") => Some(Self::Event),
+            _ => match KindStatus::lookup(group, kind).map(|row| row.rule) {
+                Some(SeenAgain | SeenAgainBut(_) | SeenAgainUntilEnded(_)) => Some(Self::Status),
+                Some(Absent | Facts) => None,
+                None => StoredKind::lookup(group, kind)
+                    .is_none()
+                    .then_some(Self::CustomStatus),
+            },
+        }
+    }
+
+    /// Whether the object itself need never be kept, from its birth to its end.
+    #[must_use]
+    pub const fn needs_no_log(self) -> bool {
+        matches!(self, Self::Heartbeat | Self::Event)
+    }
+}
+
+/// Whether some write of this kind may be told and not kept.
 #[must_use]
 pub fn may_be_told(group: &str, kind: &str, namespace: Option<&str>) -> bool {
-    told_again(group, kind, namespace)
-        || KindStatus::lookup(group, kind).is_some_and(|row| {
-            matches!(
-                row.rule,
-                SeenAgain | SeenAgainBut(_) | SeenAgainUntilEnded(_)
-            )
-        })
+    LightClass::of(group, kind, namespace).is_some()
+}
+
+/// On a `CustomResourceDefinition`: how the status of its objects may travel.
+/// `all` says every field of it is seen again; `all but phase, volume` keeps the
+/// named fields. Without it, or with anything else, every write is kept.
+pub const STATUS_SEEN_AGAIN: &str = "engenho.io/status-seen-again";
+
+/// The fields of a custom kind's status that are facts, when its owner says
+/// that the rest is seen again.
+#[must_use]
+pub fn custom_facts(definition: &Value) -> Option<BTreeSet<String>> {
+    let says = definition["metadata"]["annotations"][STATUS_SEEN_AGAIN].as_str()?;
+    if says == "all" {
+        return Some(BTreeSet::new());
+    }
+    let facts: BTreeSet<String> = says
+        .strip_prefix("all but ")?
+        .split(',')
+        .map(|field| field.trim().to_string())
+        .collect();
+    (!facts.contains("")).then_some(facts)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -136,7 +189,10 @@ impl KindStatus {
 impl Subject<'_> {
     #[must_use]
     pub fn class(self) -> StateClass {
-        if self.namespace.is_some() && told_again(self.group, self.kind, self.namespace) {
+        if self.namespace.is_some()
+            && LightClass::of(self.group, self.kind, self.namespace)
+                .is_some_and(LightClass::needs_no_log)
+        {
             return StateClass::Observed;
         }
         StoredKind::lookup(self.group, self.kind).map_or(CUSTOM_RESOURCE_CLASS, |row| row.class)
@@ -223,12 +279,23 @@ fn differing<'v>(old: &'v Value, new: &'v Value) -> Vec<&'v str> {
         .collect()
 }
 
+const CONTAINERS: [&str; 3] = [
+    "containerStatuses",
+    "initContainerStatuses",
+    "ephemeralContainerStatuses",
+];
+
 fn restarts(status: Option<&Value>) -> Vec<(&str, u64)> {
-    let mut counts: Vec<(&str, u64)> = ["containerStatuses", "initContainerStatuses"]
+    let mut counts: Vec<(&str, u64)> = CONTAINERS
         .iter()
         .filter_map(|list| status?[*list].as_array())
         .flatten()
-        .filter_map(|c| Some((c["name"].as_str()?, c["restartCount"].as_u64()?)))
+        .filter_map(|c| {
+            Some((
+                c["name"].as_str().unwrap_or(""),
+                c["restartCount"].as_u64()?,
+            ))
+        })
         .filter(|(_, count)| *count > 0)
         .collect();
     counts.sort_unstable();
@@ -239,7 +306,7 @@ fn has_ended(status: &Value) -> bool {
     if matches!(status["phase"].as_str(), Some("Succeeded" | "Failed")) {
         return true;
     }
-    ["containerStatuses", "initContainerStatuses"]
+    CONTAINERS
         .iter()
         .filter_map(|list| status[*list].as_array())
         .flatten()
@@ -308,19 +375,32 @@ mod tests {
 
     #[test]
     fn a_pod_that_ended_is_a_fact_and_one_that_runs_is_seen_again() {
-        let running = json!({"status": {"phase": "Running", "podIP": "10.0.0.1"}});
-        let moved = json!({"status": {"phase": "Running", "podIP": "10.0.0.2"}});
-        let done = json!({"status": {"phase": "Succeeded", "podIP": "10.0.0.1"}});
-        let ended = json!({"status": {"phase": "Running", "podIP": "10.0.0.1",
-            "containerStatuses": [{"state": {"terminated": {"exitCode": 0}}}]}});
+        let with = |phase: &str, ip: &str, containers: Value| json!({"status": {"phase": phase, "podIP": ip, "containerStatuses": containers}});
+        let up = |ready: bool, restarts: u64| json!([{"ready": ready, "restartCount": restarts}]);
+        let running = with("Running", "10.0.0.1", up(false, 0));
+        let ready = with("Running", "10.0.0.1", up(true, 0));
+        let moved = with("Running", "10.0.0.2", up(false, 0));
+        let again = with("Running", "10.0.0.1", up(true, 1));
+        let done = with("Succeeded", "10.0.0.1", up(false, 0));
+        let exited = with(
+            "Running",
+            "10.0.0.1",
+            json!([{"state": {"terminated": {"exitCode": 0}}}]),
+        );
         let pod = of("", "Pod");
         assert_eq!(
-            classes(pod, &running, &moved),
-            [("/status/podIP".into(), StateClass::Observed)]
+            classes(pod, &running, &ready),
+            [("/status/containerStatuses".into(), StateClass::Observed)]
         );
-        for (before, after) in [(&running, &done), (&done, &running), (&running, &ended)] {
+        for (before, after, why) in [
+            (&running, &moved, "an address is given once"),
+            (&ready, &again, "a restart is counted"),
+            (&running, &done, "it ended"),
+            (&done, &running, "it had ended"),
+            (&running, &exited, "a container ended"),
+        ] {
             for (path, class) in classes(pod, before, after) {
-                assert_eq!(class, StateClass::ConsensusMetadata, "{path}");
+                assert_eq!(class, StateClass::ConsensusMetadata, "{path}: {why}");
             }
         }
     }
@@ -332,6 +412,20 @@ mod tests {
         for (path, class) in classes(of("example.com", "Thing"), &before, &after) {
             assert_eq!(class, StateClass::Declared, "{path}");
         }
+    }
+
+    #[test]
+    fn a_definition_says_which_fields_of_a_status_are_facts() {
+        let says = |rule: &str| {
+            custom_facts(&json!({"metadata": {"annotations": {STATUS_SEEN_AGAIN: rule}}}))
+        };
+        let facts = |fields: &[&str]| Some(fields.iter().map(|f| (*f).to_string()).collect());
+        assert_eq!(says("all"), facts(&[]));
+        assert_eq!(says("all but phase, volume"), facts(&["phase", "volume"]));
+        for no_rule in ["", "none", "ALL", "all but ", "all but a,,b", "phase"] {
+            assert_eq!(says(no_rule), None, "{no_rule:?}");
+        }
+        assert_eq!(custom_facts(&json!({})), None);
     }
 
     #[test]

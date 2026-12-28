@@ -101,6 +101,7 @@ pub mod data_dir_lock;
 pub mod drv_committal;
 pub mod fjall_store;
 mod image_cadence;
+mod lease;
 mod light_road;
 pub mod mesh;
 #[cfg(feature = "mesh-quic")]

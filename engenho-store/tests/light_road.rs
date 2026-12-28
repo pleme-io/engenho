@@ -6,6 +6,7 @@ use engenho_store::{
     InProcessRouter, ResourceKey, Revision, StoreMesh, WatchGone, WatchOpts, WatchSignal,
     WatchStream, default_config,
 };
+use engenho_types::written::{LightClass, STATUS_SEEN_AGAIN};
 use serde_json::{Value, json};
 
 const ROOM: u64 = 16;
@@ -27,6 +28,10 @@ fn beat(node: &str, at: u64) -> ResourceCommand {
 }
 
 async fn three(room: u64) -> Vec<Arc<StoreMesh>> {
+    three_that_keep(room, &[]).await
+}
+
+async fn three_that_keep(room: u64, always: &[LightClass]) -> Vec<Arc<StoreMesh>> {
     let router = InProcessRouter::new();
     let mut meshes = Vec::new();
     for id in 1..=3u64 {
@@ -38,6 +43,7 @@ async fn three(room: u64) -> Vec<Arc<StoreMesh>> {
         )
         .await
         .unwrap()
+        .with_always_kept(always.iter().copied().collect())
         .with_light_room(room);
         meshes.push(Arc::new(mesh));
     }
@@ -400,4 +406,98 @@ async fn a_status_that_can_be_seen_again_is_not_kept_by_the_quorum() {
         meshes[led].last_applied_index().await > before,
         "a job that ended is a fact"
     );
+}
+
+async fn define(mesh: &StoreMesh, kind: &str, annotations: Value) {
+    let plural = format!("{}s", kind.to_lowercase());
+    let name = format!("{plural}.example.io");
+    let key = ResourceKey {
+        group: "apiextensions.k8s.io".into(),
+        version: "v1".into(),
+        kind: "CustomResourceDefinition".into(),
+        namespace: None,
+        name: name.clone(),
+    };
+    let body = json!({
+        "metadata": {"name": name, "annotations": annotations},
+        "spec": {"group": "example.io", "names": {"kind": kind, "plural": plural}}
+    });
+    mesh.propose(put(key, body)).await.unwrap();
+}
+
+async fn logged_by(mesh: &StoreMesh, key: &ResourceKey, field: &str) -> u64 {
+    let before = mesh.last_applied_index().await;
+    for at in 1..=ROOM {
+        let status = json!({"status": {field: at}});
+        mesh.propose(ResourceCommand::patch(
+            key.clone(),
+            status,
+            Reason::Controller,
+        ))
+        .await
+        .unwrap();
+        let held = mesh.get(key).await.unwrap();
+        assert_eq!(held["status"][field], at);
+    }
+    mesh.last_applied_index().await - before
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_custom_kind_says_how_its_state_may_travel() {
+    let meshes = three(ROOM).await;
+    let mesh = &meshes[leader(&meshes).await];
+    let key = ResourceKey::namespaced("example.io", "v1", "Robot", "default", "r");
+    let body = json!({"spec": {}, "status": {"battery": 0, "serial": 0}});
+    mesh.propose(put(key.clone(), body)).await.unwrap();
+    assert_eq!(logged_by(mesh, &key, "battery").await, ROOM, "unnamed");
+
+    define(mesh, "Robot", json!({})).await;
+    assert_eq!(
+        logged_by(mesh, &key, "battery").await,
+        ROOM,
+        "it said nothing"
+    );
+    define(mesh, "Robot", json!({STATUS_SEEN_AGAIN: "some"})).await;
+    assert_eq!(logged_by(mesh, &key, "battery").await, ROOM, "not a rule");
+
+    define(mesh, "Robot", json!({STATUS_SEEN_AGAIN: "all but serial"})).await;
+    assert!(logged_by(mesh, &key, "battery").await <= 2);
+    assert!(logged_by(mesh, &key, "serial").await >= ROOM, "a fact");
+
+    define(mesh, "Robot", json!({})).await;
+    assert_eq!(logged_by(mesh, &key, "battery").await, ROOM, "taken back");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_setting_puts_any_class_back_on_the_strict_log() {
+    let subjects = |class| match class {
+        LightClass::Heartbeat => lease("kube-node-lease", "n"),
+        LightClass::Event => ResourceKey::namespaced("", "v1", "Event", "default", "e"),
+        LightClass::Status => ResourceKey::namespaced("apps", "v1", "Deployment", "default", "d"),
+        LightClass::CustomStatus => {
+            ResourceKey::namespaced("example.io", "v1", "Robot", "default", "r")
+        }
+    };
+    for kept in LightClass::ALL {
+        let meshes = three_that_keep(ROOM, &[kept]).await;
+        let mesh = &meshes[leader(&meshes).await];
+        define(mesh, "Robot", json!({STATUS_SEEN_AGAIN: "all"})).await;
+        for class in LightClass::ALL {
+            let key = subjects(class);
+            let body = json!({"status": {"readyReplicas": 0}});
+            mesh.propose(put(key.clone(), body)).await.unwrap();
+            let logged = logged_by(mesh, &key, "readyReplicas").await;
+            if class == kept {
+                assert_eq!(logged, ROOM, "{class:?} is kept");
+            } else {
+                assert!(
+                    logged <= 2,
+                    "{class:?} logged {logged} while {kept:?} is kept"
+                );
+            }
+        }
+        for mesh in meshes {
+            Arc::try_unwrap(mesh).unwrap().terminate().await.unwrap();
+        }
+    }
 }

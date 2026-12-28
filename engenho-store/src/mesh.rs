@@ -17,8 +17,9 @@ use openraft::{BasicNode, Config, Raft};
 use tokio::sync::mpsc;
 
 use crate::at_rest::SealFault;
-use crate::command::{LoggedCommand, ResourceCommand, TxnOp};
+use crate::command::{LoggedCommand, Reason, ResourceCommand, TxnOp};
 use crate::fjall_store::{FjallStore, Flushed, ImageTripwire};
+use crate::lease::{Lease, Noting};
 use crate::light_road::{self, LightRoad, NewsGate};
 use crate::network::{
     ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, RpcRequest, TellFailed,
@@ -200,10 +201,15 @@ impl StoreBackend {
         }
     }
 
-    pub(crate) async fn choose_road(&self, command: LoggedCommand, term: u64) -> Road<ApplyResult> {
+    pub(crate) async fn choose_road(
+        &self,
+        command: LoggedCommand,
+        term: u64,
+        always_kept: &std::collections::BTreeSet<engenho_types::written::LightClass>,
+    ) -> Road<ApplyResult> {
         match self {
-            Self::Memory(s) => s.choose_road(command, term).await,
-            Self::Fjall(s) => s.choose_road(command, term).await,
+            Self::Memory(s) => s.choose_road(command, term, always_kept).await,
+            Self::Fjall(s) => s.choose_road(command, term, always_kept).await,
         }
     }
 
@@ -463,16 +469,23 @@ impl StoreMesh {
     {
         let (tx_rpc, mut rx_rpc) = mpsc::channel::<RpcRequest>(256);
 
-        let raft =
-            Raft::<TypeConfig>::new(node_id, config, router.clone(), log_store, state_machine)
-                .await
-                .map_err(|e| StoreError::Fatal(e.to_string()))?;
+        let followed_before = backend.is_initialized().await;
+        let lease = Arc::new(Lease::new(Duration::from_millis(
+            config.election_timeout_max,
+        )));
+        let network = Noting {
+            inner: router.clone(),
+            lease: Arc::clone(&lease),
+        };
+        let raft = Raft::<TypeConfig>::new(node_id, config, network, log_store, state_machine)
+            .await
+            .map_err(|e| StoreError::Fatal(e.to_string()))?;
 
         router.register(node_id, tx_rpc).await;
 
         let raft_for_rpc = raft.clone();
         let store_for_rpc = backend.clone();
-        let light = Arc::new(LightRoad::default());
+        let light = Arc::new(LightRoad::under(Arc::clone(&lease)));
         let light_for_rpc = Arc::clone(&light);
         let rpc_pump = OwnedTask::spawn(async move {
             let mut admissions = tokio::task::JoinSet::new();
@@ -503,7 +516,11 @@ impl StoreMesh {
                     RpcRequest::AppendEntries(rpc, reply) => {
                         let _ = reply.send(raft_for_rpc.append_entries(rpc).await);
                     }
+                    RpcRequest::Vote(_, reply) if followed_before && lease.may_owe_silence() => {
+                        drop(reply);
+                    }
                     RpcRequest::Vote(rpc, reply) => {
+                        lease.count_anew();
                         let _ = reply.send(raft_for_rpc.vote(rpc).await);
                     }
                     RpcRequest::InstallSnapshot(rpc, reply) => {
@@ -552,6 +569,59 @@ impl StoreMesh {
             ))
         });
         self
+    }
+
+    /// The classes this node, when it leads, keeps in the log though they could
+    /// be told. Said once, before the first write.
+    #[must_use]
+    pub fn with_always_kept(
+        self,
+        classes: std::collections::BTreeSet<engenho_types::written::LightClass>,
+    ) -> Self {
+        self.light.keep_always(classes);
+        self
+    }
+
+    /// Delete each of `keys`. The ones the log never held are forgotten one by
+    /// one, and only the rest are written to it, `together` to an entry.
+    ///
+    /// # Errors
+    ///
+    /// The first [`StoreError`] a delete met; what came before it is deleted.
+    pub async fn forget(
+        &self,
+        keys: Vec<ResourceKey>,
+        reason: Reason,
+        together: std::num::NonZeroUsize,
+    ) -> Result<Vec<ApplyResult>, StoreError> {
+        let (told, kept): (Vec<_>, Vec<_>) = self
+            .store
+            .read(|c| keys.into_iter().partition(|key| c.is_never_kept(key)))
+            .await;
+        let mut done = Vec::new();
+        for key in told {
+            done.push(self.propose(ResourceCommand::delete(key, reason)).await?);
+        }
+        let stamp = engenho_types::time::now_rfc3339_utc();
+        for some in kept.chunks(together.get()) {
+            let success = some
+                .iter()
+                .map(|key| TxnOp::Delete {
+                    key: key.clone(),
+                    deletion_timestamp: Some(stamp.clone()),
+                })
+                .collect();
+            done.push(
+                self.propose(ResourceCommand::Txn {
+                    compares: Vec::new(),
+                    success,
+                    failure: Vec::new(),
+                    reason,
+                })
+                .await?,
+            );
+        }
+        Ok(done)
     }
 
     /// `true` if the underlying store already holds Raft state (a

@@ -484,7 +484,7 @@ end
 @doc """
 rungs: the steps in the order they are built, each with what a person can do after it. `owes` is how many debts it has, so one cannot be dropped in silence: paying it or adding one changes this number too.
 
-    length(rungs) #=> 18
+    length(rungs) #=> 17
 """
 def rungs()
   [
@@ -492,11 +492,6 @@ def rungs()
       name: :measure,
       owes: 1,
       gives: "the size and speed of one store are known"
-    },
-    {
-      name: :light,
-      owes: 3,
-      gives: "news stops waiting in line behind decisions"
     },
     {
       name: :trial,
@@ -582,24 +577,6 @@ def owed()
         :measure,
         "a slower store is refused before it ships",
         "The numbers are a check, so a gain stays gained.",
-        []
-      ],
-      [
-        :light,
-        "an event is forgotten in time and never kept by the quorum",
-        "It is light, with an hour to live.",
-        []
-      ],
-      [
-        :light,
-        "a custom kind says how its state may travel",
-        "Strict until its owner says otherwise, so a controller we never met is safe.",
-        []
-      ],
-      [
-        :light,
-        "a setting puts any class back on the strict log",
-        "The light way can be turned off without a new binary.",
         []
       ],
       [

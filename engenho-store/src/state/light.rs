@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use engenho_types::state_class::StateClass;
+use engenho_types::written::{LightClass, custom_facts};
 
 use super::{ApplyOutcome, ResourceCatalog, Rules};
 use crate::command::{Held, LoggedCommand, ResourceOp, Upon, may_be_told};
@@ -57,7 +58,14 @@ pub(crate) struct Light {
     on_the_way: BTreeMap<ResourceKey, usize>,
     /// The last entry that touched an object no log need ever hold.
     touched: u64,
+    /// The custom kinds whose owner says their status is seen again, each with
+    /// the fields that are not. Read from the definitions when it is empty.
+    custom: Option<CustomKinds>,
 }
+
+type CustomKinds = BTreeMap<(String, String), BTreeSet<String>>;
+
+const DEFINITION: (&str, &str) = ("apiextensions.k8s.io", "CustomResourceDefinition");
 
 pub(crate) enum Road<T> {
     Light(T),
@@ -81,15 +89,27 @@ pub(super) struct Laid {
     pub(super) lost: bool,
 }
 
-fn told_again(key: &ResourceKey) -> bool {
-    engenho_types::written::told_again(&key.group, &key.kind, key.namespace.as_deref())
+fn class_of(key: &ResourceKey) -> Option<LightClass> {
+    LightClass::of(&key.group, &key.kind, key.namespace.as_deref())
 }
 
-fn is_seen_again(change: &Change) -> bool {
-    change
-        .written()
+fn needs_no_log(key: &ResourceKey) -> bool {
+    class_of(key).is_some_and(LightClass::needs_no_log)
+}
+
+fn custom_kinds(resources: &BTreeMap<ResourceKey, Stored>) -> CustomKinds {
+    resources
         .iter()
-        .all(|part| part.class == StateClass::Observed)
+        .filter(|(key, _)| (key.group.as_str(), key.kind.as_str()) == DEFINITION)
+        .filter_map(|(_, (definition, _))| {
+            let spec = &definition["spec"];
+            let kind = (
+                spec["group"].as_str()?.to_string(),
+                spec["names"]["kind"].as_str()?.to_string(),
+            );
+            Some((kind, custom_facts(definition)?))
+        })
+        .collect()
 }
 
 impl ResourceCatalog {
@@ -99,6 +119,31 @@ impl ResourceCatalog {
 
     pub(crate) fn light_floor(&self) -> Revision {
         self.history.light_floor()
+    }
+
+    /// Whether the log never held this object, though readers see it.
+    pub(crate) fn is_never_kept(&self, key: &ResourceKey) -> bool {
+        matches!(self.light.under.get(key), Some(None))
+    }
+
+    fn is_seen_again(&mut self, change: &Change) -> bool {
+        let parts = change.written();
+        if class_of(&change.key) != Some(LightClass::CustomStatus) {
+            return parts.iter().all(|part| part.class == StateClass::Observed);
+        }
+        let kind = (change.key.group.clone(), change.key.kind.clone());
+        let resources = &self.resources;
+        let custom = self
+            .light
+            .custom
+            .get_or_insert_with(|| custom_kinds(resources));
+        custom.get(&kind).is_some_and(|facts| {
+            parts.iter().all(|part| {
+                part.path
+                    .strip_prefix("/status/")
+                    .is_some_and(|field| !facts.contains(field))
+            })
+        })
     }
 
     pub(crate) fn numbered_in(&self, term: u64, room: u64) -> bool {
@@ -156,6 +201,14 @@ impl ResourceCatalog {
         index: u64,
     ) -> Result<Laid, ApplyOutcome> {
         let mut laid = Laid::default();
+        if entry
+            .command()
+            .keys()
+            .iter()
+            .any(|key| (key.group.as_str(), key.kind.as_str()) == DEFINITION)
+        {
+            self.light.custom = None;
+        }
         if self.light.under.is_empty() && self.room() == 0 && entry.upon().is_none() {
             return Ok(laid);
         }
@@ -166,7 +219,7 @@ impl ResourceCatalog {
                     self.light.on_the_way.remove(key);
                 }
             }
-            if told_again(key) {
+            if needs_no_log(key) {
                 self.light.touched = index;
             }
         }
@@ -195,13 +248,20 @@ impl ResourceCatalog {
 
     /// Which road the leader of `term` sends a write down: told now, or kept
     /// by the log together with the light writes it stands on.
-    pub(crate) fn choose_road(&mut self, entry: LoggedCommand, term: u64) -> Road<ApplyOutcome> {
+    /// A write of a class in `always_kept` is told to nobody before it is kept.
+    pub(crate) fn choose_road(
+        &mut self,
+        entry: LoggedCommand,
+        term: u64,
+        always_kept: &BTreeSet<LightClass>,
+    ) -> Road<ApplyOutcome> {
         if self.unreadable_touched_by(entry.command()).is_some() {
             return Road::Kept(entry);
         }
         if let [key] = entry.command().keys()[..]
             && !self.light.on_the_way.contains_key(key)
-            && (told_again(key) || self.resources.contains_key(key))
+            && class_of(key).is_some_and(|class| !always_kept.contains(&class))
+            && (needs_no_log(key) || self.resources.contains_key(key))
         {
             let Some(rev) = self
                 .has_light_number(term)
@@ -248,14 +308,14 @@ impl ResourceCatalog {
             entry.deletion_generation(),
             rev,
         );
-        let never_kept = before.is_none() || matches!(self.light.under.get(key), Some(None));
+        let never_kept = before.is_none() || self.is_never_kept(key);
         let Some(change) = &outcome.change else {
-            return (told_again(key) && never_kept).then_some(outcome);
+            return (needs_no_log(key) && never_kept).then_some(outcome);
         };
         let light = outcome.extra_changes.is_empty()
             && match change.kind {
-                ChangeKind::Put => is_seen_again(change),
-                ChangeKind::Delete => told_again(key) && never_kept,
+                ChangeKind::Put => self.is_seen_again(change),
+                ChangeKind::Delete => needs_no_log(key) && never_kept,
             };
         if !light {
             match before {
@@ -409,7 +469,7 @@ impl ResourceCatalog {
         let before = self.resources.get(&change.key).cloned();
         let settled = match &before {
             Some((_, meta)) => meta.mod_revision >= change.revision,
-            None => change.kind == ChangeKind::Delete || !told_again(&change.key),
+            None => change.kind == ChangeKind::Delete || !needs_no_log(&change.key),
         };
         if settled {
             return;

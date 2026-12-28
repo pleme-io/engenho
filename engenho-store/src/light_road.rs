@@ -1,13 +1,15 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use engenho_types::written::LightClass;
 use openraft::Raft;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::command::{LoggedCommand, ResourceCommand};
+use crate::lease::Lease;
 use crate::mesh::{Registration, StoreBackend};
 use crate::network::{ForwardRefused, Forwarded, TellFailed};
 use crate::state::{Heard, News, Road};
@@ -67,16 +69,33 @@ impl NewsGate {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct LightRoad {
+    lease: Arc<Lease>,
     room: AtomicU64,
+    always_kept: std::sync::OnceLock<BTreeSet<LightClass>>,
     raising: tokio::sync::Mutex<()>,
     told: watch::Sender<u64>,
 }
 
 impl LightRoad {
+    pub(crate) fn under(lease: Arc<Lease>) -> Self {
+        Self {
+            lease,
+            room: AtomicU64::new(0),
+            always_kept: std::sync::OnceLock::new(),
+            raising: tokio::sync::Mutex::new(()),
+            told: watch::Sender::default(),
+        }
+    }
+
     pub(crate) fn set_room(&self, room: u64) {
         self.room.store(room, Ordering::Relaxed);
+    }
+
+    pub(crate) fn keep_always(&self, classes: BTreeSet<LightClass>) {
+        let set = self.always_kept.set(classes);
+        debug_assert!(set.is_ok(), "said once, before the first write");
     }
 
     fn room(&self) -> u64 {
@@ -101,11 +120,24 @@ impl LightRoad {
         }
         for _ in 0..RAISES {
             let term = self.settle(raft, store, me).await.map_err(Err)?;
-            match store.choose_road(command, term).await {
+            let leads_alone = || self.lease.held_by(me, &raft.metrics().borrow());
+            let every_class = BTreeSet::from(LightClass::ALL);
+            let always_kept = if leads_alone() {
+                self.always_kept.get_or_init(BTreeSet::new)
+            } else {
+                &every_class
+            };
+            match store.choose_road(command, term, always_kept).await {
                 Road::Kept(command) => return Ok(command),
                 Road::Light(result) => {
                     self.told.send_modify(|n| *n += 1);
-                    return Err(Ok(result));
+                    return Err(if leads_alone() {
+                        Ok(result)
+                    } else {
+                        Err(ForwardRefused::Failed(
+                            "no quorum answers this leader any more".into(),
+                        ))
+                    });
                 }
                 Road::NoNumber(back) => command = back,
             }

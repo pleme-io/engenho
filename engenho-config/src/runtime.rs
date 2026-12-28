@@ -354,6 +354,22 @@ pub enum StoreShape {
     Records,
 }
 
+/// A class of write that light numbers may carry (`runtime.light_room`), named
+/// in `runtime.kept_classes` to keep it in the log all the same.
+///
+/// `Heartbeat`: a node's lease. `Event`: an event. `Status`: the part of a
+/// built-in kind's status that is seen again. `CustomStatus`: the part of a
+/// custom kind's status that its definition says is seen again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum KeptClass {
+    Heartbeat,
+    Event,
+    Status,
+    CustomStatus,
+}
+
 /// Whether a `native` workload's process outlives the daemon that started it.
 ///
 /// `Bound`: a workload ends with the daemon (its unit's `KillMode=control-group`
@@ -677,6 +693,10 @@ pub struct RuntimeConfig {
     /// and every member must know the setting before one turns it on.
     #[serde(default)]
     pub light_room: u64,
+    /// The classes of write that stay in the log though `light_room` leaves
+    /// numbers for them. Empty, the default, keeps none back.
+    #[serde(default)]
+    pub kept_classes: Vec<KeptClass>,
     #[allow(missing_docs)]
     #[serde(default)]
     pub kubelet_auth: KubeletAuth,
@@ -780,6 +800,7 @@ impl TieredConfig for RuntimeConfig {
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
             light_room: 0,
+            kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
@@ -863,6 +884,7 @@ impl TieredConfig for RuntimeConfig {
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
             light_room: 0,
+            kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
@@ -944,6 +966,7 @@ impl TieredConfig for RuntimeConfig {
             secrets_at_rest: self.secrets_at_rest,
             store_shape: self.store_shape,
             light_room: self.light_room,
+            kept_classes: self.kept_classes.clone(),
             kubelet_auth: self.kubelet_auth,
             api_audit: self.api_audit,
             cert_rotation: self.cert_rotation,
@@ -1273,6 +1296,7 @@ mod tests {
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
             light_room: 0,
+            kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,

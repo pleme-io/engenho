@@ -423,6 +423,11 @@ in
         such a store by name: set `0` and write once before going back to one.
       '';
 
+      keptClasses = optional (types.listOf (types.enum [ "heartbeat" "event" "status" "custom_status" ])) ''
+        The classes of write that stay in the log though `lightRoom` leaves
+        numbers for them. Empty, engenho's default, keeps none back.
+      '';
+
       kubeletAuth = optional (types.enum [ "required" "off" ]) ''
         Whether the kubelet API needs its in-memory bearer token. Workloads
         share the host's loopback, so a bind alone protects nothing.
@@ -809,6 +814,7 @@ in
         secrets_at_rest = cfg.runtime.secretsAtRest;
         store_shape = cfg.runtime.storeShape;
         light_room = cfg.runtime.lightRoom;
+        kept_classes = cfg.runtime.keptClasses;
         kubelet_auth = cfg.runtime.kubeletAuth;
         api_audit = cfg.runtime.apiAudit;
         cert_rotation = cfg.runtime.certRotation;

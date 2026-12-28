@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
 use serde_json::json;
@@ -38,7 +38,7 @@ fn born() -> LoggedCommand {
 }
 
 fn light(node: &mut ResourceCatalog, entry: LoggedCommand, term: u64) -> Option<ApplyOutcome> {
-    match node.choose_road(entry, term) {
+    match node.choose_road(entry, term, &BTreeSet::new()) {
         Road::Light(outcome) => Some(outcome),
         Road::Kept(_) | Road::NoNumber(_) => None,
     }
@@ -144,7 +144,7 @@ impl Cluster {
         if term == 0 {
             return;
         }
-        match self.nodes[node].choose_road(entry, term) {
+        match self.nodes[node].choose_road(entry, term, &BTreeSet::new()) {
             Road::Light(outcome) => {
                 if let Some(change) = outcome.change {
                     if self.leader() == Some(node) {
@@ -325,7 +325,7 @@ struct Pair {
 
 impl Pair {
     fn send(&mut self, entry: LoggedCommand, ready: Option<usize>) {
-        match self.leader.choose_road(entry, 1) {
+        match self.leader.choose_road(entry, 1, &BTreeSet::new()) {
             Road::Light(outcome) => {
                 if outcome.change.is_some() && ready.is_some() {
                     self.ready = ready;

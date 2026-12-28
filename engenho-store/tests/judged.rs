@@ -464,3 +464,33 @@ async fn the_judge_names_a_planted_fault() {
         "a dropped event went unseen: {missed:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_that_no_quorum_answers_takes_no_light_write() {
+    let world = World::start(64, None).await;
+    let key = key_of("d0");
+    let body = json!({"status": {"readyReplicas": 0}});
+    let born = ResourceCommand::put(key.clone(), body, Reason::Operator);
+    world.meshes[0].propose(born).await.unwrap();
+    let seen = |at: u64| {
+        let body = json!({"status": {"readyReplicas": at}});
+        ResourceCommand::patch(key.clone(), body, Reason::Controller)
+    };
+    let mut led = None;
+    for mesh in &world.meshes {
+        if mesh.is_leader().await {
+            led = Some(Arc::clone(mesh));
+        }
+    }
+    let led = led.unwrap();
+    led.propose(seen(1)).await.unwrap();
+
+    let me = led.node_id();
+    let rest: Vec<u64> = (1..=MEMBERS).filter(|id| *id != me).collect();
+    world.net.partition(&[me], &rest);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(led.is_leader().await, "it does not know better");
+    let answer = tokio::time::timeout(PATIENCE, led.propose(seen(2))).await;
+    assert!(!matches!(answer, Ok(Ok(_))), "it said yes: {answer:?}");
+    assert_eq!(led.get(&key).await.unwrap()["status"]["readyReplicas"], 1);
+}
