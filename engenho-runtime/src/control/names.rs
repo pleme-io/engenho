@@ -59,6 +59,7 @@ driver_names!(
     Job,
     CronJob,
     PodDisruptionBudget,
+    ResourceQuota,
     Endpoints,
     ServiceRouting,
     Gc,

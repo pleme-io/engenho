@@ -50,6 +50,7 @@ let
     replicaset = true; deployment = true; statefulset = true; daemonset = true;
     job = true; cronjob = true; endpoints = true; service_routing = true;
     gc = true; crd = true; namespace = true; pv_binder = true; pdb = true;
+    resource_quota = true;
     hpa = false;
   };
 in
@@ -345,6 +346,13 @@ in
         itself. `enforce` (engenho's default): what breaks one is refused.
         `audit`: it is let through, and what would have been refused is
         logged once for each kind of request. `off`: none is judged.
+      '';
+      namespaceLimits = optional (types.enum [ "enforce" "audit" "off" ]) ''
+        The same about the `ResourceQuota`s and `LimitRange`s of a namespace.
+        `enforce` (engenho's default): what goes past one is refused, and a
+        container that names no amount gets what its namespace gives. `audit`:
+        both are left alone, and what would have been refused is logged once.
+        `off`: neither is read.
       '';
       aggregation = optional (types.enum [ "served" "off" ]) ''
         Whether an API group another server serves is reached through
@@ -872,6 +880,7 @@ in
         aggregation = cfg.runtime.aggregation;
         admission_webhooks = cfg.runtime.admissionWebhooks;
         admission_policies = cfg.runtime.admissionPolicies;
+        namespace_limits = cfg.runtime.namespaceLimits;
         stored_crds = cfg.runtime.storedCrds;
         batch_protobuf = cfg.runtime.batchProtobuf;
         deletion_generation = cfg.runtime.deletionGeneration;

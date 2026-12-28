@@ -120,6 +120,9 @@ pub struct ControllerEnable {
     /// operator YAML still deserializes (defaults on).
     #[serde(default = "default_true")]
     pub pdb: bool,
+    /// Keeps `status.used` of every `ResourceQuota` true.
+    #[serde(default = "default_true")]
+    pub resource_quota: bool,
     /// `HorizontalPodAutoscaler` controller, scaling on declared external
     /// metrics (`pangea_leaf_pending_work`). Off unless declared.
     #[serde(default)]
@@ -150,6 +153,7 @@ impl TieredConfig for ControllersConfig {
                 namespace: false,
                 pv_binder: false,
                 pdb: false,
+                resource_quota: false,
                 hpa: false,
             },
             namespace: String::new(),
@@ -176,6 +180,7 @@ impl TieredConfig for ControllersConfig {
                 namespace: true,
                 pv_binder: true,
                 pdb: true,
+                resource_quota: true,
                 hpa: false,
             },
             namespace: String::new(),

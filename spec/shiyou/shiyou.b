@@ -336,6 +336,11 @@ def promises()
       ],
       [
         :truth,
+        "a namespace given a share is refused past it",
+        "`ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go."
+      ],
+      [
+        :truth,
         "a rule a custom kind declares about its fields is kept",
         "For its status too; what was stored before its rule can still be changed elsewhere."
       ],

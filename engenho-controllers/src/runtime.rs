@@ -255,6 +255,7 @@ mod tests {
                 namespace: true,
                 pv_binder: true,
                 pdb: true,
+                resource_quota: true,
                 hpa: false,
             },
             namespace: String::new(),

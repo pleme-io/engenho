@@ -275,6 +275,7 @@ fn build() -> Vec<LeafSpec> {
         namespace => drivers,
         pv_binder => drivers,
         pdb => drivers,
+        resource_quota => drivers,
         hpa => drivers,
     });
     section!(rows, "consistency", ConsistencyConfig {
@@ -322,6 +323,7 @@ fn build() -> Vec<LeafSpec> {
         aggregation => restart,
         admission_webhooks => restart,
         admission_policies => restart,
+        namespace_limits => restart,
         stored_crds => restart,
         batch_protobuf => restart,
         deletion_generation => restart,

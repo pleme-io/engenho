@@ -829,6 +829,10 @@ pub struct RuntimeConfig {
     /// judges itself.
     #[serde(default)]
     pub admission_policies: AdmissionWebhooks,
+    /// The same choice about the `ResourceQuota`s and `LimitRange`s of a
+    /// namespace.
+    #[serde(default)]
+    pub namespace_limits: AdmissionWebhooks,
     #[allow(missing_docs)]
     #[serde(default)]
     pub stored_crds: StoredCrds,
@@ -932,6 +936,7 @@ impl TieredConfig for RuntimeConfig {
             aggregation: Aggregation::Served,
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
+            namespace_limits: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1023,6 +1028,7 @@ impl TieredConfig for RuntimeConfig {
             aggregation: Aggregation::Served,
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
+            namespace_limits: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1112,6 +1118,7 @@ impl TieredConfig for RuntimeConfig {
             aggregation: self.aggregation,
             admission_webhooks: self.admission_webhooks,
             admission_policies: self.admission_policies,
+            namespace_limits: self.namespace_limits,
             stored_crds: self.stored_crds,
             batch_protobuf: self.batch_protobuf,
             deletion_generation: self.deletion_generation,
@@ -1449,6 +1456,7 @@ mod tests {
             aggregation: Aggregation::Served,
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
+            namespace_limits: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,

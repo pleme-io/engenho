@@ -151,8 +151,11 @@ fn default_pod_spec(spec: &mut Map<String, Value>) {
 
     for field in ["containers", "initContainers"] {
         if let Some(list) = spec.get_mut(field).and_then(Value::as_array_mut) {
-            for c in list.iter_mut().filter_map(Value::as_object_mut) {
-                default_container(c);
+            for container in list.iter_mut() {
+                engenho_types::pod_resources::name_requests(container);
+                if let Some(c) = container.as_object_mut() {
+                    default_container(c);
+                }
             }
         }
     }
@@ -215,6 +218,17 @@ mod tests {
         let mut b = pod(spec);
         apply("", "v1", "Pod", &mut b);
         b
+    }
+
+    #[test]
+    fn a_limit_is_the_request_of_a_container_that_names_none() {
+        let b = defaulted(json!({"containers":[
+            {"name":"c","image":"busybox:1.36","resources":{"limits":{"cpu":"2"}}}
+        ]}));
+        assert_eq!(
+            b["spec"]["containers"][0]["resources"]["requests"]["cpu"],
+            "2"
+        );
     }
 
     #[test]

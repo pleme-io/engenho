@@ -108,6 +108,7 @@ engenho_controllers::closed_enum! {
         Job,
         CronJob,
         PodDisruptionBudget,
+        ResourceQuota,
         Endpoints,
         ServiceRouting,
         Gc,
@@ -173,6 +174,7 @@ impl Driver {
             | Self::Job
             | Self::CronJob
             | Self::PodDisruptionBudget
+            | Self::ResourceQuota
             | Self::Endpoints
             | Self::Gc
             | Self::Namespace
@@ -208,6 +210,7 @@ impl Driver {
             Self::Job => "job",
             Self::CronJob => "cronjob",
             Self::PodDisruptionBudget => "pdb",
+            Self::ResourceQuota => "resource-quota",
             Self::Endpoints => "endpoints",
             Self::ServiceRouting => "service-routing",
             Self::Gc => "gc",
@@ -250,6 +253,8 @@ impl Driver {
             | Self::ServedCapability
             | Self::CniStatus
             | Self::NodeLifecycle
+            // Since when each quota was left alone; losing it costs a second.
+            | Self::ResourceQuota
             // Its only memory is a skip cache; losing it costs one full pass.
             | Self::NodeManifests
             | Self::Flux
@@ -286,6 +291,7 @@ impl Driver {
             Self::Job => Some(S::Job),
             Self::CronJob => Some(S::Cronjob),
             Self::PodDisruptionBudget => Some(S::Pdb),
+            Self::ResourceQuota => Some(S::ResourceQuota),
             Self::Endpoints => Some(S::Endpoints),
             Self::ServiceRouting => Some(S::ServiceRouting),
             Self::Gc => Some(S::Gc),
@@ -352,6 +358,8 @@ engenho_controllers::closed_enum! {
         PvBinder,
         /// `pdb`.
         Pdb,
+        /// `resource_quota`.
+        ResourceQuota,
         Hpa,
     }
 }
@@ -404,6 +412,7 @@ impl EnableSwitch {
             namespace,
             pv_binder,
             pdb,
+            resource_quota,
             hpa,
         } = enable;
         *match self {
@@ -420,6 +429,7 @@ impl EnableSwitch {
             Self::Namespace => namespace,
             Self::PvBinder => pv_binder,
             Self::Pdb => pdb,
+            Self::ResourceQuota => resource_quota,
             Self::Hpa => hpa,
         }
     }
@@ -441,6 +451,7 @@ impl EnableSwitch {
             Self::Namespace => "controllers.enable.namespace",
             Self::PvBinder => "controllers.enable.pv_binder",
             Self::Pdb => "controllers.enable.pdb",
+            Self::ResourceQuota => "controllers.enable.resource_quota",
             Self::Hpa => "controllers.enable.hpa",
         }
     }
@@ -620,6 +631,7 @@ impl Child {
                 | Driver::Job
                 | Driver::CronJob
                 | Driver::PodDisruptionBudget
+                | Driver::ResourceQuota
                 | Driver::Endpoints
                 | Driver::Gc
                 | Driver::Namespace

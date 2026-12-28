@@ -136,6 +136,19 @@ Every create, update and delete is put to the admission webhooks installed in th
 
 `runtime.admission_webhooks` is `enforce` by default. `audit` asks each one as a dry run while the write goes on, and logs once each thing it would have refused or changed: read that log before enforcing on a system that ran without this. `off` asks none. `runtime.admission_policies` is the same choice about the policies.
 
+## What a namespace may hold
+
+| | |
+|---|---|
+| ✅ `ResourceQuota` | a write past the share is refused with upstream's words, `exceeded quota: …`: pods, cpu, memory, storage, huge pages, extended resources, `count/<anything>`, and each scope |
+| ✅ many at once | what a write takes is put into `status.used` before the write, at the revision that was read, so two who both see room for one do not both get it, whichever member they ask |
+| ✅ a pod that names no amount | refused where a quota counts that amount, unless a `LimitRange` gives one |
+| ✅ `LimitRange` | the amounts a container gets, and the least, the most and the ratio for a container, a pod and a claim |
+| ✅ what comes back | a controller counts again; a lower count is written once the quota has been left alone for a second, since what was just set aside may not be stored yet |
+| ⚪ not yet | a pod resized in place |
+
+`runtime.namespace_limits` is the same choice again: `audit` leaves both alone and logs once what would have been refused.
+
 engenho checks certificates with rustls, which refuses one marked as an authority when a server presents it as its own. Upstream takes it.
 
 ## API groups another server serves

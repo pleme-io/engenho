@@ -3947,19 +3947,27 @@ struct Parts {
     cert_renewal: crate::cert_renewal::CertRenewalController,
 }
 
-/// The admission webhooks installed in the cluster.
-fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> [Arc<dyn AdmissionWebhook>; 2] {
+/// What a write is put to, in this order. The quota goes last: nothing after
+/// it may refuse what it set aside room for.
+fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> [Arc<dyn AdmissionWebhook>; 5] {
     use engenho_apiserver::webhook_admission::{installed_webhooks, policies_in_force};
     use engenho_config::AdmissionWebhooks;
     use engenho_controllers::admission_webhook::Asks;
+    use engenho_controllers::limit_range::{Half, LimitRangePlugin};
+    use engenho_controllers::resource_quota::ResourceQuotaPlugin;
     let asks = |set: AdmissionWebhooks| match set {
         AdmissionWebhooks::Enforce => Asks::Enforce,
         AdmissionWebhooks::Audit => Asks::Audit,
         AdmissionWebhooks::Off => Asks::Off,
     };
+    let limits = asks(boot.namespace_limits);
+    let range = |half| Arc::new(LimitRangePlugin::new(store.clone(), half, limits));
     [
+        range(Half::Fill),
         Arc::new(installed_webhooks(store, asks(boot.admission_webhooks))),
         Arc::new(policies_in_force(store, asks(boot.admission_policies))),
+        range(Half::Judge),
+        Arc::new(ResourceQuotaPlugin::new(store.clone(), limits)),
     ]
 }
 
@@ -4190,6 +4198,10 @@ impl Parts {
             Driver::PodDisruptionBudget => self.watch(
                 driver,
                 PodDisruptionBudgetController::new(store.clone(), ns()),
+            ),
+            Driver::ResourceQuota => self.watch(
+                driver,
+                engenho_controllers::ResourceQuotaController::new(store.clone(), ns()),
             ),
             Driver::Endpoints => self.watch(
                 driver,
@@ -5288,12 +5300,12 @@ mod tests {
         // driver set — which is what added served_capability, then
         // volume_snapshot (19 → 20), then pvc_protection (20 → 21, W9),
         // node_manifests (21 → 22), node_lifecycle (22 → 23), and hpa
-        // (23 → 24, LEAVES.md EH1), cert_renewal (24 → 25), and flux
-        // (25 → 26, NATIVE-GITOPS.md).
+        // (23 → 24, LEAVES.md EH1), cert_renewal (24 → 25), flux
+        // (25 → 26, NATIVE-GITOPS.md), and resource_quota (26 → 27).
         // Every driver in the catalog is on in this config, so it is also the
         // catalog's size.
-        assert_eq!(running_drivers(&rt), 26);
-        assert_eq!(Driver::ALL.len(), 26);
+        assert_eq!(running_drivers(&rt), 27);
+        assert_eq!(Driver::ALL.len(), 27);
         rt.shutdown().await.unwrap();
     }
 
@@ -5643,11 +5655,11 @@ mod tests {
     #[tokio::test]
     async fn disabling_service_routing_drops_one_driver() {
         // Gating works: turning off enable.service_routing removes exactly
-        // one spawned driver (26 → 25).
+        // one spawned driver (27 → 26).
         let mut cfg = ephemeral_test_config();
         cfg.controllers.enable.service_routing = false;
         let rt = Runtime::start(cfg).await.unwrap();
-        assert_eq!(running_drivers(&rt), 25);
+        assert_eq!(running_drivers(&rt), 26);
         assert!(
             rt.children()
                 .get(Child::Driver(Driver::ServiceRouting))
@@ -5693,6 +5705,7 @@ mod tests {
                 None
             )],
             Driver::PodDisruptionBudget => vec![file!("engenho-controllers/src/pdb.rs")],
+            Driver::ResourceQuota => vec![file!("engenho-controllers/src/resource_quota.rs")],
             Driver::Endpoints => vec![file!("engenho-controllers/src/endpoints.rs")],
             Driver::ServiceRouting => vec![file!("engenho-controllers/src/service_router.rs")],
             Driver::Gc => vec![file!("engenho-controllers/src/gc.rs")],

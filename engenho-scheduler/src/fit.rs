@@ -46,6 +46,7 @@
 
 use std::str::FromStr;
 
+use engenho_types::pod_resources::{Side, effective};
 use engenho_types::primitives::Quantity;
 use serde_json::Value;
 
@@ -116,100 +117,6 @@ pub fn node_allocatable(node: &Value) -> NodeResources {
     }
 }
 
-/// A cpu/memory pair in milli-units, the arithmetic of [`pod_requests`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Pair {
-    cpu: i128,
-    mem: i128,
-}
-
-impl Pair {
-    fn plus(self, other: Self) -> Self {
-        Self {
-            cpu: self.cpu.saturating_add(other.cpu),
-            mem: self.mem.saturating_add(other.mem),
-        }
-    }
-
-    /// Per-dimension maximum — upstream's `maxResourceList`.
-    fn max_each(self, other: Self) -> Self {
-        Self {
-            cpu: self.cpu.max(other.cpu),
-            mem: self.mem.max(other.mem),
-        }
-    }
-}
-
-/// How an init container runs, read from `initContainers[i].restartPolicy`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InitRole {
-    /// Absent: runs to completion before the next one starts.
-    Plain,
-    /// `Always`: a native sidecar (KEP-753) that keeps running beside the
-    /// app containers.
-    Sidecar,
-}
-
-/// Reads request quantities, latching `malformed` on the first value it
-/// cannot read as a non-negative quantity.
-#[derive(Default)]
-struct RequestReader {
-    malformed: bool,
-}
-
-impl RequestReader {
-    /// One quantity. Strings and JSON numbers are both quantities on the
-    /// wire. Anything else, an unparseable string, or a negative value is
-    /// malformed and contributes zero: a request can never credit a node.
-    fn quantity(&mut self, v: &Value) -> i128 {
-        let parsed = match v {
-            Value::String(s) => Quantity::from_str(s).ok(),
-            Value::Number(n) => Quantity::from_str(&n.to_string()).ok(),
-            _ => None,
-        }
-        .and_then(|q| q.milli_value());
-        match parsed {
-            Some(milli) if milli >= 0 => milli,
-            _ => {
-                self.malformed = true;
-                0
-            }
-        }
-    }
-
-    /// The `cpu` and `memory` entries of a `ResourceList`; an absent entry
-    /// is zero.
-    fn list(&mut self, list: Option<&Value>) -> Pair {
-        let mut read = |key: &str| {
-            list.and_then(|l| l.get(key))
-                .map_or(0, |v| self.quantity(v))
-        };
-        Pair {
-            cpu: read("cpu"),
-            mem: read("memory"),
-        }
-    }
-
-    /// A container's `resources.requests`.
-    fn container(&mut self, c: &Value) -> Pair {
-        self.list(c.pointer("/resources/requests"))
-    }
-
-    /// An init container's role. A `restartPolicy` other than `Always` is
-    /// rejected upstream; here it is malformed, and it is charged as a
-    /// sidecar, which is never less than the plain reading.
-    fn init_role(&mut self, c: &Value) -> InitRole {
-        match c.get("restartPolicy") {
-            None | Some(Value::Null) => InitRole::Plain,
-            Some(Value::String(s)) if s == "Always" => InitRole::Sidecar,
-            Some(_) => {
-                self.malformed = true;
-                InitRole::Sidecar
-            }
-        }
-    }
-}
-
 /// A Pod's effective resource requests — what it occupies on its node.
 ///
 /// Follows upstream's `PodRequests` (k8s.io/component-helpers/resource),
@@ -237,49 +144,12 @@ impl RequestReader {
 /// of what could be read, which is what a bound Pod is charged.
 #[must_use]
 pub fn pod_requests(pod: &Value) -> PodRequests {
-    let mut reader = RequestReader::default();
-    let spec = pod.get("spec");
-    let listed = |key: &str| {
-        spec.and_then(|s| s.get(key))
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice)
-    };
-
-    let mut total = listed("containers")
-        .iter()
-        .fold(Pair::default(), |acc, c| acc.plus(reader.container(c)));
-
-    let mut sidecars = Pair::default();
-    let mut init_peak = Pair::default();
-    for c in listed("initContainers") {
-        let own = reader.container(c);
-        let during = match reader.init_role(c) {
-            InitRole::Sidecar => {
-                total = total.plus(own);
-                sidecars = sidecars.plus(own);
-                sidecars
-            }
-            InitRole::Plain => own.plus(sidecars),
-        };
-        init_peak = init_peak.max_each(during);
-    }
-    let mut effective = total.max_each(init_peak);
-
-    if let Some(pod_level) = spec.and_then(|s| s.pointer("/resources/requests")) {
-        if let Some(cpu) = pod_level.get("cpu") {
-            effective.cpu = reader.quantity(cpu);
-        }
-        if let Some(mem) = pod_level.get("memory") {
-            effective.mem = reader.quantity(mem);
-        }
-    }
-
-    let effective = effective.plus(reader.list(spec.and_then(|s| s.get("overhead"))));
-
+    let read = effective(pod, Side::Requests, Some(&["cpu", "memory"]));
+    let of = |name: &str| read.amounts.get(name).copied().unwrap_or(0);
     PodRequests {
-        cpu_milli: effective.cpu,
-        mem_milli: effective.mem,
-        unparseable: reader.malformed,
+        cpu_milli: of("cpu"),
+        mem_milli: of("memory"),
+        unparseable: read.malformed,
     }
 }
 

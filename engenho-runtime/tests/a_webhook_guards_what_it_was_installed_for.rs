@@ -641,3 +641,111 @@ async fn a_policy_written_as_expressions_is_enforced() {
 
     rt.shutdown().await.unwrap();
 }
+
+const QUOTAS: &str = "/api/v1/namespaces/default/resourcequotas";
+
+fn quota(hard: Value) -> Value {
+    json!({
+        "apiVersion": "v1", "kind": "ResourceQuota",
+        "metadata": { "name": "share" }, "spec": { "hard": hard }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_namespace_given_a_share_is_refused_past_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, api) = boot(dir.path(), AdmissionWebhooks::Enforce).await;
+    api.make(QUOTAS, &quota(json!({ "pods": "3", "requests.cpu": "1" })))
+        .await;
+
+    let (status, said) = api.make_pod("silent", json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{said}");
+    assert_eq!(
+        said["message"],
+        "pods \"silent\" is forbidden: failed quota: share: must specify requests.cpu for: main"
+    );
+    api.make(
+        "/api/v1/namespaces/default/limitranges",
+        &json!({
+            "apiVersion": "v1", "kind": "LimitRange", "metadata": { "name": "sizes" },
+            "spec": { "limits": [{
+                "type": "Container",
+                "defaultRequest": { "cpu": "100m" }, "max": { "cpu": "500m" }
+            }] }
+        }),
+    )
+    .await;
+
+    let api = Arc::new(api);
+    let mut writers = tokio::task::JoinSet::new();
+    for n in 0..8 {
+        let api = api.clone();
+        writers.spawn(async move {
+            let name = ["pod-", &n.to_string()].concat();
+            api.make_pod(&name, json!({})).await
+        });
+    }
+    let answers = writers.join_all().await;
+    let (made, refused): (Vec<_>, Vec<_>) = answers
+        .iter()
+        .partition(|(status, _)| *status == StatusCode::CREATED);
+    assert_eq!(made.len(), 3, "{answers:?}");
+    let resources = &made[0].1["spec"]["containers"][0]["resources"];
+    assert_eq!(resources["requests"]["cpu"], "100m");
+    assert_eq!(resources["limits"]["cpu"], "500m");
+    for (status, said) in &refused {
+        assert_eq!(*status, StatusCode::FORBIDDEN, "{said}");
+        let said = said["message"].as_str().unwrap();
+        assert!(
+            said.ends_with(
+                "exceeded quota: share, requested: pods=1, used: pods=3, limited: pods=3"
+            ),
+            "{said}"
+        );
+    }
+    let share = [QUOTAS, "/share"].concat();
+    let (_, seen) = api.send(Method::GET, &share, None).await;
+    assert_eq!(
+        seen["status"]["used"],
+        json!({ "pods": "3", "requests.cpu": "300m" })
+    );
+
+    let one = [PODS, "/", made[0].1["metadata"]["name"].as_str().unwrap()].concat();
+    let now = json!({ "gracePeriodSeconds": 0 });
+    let (status, _) = api.send(Method::DELETE, &one, Some(&now)).await;
+    assert_eq!(status, StatusCode::OK);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let (status, said) = api.make_pod("again", json!({})).await;
+        if status == StatusCode::CREATED {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "room that came free is never given: {said}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let mut big = json!({
+        "apiVersion": "v1", "kind": "Pod", "metadata": { "name": "big" },
+        "spec": { "containers": [{
+            "name": "main", "image": "podinfo:6", "resources": { "limits": { "cpu": "2" } }
+        }] }
+    });
+    let (status, said) = api.send(Method::POST, PODS, Some(&big)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        said["message"],
+        "pods \"big\" is forbidden: maximum cpu usage per Container is 500m, but limit is more"
+    );
+    big["metadata"]["namespace"] = json!("kube-system");
+    let elsewhere = "/api/v1/namespaces/kube-system/pods";
+    let (status, said) = api.send(Method::POST, elsewhere, Some(&big)).await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    assert_eq!(
+        said["spec"]["containers"][0]["resources"]["requests"]["cpu"],
+        "2"
+    );
+    rt.shutdown().await.unwrap();
+}

@@ -1015,6 +1015,7 @@ components:
         - job
         - cron_job
         - pod_disruption_budget
+        - resource_quota
         - endpoints
         - service_routing
         - gc
@@ -1045,6 +1046,7 @@ components:
         - job
         - cron_job
         - pod_disruption_budget
+        - resource_quota
         - endpoints
         - service_routing
         - gc
