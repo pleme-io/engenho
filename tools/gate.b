@@ -6,7 +6,7 @@ The one way a change of engenho is compiled, tested and landed. A stage is a lis
 """
 
 use("moji", %i[lines substring trim])
-use("retsu", %i[first is_empty last])
+use("retsu", %i[first is_empty last rest])
 use("ronri", [:any])
 use("settei", [:merge])
 use("shisutemu", %i[status_of stderr_of stdout_of strip_ansi])
@@ -136,16 +136,19 @@ def build_argv(stage, builder, rev)
 end
 
 @doc """
-verdict_of: what a finished build says. A builder that was not reached, or a build that was killed, proves nothing about the change: it is blind, and never red.
+verdict_of: what a finished build says. A builder that was not reached, or a build that was killed, proves nothing about the change: it is blind, and never red. A builder that named its own failure was reached, whatever status came back.
 
     verdict_of(0, "") #=> :pass
     verdict_of(255, "") #=> :blind
     verdict_of(1, "error: test failed") #=> :fail
+    verdict_of(255, "Reason: builder failed with exit code 101.") #=> :fail
 """
 def verdict_of(status, log)
   if status == 0
     :pass
-  elsif status == 255 or killed?(log)
+  elsif killed?(log)
+    :blind
+  elsif status == 255 and not contains?(log, "builder failed with exit code")
     :blind
   else
     :fail
@@ -321,11 +324,77 @@ def exit_of(verdict)
   end
 end
 
+@doc """
+spec_programs: what the spec answers, and the program that answers it.
+"""
+def spec_programs()
+  [
+    [
+      "next",
+      ["next.b"],
+      "what can be built now, the debt that opens the most first"
+    ],
+    ["lacks", %w[next.b lacks], "the promises commit REV does not keep"],
+    ["check", ["check.b"], "where the spec and the code part"],
+    ["render", ["render.b"], "write spec/MAP.md from the spec"]
+  ]
+end
+
+@doc """
+spec_argv: the program and arguments for a word the spec answers, or nil when it answers no such word.
+
+    spec_argv("lacks", ["abc"]) #=> ["spec/next.b", "lacks", "abc"]
+    spec_argv("compile", []) #=> nil
+"""
+def spec_argv(command, more)
+  found = filter((p) -> first(p) == command, spec_programs)
+  if is_empty(found)
+    nil
+  else
+    program = first(found)[1]
+    flatten([["spec/#{first(program)}"], rest(program), more])
+  end
+end
+
+@doc """
+words_ref: the shared spec words at the commit the lock names.
+"""
+def words_ref(lock)
+  node = json_get(
+    json_get(json_get(json_get(lock, :nodes), :root), :inputs),
+    "bidama-tsukiawase"
+  )
+  at = json_get(json_get(json_get(lock, :nodes), node), :locked)
+  "github:#{json_get(at, "owner")}/#{json_get(at, "repo")}/#{json_get(at, "rev")}"
+end
+
+@doc """
+ask_the_spec: run one of the spec's programs with the blue this node has and the words the lock names; nothing is built.
+"""
+def ask_the_spec(program)
+  ref = words_ref(json_parse(read_file("flake.lock")))
+  got = exec_capture("nix", "flake", "prefetch", "--json", ref)
+  if status_of(got) == 0
+    words = json_get(json_parse(stdout_of(got)), :storePath)
+    exec_into(
+      [["BLUE_PATH", "#{words}/bidamas:spec"]],
+      "blue",
+      "run",
+      "--quiet",
+      *program
+    )
+  else
+    say(trim(stderr_of(got)))
+    exit_with(2)
+  end
+end
+
 def usage()
   say("gate STAGE [REV] [BUILDER] [CORES]    REV is HEAD, BUILDER is rio, CORES what the stage takes")
   map((s) -> say("  #{s[:name]}: #{s[:says]}"), stages)
   say("  all: every stage main asks for")
   say("  land: all, then main moves to REV")
+  map((p) -> say("  #{first(p)}: #{p[2]}"), spec_programs)
   exit_with(2)
 end
 
@@ -353,6 +422,10 @@ end
 
 def main()
   command = given(0, "")
+  asked = spec_argv(command, rest(argv))
+  if not asked.nil?
+    ask_the_spec(asked)
+  end
   wanted = stages_of(command)
   if is_empty(wanted)
     usage
@@ -392,6 +465,12 @@ test "a build that was killed is blind and a build that failed is red"
   assert verdict_of(1, "error[E0063]: missing field") == :fail
 end
 
+test "a builder that named its failure is red though the line to it broke"
+  assert verdict_of(255, "Reason: builder failed with exit code 101.") == :fail
+  assert verdict_of(255, "Connection closed by remote host") == :blind
+  assert verdict_of(255, "builder failed with exit code 137.") == :blind
+end
+
 test "a log is told by its errors and what stands below them"
   log = unlines(
     ["a> Compiling x", "a> error[E0063]: missing field", "a>   --> src/a.rs:3"]
@@ -409,4 +488,12 @@ end
 test "a log is kept under its commit and its stage"
   assert log_path("/t", "0123456789abcdef", {name: "shape"}) ==
     "/t/engenho-gate-012345678-shape.log"
+end
+
+test "the shared words are read at the commit the lock names"
+  node = "{\"locked\":{\"owner\":\"o\",\"repo\":\"r\",\"rev\":\"v\"}}"
+  root = "{\"inputs\":{\"bidama-tsukiawase\":\"t\"}}"
+  assert words_ref(
+    json_parse("{\"nodes\":{\"root\":#{root},\"t\":#{node}}}")
+  ) == "github:o/r/v"
 end

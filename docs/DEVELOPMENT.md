@@ -27,9 +27,27 @@ flowchart LR
 | ❌ | the change is wrong; the lines below it say where | fix, commit, push, run the stage again |
 | ⚠️ | the builder was not reached, or it killed the build | nothing is known; look at its memory, name the other builder, or give fewer cores |
 
+## One promise, from owed to running
+
+```mermaid
+flowchart LR
+  owed["⚪ owed"] -->|"a test of its name<br/>passes"| kept["🟢 kept"]
+  kept -->|gate land| landed["🟢 on main"]
+  landed -->|"a node's pin moves"| running["🟢 running"]
+  running -->|"seen on that node"| proven["✅ delivered"]
+```
+
+| Ask | Run |
+|---|---|
+| what can be built now, and how much waits behind it? | `./tools/gate.b next [RUNG]` |
+| do the spec and the code agree? | `./tools/gate.b check` |
+| which promises does a machine not have yet? | `./tools/gate.b lacks REV`, with the commit it runs |
+
+Take the debt that opens the most, unless a machine needs another one sooner. One debt is one commit: the test first, seen red, then the code, then the spec. A promise is **delivered** when it was seen on a machine, not when `main` has it: say what was looked at.
+
 ## The five steps
 
-1. **Spec.** Pick a debt from [`spec/MAP.md`](../spec/MAP.md) that waits for nothing, or add one. `nix run .#spec-check` says what is owed.
+1. **Spec.** Take the first of `./tools/gate.b next`, or add a debt. All of them: [`spec/MAP.md`](../spec/MAP.md).
 2. **Code.** The test has exactly the debt's name. In the same commit the debt becomes a promise ([`spec/README.md`](../spec/README.md)), and a gap that upstream Kubernetes does not have gets its row in [`QUALIFICATION.md`](QUALIFICATION.md). New behaviour has a knob, and the knob is in `nix/typed-config.nix` too.
 3. **Push.** `cargo fmt --all`; after a change of `Cargo.toml` or `Cargo.lock`, `gen build .`. Work is pushed on a branch, never held on a local `main`.
 4. **Land.** After each change run `compile`; it takes minutes and `tests` takes the better part of an hour. Land after a few changes, not after twenty: errors hide behind each other, and a stack nobody has tested is not progress.

@@ -26,9 +26,9 @@ flowchart LR
 
 | Step | Do | Proof |
 |---|---|---|
-| 1 | `nix run .#spec-check`. If a line is printed, settle it first | `the spec and the code agree` |
+| 1 | `./tools/gate.b check`. If a line is printed, settle it first; `next` says what to build | `the spec and the code agree` |
 | 2 | Edit `spec/shiyou` | its own tests |
-| 3 | `nix run .#spec-render` | the `spec` flake check |
+| 3 | `./tools/gate.b render` | the `spec` flake check |
 | 4 | Write the code, with a test named as the spec names it | step 1 again |
 
 ## What the check compares
