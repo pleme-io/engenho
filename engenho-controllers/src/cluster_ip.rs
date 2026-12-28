@@ -21,15 +21,16 @@
 //! side effect — "what VIPs are currently held by live Services?" — is
 //! abstracted behind the [`ServiceIpSource`] trait (production: read the
 //! store; test: a static list). That seam is also what makes the
-//! allocation **restart-persistent + collision-free by construction**:
-//! every allocation reseeds the in-use set from the live Service set, so
-//! a freshly-restarted process recomputes the held VIPs from the durable
-//! store rather than from a lost in-memory counter. The Services are the
-//! ledger; the one addition is the short-lived set of VIPs this process has
-//! granted to creates that have not committed yet, held under one lock so
-//! concurrent creates (Helm creates a chart's Services in parallel) cannot
-//! all draw the same lowest free VIP. A grant leaves that set when its
-//! Service appears in the store, or after [`GRANT_TTL`] if it never does.
+//! allocation **restart-persistent + collision-free by construction**.
+//!
+//! ## Given once, whichever member is asked
+//!
+//! An address is held by an `IPAddress` object of its own name, as upstream's
+//! allocator holds it, made only where none is there. So the history says who
+//! has it: two members asked at one instant both try the lowest free address,
+//! and the second to be written takes the next. An address whose Service is
+//! gone, or was never written, is let go after [`GRANT_TTL`], by whoever next
+//! needs one and has read as far as the system has.
 //!
 //! ## Rules (upstream parity)
 //!
@@ -39,27 +40,31 @@
 //!   * `clusterIP: "None"` (headless) ⇒ left untouched. No VIP.
 //!   * `type: ExternalName` ⇒ left untouched. No VIP.
 //!   * `clusterIP` already a concrete IP (operator pinned it) ⇒ left
-//!     untouched (honored as-is; the in-use set already accounts for it
-//!     on the next allocation because it's a live Service).
+//!     untouched, and refused when another Service has it.
+//!   * a replaced Service that names no `clusterIP` ⇒ keeps the one it has.
 //!   * Pool exhaustion ⇒ a typed [`Deny`] (NOT a silent unallocated
 //!     Service) — the operator sees the exhaustion, never a half-built
 //!     object.
 //!
 //! [`Deny`]: crate::admission::AdmissionDecision::Deny
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use engenho_config::parse_ipv4_cidr;
 use engenho_store::StoreMesh;
-use serde_json::Value;
+use engenho_store::command::{Reason, ResourceCommand, TxnCompare, TxnOp};
+use engenho_store::resource::ResourceKey;
+use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::admission::{
-    AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook,
+    AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook, Refusal,
 };
+use crate::effect::Effect;
+use crate::status::resource_version_of;
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  Errors.
@@ -278,61 +283,173 @@ pub fn classify_service(svc: &Value) -> ServiceVipDisposition {
 //  The Environment seam (restart-persistence + collision-freedom).
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Source of the VIPs currently held by live Services. Production reads
-/// the store; tests pass a static list. The webhook reseeds the
-/// allocator from this on EVERY allocation, so the durable Service set is
-/// the single source of truth — no separate allocation ledger, and a
-/// restarted process recomputes the held set rather than losing a counter.
+/// The addresses of the service range that are held, and the way to hold one
+/// more. Production is the store; a test is a list.
 #[async_trait]
 pub trait ServiceIpSource: Send + Sync {
-    /// Every `spec.clusterIP` (+ `spec.clusterIPs`) string currently held
-    /// by a live Service. Headless ("None") and empty values are caller-
-    /// filtered, so this may include "None"/"" — the allocator's
-    /// [`ClusterIpAllocator::reserve`] ignores anything not a real VIP in
-    /// range.
+    /// Every address that is held. May name "None", "" and addresses out of
+    /// range, which [`ClusterIpAllocator::reserve`] ignores.
     async fn held_cluster_ips(&self) -> Vec<String>;
+
+    /// Hold `ip` for the Service `by`. `false` when something else has it.
+    ///
+    /// # Errors
+    ///
+    /// The address could be neither taken nor found taken.
+    async fn take(&self, ip: &str, by: &ResourceKey) -> Result<bool, AdmissionError>;
 }
 
-/// Production [`ServiceIpSource`] — reads `spec.clusterIP` +
-/// `spec.clusterIPs` off every live Service in the store.
+const GRANT_TTL: Duration = Duration::from_secs(120);
+const CURRENT_WITHIN: Duration = Duration::from_secs(5);
+const ADDRESS: (&str, &str, &str) = ("networking.k8s.io", "v1", "IPAddress");
+
+/// Production [`ServiceIpSource`]: the Services and the `IPAddress` objects
+/// of the store.
 pub struct StoreServiceIpSource {
     store: Arc<StoreMesh>,
+    grant_ttl: Duration,
 }
 
 impl StoreServiceIpSource {
     /// New source over `store`.
     #[must_use]
     pub fn new(store: Arc<StoreMesh>) -> Self {
-        Self { store }
+        Self {
+            store,
+            grant_ttl: GRANT_TTL,
+        }
     }
+
+    /// The same source, letting an address go `ttl` after it was taken when
+    /// no Service has it.
+    #[must_use]
+    pub fn with_grant_ttl(mut self, ttl: Duration) -> Self {
+        self.grant_ttl = ttl;
+        self
+    }
+
+    async fn in_services(&self) -> Vec<(ResourceKey, String)> {
+        let services = self.store.list("", "v1", "Service", None).await;
+        let mut held = Vec::new();
+        for (key, service) in services {
+            let one = service.pointer("/spec/clusterIP");
+            let more = service
+                .pointer("/spec/clusterIPs")
+                .and_then(Value::as_array);
+            let ips: BTreeSet<&str> = one
+                .into_iter()
+                .chain(more.into_iter().flatten())
+                .filter_map(Value::as_str)
+                .collect();
+            held.extend(ips.into_iter().map(|ip| (key.clone(), ip.to_string())));
+        }
+        held
+    }
+
+    async fn served(&self) -> BTreeSet<String> {
+        let held = self.in_services().await;
+        held.into_iter().map(|(_, ip)| ip).collect()
+    }
+
+    /// Let `address` go as it was read. `false` when it moved or could not be.
+    async fn let_go(&self, key: ResourceKey, address: &Value) -> bool {
+        let Some(revision) = resource_version_of(address) else {
+            return false;
+        };
+        let applied = self
+            .store
+            .propose(ResourceCommand::Txn {
+                compares: vec![TxnCompare::ModRevisionEq {
+                    key: key.clone(),
+                    revision,
+                }],
+                success: vec![TxnOp::Delete { key }],
+                failure: Vec::new(),
+                reason: Reason::Admission,
+            })
+            .await;
+        applied.is_ok_and(|applied| Effect::of(applied.op).landed())
+    }
+}
+
+fn address_key(ip: &str) -> ResourceKey {
+    let (group, version, kind) = ADDRESS;
+    ResourceKey::cluster_scoped(group, version, kind, ip)
+}
+
+fn address_of(ip: &str, by: &ResourceKey) -> Value {
+    json!({
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "IPAddress",
+        "metadata": {
+            "name": ip,
+            "labels": {
+                "ipaddress.kubernetes.io/managed-by": "ipallocator.k8s.io",
+                "ipaddress.kubernetes.io/ip-family": "IPv4"
+            }
+        },
+        "spec": { "parentRef": {
+            "group": "", "resource": "services",
+            "namespace": by.namespace, "name": by.name
+        } }
+    })
 }
 
 #[async_trait]
 impl ServiceIpSource for StoreServiceIpSource {
     async fn held_cluster_ips(&self) -> Vec<String> {
-        let services = self.store.list("", "v1", "Service", None).await;
-        let mut ips = Vec::new();
-        for (_key, svc) in services {
-            if let Some(ip) = svc
-                .get("spec")
-                .and_then(|s| s.get("clusterIP"))
+        let (group, version, kind) = ADDRESS;
+        let addresses = self.store.list(group, version, kind, None).await;
+        let mut held = self.served().await;
+        let (idle, taken): (Vec<_>, Vec<_>) = addresses.into_iter().partition(|(key, address)| {
+            let made = address.pointer("/metadata/creationTimestamp");
+            let age = made
                 .and_then(Value::as_str)
-            {
-                ips.push(ip.to_string());
-            }
-            if let Some(arr) = svc
-                .get("spec")
-                .and_then(|s| s.get("clusterIPs"))
-                .and_then(Value::as_array)
-            {
-                for v in arr {
-                    if let Some(ip) = v.as_str() {
-                        ips.push(ip.to_string());
-                    }
-                }
+                .and_then(engenho_types::time::age_since_rfc3339);
+            !held.contains(&key.name) && age.is_some_and(|age| age >= self.grant_ttl)
+        });
+        held.extend(taken.into_iter().map(|(key, _)| key.name));
+        if idle.is_empty() {
+            return held.into_iter().collect();
+        }
+        // This member may be behind: its Service may be written and unread.
+        let current = self.store.linearizable_revision(CURRENT_WITHIN).await;
+        let served = self.served().await;
+        for (key, address) in idle {
+            let ip = key.name.clone();
+            let free = current.is_ok() && !served.contains(&ip) && self.let_go(key, &address).await;
+            if !free {
+                held.insert(ip);
             }
         }
-        ips
+        held.into_iter().collect()
+    }
+
+    async fn take(&self, ip: &str, by: &ResourceKey) -> Result<bool, AdmissionError> {
+        let served = self.in_services().await;
+        if served.iter().any(|(key, held)| held == ip && key != by) {
+            return Ok(false);
+        }
+        let key = address_key(ip);
+        let ours = address_of(ip, by);
+        let applied = self
+            .store
+            .propose(ResourceCommand::Txn {
+                compares: vec![TxnCompare::NotExists { key: key.clone() }],
+                success: vec![TxnOp::Put {
+                    key: key.clone(),
+                    value: ours.clone(),
+                }],
+                failure: Vec::new(),
+                reason: Reason::Admission,
+            })
+            .await
+            .map_err(|e| AdmissionError::Backend(e.to_string()))?;
+        if Effect::of(applied.op).landed() {
+            return Ok(true);
+        }
+        let there = self.store.get(&key).await;
+        Ok(there.is_some_and(|there| there["spec"]["parentRef"] == ours["spec"]["parentRef"]))
     }
 }
 
@@ -356,15 +473,7 @@ pub struct ClusterIpDefaultingWebhook {
     cidr: String,
     /// The live-VIP source (reseeded per allocation).
     source: Arc<dyn ServiceIpSource>,
-    /// VIPs handed out and not yet seen on a stored Service, with when.
-    /// Reviews run under this lock, so two creates in flight at once
-    /// cannot both draw the lowest free VIP before either commits.
-    granted: tokio::sync::Mutex<BTreeMap<String, Instant>>,
-    /// How long a grant holds its VIP without appearing in the store.
-    grant_ttl: Duration,
 }
-
-const GRANT_TTL: Duration = Duration::from_secs(120);
 
 impl ClusterIpDefaultingWebhook {
     /// New webhook over `cidr` reading live VIPs from `source`.
@@ -373,17 +482,7 @@ impl ClusterIpDefaultingWebhook {
         Self {
             cidr: cidr.into(),
             source,
-            granted: tokio::sync::Mutex::new(BTreeMap::new()),
-            grant_ttl: GRANT_TTL,
         }
-    }
-
-    /// The same webhook with grants held for `ttl` instead of
-    /// [`GRANT_TTL`].
-    #[must_use]
-    pub fn with_grant_ttl(mut self, ttl: Duration) -> Self {
-        self.grant_ttl = ttl;
-        self
     }
 
     /// Whether `key` names a core/v1 Service.
@@ -410,41 +509,52 @@ impl AdmissionWebhook for ClusterIpDefaultingWebhook {
             return Ok(AdmissionDecision::Allow);
         };
 
-        match classify_service(svc) {
-            ServiceVipDisposition::NeedsAllocation => {}
-            // Headless / ExternalName / already-pinned: untouched.
-            _ => return Ok(AdmissionDecision::Allow),
-        }
-
-        // Build a fresh allocator + reseed it from the live Service VIPs.
-        // This is the restart-persistence + collision-freedom step: the
-        // durable Service set is the ledger.
-        let mut allocator = match ClusterIpAllocator::new(&self.cidr) {
-            Ok(a) => a,
-            Err(e) => {
-                // A misconfigured CIDR is a typed backend error — the
-                // chain's FailClosed/FailOpen mode governs it, never a
-                // silent unallocated Service.
-                return Err(AdmissionError::Backend(e.to_string()));
+        let named = |of: &Value| {
+            let ip = of.pointer("/spec/clusterIP").and_then(Value::as_str);
+            ip.unwrap_or_default().to_string()
+        };
+        let had = request.current.as_ref().map(named).unwrap_or_default();
+        let mut allocator = ClusterIpAllocator::new(&self.cidr)
+            .map_err(|e| AdmissionError::Backend(e.to_string()))?;
+        let vip = match classify_service(svc) {
+            ServiceVipDisposition::Headless | ServiceVipDisposition::ExternalName => {
+                return Ok(AdmissionDecision::Allow);
+            }
+            ServiceVipDisposition::AlreadyAssigned => {
+                let asked = named(svc);
+                let ours = allocator.reserve(&asked) && asked != had && !request.dry_run;
+                if ours {
+                    // Lets go what no Service has any more, this one with it.
+                    let _ = self.source.held_cluster_ips().await;
+                }
+                if ours && !self.source.take(&asked, &request.key).await? {
+                    let why = [
+                        "spec.clusterIPs: Invalid value: [\"",
+                        &asked,
+                        "\"]: failed to allocate IP ",
+                        &asked,
+                        ": provided IP is already allocated",
+                    ];
+                    return Ok(AdmissionDecision::Refused(Refusal::Invalid, why.concat()));
+                }
+                return Ok(AdmissionDecision::Allow);
+            }
+            ServiceVipDisposition::NeedsAllocation if ip_to_u32(&had).is_some() => had,
+            ServiceVipDisposition::NeedsAllocation => {
+                for ip in self.source.held_cluster_ips().await {
+                    allocator.reserve(&ip);
+                }
+                loop {
+                    let ip = match allocator.allocate() {
+                        Ok(ip) => ip,
+                        Err(e) => return Ok(AdmissionDecision::Deny(e.to_string())),
+                    };
+                    if request.dry_run || self.source.take(&ip, &request.key).await? {
+                        break ip;
+                    }
+                }
             }
         };
-        let mut granted = self.granted.lock().await;
-        let held: BTreeSet<String> = self.source.held_cluster_ips().await.into_iter().collect();
-        granted.retain(|ip, at| !held.contains(ip) && at.elapsed() < self.grant_ttl);
-        for ip in held.iter().chain(granted.keys()) {
-            allocator.reserve(ip);
-        }
-
-        let vip = match allocator.allocate() {
-            Ok(ip) => ip,
-            Err(e) => {
-                // Pool exhausted → Deny (the operator sees it). NOT a
-                // silently unallocated Service.
-                return Ok(AdmissionDecision::Deny(e.to_string()));
-            }
-        };
-        granted.insert(vip.clone(), Instant::now());
-        drop(granted);
 
         // Stamp the VIP onto a clone of the proposed object: spec.clusterIP
         // (legacy single) + spec.clusterIPs[0] (dual-stack-aware list).
@@ -469,17 +579,21 @@ impl AdmissionWebhook for ClusterIpDefaultingWebhook {
     }
 }
 
-/// A static [`ServiceIpSource`] for tests — a fixed list of held VIPs.
-#[derive(Clone, Default)]
+/// A [`ServiceIpSource`] for tests: a list, and what was taken since.
+#[derive(Default)]
 pub struct StaticServiceIpSource {
     ips: Vec<String>,
+    taken: std::sync::Mutex<std::collections::BTreeMap<String, ResourceKey>>,
 }
 
 impl StaticServiceIpSource {
     /// New source holding `ips`.
     #[must_use]
     pub fn new(ips: Vec<String>) -> Self {
-        Self { ips }
+        Self {
+            ips,
+            ..Self::default()
+        }
     }
 }
 
@@ -488,13 +602,19 @@ impl ServiceIpSource for StaticServiceIpSource {
     async fn held_cluster_ips(&self) -> Vec<String> {
         self.ips.clone()
     }
+
+    async fn take(&self, ip: &str, by: &ResourceKey) -> Result<bool, AdmissionError> {
+        let mut taken = self.taken.lock().map_err(|_| {
+            AdmissionError::Backend("a test panicked while it took an address".into())
+        })?;
+        let holder = taken.entry(ip.to_string()).or_insert_with(|| by.clone());
+        Ok(holder == by && !self.ips.iter().any(|held| held == ip))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engenho_store::resource::ResourceKey;
-    use serde_json::json;
 
     // ── allocator core ───────────────────────────────────────────────
 
@@ -792,10 +912,11 @@ mod tests {
         let reviews = ["grafana", "kube-state-metrics", "operator"].map(|name| {
             let wh = wh.clone();
             tokio::spawn(async move {
-                let req = svc_request(json!({
+                let mut req = svc_request(json!({
                     "kind": "Service", "apiVersion": "v1",
                     "metadata": {"name": name}, "spec": {"ports": [{"port": 80}]}
                 }));
+                req.key.name = name.into();
                 vip_of(wh.review(&req).await.unwrap())
             })
         });
@@ -807,16 +928,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_grant_that_never_committed_returns_to_the_pool_after_its_ttl() {
+    async fn an_address_named_by_two_services_is_refused_to_the_second() {
         let source = Arc::new(StaticServiceIpSource::new(vec![]));
-        let wh = ClusterIpDefaultingWebhook::new("10.97.0.0/16", source)
-            .with_grant_ttl(std::time::Duration::ZERO);
-        let req = svc_request(json!({
-            "kind": "Service", "apiVersion": "v1",
-            "metadata": {"name": "a"}, "spec": {"ports": [{"port": 80}]}
-        }));
-        assert_eq!(vip_of(wh.review(&req).await.unwrap()), "10.97.0.1");
-        assert_eq!(vip_of(wh.review(&req).await.unwrap()), "10.97.0.1");
+        let wh = ClusterIpDefaultingWebhook::new("10.96.0.0/12", source);
+        let pinned = json!({ "spec": { "clusterIP": "10.96.7.7" } });
+        let mut req = svc_request(pinned.clone());
+        assert_eq!(wh.review(&req).await.unwrap(), AdmissionDecision::Allow);
+        req.key.name = "other".into();
+        let refused = wh.review(&req).await.unwrap();
+        assert!(
+            matches!(&refused, AdmissionDecision::Refused(Refusal::Invalid, why)
+                if why.contains("already allocated")),
+            "{refused:?}"
+        );
+        req.current = Some(pinned);
+        assert_eq!(wh.review(&req).await.unwrap(), AdmissionDecision::Allow);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_service_keeps_its_address() {
+        let source = Arc::new(StaticServiceIpSource::new(vec!["10.96.0.9".into()]));
+        let wh = ClusterIpDefaultingWebhook::new("10.96.0.0/12", source);
+        let mut req = svc_request(json!({ "spec": { "ports": [{ "port": 80 }] } }));
+        req.current = Some(json!({ "spec": { "clusterIP": "10.96.0.9" } }));
+        assert_eq!(vip_of(wh.review(&req).await.unwrap()), "10.96.0.9");
     }
 
     #[test]

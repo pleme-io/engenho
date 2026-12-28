@@ -733,6 +733,20 @@ pub const KIND_CATALOG: &[KindEntry] = &[
         opaque: false,
         subresources: &[],
     },
+    KindEntry {
+        kind: "IPAddress",
+        openapi_key: "",
+        group: "networking.k8s.io",
+        version: "v1",
+        resource: "ipaddresses",
+        cluster_scoped: true,
+        module: "",
+        short_names: &["ip"],
+        singular: "ipaddress",
+        categories: &[],
+        opaque: true,
+        subresources: &[],
+    },
     // ── storage.k8s.io/v1 — StorageClass / CSI* / VolumeAttachment ──────
     // PV/PVC binder + CSI plumbing are separate bricks; serving the kinds
     // is this brick's scope.

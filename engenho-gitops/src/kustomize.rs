@@ -10,7 +10,7 @@ use crate::conditions::Reason;
 
 const KUSTOMIZATION_FILES: [&str; 3] = ["kustomization.yaml", "kustomization.yml", "Kustomization"];
 
-const CLUSTER_SCOPED: [&str; 20] = [
+const CLUSTER_SCOPED: [&str; 21] = [
     "Namespace",
     "Node",
     "PersistentVolume",
@@ -20,6 +20,7 @@ const CLUSTER_SCOPED: [&str; 20] = [
     "StorageClass",
     "PriorityClass",
     "IngressClass",
+    "IPAddress",
     "RuntimeClass",
     "CSIDriver",
     "CSINode",

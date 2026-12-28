@@ -371,6 +371,11 @@ def promises()
       ],
       [
         :truth,
+        "an address is given once whichever member is asked",
+        "An object of its own holds each one, made only where none is, so the history says whose it is."
+      ],
+      [
+        :truth,
         "a namespace given a share is refused past it",
         "`ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go."
       ],

@@ -520,7 +520,7 @@ def rungs()
     },
     {
       name: :join,
-      owes: 16,
+      owes: 15,
       gives: "a second machine joins with the binary we ship"
     },
     {
@@ -954,12 +954,6 @@ def owed()
       ],
       [
         :join,
-        "an address is given once whichever member is asked",
-        "What one member gave and has not yet written is known to it alone today.",
-        []
-      ],
-      [
-        :join,
         "a reader is told how old its answer is",
         "A member that fell behind says so; a strict read asks the majority.",
         []
@@ -970,7 +964,6 @@ def owed()
         "An elastic machine is a full member from the moment it is admitted.",
         [
           "a machine joins without holding the system key",
-          "an address is given once whichever member is asked",
           "a reader is told how old its answer is"
         ]
       ],

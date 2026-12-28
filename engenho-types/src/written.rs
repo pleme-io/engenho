@@ -71,6 +71,7 @@ pub const KIND_STATUSES: &[KindStatus] = kind_statuses! {
     "networking.k8s.io" "Ingress" => Facts,
     "networking.k8s.io" "IngressClass" => Absent,
     "networking.k8s.io" "NetworkPolicy" => Absent,
+    "networking.k8s.io" "IPAddress" => Absent,
     "storage.k8s.io" "StorageClass" => Absent,
     "storage.k8s.io" "CSINode" => Absent,
     "storage.k8s.io" "CSIDriver" => Absent,

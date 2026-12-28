@@ -1013,7 +1013,8 @@ impl StoreMesh {
         }
     }
 
-    async fn wait_for_a_known_leader(&self, within: Duration) {
+    /// Wait until this member knows of a leader, or `within` elapses.
+    pub async fn wait_for_a_known_leader(&self, within: Duration) {
         let mut metrics = self.raft.metrics();
         let _ =
             tokio::time::timeout(within, metrics.wait_for(|m| m.current_leader.is_some())).await;

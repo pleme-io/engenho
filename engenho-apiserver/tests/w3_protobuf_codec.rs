@@ -1323,7 +1323,7 @@ fn every_payload_row_names_a_covered_kind() {
 }
 
 /// The coverage census, pinned: 31 served kinds have a vendored message and
-/// 25 do not. The 25 are answered in JSON when the client takes JSON (every
+/// 26 do not. The 26 are answered in JSON when the client takes JSON (every
 /// client-go client does) and refused with 415 as a protobuf request body.
 /// Vendoring a group into engenho-kube-proto moves kinds from the second
 /// list to the first, and this test is where that is recorded.
@@ -1353,6 +1353,7 @@ fn the_protobuf_coverage_census() {
             "discovery.k8s.io/v1/EndpointSlice",
             "flowcontrol.apiserver.k8s.io/v1/FlowSchema",
             "flowcontrol.apiserver.k8s.io/v1/PriorityLevelConfiguration",
+            "networking.k8s.io/v1/IPAddress",
             "networking.k8s.io/v1/Ingress",
             "networking.k8s.io/v1/IngressClass",
             "networking.k8s.io/v1/NetworkPolicy",
