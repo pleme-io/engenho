@@ -212,3 +212,67 @@ async fn a_node_without_the_cluster_key_or_name_is_refused_and_never_becomes_a_m
     misnamed.mesh.terminate().await.unwrap();
     a.mesh.terminate().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_that_was_let_go_learns_it_and_its_key_opens_nothing() {
+    let ca_key = b"the shared cluster CA key";
+    let a = Member::form(gate(ca_key)).await;
+    let b = Member::start(gate(ca_key)).await;
+    b.join(&[&a]).await;
+    let c = Member::start(gate(ca_key)).await;
+    c.join(&[&b]).await;
+    let at = write(&a, "three-members").await;
+    for member in [&b, &c] {
+        assert!(reads(member, "three-members", at).await);
+        assert!(!member.mesh.was_let_go().await);
+    }
+    assert!(!a.mesh.was_let_go().await);
+
+    a.mesh.let_go(c.id()).await.unwrap();
+    let deadline = tokio::time::Instant::now() + BOUND;
+    let forgot = |member: &Member| {
+        PeerTable::open(member.dir.path().join(PeerTable::FILE))
+            .unwrap()
+            .get(c.id())
+            .is_none()
+    };
+    while !(forgot(&a) && forgot(&b) && c.mesh.was_let_go().await) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "a forgot: {}, b forgot: {}",
+            forgot(&a),
+            forgot(&b)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!a.mesh.was_let_go().await && !b.mesh.was_let_go().await);
+
+    let refused = tokio::time::timeout(
+        Duration::from_secs(3),
+        c.mesh.propose(ResourceCommand::put(
+            config_map("from-who-left"),
+            json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "from-who-left", "namespace": "default"}}),
+            Reason::Operator,
+        )),
+    )
+    .await;
+    assert!(!matches!(refused, Ok(Ok(_))), "{refused:?}");
+    assert!(a.mesh.get(&config_map("from-who-left")).await.is_none());
+
+    for member in [c, b, a] {
+        member.mesh.terminate().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_that_nobody_answers_was_not_let_go() {
+    let ca_key = b"the shared cluster CA key";
+    let a = Member::form(gate(ca_key)).await;
+    let b = Member::start(gate(ca_key)).await;
+    b.join(&[&a]).await;
+    let at = write(&a, "both").await;
+    assert!(reads(&b, "both", at).await);
+    a.mesh.terminate().await.unwrap();
+    assert!(!b.mesh.was_let_go().await);
+    b.mesh.terminate().await.unwrap();
+}

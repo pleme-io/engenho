@@ -210,6 +210,8 @@ mod tests {
             Driver::Gc,
             Driver::Namespace,
             Driver::NodeLifecycle,
+            Driver::Leaving,
+            Driver::Seats,
             Driver::Endpoints,
         ] {
             assert_eq!(driver.placement(), Placement::Leader, "{driver:?}");
@@ -222,6 +224,7 @@ mod tests {
             Driver::CsiRegistrar,
             Driver::NodeManifests,
             Driver::CertRenewal,
+            Driver::Standing,
             Driver::NetworkPolicy,
         ] {
             assert_eq!(driver.placement(), Placement::EveryNode, "{driver:?}");

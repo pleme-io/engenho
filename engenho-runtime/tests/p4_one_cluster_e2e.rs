@@ -117,6 +117,7 @@ fn config(
         claim_path: None,
         identity_key_path: data_dir.join("mesh").join("node.key"),
         seeds,
+        seats: 3,
     });
     cfg.fabric = Fabric::Quic {
         bind: "127.0.0.1:0".parse().unwrap(),
@@ -138,6 +139,14 @@ fn config_map(name: &str) -> ResourceKey {
     ResourceKey::namespaced("", "v1", "ConfigMap", "default", name)
 }
 
+async fn until_votes(on: &Node, who: &Node, votes: bool) {
+    let deadline = tokio::time::Instant::now() + BOUND;
+    while who.voter(on).await != Some(votes) {
+        assert!(tokio::time::Instant::now() < deadline, "never {votes}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 async fn leader_among<'a>(nodes: &[&'a Node]) -> Option<&'a Node> {
     let deadline = tokio::time::Instant::now() + BOUND;
     while tokio::time::Instant::now() < deadline {
@@ -152,7 +161,7 @@ async fn leader_among<'a>(nodes: &[&'a Node]) -> Option<&'a Node> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn two_daemons_one_cluster_a_learner_serves_the_leaders_write_and_is_promoted() {
+async fn two_daemons_one_cluster_a_learner_serves_the_leaders_write_and_stays_one() {
     let ca_dir = tempfile::tempdir().unwrap();
     let ca = ca(ca_dir.path());
     let one = Node::start(&ca, "node-one", &[]).await;
@@ -170,9 +179,9 @@ async fn two_daemons_one_cluster_a_learner_serves_the_leaders_write_and_is_promo
     );
 
     one.runtime.store().promote_voter(two.id()).await.unwrap();
-    assert_eq!(two.voter(&one).await, Some(true));
-    let at = one.write("after-promotion").await;
-    assert!(two.serves("after-promotion", at).await);
+    until_votes(&one, &two, false).await;
+    let at = one.write("one-votes-again").await;
+    assert!(two.serves("one-votes-again", at).await);
 
     two.runtime.shutdown().await.unwrap();
     one.runtime.shutdown().await.unwrap();
@@ -230,14 +239,14 @@ async fn three_daemons_one_cluster_survive_the_leader_being_killed() {
     let ca = ca(ca_dir.path());
     let one = Node::start(&ca, "node-one", &[]).await;
     let two = Node::start(&ca, "node-two", &[&one]).await;
-    one.runtime.store().promote_voter(two.id()).await.unwrap();
     let three = Node::start(&ca, "node-three", &[&two]).await;
     assert_eq!(
         three.voter(&one).await,
         Some(false),
         "node three joined through node two"
     );
-    one.runtime.store().promote_voter(three.id()).await.unwrap();
+    until_votes(&one, &two, true).await;
+    until_votes(&one, &three, true).await;
     let at = one.write("three-voters").await;
     assert!(two.serves("three-voters", at).await);
     assert!(three.serves("three-voters", at).await);

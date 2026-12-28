@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 use std::time::Duration;
@@ -22,12 +22,12 @@ use crate::format::Format;
 use crate::mesh_join::{Doorkeeper, JoinAnswer, JoinGate, JoinRequest, Sealed};
 use crate::network::{
     ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, ReadIndex, RpcEnvelope,
-    RpcRequest, TellFailed, remote_answer,
+    RpcRequest, Standing, TellFailed, remote_answer,
 };
 use crate::owned_task::OwnedTask;
 use crate::peer_table::{Peer, PeerTable, PeerTableError};
 use crate::state::{Heard, News};
-use crate::type_config::{ApplyResult, RaftNodeId, TypeConfig};
+use crate::type_config::{RaftNodeId, TypeConfig};
 
 pub const ALPN: &[u8] = b"engenho-mesh/2";
 const ASK_TTL: Duration = Duration::from_secs(5);
@@ -268,6 +268,37 @@ impl QuicRouter {
         }
     }
 
+    /// Drop the key of every machine the committed list of members leaves out.
+    /// A machine that is not on the list itself has yet to hear the newest one,
+    /// and drops nothing.
+    async fn forget_who_left(&self, members: &BTreeSet<RaftNodeId>) {
+        if !members.contains(&self.spki().mesh_node_id()) {
+            return;
+        }
+        let gone: Vec<RaftNodeId> = self
+            .inner
+            .peers
+            .0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .filter(|node| !members.contains(node))
+            .copied()
+            .collect();
+        for node in gone {
+            self.revoke(node).await;
+            tracing::info!(node, "a machine left; its key opens nothing here any more");
+        }
+        if let Some(Err(e)) = self
+            .inner
+            .table
+            .as_ref()
+            .map(|table| table.retain(|node| members.contains(&node)))
+        {
+            tracing::warn!(%e, "who left was not written down");
+        }
+    }
+
     async fn connection(
         &self,
         target: RaftNodeId,
@@ -318,13 +349,16 @@ impl QuicRouter {
         let inner = Arc::downgrade(&self.inner);
         let task = OwnedTask::spawn(async move {
             loop {
-                let members: Vec<(RaftNodeId, String)> = metrics
-                    .borrow_and_update()
-                    .membership_config
-                    .membership()
-                    .nodes()
-                    .map(|(id, node)| (*id, node.addr.clone()))
-                    .collect();
+                let (members, settled) = {
+                    let now = metrics.borrow_and_update();
+                    let known = &now.membership_config;
+                    let members: Vec<(RaftNodeId, String)> = known
+                        .membership()
+                        .nodes()
+                        .map(|(id, node)| (*id, node.addr.clone()))
+                        .collect();
+                    (members, now.last_applied >= *known.log_id())
+                };
                 let Some(router) = Weak::upgrade(&inner).map(|inner| QuicRouter { inner }) else {
                     return;
                 };
@@ -332,6 +366,10 @@ impl QuicRouter {
                     if let Err(e) = router.learn(peer) {
                         tracing::warn!(%e, node = peer.node_id, "a member's pin was not recorded");
                     }
+                }
+                if settled {
+                    let on_the_list = members.iter().map(|(id, _)| *id).collect();
+                    router.forget_who_left(&on_the_list).await;
                 }
                 drop(router);
                 if metrics.changed().await.is_err() {
@@ -586,6 +624,23 @@ impl MeshNetwork for QuicRouter {
             .await
             .map_err(|e| TellFailed(e.to_string()))
     }
+
+    async fn standing(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+        me: RaftNodeId,
+    ) -> Result<Standing, TellFailed> {
+        let network = QuicNetwork {
+            target: peer,
+            addr,
+            router: self.clone(),
+        };
+        network
+            .call::<Standing, ForwardRefused>(&RpcEnvelope::Standing(me), FORWARD_TTL)
+            .await
+            .map_err(|e| TellFailed(e.to_string()))
+    }
 }
 
 async fn accept(endpoint: quinn::Endpoint, serving: Arc<Serving>) {
@@ -625,6 +680,10 @@ async fn serve_stream(
         let request = read_frame(&mut recv).await?;
         let frame: InFrame = serde_json::from_slice(&request).map_err(std::io::Error::other)?;
         let reply = match frame {
+            // Who was let go may still ask for itself, and for nothing else.
+            InFrame::Raft(asks @ RpcEnvelope::Standing(node)) if node == caller.mesh_node_id() => {
+                asks.deliver(&serving.inbox).await?
+            }
             InFrame::Raft(envelope) => {
                 if !serving.peers.admits(&caller) {
                     return Err(std::io::Error::other(format!("{caller} is not admitted")));

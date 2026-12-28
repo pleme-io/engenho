@@ -368,6 +368,7 @@ pub(crate) struct SharedMembership {
     pub(crate) key: SystemKey,
     pub(crate) identity_key: PathBuf,
     pub(crate) seeds: Vec<std::net::SocketAddr>,
+    pub(crate) seats: usize,
 }
 
 impl Membership {
@@ -379,6 +380,7 @@ impl Membership {
             claim_path,
             identity_key_path,
             seeds,
+            seats,
         }) = shared
         else {
             return Self::Own;
@@ -396,6 +398,7 @@ impl Membership {
             key,
             identity_key: identity_key_path.clone(),
             seeds: seeds.clone(),
+            seats: usize::from(*seats),
         })
     }
 
@@ -780,6 +783,7 @@ mod tests {
                 claim_path: None,
                 identity_key_path: "/pki/node.key".into(),
                 seeds: Vec::new(),
+                seats: 3,
             });
         })
         .expect("run");
@@ -793,6 +797,7 @@ mod tests {
                 },
                 identity_key: "/pki/node.key".into(),
                 seeds: Vec::new(),
+                seats: 3,
             })
         );
         assert_eq!(boot.not_run.first(), Some(&NotRun::HostClusterName));
@@ -889,6 +894,7 @@ mod tests {
             claim_path: None,
             identity_key_path: "/pki/node.key".into(),
             seeds,
+            seats: 3,
         };
         let formation = |c: &mut EngenhoConfig| {
             c.revoada.topology.strategy = TopologyStrategyKind::Quorum3M;

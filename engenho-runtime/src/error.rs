@@ -221,6 +221,12 @@ pub enum RuntimeError {
     )]
     NotAMember { node_id: engenho_store::RaftNodeId },
 
+    #[error(
+        "this machine was let go by the system, and its key joins nothing again; to join, start \
+         with an empty data_dir and a new identity key ({mark} says so)"
+    )]
+    LetGo { mark: std::path::PathBuf },
+
     #[error("the store mesh transport: {reason}")]
     Mesh { reason: String },
 }
@@ -246,6 +252,7 @@ engenho_substrate::impl_error_kind! {
         { DataDirMoved { .. } } => "data_dir_moved",
         { Identity { .. } } => "identity",
         { NotAMember { .. } } => "not_a_member",
+        { LetGo { .. } } => "let_go",
         { Mesh { .. } } => "mesh",
     }
 }

@@ -103,6 +103,11 @@ in
               default = [ ];
               description = "Mesh addresses (`ip:port`) of members to join through. Empty: this node forms the system.";
             };
+            seats = mkOption {
+              type = types.enum [ 1 3 5 ];
+              default = 3;
+              description = "The most members that vote. Fewer do while there are fewer; the rest follow.";
+            };
           };
         });
       };
@@ -933,7 +938,7 @@ in
           if cfg.cluster.shared == null
           then null
           else {
-            inherit (cfg.cluster.shared) name seeds;
+            inherit (cfg.cluster.shared) name seeds seats;
             ca_cert_path = cfg.cluster.shared.caCertPath;
             ca_key_path = cfg.cluster.shared.caKeyPath;
             claim_path = cfg.cluster.shared.claimPath;

@@ -54,7 +54,13 @@ impl NodeIdentity {
 pub(crate) fn identity(boot: &BootConfig) -> Result<Option<NodeIdentity>, RuntimeError> {
     boot.membership
         .shared()
-        .map(|shared| NodeIdentity::load_or_mint(&shared.identity_key))
+        .map(|shared| {
+            let mark = crate::standing::mark_beside(&shared.identity_key);
+            if mark.exists() {
+                return Err(RuntimeError::LetGo { mark });
+            }
+            NodeIdentity::load_or_mint(&shared.identity_key)
+        })
         .transpose()
 }
 
@@ -273,6 +279,7 @@ mod tests {
             claim_path: None,
             identity_key_path: data_dir.join("mesh").join("node.key"),
             seeds,
+            seats: 3,
         });
         config.fabric = Fabric::Quic {
             bind: "127.0.0.1:0".parse().unwrap(),
@@ -343,6 +350,7 @@ mod tests {
             claim_path: None,
             identity_key_path: "/node.key".into(),
             seeds: vec!["127.0.0.1:7946".parse().unwrap()],
+            seats: 3,
         });
         assert_eq!(
             BootConfig::read(&config).map(|_| ()).unwrap_err(),

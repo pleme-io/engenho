@@ -15,9 +15,12 @@
 //!   `disruptionsAllowed` is decremented, the pod is recorded in
 //!   `disruptedPods`, and the pod is deleted.
 
+use engenho_store::command::{Reason, ResourceCommand, ResourceOp};
+use engenho_store::{ResourceKey, StoreMesh};
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
+use crate::params::DryRun;
 
 /// A decoded `Eviction`: the pod it names and the `deleteOptions` it carries.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -160,6 +163,94 @@ pub fn decide(pod: &Value, pdb: &Value, now: &str) -> Result<Decision, ApiError>
             "disruptedPods": { pod_name: now },
         }
     })))
+}
+
+/// The budget half of an eviction: find the one `PodDisruptionBudget` that
+/// selects `pod` and spend a disruption from it, retrying a lost CAS against a
+/// fresh read. `Ok` when no budget selects the pod or the one that does lets
+/// it go without spending.
+///
+/// # Errors
+///
+/// [`ApiError::DisruptionBudget`] when the budget cannot spare the pod now.
+pub(crate) async fn spend_budget(
+    store: &StoreMesh,
+    namespace: Option<&str>,
+    pod: &Value,
+    dry_run: DryRun,
+) -> Result<(), ApiError> {
+    const ATTEMPTS: usize = 3;
+    for _ in 0..ATTEMPTS {
+        let pdbs: Vec<(ResourceKey, Value)> = store
+            .list("policy", "v1", "PodDisruptionBudget", namespace)
+            .await
+            .into_iter()
+            .filter(|(_, pdb)| engenho_controllers::pdb_selects(pdb, pod))
+            .collect();
+        let (pdb_key, pdb) = match pdbs.as_slice() {
+            [] => return Ok(()),
+            [one] => one.clone(),
+            _ => {
+                return Err(ApiError::Internal(
+                    "This pod has more than one PodDisruptionBudget, which the eviction \
+                     subresource does not support."
+                        .into(),
+                ));
+            }
+        };
+        let patch = match decide(pod, &pdb, &engenho_types::time::now_rfc3339_utc())? {
+            Decision::Delete => return Ok(()),
+            Decision::Spend(patch) => patch,
+        };
+        if dry_run.is_dry() {
+            return Ok(());
+        }
+        let Some((_, meta)) = store.get_with_meta(&pdb_key).await else {
+            continue;
+        };
+        let applied = store
+            .propose(ResourceCommand::patch_cas(
+                pdb_key,
+                patch,
+                Some(meta.mod_revision),
+                Reason::Operator,
+            ))
+            .await
+            .map_err(ApiError::from)?;
+        if applied.op != ResourceOp::Conflict {
+            return Ok(());
+        }
+    }
+    Err(ApiError::DisruptionBudget(
+        "the disruption budget kept changing while this eviction was judged; retry".into(),
+    ))
+}
+
+/// Evict the pod at `key` for the system itself, under the same budgets a
+/// request meets. A pod that is gone or changed since is left for the next
+/// look.
+///
+/// # Errors
+///
+/// [`ApiError::DisruptionBudget`] when the budget cannot spare it now, and
+/// what the store refused.
+pub async fn evict(store: &StoreMesh, key: &ResourceKey) -> Result<(), ApiError> {
+    let Some((pod, meta)) = store.get_with_meta(key).await else {
+        return Ok(());
+    };
+    if !ignores_budgets(&pod) {
+        spend_budget(store, key.namespace.as_deref(), &pod, DryRun::Off).await?;
+    }
+    store
+        .propose(ResourceCommand::delete_at(
+            key.clone(),
+            Some(meta.mod_revision),
+            Reason::Controller,
+            Some(engenho_types::time::now_rfc3339_utc()),
+        ))
+        .await
+        .map(|_| ())
+        .map_err(ApiError::from)
 }
 
 #[cfg(test)]

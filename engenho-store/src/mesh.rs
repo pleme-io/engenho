@@ -26,7 +26,8 @@ use crate::format::{Format, Readers};
 use crate::lease::{Lease, Noting};
 use crate::light_road::{self, LightRoad, NewsGate};
 use crate::network::{
-    ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, RpcRequest, TellFailed,
+    ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, RpcRequest, Standing,
+    TellFailed,
 };
 use crate::owned_task::{OwnedTask, TaskStop};
 use crate::pagination::PageAtRevision;
@@ -133,6 +134,21 @@ impl StoreBackend {
         match self {
             Self::Memory(s) => s.get_resource(key).await,
             Self::Fjall(s) => s.get_resource(key).await,
+        }
+    }
+
+    async fn membership(&self) -> openraft::StoredMembership<RaftNodeId, BasicNode> {
+        match self {
+            Self::Memory(s) => s.membership().await,
+            Self::Fjall(s) => s.membership().await,
+        }
+    }
+
+    async fn standing_of(&self, node: RaftNodeId) -> Standing {
+        let known = self.membership().await;
+        Standing {
+            named: known.membership().get_node(&node).is_some(),
+            as_of: known.log_id().map(|at| at.index),
         }
     }
 
@@ -345,6 +361,13 @@ pub(crate) trait Registration: Send + Sync {
         addr: String,
         question: String,
     ) -> BoxFuture<'_, Result<String, TellFailed>>;
+
+    fn standing(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+        me: RaftNodeId,
+    ) -> BoxFuture<'_, Result<Standing, TellFailed>>;
 }
 
 /// Answers what one member asks another and the store knows nothing of.
@@ -400,6 +423,15 @@ impl<N: MeshNetwork> Registration for N {
     ) -> BoxFuture<'_, Result<String, TellFailed>> {
         Box::pin(MeshNetwork::ask(self, peer, addr, question))
     }
+
+    fn standing(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+        me: RaftNodeId,
+    ) -> BoxFuture<'_, Result<Standing, TellFailed>> {
+        Box::pin(MeshNetwork::standing(self, peer, addr, me))
+    }
 }
 
 /// How many of the longest elections a member waits for the others before it
@@ -433,6 +465,8 @@ pub struct StoreMesh {
     returning: Option<OwnedTask>,
     listening: std::sync::Mutex<Option<Listening>>,
     heard: std::sync::Mutex<Looks>,
+    /// Where the newest list that named this member stands.
+    named: std::sync::Mutex<Option<u64>>,
     guard: std::sync::OnceLock<Arc<dyn Guard>>,
 }
 
@@ -740,6 +774,12 @@ impl StoreMesh {
                             let _ = reply.send(answer.map_err(ForwardRefused::Failed));
                         });
                     }
+                    RpcRequest::Standing(node, reply) => {
+                        let store = store_for_rpc.clone();
+                        admissions.spawn(async move {
+                            let _ = reply.send(store.standing_of(node).await);
+                        });
+                    }
                     RpcRequest::Reads(reply) => {
                         let _ = reply.send(readers_for_rpc.own());
                     }
@@ -826,6 +866,7 @@ impl StoreMesh {
             teller: None,
             listening: std::sync::Mutex::new(None),
             heard: std::sync::Mutex::default(),
+            named: std::sync::Mutex::default(),
             guard: std::sync::OnceLock::new(),
             rpc_pump,
             deletion_generation: crate::command::DeletionGeneration::Bumped,
@@ -1011,6 +1052,38 @@ impl StoreMesh {
             return Err("there is no other member".into());
         }
         Err(said.join("; "))
+    }
+
+    /// Whether the system let this member go: a list of members newer than the
+    /// newest one that named it leaves it out. A member that is let go is sent
+    /// nothing more, so it has to ask. One that nobody answers was not let go.
+    pub async fn was_let_go(&self) -> bool {
+        let mine = self.store.standing_of(self.node_id).await;
+        let named = {
+            let mut named = self
+                .named
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if mine.named {
+                *named = mine.as_of;
+            }
+            *named
+        };
+        let Some(named) = named else {
+            return false;
+        };
+        let without_me =
+            |said: Standing| !said.named && said.as_of.is_some_and(|as_of| as_of > named);
+        if without_me(mine) {
+            return true;
+        }
+        for (node, addr) in light_road::members_but(&self.raft, self.node_id) {
+            let asked = self.router.standing(node, addr, self.node_id);
+            if let Ok(Ok(said)) = tokio::time::timeout(ANSWERED_WITHIN, asked).await {
+                return without_me(said);
+            }
+        }
+        false
     }
 
     /// Replicate `cmd` and return what the state machine did with it.
@@ -1972,6 +2045,36 @@ impl StoreMesh {
             .map_err(|e| StoreError::ClientWriteFailed(format!("let node {node} go: {e}")))
     }
 
+    /// Give the seats to exactly `voters`, in one step. Who loses one follows
+    /// on. Only the leader can, and it may give up its own.
+    ///
+    /// # Errors
+    ///
+    /// This member does not lead, or no quorum took the change.
+    pub async fn seat(
+        &self,
+        voters: std::collections::BTreeSet<RaftNodeId>,
+    ) -> Result<(), StoreError> {
+        self.raft
+            .change_membership(openraft::ChangeMembers::ReplaceAllVoters(voters), true)
+            .await
+            .map(|_| ())
+            .map_err(|e| StoreError::ClientWriteFailed(format!("change the seats: {e}")))
+    }
+
+    /// How many entries of the history `node` does not have yet. Only the
+    /// leader knows.
+    #[must_use]
+    pub fn misses(&self, node: RaftNodeId) -> Option<u64> {
+        let metrics = self.raft.metrics();
+        let now = metrics.borrow();
+        if node == self.node_id {
+            return Some(0);
+        }
+        let has = (*now.replication.as_ref()?.get(&node)?)?;
+        Some(now.last_log_index?.saturating_sub(has.index))
+    }
+
     pub async fn promote_voter(&self, node: RaftNodeId) -> Result<(), StoreError> {
         self.raft
             .change_membership(
@@ -2024,6 +2127,7 @@ impl StoreMesh {
             returning,
             listening: _,
             heard: _,
+            named: _,
             guard: _,
         } = self;
         if let Some(teller) = teller {

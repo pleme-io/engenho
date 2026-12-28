@@ -156,6 +156,7 @@ mod health;
 #[cfg(test)]
 mod impl_census;
 mod leader_only;
+mod leaving;
 mod membership;
 mod node_lease;
 mod node_manifests;
@@ -168,6 +169,8 @@ mod rebind;
 mod release;
 mod runtime;
 mod runtime_health;
+mod seats;
+mod standing;
 #[cfg(test)]
 mod state_class_census;
 #[cfg(test)]

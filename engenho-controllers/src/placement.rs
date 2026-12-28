@@ -295,10 +295,21 @@ pub enum DaemonPlace {
     Off,
 }
 
+/// On a node, the word that even its daemons end now: it is leaving, and every
+/// other pod is off it.
+pub const DAEMONS_END: &str = "engenho.io/daemons-end";
+
 /// Where the daemon `pod` stands with `node`: `pod` carries the template's
 /// `spec` with [`daemon_tolerations`].
 #[must_use]
 pub fn daemon_place(pod: &Value, node: &Value) -> DaemonPlace {
+    let ends = node
+        .get("metadata")
+        .and_then(|meta| meta.get("annotations"))
+        .is_some_and(|said| said.get(DAEMONS_END).is_some());
+    if ends {
+        return DaemonPlace::Off;
+    }
     if !(node_name_matches(pod, node)
         && matches_node_selector(pod, node)
         && matches_node_affinity(pod, node))

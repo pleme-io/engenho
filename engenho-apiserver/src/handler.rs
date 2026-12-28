@@ -1176,7 +1176,7 @@ impl ResourceHandler for StoreBackedHandler {
             return Err(self.rv_conflict(name, expected));
         }
         if !ignores_budgets(&pod) {
-            self.spend_budget(namespace, &pod, dry_run).await?;
+            crate::eviction::spend_budget(&self.store, namespace, &pod, dry_run).await?;
         }
         self.delete_with_precondition(namespace, name, &Removal::at(expected), user_info, dry_run)
             .await
@@ -1754,68 +1754,6 @@ impl StoreBackedHandler {
             .await?;
         serde_json::to_value(project_scale(&written)?)
             .map_err(|e| ApiError::Internal(format!("scale projection serialize: {e}")))
-    }
-}
-
-impl StoreBackedHandler {
-    /// The budget half of an eviction: find the one PodDisruptionBudget that
-    /// selects `pod` and spend a disruption from it, retrying a lost CAS
-    /// against a fresh read. `Ok` when no budget selects the pod or the one
-    /// that does lets it go without spending.
-    async fn spend_budget(
-        &self,
-        namespace: Option<&str>,
-        pod: &Value,
-        dry_run: DryRun,
-    ) -> Result<(), ApiError> {
-        use crate::eviction::{Decision, decide};
-        const ATTEMPTS: usize = 3;
-        for _ in 0..ATTEMPTS {
-            let pdbs: Vec<(ResourceKey, Value)> = self
-                .store
-                .list("policy", "v1", "PodDisruptionBudget", namespace)
-                .await
-                .into_iter()
-                .filter(|(_, pdb)| engenho_controllers::pdb_selects(pdb, pod))
-                .collect();
-            let (pdb_key, pdb) = match pdbs.as_slice() {
-                [] => return Ok(()),
-                [one] => one.clone(),
-                _ => {
-                    return Err(ApiError::Internal(
-                        "This pod has more than one PodDisruptionBudget, which the eviction \
-                         subresource does not support."
-                            .into(),
-                    ));
-                }
-            };
-            let patch = match decide(pod, &pdb, &engenho_types::time::now_rfc3339_utc())? {
-                Decision::Delete => return Ok(()),
-                Decision::Spend(patch) => patch,
-            };
-            if dry_run.is_dry() {
-                return Ok(());
-            }
-            let Some((_, meta)) = self.store.get_with_meta(&pdb_key).await else {
-                continue;
-            };
-            let applied = self
-                .store
-                .propose(ResourceCommand::patch_cas(
-                    pdb_key,
-                    patch,
-                    Some(meta.mod_revision),
-                    Reason::Operator,
-                ))
-                .await
-                .map_err(ApiError::from)?;
-            if applied.op != ResourceOp::Conflict {
-                return Ok(());
-            }
-        }
-        Err(ApiError::DisruptionBudget(
-            "the disruption budget kept changing while this eviction was judged; retry".into(),
-        ))
     }
 }
 

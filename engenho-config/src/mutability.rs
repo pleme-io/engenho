@@ -208,6 +208,7 @@ fn build() -> Vec<LeafSpec> {
         claim_path => M::NextBoot,
         identity_key_path => anchored(Anchor::Identity),
         seeds => M::NextBoot,
+        seats => M::NextBoot,
     });
     section!(rows, "revoada", RevoadaConfig { topology });
     section!(rows, "revoada.topology", TopologyConfig {
@@ -403,6 +404,7 @@ mod tests {
             claim_path: Some(PathBuf::from("/pki/claim")),
             identity_key_path: PathBuf::from("/pki/node.key"),
             seeds: vec!["127.0.0.1:7946".parse().unwrap()],
+            seats: 3,
         });
         config.legacy_teia = Some(LegacyTeiaSection {
             servers: Some(vec!["nats://a".into()]),

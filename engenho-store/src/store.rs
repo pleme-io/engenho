@@ -189,6 +189,11 @@ impl InMemoryStore {
         self.inner.lock().await.catalog.revision()
     }
 
+    /// The newest list of members that was committed and applied here.
+    pub(crate) async fn membership(&self) -> StoredMembership<RaftNodeId, openraft::BasicNode> {
+        self.inner.lock().await.last_membership.clone()
+    }
+
     /// List + revision from ONE locked look at the catalog, cloning only the
     /// MATCHED items.
     ///

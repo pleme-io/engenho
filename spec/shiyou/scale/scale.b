@@ -587,7 +587,7 @@ def rungs()
       owes: 4,
       gives: "pods on two machines are one system to each other"
     },
-    {name: :leave, owes: 11, gives: "machines come and go and nothing is lost"},
+    {name: :leave, owes: 8, gives: "machines come and go and nothing is lost"},
     {
       name: :breathe,
       owes: 14,
@@ -1049,39 +1049,21 @@ def owed()
       ],
       [
         :leave,
-        "a machine that leaves is drained first and forgotten after",
-        "Its pods move, then its membership ends, then the machine does.",
-        []
-      ],
-      [
-        :leave,
         "a machine that vanishes gives its pods back",
         "Its pods are placed elsewhere, and it cannot come back and run them twice.",
         ["what is held is changed only under its newest number"]
       ],
       [
         :leave,
-        "three voters outlive any one of them",
-        "A learner is made a voter when one is missing, and never by itself.",
-        ["a machine that leaves is drained first and forgotten after"]
-      ],
-      [
-        :leave,
         "engenhos that all lost each other keep their stores and their seats",
         "Silence never empties a store; when they hear each other again they are the same system.",
-        ["three voters outlive any one of them"]
-      ],
-      [
-        :leave,
-        "a system has one three or five seats and everyone else follows",
-        "Two engenhos have one seat; a sixth vote would only make writes wait.",
-        ["three voters outlive any one of them"]
+        []
       ],
       [
         :leave,
         "any member can be elected a voter and none is named one",
         "Members are scored on what is seen of them; a short life counts against.",
-        ["three voters outlive any one of them"]
+        []
       ],
       [
         :leave,
@@ -1105,22 +1087,19 @@ def owed()
         :leave,
         "one surviving voter is made the whole by a person's word",
         "The others are shut out first, and what may be lost is told.",
-        ["three voters outlive any one of them"]
+        []
       ],
       [
         :leave,
         "a leader that was replaced can change nothing outside",
         "What it asks of a cloud or a disk carries a number the newer leader has passed.",
-        [
-          "three voters outlive any one of them",
-          "what is held is changed only under its newest number"
-        ]
+        ["what is held is changed only under its newest number"]
       ],
       [
         :leave,
         "a machine that left can open no new secret",
         "The key is changed when it goes.",
-        ["a machine that leaves is drained first and forgotten after"]
+        []
       ],
       [
         :breathe,
@@ -1192,10 +1171,7 @@ def owed()
         :breathe,
         "a reclaimed machine leaves no gap in any service that can move",
         "The default of every pool: votes and leases go first, new pods are ready, then old ones end.",
-        [
-          "a machine that leaves is drained first and forgotten after",
-          "a second try at one claim buys one machine"
-        ]
+        ["a second try at one claim buys one machine"]
       ],
       [
         :breathe,
@@ -1222,10 +1198,7 @@ def owed()
         :warm,
         "a stocked machine wakes on the image its pool names",
         "Old stock is replaced while it sleeps.",
-        [
-          "a machine that leaves is drained first and forgotten after",
-          "a second try at one claim buys one machine"
-        ]
+        ["a second try at one claim buys one machine"]
       ],
       [
         :warm,
@@ -1269,7 +1242,6 @@ def owed()
         "The first must be ready and stay ready; the image before it is kept.",
         [
           "one module renders the image of every cloud and architecture",
-          "a machine that leaves is drained first and forgotten after",
           "a second try at one claim buys one machine"
         ]
       ],
@@ -1277,19 +1249,13 @@ def owed()
         :renew,
         "a new machine is ready before the one it replaces is asked to go",
         "One more is made, never one fewer, and an upgrade that stops half way is a whole system.",
-        [
-          "two versions of engenho share one system while it is upgraded",
-          "a machine that leaves is drained first and forgotten after"
-        ]
+        ["two versions of engenho share one system while it is upgraded"]
       ],
       [
         :renew,
         "a seat is handed over and there is never one too few",
         "The new voter has caught up before it is counted, and the lead moves before the old voter goes.",
-        [
-          "a new machine is ready before the one it replaces is asked to go",
-          "three voters outlive any one of them"
-        ]
+        ["a new machine is ready before the one it replaces is asked to go"]
       ],
       [
         :renew,
@@ -1476,10 +1442,7 @@ def owed()
         :reshape,
         "an engenho moves to another system and brings no history",
         "Released here, emptied, admitted there: three steps that each stand alone.",
-        [
-          "an engenho belongs to one system or to none",
-          "a machine that leaves is drained first and forgotten after"
-        ]
+        ["an engenho belongs to one system or to none"]
       ],
       [
         :reshape,
@@ -1530,7 +1493,7 @@ def owed()
         :split,
         "each kind is ordered apart and compared only with its own",
         "Kubernetes compares versions inside one kind, so a kind is the smallest thing with an order of its own.",
-        ["three voters outlive any one of them"]
+        []
       ],
       [
         :split,

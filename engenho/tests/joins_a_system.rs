@@ -165,8 +165,11 @@ fn body_of(answer: &str) -> serde_json::Value {
 /// `for_whom` will read it.
 fn claim(member: &Member, root: &Path, for_whom: &str) -> PathBuf {
     let since = std::time::UNIX_EPOCH.elapsed().expect("a clock").as_nanos();
-    let (name, proof) = ("abc123", format!("{:016x}", since % (1 << 64)));
-    let object = ["bootstrap-token-", name].concat();
+    let (name, proof) = (
+        format!("{for_whom:x<6}"),
+        format!("{:016x}", since % (1 << 64)),
+    );
+    let object = ["bootstrap-token-", &name].concat();
     member.make(
         "/api/v1/namespaces/kube-system/secrets",
         &serde_json::json!({
@@ -184,7 +187,7 @@ fn claim(member: &Member, root: &Path, for_whom: &str) -> PathBuf {
     let home = root.join(for_whom);
     std::fs::create_dir_all(&home).expect("a home");
     let path = home.join("claim");
-    std::fs::write(&path, [name, ".", &proof, "\n"].concat()).expect("place the claim");
+    std::fs::write(&path, [&name, ".", &proof, "\n"].concat()).expect("place the claim");
     path
 }
 
@@ -194,9 +197,14 @@ fn one_and_a_claimed_two(root: &Path) -> (Member, Member, SocketAddr) {
     let at = free_mesh_address();
     let one = Member::start(root, "one", at, &[]);
     one.make(MAPS, &config_map("before-two"));
-    let keys = serde_json::json!({ "claim_path": claim(&one, root, "two") });
-    let two = Member::start_with(root, "two", free_mesh_address(), &[at], &keys);
+    let two = let_in(&one, root, "two", at);
     (one, two, at)
+}
+
+/// One more machine, let in through the machine at `at`.
+fn let_in(one: &Member, root: &Path, name: &str, at: SocketAddr) -> Member {
+    let keys = serde_json::json!({ "claim_path": claim(one, root, name) });
+    Member::start_with(root, name, free_mesh_address(), &[at], &keys)
 }
 
 fn config_map(name: &str) -> serde_json::Value {
@@ -347,4 +355,248 @@ fn the_shipped_binary_can_join_a_system() {
 
     two.stop();
     one.stop();
+}
+
+const NODES: &str = "/api/v1/nodes";
+const PODS: &str = "/api/v1/namespaces/default/pods";
+const BUDGETS: &str = "/apis/policy/v1/namespaces/default/poddisruptionbudgets";
+
+/// The pods that are placed, each with its owner's kind and its node.
+fn placed(member: &Member) -> Vec<(String, String)> {
+    let pods = member.sees(PODS);
+    let text = |pod: &serde_json::Value, at: &str| {
+        pod.pointer(at)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let mut placed: Vec<(String, String)> = pods["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|pod| {
+            (
+                text(pod, "/metadata/ownerReferences/0/kind"),
+                text(pod, "/spec/nodeName"),
+            )
+        })
+        .filter(|(_, node)| !node.is_empty())
+        .collect();
+    placed.sort();
+    placed
+}
+
+fn until(what: &str, mut held: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !held() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn cordon(member: &Member, node: &str, cordoned: bool) {
+    let path = [NODES, "/", node].concat();
+    let mut seen = member.sees(&path);
+    seen["spec"]["unschedulable"] = cordoned.into();
+    until("the node takes it", || {
+        let answer = member.ask("PUT", &path, &seen.to_string());
+        if !answer.starts_with("HTTP/1.1 200") {
+            seen = member.sees(&path);
+            seen["spec"]["unschedulable"] = cordoned.into();
+            return false;
+        }
+        true
+    });
+}
+
+#[test]
+fn a_machine_that_leaves_is_drained_first_and_forgotten_after() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (one, two, at) = one_and_a_claimed_two(root.path());
+    until("both nodes are ready", || {
+        let nodes = one.sees(NODES);
+        let ready = |node: &serde_json::Value| {
+            node["status"]["conditions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|c| c["type"] == "Ready" && c["status"] == "True")
+        };
+        let nodes = nodes["items"].as_array().expect("items");
+        nodes.len() == 2 && nodes.iter().all(ready)
+    });
+    cordon(&one, "one", true);
+    let template = serde_json::json!({
+        "metadata": { "labels": { "app": "web" } },
+        "spec": { "containers": [{ "name": "c", "image": "nix:/nix/store/a-c" }] }
+    });
+    let workload = |kind: &str, app: &str, spec: serde_json::Value| {
+        let mut whole = serde_json::json!({
+            "apiVersion": "apps/v1", "kind": kind, "metadata": { "name": app },
+            "spec": { "selector": { "matchLabels": { "app": app } }, "template": template }
+        });
+        whole["spec"]["template"]["metadata"]["labels"]["app"] = app.into();
+        for (key, value) in spec.as_object().expect("a spec") {
+            whole["spec"][key] = value.clone();
+        }
+        whole
+    };
+    let apps = "/apis/apps/v1/namespaces/default/";
+    one.make(
+        &[apps, "deployments"].concat(),
+        &workload("Deployment", "web", serde_json::json!({ "replicas": 2 })),
+    );
+    let pair = |kind: &str, node: &str| (kind.to_owned(), node.to_owned());
+    let on_two = pair("ReplicaSet", "two");
+    until("both pods are on two", || {
+        placed(&one) == [on_two.clone(), on_two.clone()]
+    });
+    cordon(&one, "one", false);
+    one.make(
+        &[apps, "daemonsets"].concat(),
+        &workload("DaemonSet", "agent", serde_json::json!({})),
+    );
+    let daemons = [pair("DaemonSet", "one"), pair("DaemonSet", "two")];
+    until("a daemon is on each node", || {
+        daemons.iter().all(|daemon| placed(&one).contains(daemon))
+    });
+    one.make(
+        BUDGETS,
+        &serde_json::json!({
+            "apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
+            "metadata": { "name": "web" },
+            "spec": { "maxUnavailable": 0, "selector": { "matchLabels": { "app": "web" } } }
+        }),
+    );
+
+    let node = [NODES, "/two"].concat();
+    let answer = one.ask("DELETE", &node, "");
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let waits = |what: &str| {
+        one.sees(&node)["metadata"]["annotations"]["engenho.io/leaving-waits-for"]
+            .as_str()
+            .is_some_and(|said| said.contains(what))
+    };
+    until("it waits for the budget", || waits("disruption budget"));
+    let all_there = [
+        daemons[0].clone(),
+        daemons[1].clone(),
+        on_two.clone(),
+        on_two,
+    ];
+    assert_eq!(placed(&one), all_there, "the budget holds them");
+    two.make(MAPS, &config_map("two-is-still-a-member"));
+
+    let answer = one.ask("DELETE", &[BUDGETS, "/web"].concat(), "");
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    until("the node is gone", || {
+        one.ask("GET", &node, "").starts_with("HTTP/1.1 404")
+    });
+    until("every pod is on one", || {
+        let on_one = pair("ReplicaSet", "one");
+        placed(&one) == [daemons[0].clone(), on_one.clone(), on_one]
+    });
+
+    let left = |member: &Member| {
+        let shown = ctl_until(&member.socket, &["runtime", "show"], PATIENCE, |shown| {
+            shown["lifecycle"]["state"] == "failed"
+        });
+        assert!(
+            shown.to_string().contains("let go by the system"),
+            "{shown}"
+        );
+    };
+    left(&two);
+    let mesh = two.mesh;
+    two.stop();
+    let keys = serde_json::json!({ "claim_path": root.path().join("two").join("claim") });
+    let again = Member::spawn(root.path(), "two", mesh, &[at], &keys);
+    left(&again);
+    drop(again);
+    one.make(MAPS, &config_map("one-serves-on"));
+    one.stop();
+}
+
+/// Which machines vote, as `member` reads it off their Nodes. One that nothing
+/// is said of yet is not in it.
+fn seats(member: &Member) -> std::collections::BTreeMap<String, bool> {
+    let nodes = member.sees(NODES);
+    nodes["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|node| {
+            let seat = node["metadata"]["annotations"]["engenho.io/seat"].as_str()?;
+            let name = node["metadata"]["name"].as_str()?;
+            Some((name.to_owned(), seat == "votes"))
+        })
+        .collect()
+}
+
+fn until_seats(member: &Member, wanted: &[(&str, bool)]) {
+    let wanted = wanted.iter().map(|(name, v)| ((*name).to_owned(), *v));
+    let wanted: std::collections::BTreeMap<String, bool> = wanted.collect();
+    until("the seats are given out", || seats(member) == wanted);
+}
+
+fn until_writes(member: &Member, name: &str) {
+    until("a write is taken", || {
+        let answer = member.ask("POST", MAPS, &config_map(name).to_string());
+        answer.starts_with("HTTP/1.1 201") || answer.starts_with("HTTP/1.1 409")
+    });
+}
+
+#[test]
+fn a_system_has_one_three_or_five_seats_and_everyone_else_follows() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (one, two, at) = one_and_a_claimed_two(root.path());
+    until_seats(&one, &[("one", true), ("two", false)]);
+    let three = let_in(&one, root.path(), "three", at);
+    until_seats(&one, &[("one", true), ("two", true), ("three", true)]);
+    let four = let_in(&one, root.path(), "four", at);
+    let settled = [
+        ("one", true),
+        ("two", true),
+        ("three", true),
+        ("four", false),
+    ];
+    until_seats(&one, &settled);
+    until_seats(&four, &settled);
+    for member in [four, three, two, one] {
+        member.stop();
+    }
+}
+
+#[test]
+fn three_voters_outlive_any_one_of_them() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (one, two, at) = one_and_a_claimed_two(root.path());
+    let three = let_in(&one, root.path(), "three", at);
+    let four = let_in(&one, root.path(), "four", at);
+    until("three of four vote", || {
+        let seats = seats(&one);
+        seats.len() == 4 && seats.values().filter(|votes| **votes).count() == 3
+    });
+    one.make(MAPS, &config_map("while-all-were-there"));
+
+    drop(one);
+    until_writes(&two, "after-the-first-was-killed");
+    for member in [&two, &three, &four] {
+        member.sees(&[MAPS, "/while-all-were-there"].concat());
+        member.sees(&[MAPS, "/after-the-first-was-killed"].concat());
+    }
+    until_seats(
+        &three,
+        &[
+            ("one", false),
+            ("two", true),
+            ("three", true),
+            ("four", true),
+        ],
+    );
+
+    drop(two);
+    until_writes(&three, "after-the-second-was-killed");
+    four.sees(&[MAPS, "/after-the-second-was-killed"].concat());
+    drop((three, four));
 }

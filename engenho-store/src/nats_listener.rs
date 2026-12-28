@@ -70,6 +70,9 @@ pub(crate) async fn dispatch(
         NatsRpcEnvelope::Ask(_) => serde_json::to_vec(&Err::<String, _>(
             crate::network::ForwardRefused::Unsupported,
         )),
+        NatsRpcEnvelope::Standing(_) => serde_json::to_vec(&Err::<crate::network::Standing, _>(
+            crate::network::ForwardRefused::Unsupported,
+        )),
         NatsRpcEnvelope::Reads => serde_json::to_vec(&Err::<crate::Format, _>(
             crate::network::ForwardRefused::Unsupported,
         )),

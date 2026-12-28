@@ -1,6 +1,7 @@
-# How a machine is let into a system
+# How a machine is let into a system, and leaves it
 
-A machine joins with one claim. It never holds the system's private key.
+A machine joins with one claim. It never holds the system's private key. It
+leaves when its Node is deleted.
 
 ```mermaid
 sequenceDiagram
@@ -57,6 +58,50 @@ sequenceDiagram
 | Another machine shows the same claim | ❌ `another machine used this claim` |
 | The claim ended, or has no end | ❌ |
 | The file is gone after the machine is in | ✅ it is not needed |
+
+## Let one go
+
+`kubectl delete node <name>`. The Node stays until the machine is out.
+
+```mermaid
+sequenceDiagram
+  participant O as you
+  participant L as the leader
+  participant N as the machine
+  O->>L: delete its Node
+  L->>L: no new pods there
+  L->>N: its pods go, as fast as their budgets allow
+  L->>N: its daemons go last
+  L->>L: it is no member; its key is dropped; its Node is gone
+  N->>L: am I still in?
+  L-->>N: no
+  N->>N: stop what still runs, write it down, end
+```
+
+| When | |
+| --- | --- |
+| A budget holds a pod | ⏳ the Node stays, and `engenho.io/leaving-waits-for` on it says which pod |
+| It votes | ✅ another takes its seat first |
+| It is the whole system | ⏳ nothing is moved; it stays, and says so |
+| It was off meanwhile | ✅ it asks when it is back, stops its pods and ends |
+| It cannot reach anybody | ✅ it stays as it is: silence does not mean it was let go |
+| It starts again | ❌ `this machine was let go by the system`; an empty `data_dir`, a new key and a new claim let it in |
+
+## Who votes
+
+Nobody is named a voter. The leader gives the seats out and moves them.
+
+| Members | Seats | |
+| --- | --- | --- |
+| 1 or 2 | 1 | two would both have to run |
+| 3 or more | 3 | any one may be lost |
+| 5 or more, with `cluster.shared.seats: 5` | 5 | any two may be lost |
+
+| When | |
+| --- | --- |
+| A follower is to vote | it has caught up first |
+| A voter is silent | the next follower takes its seat; with none, it keeps it |
+| Which ones vote now | `engenho.io/seat` on each Node: `votes` or `follows` |
 
 ## What a member is trusted with
 

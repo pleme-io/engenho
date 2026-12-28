@@ -93,6 +93,22 @@ impl PeerTable {
         Ok(true)
     }
 
+    /// Keep only the peers `stays` says yes to.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written.
+    pub fn retain(&self, stays: impl Fn(RaftNodeId) -> bool) -> Result<(), PeerTableError> {
+        let mut peers = self.lock();
+        let mut next = peers.clone();
+        next.retain(|node, _| stays(*node));
+        if next.len() != peers.len() {
+            self.persist(&next)?;
+            *peers = next;
+        }
+        Ok(())
+    }
+
     fn persist(&self, peers: &BTreeMap<RaftNodeId, Peer>) -> Result<(), PeerTableError> {
         let failed = |source| PeerTableError::Write {
             path: self.path.clone(),

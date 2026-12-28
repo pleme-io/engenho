@@ -734,6 +734,13 @@ impl Runtime {
         self.children.next_dead().await
     }
 
+    /// Says `true` once the system let this machine go and it runs nothing any
+    /// more. Whoever holds the runtime ends it then.
+    #[must_use]
+    pub fn ended(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.parts.ended.subscribe()
+    }
+
     /// The address the apiserver actually bound to (resolves the
     /// `:0` ephemeral-port case to the OS-assigned port).
     #[must_use]
@@ -1203,6 +1210,7 @@ async fn register_this_node(
     rec.enter(BootPhase::RegisterNode)?;
     let node_name = &boot.node_name;
     let host = HostOwned::measured(node_name)
+        .member(boot.membership.shared().map(|_| store.node_id()))
         .advertising(advertised)
         .reporting(engenho_kubelet::node_info::measured(backend.as_ref()));
     register_node(store, node_name, &host).await?;
@@ -3878,7 +3886,7 @@ fn spawn_children(parts: &Parts) -> Children {
 
 /// The kubelet the runtime runs, swapped whole when the kubelet is respawned
 /// so the Pod `/log` reader follows the one its driver drives.
-type KubeletSlot = Arc<ArcSwap<Kubelet>>;
+pub(crate) type KubeletSlot = Arc<ArcSwap<Kubelet>>;
 
 /// The scheduler as `scheduler.*` configured it (T5.8), driven as a
 /// controller: its namespace scope and strategy are inside it, and its tick
@@ -4022,6 +4030,8 @@ struct Parts {
     router: RouterState,
     /// Renews this node's leaves; it holds them, so a respawn keeps them.
     cert_renewal: crate::cert_renewal::CertRenewalController,
+    /// `true` once the system let this machine go and nothing runs here.
+    ended: Arc<tokio::sync::watch::Sender<bool>>,
     /// What the etcd door is served over, `None` with TLS off.
     door_tls: Option<TlsMaterial>,
 }
@@ -4116,6 +4126,7 @@ impl Parts {
             kubelet_endpoint: KubeletEndpoint::default(),
             router: router.clone(),
             cert_renewal,
+            ended: Arc::default(),
             door_tls,
         }
     }
@@ -4501,6 +4512,23 @@ impl Parts {
             Driver::NodeLifecycle => self.watch(
                 driver,
                 engenho_controllers::node_lifecycle::NodeLifecycleController::new(store.clone()),
+            ),
+            Driver::Leaving => self.watch(driver, crate::leaving::Leaving::new(store.clone())),
+            Driver::Seats => self.watch(
+                driver,
+                crate::seats::Seats::new(
+                    store.clone(),
+                    self.boot.membership.shared().map(|shared| shared.seats),
+                ),
+            ),
+            Driver::Standing => self.watch(
+                driver,
+                crate::standing::Standing::new(
+                    &self.boot,
+                    store.clone(),
+                    self.kubelet.clone(),
+                    self.ended.clone(),
+                ),
             ),
             // Kubelet: bound Pod → container via the backend.
             Driver::Kubelet => self.watch(
@@ -5426,11 +5454,12 @@ mod tests {
         // volume_snapshot (19 → 20), then pvc_protection (20 → 21, W9),
         // node_manifests (21 → 22), node_lifecycle (22 → 23), and hpa
         // (23 → 24, LEAVES.md EH1), cert_renewal (24 → 25), flux
-        // (25 → 26, NATIVE-GITOPS.md), and resource_quota (26 → 27).
+        // (25 → 26, NATIVE-GITOPS.md), resource_quota (26 → 27), and
+        // leaving, seats and standing (27 → 30, JOINING.md).
         // Every driver in the catalog is on in this config, so it is also the
         // catalog's size.
-        assert_eq!(running_drivers(&rt), 27);
-        assert_eq!(Driver::ALL.len(), 27);
+        assert_eq!(running_drivers(&rt), 30);
+        assert_eq!(Driver::ALL.len(), 30);
         rt.shutdown().await.unwrap();
     }
 
@@ -5780,11 +5809,11 @@ mod tests {
     #[tokio::test]
     async fn disabling_service_routing_drops_one_driver() {
         // Gating works: turning off enable.service_routing removes exactly
-        // one spawned driver (27 → 26).
+        // one spawned driver (30 → 29).
         let mut cfg = ephemeral_test_config();
         cfg.controllers.enable.service_routing = false;
         let rt = Runtime::start(cfg).await.unwrap();
-        assert_eq!(running_drivers(&rt), 26);
+        assert_eq!(running_drivers(&rt), 29);
         assert!(
             rt.children()
                 .get(Child::Driver(Driver::ServiceRouting))
@@ -5863,6 +5892,9 @@ mod tests {
             Driver::NodeManifests => vec![file!("engenho-runtime/src/node_manifests.rs")],
             Driver::CertRenewal => vec![file!("engenho-runtime/src/cert_renewal.rs")],
             Driver::NodeLifecycle => vec![file!("engenho-controllers/src/node_lifecycle.rs")],
+            Driver::Leaving => vec![file!("engenho-runtime/src/leaving.rs")],
+            Driver::Seats => vec![file!("engenho-runtime/src/seats.rs")],
+            Driver::Standing => vec![file!("engenho-runtime/src/standing.rs")],
             Driver::Kubelet => vec![file!("engenho-kubelet/src/kubelet.rs")],
             Driver::HorizontalPodAutoscaler => vec![file!("engenho-controllers/src/hpa.rs")],
             Driver::Flux => vec![file!("engenho-runtime/src/flux.rs")],

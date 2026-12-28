@@ -39,7 +39,7 @@ use openraft::raft::{
     AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest, InstallSnapshotResponse,
     VoteRequest, VoteResponse,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::network::remote_answer;
 use crate::type_config::{RaftNodeId, TypeConfig};

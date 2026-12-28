@@ -127,9 +127,19 @@ pub struct SharedCluster {
     /// cluster; otherwise a fresh node joins it as a learner.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seeds: Vec<SocketAddr>,
+    /// The most members that vote: 1, 3 or 5. Fewer do while there are fewer;
+    /// the rest hold the same history and follow.
+    #[serde(default = "SharedCluster::default_seats")]
+    pub seats: u8,
 }
 
 impl SharedCluster {
+    /// Three: any one of them may be lost.
+    #[must_use]
+    pub const fn default_seats() -> u8 {
+        3
+    }
+
     /// Validate the block.
     ///
     /// # Errors
@@ -155,6 +165,9 @@ impl SharedCluster {
                 reason: reason.into(),
             })
         };
+        if ![1, 3, 5].contains(&self.seats) {
+            return refused("cluster.shared.seats", "a system has 1, 3 or 5 seats");
+        }
         match (&self.ca_cert_path, &self.ca_key_path, &self.claim_path) {
             (Some(_), Some(_), None) => {}
             (None, None, Some(_)) if self.seeds.is_empty() => {

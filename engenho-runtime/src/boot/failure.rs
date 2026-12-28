@@ -49,6 +49,7 @@ impl FailureClass {
             | RuntimeError::DataDirMoved { .. }
             | RuntimeError::Identity { .. }
             | RuntimeError::NotAMember { .. }
+            | RuntimeError::LetGo { .. }
             // A boot someone stopped is not retried on a timer.
             | RuntimeError::BootCancelled { .. }
             // Never produced by a boot (a stop's error); retrying cannot

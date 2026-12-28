@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 66 | 137 | 12 | 0 |
+| 69 | 134 | 10 | 0 |
 
 ```mermaid
 flowchart LR
@@ -304,7 +304,7 @@ flowchart TD
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 11<br/>a second machine joins with the binary we ship"]
   reach["reach · 4<br/>pods on two machines are one system to each other"]
-  leave["leave · 11<br/>machines come and go and nothing is lost"]
+  leave["leave · 8<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
   renew["renew · 8<br/>a chart changes what machines are made of"]
@@ -317,13 +317,10 @@ flowchart TD
   inception --> bind
   inception --> join
   join --> leave
-  leave --> breathe
   boot --> warm
   breathe --> warm
-  leave --> warm
   breathe --> renew
   boot --> renew
-  leave --> renew
   join --> renew
   inception --> span
   bind --> span
@@ -332,10 +329,8 @@ flowchart TD
   reach --> span
   inception --> reshape
   join --> reshape
-  leave --> reshape
   span --> reshape
   bind --> reshape
-  leave --> split
 ```
 
 ### trial: what clients saw under faults is judged, and a rare failure can be played again
@@ -429,11 +424,8 @@ flowchart TD
 
 ### leave: machines come and go and nothing is lost
 
-- ⚪ **a machine that leaves is drained first and forgotten after**. Its pods move, then its membership ends, then the machine does.
 - ⚪ **a machine that vanishes gives its pods back**. Its pods are placed elsewhere, and it cannot come back and run them twice.
-- ⚪ **three voters outlive any one of them**. A learner is made a voter when one is missing, and never by itself.
 - ⚪ **engenhos that all lost each other keep their stores and their seats**. Silence never empties a store; when they hear each other again they are the same system.
-- ⚪ **a system has one three or five seats and everyone else follows**. Two engenhos have one seat; a sixth vote would only make writes wait.
 - ⚪ **any member can be elected a voter and none is named one**. Members are scored on what is seen of them; a short life counts against.
 - ⚪ **every duty is taken up by any engenho and none is given by name**. When one goes quiet, another holds its duties within a declared time.
 - ⚪ **a volume follows its pod to another machine**. Attach and detach are called, and one machine at a time holds a disk.
@@ -529,8 +521,6 @@ Read from the code. When the code changes, the check says so.
 
 | 🔴 today | where | ended by |
 |---|---|---|
-| a node that joined is never made a voter | `engenho-runtime/src` | three voters outlive any one of them |
-| a node that left stays a member | `engenho-runtime/src` | a machine that leaves is drained first and forgotten after |
 | pods on a node that died stay bound to it | `engenho-runtime/src` | a machine that vanishes gives its pods back |
 | no node has its own range of pod addresses | `engenho-runtime/src` | a pod on one machine reaches a pod on another |
 | a native pod says its address is loopback | `engenho-kubelet/src/native_backend.rs` | a pod on one machine reaches a pod on another |
@@ -786,6 +776,9 @@ Each is held by a test of the same name.
 | engenho | It makes its own keys and shows one claim, which one machine can use; a member that holds the system's key signs for it, and what was signed is kept. |
 | engenho | One that was let in by a claim is a full member: what was written before it came, at it, and at another reads alike at both. |
 | engenho | The key they are signed with is one for the system, and a machine is told it when it is let in. |
+| engenho | Deleting its Node starts it: its pods go under their budgets, then its daemons, then its membership; it learns that it left, stops what still runs, and its key opens nothing again. |
+| engenho | One of three is killed: the others take the next write and hold every one before it, a follower that has caught up takes its seat, and one more can be killed. |
+| engenho | The leader gives them out: one while there are fewer than three members, three then, and five only where that is asked for. |
 | truth | Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place. |
 | truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |
@@ -841,7 +834,7 @@ How far to believe each one.
 | [docs/FLEET-DESIGN.md](../docs/FLEET-DESIGN.md) | says what is wanted | classes of state, leased roles, placement, and the node as a release |
 | [docs/IMPROVEMENT-DELTA.md](../docs/IMPROVEMENT-DELTA.md) | says what was measured on its day | what changed against the plan |
 | [docs/IMPROVEMENT-PLAN.md](../docs/IMPROVEMENT-PLAN.md) | says what was measured on its day | defects by class at one commit, and the order to end them |
-| [docs/JOINING.md](../docs/JOINING.md) | says what the code does | how a machine is let into a system, and what it is trusted with |
+| [docs/JOINING.md](../docs/JOINING.md) | says what the code does | how a machine is let into a system, what it is trusted with, and how it leaves |
 | [docs/K9S-CONFORMANCE.md](../docs/K9S-CONFORMANCE.md) | says what the code does | what k9s asks and what answers |
 | [docs/LEAN.md](../docs/LEAN.md) | says what is wanted | what engenho owns and what it composes |
 | [docs/LOCAL-BRINGUP.md](../docs/LOCAL-BRINGUP.md) | says what the code does | one node on this machine |

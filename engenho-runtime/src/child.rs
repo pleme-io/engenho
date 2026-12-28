@@ -125,6 +125,9 @@ engenho_controllers::closed_enum! {
         NodeManifests,
         CertRenewal,
         NodeLifecycle,
+        Leaving,
+        Seats,
+        Standing,
         Kubelet,
         HorizontalPodAutoscaler,
         Flux,
@@ -184,6 +187,8 @@ impl Driver {
             | Self::Scheduler
             | Self::ServedCapability
             | Self::NodeLifecycle
+            | Self::Leaving
+            | Self::Seats
             | Self::Flux
             | Self::HorizontalPodAutoscaler => Placement::Leader,
             Self::ServiceRouting
@@ -193,6 +198,7 @@ impl Driver {
             | Self::CniStatus
             | Self::NodeManifests
             | Self::CertRenewal
+            | Self::Standing
             | Self::Kubelet => Placement::EveryNode,
         }
     }
@@ -227,6 +233,9 @@ impl Driver {
             Self::NodeManifests => "node-manifests",
             Self::CertRenewal => "cert-renewal",
             Self::NodeLifecycle => "node-lifecycle",
+            Self::Leaving => "leaving",
+            Self::Seats => "seats",
+            Self::Standing => "standing",
             Self::Kubelet => "kubelet",
             Self::HorizontalPodAutoscaler => "hpa",
             Self::Flux => "flux",
@@ -253,6 +262,10 @@ impl Driver {
             | Self::ServedCapability
             | Self::CniStatus
             | Self::NodeLifecycle
+            | Self::Leaving
+            | Self::Seats
+            // What it learned is asked again, and the end is the runtime's.
+            | Self::Standing
             // Since when each quota was left alone; losing it costs a second.
             | Self::ResourceQuota
             // Its only memory is a skip cache; losing it costs one full pass.
@@ -311,6 +324,9 @@ impl Driver {
             | Self::NodeManifests
             | Self::CertRenewal
             | Self::NodeLifecycle
+            | Self::Leaving
+            | Self::Seats
+            | Self::Standing
             | Self::Flux
             | Self::Kubelet => None,
         }
@@ -643,6 +659,9 @@ impl Child {
                 | Driver::NodeManifests
                 | Driver::CertRenewal
                 | Driver::NodeLifecycle
+                | Driver::Leaving
+                | Driver::Seats
+                | Driver::Standing
                 | Driver::Scheduler
                 | Driver::NetworkPolicy
                 | Driver::Flux

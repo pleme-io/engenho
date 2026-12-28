@@ -1100,6 +1100,7 @@ impl FjallStore {
         }
     }
 
+    /// The newest list of members that was committed and applied here.
     pub(crate) async fn membership(&self) -> RMembership {
         self.inner.state.lock().await.last_membership.clone()
     }

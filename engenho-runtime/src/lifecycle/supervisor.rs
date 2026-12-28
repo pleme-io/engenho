@@ -701,6 +701,8 @@ enum SlotEvent {
     BootDone(Box<Result<BootOutcome, JoinError>>),
     Drained(Result<Result<StoreReleased, RuntimeError>, JoinError>),
     ChildDied(DeadChild),
+    /// The system let this machine go.
+    LetGo,
 }
 
 /// The next thing the slot has to say. Pends forever when it has nothing
@@ -715,7 +717,13 @@ async fn slot_event(slot: &mut Slot) -> SlotEvent {
         },
         // Logged at ERROR by the runtime as it returns; respawned only when
         // an operator asks (`restart_child`).
-        Slot::Up(running) => SlotEvent::ChildDied(running.runtime.next_dead_child().await),
+        Slot::Up(running) => {
+            let mut ended = running.runtime.ended();
+            tokio::select! {
+                dead = running.runtime.next_dead_child() => SlotEvent::ChildDied(dead),
+                Ok(_) = ended.wait_for(|ended| *ended) => SlotEvent::LetGo,
+            }
+        }
         Slot::Draining(task) => SlotEvent::Drained(task.await),
         Slot::Idle(_) | Slot::Wedged => std::future::pending().await,
     }
@@ -1201,6 +1209,10 @@ impl Supervisor {
             }
             SlotEvent::BootDone(done) => self.on_boot_done(*done),
             SlotEvent::Drained(done) => self.on_drained(done),
+            // The next boot finds the mark, says why, and holds.
+            SlotEvent::LetGo => self.apply_logged(LifecycleEvent::Restart {
+                at: Timestamp::now(),
+            }),
             SlotEvent::ChildDied(dead) => {
                 self.events.push(DaemonEvent::ChildDied {
                     child: dead.child,

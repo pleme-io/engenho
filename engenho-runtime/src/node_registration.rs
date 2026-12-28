@@ -161,6 +161,8 @@ pub(crate) struct HostOwned {
     resources: BTreeMap<String, Quantity>,
     endpoint: Option<KubeletEndpointFields>,
     node_info: Option<NodeSystemInfo>,
+    /// Which member of a shared system this host is.
+    member: Option<engenho_store::RaftNodeId>,
 }
 
 /// Where this node's kubelet can be reached: `status.addresses` and
@@ -283,6 +285,12 @@ impl HostOwned {
         self
     }
 
+    /// These fields plus which member of the shared system this host is.
+    pub(crate) fn member(mut self, member: Option<engenho_store::RaftNodeId>) -> Self {
+        self.member = member;
+        self
+    }
+
     /// These fields plus where the kubelet listens.
     pub(crate) fn reachable_at(mut self, endpoint: KubeletEndpointFields) -> Self {
         self.endpoint = Some(endpoint);
@@ -300,6 +308,7 @@ impl HostOwned {
             ]),
             endpoint: None,
             node_info: None,
+            member: None,
         }
     }
 
@@ -310,6 +319,11 @@ impl HostOwned {
         Node {
             metadata: ObjectMeta {
                 labels: self.labels.clone(),
+                annotations: self
+                    .member
+                    .map(|member| (crate::leaving::MEMBER.to_owned(), member.to_string()))
+                    .into_iter()
+                    .collect(),
                 ..ObjectMeta::default()
             },
             spec: None,
@@ -331,12 +345,29 @@ impl HostOwned {
         }
     }
 
-    /// The RFC 7396 merge body for an existing Node.
-    fn merge_patch(&self, node: &str) -> Result<ResourceValue, NodeRegistrationError> {
-        serde_json::to_value(self.fields()).map_err(|source| NodeRegistrationError::Serialize {
+    /// The RFC 7396 merge body for the existing Node `live`.
+    fn merge_patch(
+        &self,
+        node: &str,
+        live: &ResourceValue,
+    ) -> Result<ResourceValue, NodeRegistrationError> {
+        let mut fields = self.fields();
+        fields.metadata.finalizers = self.finalizers_beside(live);
+        serde_json::to_value(fields).map_err(|source| NodeRegistrationError::Serialize {
             node: node.to_owned(),
             source,
         })
+    }
+
+    /// A merge replaces a list whole, so ours goes beside those that are there.
+    fn finalizers_beside(&self, live: &ResourceValue) -> Vec<String> {
+        if self.member.is_none() || holds_membership(live) {
+            return Vec::new();
+        }
+        finalizers(live)
+            .map(str::to_owned)
+            .chain([crate::leaving::FINALIZER.to_owned()])
+            .collect()
     }
 
     /// The whole Node to create when none exists: these fields, a schedulable
@@ -345,6 +376,7 @@ impl HostOwned {
     fn fresh_node(&self, node: &str, now: &str) -> Result<ResourceValue, NodeRegistrationError> {
         let mut typed = self.fields();
         node.clone_into(&mut typed.metadata.name);
+        typed.metadata.finalizers = self.finalizers_beside(&ResourceValue::Null);
         typed.spec = Some(NodeSpec {
             unschedulable: Some(false),
             ..NodeSpec::default()
@@ -387,8 +419,32 @@ impl HostOwned {
         let node_info_current = self.node_info.as_ref().is_none_or(|info| {
             serde_json::to_value(info).ok().as_ref() == status.and_then(|s| s.get("nodeInfo"))
         });
-        labels_current && resources_current && endpoint_current && node_info_current
+        let member_current = self.member.is_none_or(|member| {
+            let said = live
+                .get("metadata")
+                .and_then(|m| m.get("annotations"))
+                .and_then(|a| a.get(crate::leaving::MEMBER));
+            said.and_then(|id| id.as_str()) == Some(member.to_string().as_str())
+                && holds_membership(live)
+        });
+        member_current
+            && labels_current
+            && resources_current
+            && endpoint_current
+            && node_info_current
     }
+}
+
+pub(crate) fn finalizers(node: &ResourceValue) -> impl Iterator<Item = &str> {
+    node.pointer("/metadata/finalizers")
+        .and_then(|held| held.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|held| held.as_str())
+}
+
+pub(crate) fn holds_membership(node: &ResourceValue) -> bool {
+    finalizers(node).any(|held| held == crate::leaving::FINALIZER)
 }
 
 /// The store key of a Node.
@@ -456,7 +512,7 @@ pub(crate) async fn register_node(
         let applied = store
             .propose(ResourceCommand::patch_cas(
                 key.clone(),
-                host.merge_patch(node)?,
+                host.merge_patch(node, &live)?,
                 Some(expected),
                 Reason::Operator,
             ))
@@ -879,7 +935,7 @@ mod registration_tests {
         let body = |advertise: &str| {
             host()
                 .reachable_at(KubeletEndpointFields::derive(NODE, any, advertise))
-                .merge_patch(NODE)
+                .merge_patch(NODE, &json!({}))
                 .expect("serializes")["status"]["addresses"]
                 .clone()
         };
@@ -896,7 +952,7 @@ mod registration_tests {
         let v6: std::net::SocketAddr = "[fd00::7]:10250".parse().expect("addr");
         let n = host()
             .reachable_at(KubeletEndpointFields::derive(NODE, v6, ""))
-            .merge_patch(NODE)
+            .merge_patch(NODE, &json!({}))
             .expect("serializes");
         assert_eq!(
             engenho_apiserver::kubelet_authority_of_node(&n).as_deref(),
@@ -906,7 +962,7 @@ mod registration_tests {
 
     #[test]
     fn the_merge_body_names_only_host_owned_fields() {
-        let patch = host().merge_patch(NODE).expect("serializes");
+        let patch = host().merge_patch(NODE, &json!({})).expect("serializes");
         let top: Vec<&str> = patch
             .as_object()
             .expect("an object")

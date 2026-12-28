@@ -34,6 +34,7 @@ fn node(data_dir: &Path, shared: Option<&SharedCa>) -> EngenhoConfig {
         claim_path: None,
         identity_key_path: data_dir.join("mesh").join("node.key"),
         seeds: Vec::new(),
+        seats: 3,
     });
     cfg.runtime.listen_addr = "127.0.0.1:0".into();
     cfg.runtime.kubelet_listen_addr = "127.0.0.1:0".into();

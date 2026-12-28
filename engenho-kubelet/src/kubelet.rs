@@ -881,6 +881,11 @@ pub struct Kubelet {
     /// a filesystem write.
     last_sa_refresh: Mutex<Option<Instant>>,
     node_name: String,
+    /// One pass over the pods at a time.
+    passing: Mutex<()>,
+    /// Set once this machine is no member any more: nothing is started here
+    /// again, whatever its store still says.
+    emptying: std::sync::atomic::AtomicBool,
     /// Bookkeeping for every Pod we started, keyed by its typed
     /// [`ResourceKey`]. Persists for the kubelet's process lifetime; on
     /// restart we re-derive by re-creating (a managed bound Pod with no
@@ -955,6 +960,8 @@ impl Kubelet {
             last_lease_renewal: Mutex::new(None),
             last_sa_refresh: Mutex::new(None),
             node_name: node_name.into(),
+            passing: Mutex::new(()),
+            emptying: std::sync::atomic::AtomicBool::new(false),
             local: Mutex::new(BTreeMap::new()),
             logs_kept_for: Mutex::new(BTreeSet::new()),
             usage: crate::usage::Sampler::default(),
@@ -2714,6 +2721,10 @@ impl Controller for Kubelet {
     }
 
     async fn tick(&self) -> Result<ReconcileOutcome, ControllerError> {
+        let _alone = self.passing.lock().await;
+        if self.emptying.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(ReconcileOutcome::from(ReconcileReport::default()));
+        }
         // ── NODE LEASE. Renewed FIRST, before any pod work, and this
         // ordering is the point: the lease says "this kubelet is alive",
         // and a kubelet that renews only after a slow reconcile reports
@@ -3209,6 +3220,23 @@ impl Kubelet {
         )
         .await;
         self.write_pod_status(key, value, &desired, report).await
+    }
+
+    /// Stop every pod here, whatever the store says, and start none again.
+    /// `true` once nothing is left. What the system gave to another machine
+    /// must not run twice.
+    pub async fn empty_out(&self) -> bool {
+        self.emptying
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _alone = self.passing.lock().await;
+        let (mut report, mut requeue) = (ReconcileReport::default(), None);
+        self.cleanup_orphans(&BTreeMap::new(), &mut report, &mut requeue)
+            .await;
+        let released = self.backend.release_unclaimed(&BTreeSet::new()).await;
+        if let Err(e) = &released {
+            warn!(error = %e, "adopted containers of a machine that left were not released");
+        }
+        released.is_ok() && self.local.lock().await.is_empty()
     }
 
     /// (A) Delete-cleanup: local entries no longer in the bound set.

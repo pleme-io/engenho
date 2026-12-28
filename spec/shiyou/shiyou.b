@@ -390,6 +390,21 @@ def promises()
         "The key they are signed with is one for the system, and a machine is told it when it is let in."
       ],
       [
+        :engenho,
+        "a machine that leaves is drained first and forgotten after",
+        "Deleting its Node starts it: its pods go under their budgets, then its daemons, then its membership; it learns that it left, stops what still runs, and its key opens nothing again."
+      ],
+      [
+        :engenho,
+        "three voters outlive any one of them",
+        "One of three is killed: the others take the next write and hold every one before it, a follower that has caught up takes its seat, and one more can be killed."
+      ],
+      [
+        :engenho,
+        "a system has one three or five seats and everyone else follows",
+        "The leader gives them out: one while there are fewer than three members, three then, and five only where that is asked for."
+      ],
+      [
         :truth,
         "a new rule is written only when every member can read it",
         "Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place."
@@ -477,20 +492,6 @@ def claims()
   map(
     (c) -> {says: c[0], file: c[1], text: c[2], stands: c[3], ends: c[4]},
     [
-      [
-        "a node that joined is never made a voter",
-        "engenho-runtime/src",
-        ".promote_voter(",
-        :gone,
-        "three voters outlive any one of them"
-      ],
-      [
-        "a node that left stays a member",
-        "engenho-runtime/src",
-        ".let_go(",
-        :gone,
-        "a machine that leaves is drained first and forgotten after"
-      ],
       [
         "pods on a node that died stay bound to it",
         "engenho-runtime/src",
@@ -622,7 +623,7 @@ def chapters()
     "docs/K9S-CONFORMANCE.md" => [:current, "what k9s asks and what answers"],
     "docs/JOINING.md" => [
       :current,
-      "how a machine is let into a system, and what it is trusted with"
+      "how a machine is let into a system, what it is trusted with, and how it leaves"
     ],
     "docs/LEAN.md" => [:plan, "what engenho owns and what it composes"],
     "docs/LOCAL-BRINGUP.md" => [:current, "one node on this machine"],

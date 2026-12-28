@@ -42,6 +42,16 @@ pub enum RpcRequest {
     Tell(News, oneshot::Sender<Heard>),
     Reads(oneshot::Sender<Format>),
     Ask(String, oneshot::Sender<Result<String, ForwardRefused>>),
+    Standing(RaftNodeId, oneshot::Sender<Standing>),
+}
+
+/// What a member knows of another's place in the system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Standing {
+    /// Whether the newest committed list of members names it.
+    pub named: bool,
+    /// Where in the history that list stands. `None` when it knows no list.
+    pub as_of: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -99,6 +109,7 @@ pub enum RpcEnvelope {
     Tell(News),
     Reads,
     Ask(String),
+    Standing(RaftNodeId),
 }
 
 impl RpcEnvelope {
@@ -163,6 +174,14 @@ impl RpcEnvelope {
                 let (tx, rx) = oneshot::channel();
                 inbox
                     .send(RpcRequest::Tell(news, tx))
+                    .await
+                    .map_err(closed)?;
+                encoded(rx.await.map(Ok::<_, ForwardRefused>))
+            }
+            Self::Standing(node) => {
+                let (tx, rx) = oneshot::channel();
+                inbox
+                    .send(RpcRequest::Standing(node, tx))
                     .await
                     .map_err(closed)?;
                 encoded(rx.await.map(Ok::<_, ForwardRefused>))
@@ -233,6 +252,18 @@ pub trait MeshNetwork: RaftNetworkFactory<TypeConfig> + Clone + Send + Sync + 's
         question: String,
     ) -> impl std::future::Future<Output = Result<String, TellFailed>> + Send {
         let _ = (peer, addr, question);
+        std::future::ready(Err(TellFailed("this mesh network does not ask".into())))
+    }
+
+    /// Ask `peer` whether `me` is still a member. A machine that was let go is
+    /// answered too.
+    fn standing(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+        me: RaftNodeId,
+    ) -> impl std::future::Future<Output = Result<Standing, TellFailed>> + Send {
+        let _ = (peer, addr, me);
         std::future::ready(Err(TellFailed("this mesh network does not ask".into())))
     }
 }
@@ -336,6 +367,22 @@ impl MeshNetwork for InProcessRouter {
         rx.await
             .map_err(|_| unreachable())?
             .map_err(|refused| TellFailed(refused.to_string()))
+    }
+
+    async fn standing(
+        &self,
+        peer: RaftNodeId,
+        _addr: String,
+        me: RaftNodeId,
+    ) -> Result<Standing, TellFailed> {
+        let unreachable = || TellFailed(format!("no in-process route to node {peer}"));
+        let sender = self.lookup(peer).await.ok_or_else(unreachable)?;
+        let (tx, rx) = oneshot::channel();
+        sender
+            .send(RpcRequest::Standing(me, tx))
+            .await
+            .map_err(|_| unreachable())?;
+        rx.await.map_err(|_| unreachable())
     }
 }
 
