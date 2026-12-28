@@ -283,11 +283,44 @@ impl History {
         }
     }
 
+    /// The changes made by light writes whose client was given no answer. A
+    /// client that was told nothing cannot name the number its write had, so
+    /// each is known by what it put in: a change of nothing else.
+    fn unanswered_light_writes(&self) -> Vec<u64> {
+        let unanswered: BTreeSet<(&str, &str, u64)> = self
+            .acts
+            .iter()
+            .filter_map(|act| match &act.did {
+                Did::Unsure(write) if write.light => {
+                    Some((write.object.as_str(), write.register, write.value))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut before: BTreeMap<&str, &Registers> = BTreeMap::new();
+        let mut light = Vec::new();
+        for event in &self.order {
+            let object = event.object.as_str();
+            let old = before.insert(object, &event.version.registers);
+            let only_light = event
+                .version
+                .registers
+                .iter()
+                .filter(|(register, value)| old.and_then(|o| o.get(*register)) != Some(value))
+                .all(|(register, value)| unanswered.contains(&(object, *register, *value)));
+            if only_light {
+                light.push(event.version.revision);
+            }
+        }
+        light
+    }
+
     fn watches(&self, broken: &mut Vec<Broken>) {
         let lossy: BTreeSet<u64> = self
             .written()
             .filter(|(_, write, _)| write.light)
             .map(|(_, _, revision)| revision)
+            .chain(self.unanswered_light_writes())
             .collect();
         for watch in &self.watches {
             let mut last = watch.from;
@@ -477,6 +510,42 @@ mod tests {
                 h.members[2].clear();
             }),
             Broken::MembersDiffer("a".into()),
+        );
+    }
+
+    #[test]
+    fn a_watch_may_miss_a_light_write_nobody_was_told_of_and_no_other() {
+        let seen = |revision, value, seen| {
+            let mut event = event(revision, value);
+            event.version.registers.insert("seen", seen);
+            event
+        };
+        let missed = |light: bool| {
+            let mut history = sound();
+            let write = Write {
+                register: "seen",
+                light,
+                ..write(20, None)
+            };
+            history.acts.push(act(20, 30, Did::Unsure(write)));
+            history.order.push(seen(4, 13, 20));
+            history.order.push(seen(5, 14, 20));
+            history
+        };
+        let watched = |history: &mut History, events: &[Event]| {
+            history.watches[0].events.extend_from_slice(events);
+            history.judge()
+        };
+        assert_eq!(watched(&mut missed(true), &[seen(5, 14, 20)]), []);
+        assert_eq!(
+            watched(&mut missed(false), &[seen(5, 14, 20)]),
+            [Broken::AWatchMissed(4)]
+        );
+        let mut later = missed(true);
+        later.order.push(seen(6, 15, 20));
+        assert_eq!(
+            watched(&mut later, &[seen(4, 13, 20), seen(6, 15, 20)]),
+            [Broken::AWatchMissed(5)]
         );
     }
 

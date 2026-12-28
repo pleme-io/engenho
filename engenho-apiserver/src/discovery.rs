@@ -298,6 +298,24 @@ pub(crate) fn build_core_resources(state: &RouterState) -> APIResourceList {
     }
 }
 
+/// The order a group shows its versions in, the one a client should take
+/// first: what is stable, then beta, then alpha, and the higher number before
+/// the lower. A name that is no version of this kind comes last, by letter.
+fn first_choice_first(a: &str, b: &str) -> std::cmp::Ordering {
+    fn rank(version: &str) -> Option<(u8, u64, u64)> {
+        let rest = version.strip_prefix('v')?;
+        if let Ok(major) = rest.parse() {
+            return Some((2, major, 0));
+        }
+        let (stage, (major, minor)) = match rest.split_once("beta") {
+            Some(parts) => (1, parts),
+            None => (0, rest.split_once("alpha")?),
+        };
+        Some((stage, major.parse().ok()?, minor.parse().ok()?))
+    }
+    rank(b).cmp(&rank(a)).then_with(|| a.cmp(b))
+}
+
 /// Build the `/apis` `APIGroupList`: one `APIGroup` per distinct non-core
 /// group, each advertising the single registered `(group, version)` pair.
 pub(crate) fn build_api_groups(state: &RouterState) -> APIGroupList {
@@ -316,6 +334,8 @@ pub(crate) fn build_api_groups(state: &RouterState) -> APIGroupList {
     let groups: Vec<APIGroup> = by_group
         .into_iter()
         .map(|(name, versions)| {
+            let mut versions: Vec<String> = versions.into_iter().collect();
+            versions.sort_by(|a, b| first_choice_first(a, b));
             let gvs: Vec<GroupVersionForDiscovery> = versions
                 .into_iter()
                 .map(|v| GroupVersionForDiscovery {
@@ -323,9 +343,7 @@ pub(crate) fn build_api_groups(state: &RouterState) -> APIGroupList {
                     version: v,
                 })
                 .collect();
-            // preferredVersion = the highest-sorted version present (one
-            // version per group at M0.1, so this is unambiguous).
-            let preferred = gvs.last().cloned().unwrap_or(GroupVersionForDiscovery {
+            let preferred = gvs.first().cloned().unwrap_or(GroupVersionForDiscovery {
                 group_version: name.clone(),
                 version: String::new(),
             });
@@ -676,9 +694,8 @@ pub fn build_aggregated(state: &RouterState, core: bool) -> APIGroupDiscoveryLis
 
     let items = by_group
         .into_iter()
-        .map(|(group, versions)| DiscoveryGroup {
-            metadata: DiscoveryGroupMeta { name: group },
-            versions: versions
+        .map(|(group, versions)| {
+            let mut versions: Vec<DiscoveryVersion> = versions
                 .into_iter()
                 .map(|(version, mut resources)| {
                     resources.sort_by(|a, b| a.resource.cmp(&b.resource));
@@ -688,7 +705,12 @@ pub fn build_aggregated(state: &RouterState, core: bool) -> APIGroupDiscoveryLis
                         freshness: "Current",
                     }
                 })
-                .collect(),
+                .collect();
+            versions.sort_by(|a, b| first_choice_first(&a.version, &b.version));
+            DiscoveryGroup {
+                metadata: DiscoveryGroupMeta { name: group },
+                versions,
+            }
         })
         .collect();
 
@@ -978,5 +1000,32 @@ mod aggregated_tests {
         // upstream and keeping the payload small on a large catalog.
         assert!(json.get("shortNames").is_none());
         assert!(json.get("subresources").is_none());
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::first_choice_first;
+
+    /// The list upstream's own documentation orders.
+    #[test]
+    fn a_group_shows_its_stable_version_first() {
+        let want = [
+            "v10",
+            "v2",
+            "v1",
+            "v11beta2",
+            "v10beta3",
+            "v3beta1",
+            "v12alpha1",
+            "v11alpha2",
+            "foo1",
+            "foo10",
+        ];
+        let mut found = want;
+        found.sort_unstable();
+        assert_ne!(found, want);
+        found.sort_by(|a, b| first_choice_first(a, b));
+        assert_eq!(found, want);
     }
 }

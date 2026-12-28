@@ -398,6 +398,29 @@ async fn discovery_apis_group_list_shape() {
         );
     }
 
+    // The aggregated form, which kubectl asks for, shows them in the same
+    // order: a client takes the first.
+    let aggregated: serde_json::Value = client
+        .get(format!("http://{addr}/apis"))
+        .header(
+            "Accept",
+            "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList",
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let shown = aggregated["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["metadata"]["name"] == "admissionregistration.k8s.io")
+        .unwrap();
+    assert_eq!(shown["versions"][0]["version"], "v1");
+    assert_eq!(shown["versions"][1]["version"], "v1beta1");
+
     server.shutdown().await.unwrap();
 }
 

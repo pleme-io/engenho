@@ -862,9 +862,9 @@ mod parse_tests {
 
     /// Registry segments present in the oracle that engenho does NOT serve.
     ///
-    /// These are real Kubernetes kinds (`networking.k8s.io` `IPAddress` and
-    /// `ServiceCIDR`) that a v1.34 apiserver writes and engenho's catalog has
-    /// no descriptor for. A key for an unserved kind CANNOT resolve to a
+    /// This is a real Kubernetes kind (`networking.k8s.io` `ServiceCIDR`)
+    /// that a v1.34 apiserver writes and engenho's catalog has no descriptor
+    /// for. A key for an unserved kind CANNOT resolve to a
     /// GVK, and inventing one would be worse than refusing.
     ///
     /// Declared as a closed list rather than tolerated as "some failures are
@@ -872,7 +872,7 @@ mod parse_tests {
     /// appearing is a failure, and a listed kind that starts resolving is
     /// also a failure — the list must be tightened rather than left to rot.
     /// This is the `engenho-diff` xfail discipline applied at unit scale.
-    const UNSERVED_SEGMENTS: &[&str] = &["ipaddresses", "servicecidrs"];
+    const UNSERVED_SEGMENTS: &[&str] = &["servicecidrs"];
 
     #[test]
     fn every_oracle_key_parses_except_the_declared_unserved_kinds() {

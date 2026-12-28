@@ -175,11 +175,21 @@ end
 
 def tell(acc, line)
   if breaks?(line)
-    {kept: append(acc[:kept], [line]), below: 12}
+    {kept: append(acc[:kept], [line]), below: below(line)}
   elsif acc[:below] > 0
     {kept: append(acc[:kept], [line]), below: acc[:below] - 1}
   else
     acc
+  end
+end
+
+def below(line)
+  if contains?(line, "FAILED")
+    0
+  elsif contains?(line, "panicked at")
+    4
+  else
+    12
   end
 end
 

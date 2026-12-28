@@ -3950,7 +3950,11 @@ const KUBELET_READS: &[GroupVersionKind] = &[
 
 /// What the scheduler's tick reads: the Pods it binds and the Nodes it
 /// binds them to.
-const SCHEDULER_READS: &[GroupVersionKind] = &[gvk("", "v1", "Pod"), gvk("", "v1", "Node")];
+const SCHEDULER_READS: &[GroupVersionKind] = &[
+    gvk("", "v1", "Pod"),
+    gvk("", "v1", "Node"),
+    gvk("", "v1", "Namespace"),
+];
 
 /// What every catalog child is built from, assembled ONCE before the walk
 /// and kept on the [`Runtime`], so a child can be built again
@@ -5942,7 +5946,7 @@ mod tests {
         }
         assert_eq!(
             seen(Driver::Scheduler).into_iter().collect::<Vec<_>>(),
-            ["Node", "Pod"]
+            ["Namespace", "Node", "Pod"]
         );
         let registrar = Census::of(&controller_sources(Driver::CsiRegistrar));
         assert!(registrar.kinds.is_empty() && registrar.computed == 0);

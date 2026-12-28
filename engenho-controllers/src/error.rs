@@ -144,8 +144,8 @@ impl ControllerError {
     /// exhaustive match with no wildcard, so a new variant does not compile
     /// (E0004) until someone says whether it may stop a sweep.
     ///
-    ///   * `Store` — Sweep, for every [`StoreError`] but the per-key
-    ///     `SecretUnreadable`; see [`store_scope`].
+    ///   * `Store` — Sweep, but for the three [`StoreError`]s that are about
+    ///     one key or one write; see [`store_scope`].
     ///   * `InvalidResource`, `Shape` — Item. One object's declaration is
     ///     malformed; its neighbours' are not.
     ///   * `Internal` — Item. It wraps a controller's own work on one
@@ -169,7 +169,7 @@ impl ControllerError {
     }
 }
 
-/// The sweep scope of a store error: always [`ErrorScope::Sweep`].
+/// The sweep scope of a store error.
 ///
 /// Every variant but three is the store failing as a whole — a proposal that did
 /// not commit, a store built wrong, a Raft core that stopped.
@@ -357,9 +357,9 @@ mod tests {
         fn row(e: ControllerError) -> (ControllerError, ErrorScope) {
             let want = match &e {
                 ControllerError::Store(s) => match s {
-                    StoreError::SecretUnreadable { .. } | StoreError::Refused(_) => {
-                        ErrorScope::Item
-                    }
+                    StoreError::SecretUnreadable { .. }
+                    | StoreError::Refused(_)
+                    | StoreError::Full { .. } => ErrorScope::Item,
                     StoreError::ClientWriteFailed(_)
                     | StoreError::ConfigInvalid(_)
                     | StoreError::InitializeFailed(_)
@@ -368,7 +368,6 @@ mod tests {
                     | StoreError::NoLeader
                     | StoreError::LeaderUnreachable { .. }
                     | StoreError::NotLinearizable { .. }
-                    | StoreError::Full { .. }
                     | StoreError::DirectoryStillHeld { .. } => ErrorScope::Sweep,
                 },
                 ControllerError::InvalidResource(_)
@@ -387,7 +386,7 @@ mod tests {
     #[test]
     fn store_errors_and_panics_stop_a_sweep_and_nothing_else_does() {
         let rows = every_scope();
-        assert_eq!(rows.len(), 19, "one row per variant");
+        assert_eq!(rows.len(), 21, "one row per variant");
         for (e, want) in rows {
             assert_eq!(e.scope(), want, "{e:?}");
         }
@@ -396,7 +395,7 @@ mod tests {
     #[test]
     fn every_error_variant_maps_to_its_retry_class() {
         let rows = every_variant();
-        assert_eq!(rows.len(), 19, "one row per variant");
+        assert_eq!(rows.len(), 21, "one row per variant");
         for (e, want) in rows {
             assert_eq!(e.classify(), want, "{e:?}");
         }
