@@ -91,6 +91,7 @@ pub mod stream_protocol;
 pub mod time;
 pub mod translator;
 pub mod watch;
+pub mod written;
 
 pub use api_face::{ApiFace, Flavour, KubeVersion};
 pub use consistency_tier::{CONSISTENCY_TIER_ANNOTATION, ConsistencyTier, tier_from_metadata};

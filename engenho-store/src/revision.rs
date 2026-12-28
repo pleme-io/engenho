@@ -31,6 +31,7 @@
 //! Raft index but DO NOT consume a revision. This keeps the revision
 //! space dense (no gaps) — the property resumable watch relies on.
 
+use engenho_types::written::{Subject, WrittenPart};
 use serde::{Deserialize, Serialize};
 
 use crate::resource::{ResourceKey, ResourceValue};
@@ -151,6 +152,19 @@ pub struct Change {
     pub prior: Option<ResourceValue>,
     /// Per-key version metadata at this revision.
     pub version_meta: VersionMeta,
+}
+
+impl Change {
+    #[must_use]
+    pub fn written(&self) -> Vec<WrittenPart> {
+        let after = (self.kind == ChangeKind::Put).then_some(&self.value);
+        Subject {
+            group: &self.key.group,
+            kind: &self.key.kind,
+            namespace: self.key.namespace.as_deref(),
+        }
+        .written(self.prior.as_ref(), after)
+    }
 }
 
 /// The typed "requested revision has been compacted away" error —

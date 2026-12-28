@@ -495,7 +495,7 @@ def rungs()
     },
     {
       name: :light,
-      owes: 10,
+      owes: 9,
       gives: "news stops waiting in line behind decisions"
     },
     {
@@ -581,21 +581,15 @@ def owed()
       ],
       [
         :light,
-        "every write names the class of each part it writes",
-        "What is asked and what is seen differ inside one object, and a node's lease differs from a leader's.",
-        []
-      ],
-      [
-        :light,
         "a version number never goes back though light writes are lost",
         "The quorum commits a ceiling, numbers under it are given from memory, and a new leader starts above it.",
-        ["every write names the class of each part it writes"]
+        []
       ],
       [
         :light,
         "a fact that cannot be seen again is always kept by the quorum",
         "A job that finished, a volume that was bound, an outside id; and a status that allows an act, such as a disruption budget.",
-        ["every write names the class of each part it writes"]
+        []
       ],
       [
         :light,

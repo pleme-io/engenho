@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 16 | 156 | 20 | 0 |
+| 17 | 155 | 20 | 0 |
 
 ```mermaid
 flowchart LR
@@ -296,7 +296,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 ```mermaid
 flowchart TD
   measure["measure · 1<br/>the size and speed of one store are known"]
-  light["light · 10<br/>news stops waiting in line behind decisions"]
+  light["light · 9<br/>news stops waiting in line behind decisions"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 7<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
@@ -349,7 +349,6 @@ flowchart TD
 
 ### light: news stops waiting in line behind decisions
 
-- ⚪ **every write names the class of each part it writes**. What is asked and what is seen differ inside one object, and a node's lease differs from a leader's.
 - ⚪ **a version number never goes back though light writes are lost**. The quorum commits a ceiling, numbers under it are given from memory, and a new leader starts above it.
 - ⚪ **a fact that cannot be seen again is always kept by the quorum**. A job that finished, a volume that was bound, an outside id; and a status that allows an act, such as a disruption budget.
 - ⚪ **a watcher that saw a lost light write is told to list again**. The number was safe, but its memory holds what the store no longer does.
@@ -776,6 +775,7 @@ Each is held by a test of the same name.
 | truth | A build with no mesh says so instead of running alone in silence. |
 | truth | Writes a second, delay, memory, disk and time to start, at a thousand, ten thousand and a hundred thousand objects. Every later size is chosen from these. |
 | truth | Where a node asks for it, each object is its own record on disk. The whole state in one piece is still the default. |
+| truth | What is asked and what is seen differ inside one object, and a node's lease differs from a leader's. A status that cannot be seen again is told apart from one that can. |
 | judgement | One copy of each cluster loop acts at a time. |
 | judgement | A pod no node can take says so, in the condition a scaler reads. |
 | judgement | A cordoned node takes no new pod, and the reason is the true one. |

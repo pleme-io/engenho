@@ -164,6 +164,11 @@ def promises()
         "Where a node asks for it, each object is its own record on disk. The whole state in one piece is still the default."
       ],
       [
+        :truth,
+        "every write names the class of each part it writes",
+        "What is asked and what is seen differ inside one object, and a node's lease differs from a leader's. A status that cannot be seen again is told apart from one that can."
+      ],
+      [
         :judgement,
         "a cluster controller stands by on a learner and runs on the leader",
         "One copy of each cluster loop acts at a time."
