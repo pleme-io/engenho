@@ -186,49 +186,106 @@ fn crd(versions: Value) -> Value {
     })
 }
 
+struct Scene {
+    rt: Runtime,
+    api: Api,
+    hook: ApiServer,
+    refuses: Arc<AtomicBool>,
+    authority: String,
+    _dirs: [tempfile::TempDir; 2],
+}
+
+impl Scene {
+    /// engenho, and beside it the server that converts and guards widgets.
+    async fn set() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let hook_dir = tempfile::tempdir().unwrap();
+        let ca = load_or_generate_ca(hook_dir.path()).unwrap();
+        let refuses = Arc::new(AtomicBool::new(false));
+        let hook = ApiServer::serve_over_tls(
+            "127.0.0.1:0".parse().unwrap(),
+            axum::Router::new()
+                .route("/guard", axum::routing::post(guard))
+                .fallback(axum::routing::post(convert))
+                .with_state(refuses.clone()),
+            issue_server_material(
+                &ca,
+                &ServerSanInputs {
+                    node_name: "convert",
+                    listen_ip: None,
+                    extra_sans: &["convert.default.svc".parse().unwrap()],
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let (rt, api) = boot(dir.path()).await;
+        api.make(
+            "/api/v1/namespaces/default/services",
+            &json!({
+                "apiVersion": "v1", "kind": "Service", "metadata": { "name": "convert" },
+                "spec": { "ports": [{ "name": "https", "port": 443 }] }
+            }),
+        )
+        .await;
+        api.make(
+            "/api/v1/namespaces/default/endpoints",
+            &json!({
+                "apiVersion": "v1", "kind": "Endpoints", "metadata": { "name": "convert" },
+                "subsets": [{
+                    "addresses": [{ "ip": "127.0.0.1" }],
+                    "ports": [{ "name": "https", "port": hook.local_addr().port() }]
+                }]
+            }),
+        )
+        .await;
+        Self {
+            rt,
+            api,
+            hook,
+            refuses,
+            authority: base64::engine::general_purpose::STANDARD.encode(ca.cert_pem()),
+            _dirs: [dir, hook_dir],
+        }
+    }
+}
+
+fn converted_by(authority: &str) -> Value {
+    json!({ "strategy": "Webhook", "webhook": {
+        "conversionReviewVersions": ["v1"],
+        "clientConfig": {
+            "service": { "namespace": "default", "name": "convert" },
+            "caBundle": authority
+        }
+    } })
+}
+
+/// Knows `v1` alone: no widget is wider than 100, and none is 13 high.
+async fn guard(Json(review): Json<Value>) -> Json<Value> {
+    let asked = &review["request"];
+    let spec = &asked["object"]["spec"];
+    let mut response = json!({ "uid": asked["uid"], "allowed": spec["height"] != 13 });
+    if spec["width"].as_i64().unwrap() > 100 {
+        let ops = json!([{ "op": "replace", "path": "/spec/width", "value": 100 }]).to_string();
+        response["patchType"] = json!("JSONPatch");
+        response["patch"] = json!(base64::engine::general_purpose::STANDARD.encode(ops));
+    }
+    Json(json!({
+        "apiVersion": "admission.k8s.io/v1", "kind": "AdmissionReview", "response": response
+    }))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_custom_kind_is_converted_by_its_own_webhook() {
-    let dir = tempfile::tempdir().unwrap();
-    let hook_dir = tempfile::tempdir().unwrap();
-    let ca = load_or_generate_ca(hook_dir.path()).unwrap();
-    let refuses = Arc::new(AtomicBool::new(false));
-    let hook = ApiServer::serve_over_tls(
-        "127.0.0.1:0".parse().unwrap(),
-        axum::Router::new()
-            .fallback(axum::routing::post(convert))
-            .with_state(refuses.clone()),
-        issue_server_material(
-            &ca,
-            &ServerSanInputs {
-                node_name: "convert",
-                listen_ip: None,
-                extra_sans: &["convert.default.svc".parse().unwrap()],
-            },
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let (rt, api) = boot(dir.path()).await;
-    api.make(
-        "/api/v1/namespaces/default/services",
-        &json!({
-            "apiVersion": "v1", "kind": "Service", "metadata": { "name": "convert" },
-            "spec": { "ports": [{ "name": "https", "port": 443 }] }
-        }),
-    )
-    .await;
-    api.make(
-        "/api/v1/namespaces/default/endpoints",
-        &json!({
-            "apiVersion": "v1", "kind": "Endpoints", "metadata": { "name": "convert" },
-            "subsets": [{
-                "addresses": [{ "ip": "127.0.0.1" }],
-                "ports": [{ "name": "https", "port": hook.local_addr().port() }]
-            }]
-        }),
-    )
-    .await;
+    let Scene {
+        rt,
+        api,
+        hook,
+        refuses,
+        authority,
+        ..
+    } = Scene::set().await;
 
     // The kind begins with one version, and an object is written in it.
     api.make(CRDS, &crd(json!([beta(true)]))).await;
@@ -246,13 +303,7 @@ async fn a_custom_kind_is_converted_by_its_own_webhook() {
     // It gains a second, which is the one kept from now on.
     let grown = json!({ "spec": {
         "versions": [beta(false), stable(true)],
-        "conversion": { "strategy": "Webhook", "webhook": {
-            "conversionReviewVersions": ["v1"],
-            "clientConfig": {
-                "service": { "namespace": "default", "name": "convert" },
-                "caBundle": base64::engine::general_purpose::STANDARD.encode(ca.cert_pem())
-            }
-        } }
+        "conversion": converted_by(&authority)
     } });
     let (status, said) = api.send(Method::PATCH, CRD, Some(&grown)).await;
     assert_eq!(status, StatusCode::OK, "{said}");
@@ -371,4 +422,69 @@ async fn a_custom_kind_is_converted_by_its_own_webhook() {
 
     rt.shutdown().await.unwrap();
     hook.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_webhook_knows_a_custom_kind_by_its_other_versions() {
+    let scene = Scene::set().await;
+    let mut kind = crd(json!([beta(false), stable(true)]));
+    kind["spec"]["conversion"] = converted_by(&scene.authority);
+    scene.api.make(CRDS, &kind).await;
+    scene.api.until(&widgets("v1beta1"), |_| true).await;
+    scene.api.until(&widgets("v1"), |_| true).await;
+    scene
+        .api
+        .make(
+            "/apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations",
+            &json!({
+                "apiVersion": "admissionregistration.k8s.io/v1",
+                "kind": "MutatingWebhookConfiguration",
+                "metadata": { "name": "guard" },
+                "webhooks": [{
+                    "name": "guard.example.io",
+                    "clientConfig": {
+                        "service": {
+                            "namespace": "default", "name": "convert", "path": "/guard"
+                        },
+                        "caBundle": scene.authority
+                    },
+                    "rules": [{
+                        "operations": ["CREATE"], "apiGroups": ["example.com"],
+                        "apiVersions": ["v1"], "resources": ["widgets"]
+                    }],
+                    "sideEffects": "None",
+                    "admissionReviewVersions": ["v1"]
+                }]
+            }),
+        )
+        .await;
+    let widget = |name: &str, size: &str| {
+        json!({
+            "apiVersion": "example.com/v1beta1", "kind": "Widget",
+            "metadata": { "name": name }, "spec": { "size": size }
+        })
+    };
+
+    let made = scene
+        .api
+        .make(&widgets("v1beta1"), &widget("wide", "500x4"))
+        .await;
+    assert_eq!(made["apiVersion"], "example.com/v1beta1");
+    assert_eq!(made["spec"], json!({ "size": "100x4" }), "{made}");
+    assert_eq!(
+        scene.api.read(&one("v1", "wide")).await["spec"],
+        json!({ "width": 100, "height": 4 })
+    );
+    let (status, said) = scene
+        .api
+        .send(
+            Method::POST,
+            &widgets("v1beta1"),
+            Some(&widget("unlucky", "1x13")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{said}");
+
+    scene.rt.shutdown().await.unwrap();
+    scene.hook.shutdown().await.unwrap();
 }

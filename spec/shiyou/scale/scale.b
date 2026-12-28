@@ -500,7 +500,7 @@ def rungs()
     },
     {
       name: :face,
-      owes: 7,
+      owes: 6,
       gives: "a program written for Kubernetes finds what it was promised"
     },
     {
@@ -656,12 +656,6 @@ def owed()
         :face,
         "a webhook is asked only when its conditions hold",
         "Its match conditions are not read, so it is asked too often and never too seldom.",
-        []
-      ],
-      [
-        :face,
-        "a webhook knows a custom kind by its other versions",
-        "Its rules name one version, and an object written in another passes it.",
         []
       ],
       [

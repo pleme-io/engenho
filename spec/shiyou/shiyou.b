@@ -331,6 +331,11 @@ def promises()
       ],
       [
         :truth,
+        "a webhook knows a custom kind by its other versions",
+        "An object written in one version is shown in the version the rules name, and what the webhook changes is converted back."
+      ],
+      [
+        :truth,
         "a token dies with the account or pod it names",
         "Every request asks whether both are still there; a node may only log it while it is brought across."
       ],

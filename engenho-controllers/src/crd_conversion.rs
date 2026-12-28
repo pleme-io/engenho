@@ -114,6 +114,35 @@ fn strategy(crd: &Value) -> Strategy {
     })
 }
 
+/// What a CRD says of its kind that a request for one of its objects needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct CustomKind {
+    pub plural: String,
+    /// The versions it is served in.
+    pub versions: Vec<String>,
+    pub strategy: Strategy,
+}
+
+impl CustomKind {
+    #[allow(missing_docs)]
+    #[must_use]
+    pub fn of(crd: &Value) -> Option<Self> {
+        Some(Self {
+            plural: text(crd, "/spec/names/plural")?.to_string(),
+            versions: crd
+                .pointer("/spec/versions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|v| v.get("served").and_then(Value::as_bool) == Some(true))
+                .filter_map(|v| Some(v.get("name")?.as_str()?.to_string()))
+                .collect(),
+            strategy: strategy(crd),
+        })
+    }
+}
+
 impl KindVersions {
     /// `None` while the CRD does not say where its objects are kept, or says
     /// they are where a CRD with one version keeps them anyway.

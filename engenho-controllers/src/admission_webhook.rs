@@ -45,7 +45,11 @@
 //!
 //! Not asked yet, each owed in `spec/shiyou/scale`: `matchConditions` (the
 //! webhook is asked, and once per webhook the log says its conditions were
-//! not read); an object of a custom kind in a version its rules do not name.
+//! not read).
+//!
+//! A webhook whose rules name one version of a custom kind is asked about an
+//! object written in any: it is shown the object in the version it knows, and
+//! what it changes is converted back. `matchPolicy: Exact` turns that off.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -65,6 +69,7 @@ use engenho_types::patch::PatchType;
 use crate::admission::{
     AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook,
 };
+use crate::crd_conversion::{Converter, CustomKind, api_version};
 pub use crate::label_selector::LabelSelector;
 use crate::label_selector::labels_of;
 pub use crate::outbound::{
@@ -106,6 +111,9 @@ pub struct MutatingWebhook {
     pub object_selector: Option<LabelSelector>,
     /// `webhooks[].sideEffects` — whether a dry run may ask it.
     pub quiet_on_dry_run: bool,
+    /// `webhooks[].matchPolicy` is `Exact`: only the versions its rules name.
+    /// By default a kind they name in one version is asked about in all.
+    pub exact: bool,
     /// `webhooks[].matchConditions` is not empty. They are not evaluated.
     pub conditional: bool,
 }
@@ -216,6 +224,16 @@ pub enum WebhookError {
         /// Why resolution failed.
         reason: String,
     },
+    /// The object cannot be shown in the version the webhook's rules name.
+    /// It ends the request whatever the `failurePolicy`: that is about the
+    /// webhook, and this is about the kind.
+    #[error("webhook {webhook:?} cannot be shown the object: {reason}")]
+    Unconvertible {
+        /// The webhook's `name`.
+        webhook: String,
+        /// Why.
+        reason: String,
+    },
     /// The `clientConfig` declared neither `url` nor `service` — invalid.
     #[error("webhook {webhook:?} clientConfig declares neither url nor service")]
     NoEndpoint {
@@ -260,8 +278,8 @@ pub trait WebhookConfigSource: Send + Sync {
         None
     }
 
-    /// The plural a custom kind is served under.
-    async fn custom_plural(&self, _group: &str, _kind: &str) -> Option<String> {
+    /// What a custom kind is served as.
+    async fn custom_kind(&self, _group: &str, _kind: &str) -> Option<CustomKind> {
         None
     }
 }
@@ -346,6 +364,7 @@ fn parse_one_webhook(hook: &Value) -> Option<MutatingWebhook> {
             hook.get("sideEffects").and_then(Value::as_str),
             Some("None" | "NoneOnDryRun")
         ),
+        exact: hook.get("matchPolicy").and_then(Value::as_str) == Some("Exact"),
         conditional: hook
             .get("matchConditions")
             .and_then(Value::as_array)
@@ -441,9 +460,15 @@ fn options(kind: &str) -> Value {
 }
 
 /// Build a v1 `AdmissionReview` request object for `request` targeting
-/// `resource` (the plural). `uid` is the per-call correlation id.
+/// `resource` (the plural). `uid` is the per-call correlation id. `asked_in`
+/// is the version the client wrote, where the object is shown in another.
 #[must_use]
-pub fn build_admission_review(request: &AdmissionRequest, resource: &str, uid: &str) -> Value {
+pub fn build_admission_review(
+    request: &AdmissionRequest,
+    resource: &str,
+    asked_in: &str,
+    uid: &str,
+) -> Value {
     let key = &request.key;
     let user = &request.user_info;
     let sent = request.under.as_ref().and_then(|u| u.sends);
@@ -458,13 +483,18 @@ pub fn build_admission_review(request: &AdmissionRequest, resource: &str, uid: &
     };
     let kind = json!({ "group": key.group, "version": key.version, "kind": key.kind });
     let of = &request.key;
+    let request_kind = match sent {
+        Some(_) => kind.clone(),
+        None => json!({ "group": of.group, "version": asked_in, "kind": of.kind }),
+    };
+    let request_resource = json!({ "group": of.group, "version": asked_in, "resource": resource });
     let resource = json!({ "group": of.group, "version": of.version, "resource": resource });
     let mut asked = json!({
         "uid": uid,
         "kind": kind,
         "resource": resource,
-        "requestKind": kind,
-        "requestResource": resource,
+        "requestKind": request_kind,
+        "requestResource": request_resource,
         "name": key.name,
         "operation": operation_for(request.action),
         "userInfo": {
@@ -504,11 +534,7 @@ fn typed(object: Option<&Value>, key: &engenho_store::resource::ResourceKey) -> 
         return Value::Null;
     };
     if let Some(fields) = object.as_object_mut() {
-        let version = if key.group.is_empty() {
-            key.version.clone()
-        } else {
-            [key.group.as_str(), key.version.as_str()].join("/")
-        };
+        let version = api_version(&key.group, &key.version);
         fields.entry("apiVersion").or_insert_with(|| json!(version));
         fields.entry("kind").or_insert_with(|| json!(key.kind));
     }
@@ -657,9 +683,8 @@ pub enum Asks {
 pub struct MutatingWebhookPlugin {
     source: Arc<dyn WebhookConfigSource>,
     caller: Arc<dyn WebhookCaller>,
-    /// Finds the server behind a `clientConfig.service`. Without one, a
-    /// webhook that names a Service cannot be reached.
-    resolver: Option<Arc<dyn ServiceResolver>>,
+    /// Finds the server behind a `clientConfig.service`.
+    resolver: Arc<dyn ServiceResolver>,
     /// The plural of a built-in kind, for the rules and for
     /// `AdmissionReview.request.resource`. A custom kind's comes from the
     /// source.
@@ -669,8 +694,22 @@ pub struct MutatingWebhookPlugin {
     said: Arc<StdMutex<BTreeSet<String>>>,
 }
 
+/// Finds no Service.
+struct Nowhere;
+
+#[async_trait]
+impl ServiceResolver for Nowhere {
+    async fn address(&self, _: &ServiceRef) -> Result<std::net::SocketAddr, String> {
+        Err("no service resolver wired (supply clientConfig.url instead)".to_string())
+    }
+}
+
 /// What every webhook is told about one request.
 struct Occasion {
+    /// The version the object was written in. A controller's key names the
+    /// one the kind is kept under, which says nothing about the object.
+    version: String,
+    custom: Option<CustomKind>,
     resource: String,
     /// The resource as a rule names it: `pods`, `pods/exec`.
     named: String,
@@ -683,6 +722,8 @@ struct Occasion {
 /// A call ready to be made.
 struct Call {
     webhook: MutatingWebhook,
+    /// The object as it is shown to this one.
+    object: Option<Value>,
     to: Destination,
     uid: String,
     review: Value,
@@ -713,6 +754,13 @@ impl Call {
     }
 }
 
+/// What a webhook made of the request.
+enum Answer {
+    Fine,
+    Changed(Value),
+    Refused(String),
+}
+
 /// Whether a webhook may change the object.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -740,7 +788,7 @@ impl MutatingWebhookPlugin {
         Self {
             source,
             caller,
-            resolver: None,
+            resolver: Arc::new(Nowhere),
             pluralize,
             asks: Asks::Enforce,
             asked: AtomicU64::new(0),
@@ -751,7 +799,7 @@ impl MutatingWebhookPlugin {
     /// Builder: reach a `clientConfig.service` through `resolver`.
     #[must_use]
     pub fn with_resolver(mut self, resolver: Arc<dyn ServiceResolver>) -> Self {
-        self.resolver = Some(resolver);
+        self.resolver = resolver;
         self
     }
 
@@ -775,10 +823,19 @@ impl MutatingWebhookPlugin {
 
     async fn occasion(&self, request: &AdmissionRequest) -> Option<Occasion> {
         let key = &request.key;
-        let resource = match (self.pluralize)(&key.group, &key.version, &key.kind) {
-            Some(plural) => plural,
-            None => self.source.custom_plural(&key.group, &key.kind).await?,
+        let (resource, custom) = match (self.pluralize)(&key.group, &key.version, &key.kind) {
+            Some(plural) => (plural, None),
+            None => {
+                let custom = self.source.custom_kind(&key.group, &key.kind).await?;
+                (custom.plural.clone(), Some(custom))
+            }
         };
+        let written_in = custom
+            .as_ref()
+            .filter(|_| request.under.as_ref().is_none_or(|u| u.sends.is_none()))
+            .and(request.value.as_ref().or(request.current.as_ref()))
+            .and_then(|object| object.get("apiVersion")?.as_str()?.rsplit('/').next());
+        let version = written_in.unwrap_or(&key.version).to_string();
         let namespace = match &key.namespace {
             Some(namespace) => Some(
                 self.source
@@ -798,6 +855,8 @@ impl MutatingWebhookPlugin {
             None => resource.clone(),
         };
         Some(Occasion {
+            version,
+            custom,
             named,
             resource,
             operation: operation_for(request.action),
@@ -805,24 +864,37 @@ impl MutatingWebhookPlugin {
         })
     }
 
-    fn concerns(
+    /// The version `webhook` is asked in, when it is asked at all: the
+    /// object's own if its rules name it, else another the kind has.
+    fn asked_in(
         webhook: &MutatingWebhook,
         request: &AdmissionRequest,
         object: Option<&Value>,
         on: &Occasion,
-    ) -> bool {
+    ) -> Option<String> {
         let key = &request.key;
+        let named_in = |version: &str| {
+            rules_match(
+                webhook,
+                &key.group,
+                version,
+                &on.named,
+                on.operation,
+                key.namespace.is_some(),
+            )
+        };
+        let others = on
+            .custom
+            .iter()
+            .filter(|_| !webhook.exact)
+            .flat_map(|custom| &custom.versions);
+        let version = std::iter::once(&on.version)
+            .chain(others)
+            .find(|version| named_in(version))?;
         let holds = |selector: &LabelSelector, labels: &BTreeMap<String, String>| {
             selector.unreadable() || selector.matches(labels)
         };
-        rules_match(
-            webhook,
-            &key.group,
-            &key.version,
-            &on.named,
-            on.operation,
-            key.namespace.is_some(),
-        ) && webhook.object_selector.as_ref().is_none_or(|selector| {
+        let selected = webhook.object_selector.as_ref().is_none_or(|selector| {
             [object, request.current.as_ref()]
                 .into_iter()
                 .flatten()
@@ -830,7 +902,39 @@ impl MutatingWebhookPlugin {
         }) && match (&webhook.namespace_selector, &on.namespace) {
             (Some(selector), Some(labels)) => holds(selector, labels),
             _ => true,
+        };
+        selected.then(|| version.clone())
+    }
+
+    /// `object` in `version`. Only an object of a custom kind has others.
+    async fn shown(
+        &self,
+        webhook: &MutatingWebhook,
+        request: &AdmissionRequest,
+        on: &Occasion,
+        object: Option<&Value>,
+        version: &str,
+    ) -> Result<Option<Value>, WebhookError> {
+        let (Some(custom), Some(object)) = (&on.custom, object) else {
+            return Ok(object.cloned());
+        };
+        if request.under.as_ref().is_some_and(|u| u.sends.is_some()) {
+            return Ok(Some(object.clone()));
         }
+        let mut key = request.key.clone();
+        key.version.clone_from(&on.version);
+        Converter::new(Arc::clone(&self.caller), Arc::clone(&self.resolver))
+            .convert(
+                &custom.strategy,
+                &api_version(&key.group, version),
+                vec![typed(Some(object), &key)],
+            )
+            .await
+            .map(|mut converted| converted.pop())
+            .map_err(|e| WebhookError::Unconvertible {
+                webhook: webhook.name.clone(),
+                reason: e.to_string(),
+            })
     }
 
     async fn call(
@@ -839,6 +943,7 @@ impl MutatingWebhookPlugin {
         request: &AdmissionRequest,
         object: Option<&Value>,
         on: &Occasion,
+        version: &str,
     ) -> Result<Call, WebhookError> {
         // Bound by name with no `..`: a `clientConfig` field added to
         // WebhookClientConfig does not compile here (E0027) until the call
@@ -870,21 +975,24 @@ impl MutatingWebhookPlugin {
             engenho_store::Revision(turn),
         );
         let mut asked = request.clone();
-        asked.value = object.cloned();
+        asked.value = self.shown(webhook, request, on, object, version).await?;
+        asked.current = self
+            .shown(webhook, request, on, request.current.as_ref(), version)
+            .await?;
+        asked.key.version = version.to_string();
         Ok(Call {
             webhook: webhook.clone(),
             to,
-            review: build_admission_review(&asked, &on.resource, &uid),
+            review: build_admission_review(&asked, &on.resource, &on.version, &uid),
+            object: asked.value,
             uid,
         })
     }
 
     async fn find(&self, webhook: &str, service: &ServiceRef) -> Result<Destination, WebhookError> {
-        let found = match &self.resolver {
-            Some(resolver) => resolver.address(service).await,
-            None => Err("no service resolver wired (supply clientConfig.url instead)".to_string()),
-        };
-        found
+        self.resolver
+            .address(service)
+            .await
             .map(|address| Destination::service(service, address))
             .map_err(|reason| WebhookError::ServiceUnresolvable {
                 webhook: webhook.to_string(),
@@ -901,6 +1009,7 @@ impl MutatingWebhookPlugin {
         part: Part,
         request: &AdmissionRequest,
         on: &Occasion,
+        version: &str,
         passage: &mut Passage,
     ) -> Result<(), AdmissionDecision> {
         if webhook.conditional && self.first_time(&["conditions", &webhook.name]) {
@@ -919,37 +1028,20 @@ impl MutatingWebhookPlugin {
                 .concat(),
             ));
         }
-        let answered = match self
-            .call(webhook, request, passage.object.as_ref(), on)
+        match self
+            .answered(webhook, part, request, on, version, passage.object.as_ref())
             .await
         {
-            Ok(call) => call.make(self.caller.as_ref()).await,
-            Err(e) => Err(e),
-        };
-        let applied = answered.and_then(|response| {
-            if !response.allowed {
-                return Ok(Err(AdmissionDecision::Deny(denied(webhook, &response))));
-            }
-            match (part, response.patch, passage.object.as_ref()) {
-                (Part::Validating, _, _) | (_, None, _) => Ok(Ok(None)),
-                (Part::Mutating, Some(_), None) => Err(WebhookError::PatchApply {
-                    webhook: webhook.name.clone(),
-                    reason: "it changes the object, and a delete has none".into(),
-                }),
-                (Part::Mutating, Some(ops), Some(object)) => {
-                    apply_webhook_patch(&webhook.name, object, &ops, &Gvk::from(&request.key))
-                        .map(|new| Ok(Some(new)))
-                }
-            }
-        });
-        match applied {
-            Ok(Ok(None)) => Ok(()),
-            Ok(Ok(Some(new))) => {
+            Ok(Answer::Fine) => Ok(()),
+            Ok(Answer::Changed(new)) => {
                 passage.changed |= passage.object.as_ref() != Some(&new);
                 passage.object = Some(new);
                 Ok(())
             }
-            Ok(Err(refusal)) => Err(refusal),
+            Ok(Answer::Refused(why)) => Err(AdmissionDecision::Deny(why)),
+            Err(e @ WebhookError::Unconvertible { .. }) => {
+                Err(AdmissionDecision::Unanswered(e.to_string()))
+            }
             Err(e) => match webhook.failure_policy {
                 FailurePolicy::Fail => Err(AdmissionDecision::Unanswered(
                     [
@@ -969,6 +1061,38 @@ impl MutatingWebhookPlugin {
         }
     }
 
+    async fn answered(
+        &self,
+        webhook: &MutatingWebhook,
+        part: Part,
+        request: &AdmissionRequest,
+        on: &Occasion,
+        version: &str,
+        object: Option<&Value>,
+    ) -> Result<Answer, WebhookError> {
+        let call = self.call(webhook, request, object, on, version).await?;
+        let response = call.make(self.caller.as_ref()).await?;
+        if !response.allowed {
+            return Ok(Answer::Refused(denied(webhook, &response)));
+        }
+        let (Part::Mutating, Some(ops)) = (part, response.patch) else {
+            return Ok(Answer::Fine);
+        };
+        let Some(shown) = &call.object else {
+            return Err(WebhookError::PatchApply {
+                webhook: webhook.name.clone(),
+                reason: "it changes the object, and a delete has none".into(),
+            });
+        };
+        let mut gvk = Gvk::from(&request.key);
+        gvk.version = version.to_string();
+        let new = apply_webhook_patch(&webhook.name, shown, &ops, &gvk)?;
+        let back = self
+            .shown(webhook, request, on, Some(&new), &on.version)
+            .await?;
+        Ok(back.map_or(Answer::Fine, Answer::Changed))
+    }
+
     async fn enforce(
         &self,
         request: &AdmissionRequest,
@@ -982,10 +1106,11 @@ impl MutatingWebhookPlugin {
         for (part, webhooks) in installed {
             let mut asked: Vec<(&MutatingWebhook, Option<Value>)> = Vec::new();
             for webhook in webhooks {
-                if !Self::concerns(webhook, request, passage.object.as_ref(), on) {
+                let Some(version) = Self::asked_in(webhook, request, passage.object.as_ref(), on)
+                else {
                     continue;
-                }
-                self.put_to(webhook, *part, request, on, &mut passage)
+                };
+                self.put_to(webhook, *part, request, on, &version, &mut passage)
                     .await?;
                 if webhook.reinvocation_policy == ReinvocationPolicy::IfNeeded {
                     asked.push((webhook, passage.object.clone()));
@@ -994,9 +1119,10 @@ impl MutatingWebhookPlugin {
             if *part == Part::Mutating {
                 for (webhook, left) in asked {
                     if left != passage.object
-                        && Self::concerns(webhook, request, passage.object.as_ref(), on)
+                        && let Some(version) =
+                            Self::asked_in(webhook, request, passage.object.as_ref(), on)
                     {
-                        self.put_to(webhook, *part, request, on, &mut passage)
+                        self.put_to(webhook, *part, request, on, &version, &mut passage)
                             .await?;
                     }
                 }
@@ -1018,13 +1144,12 @@ impl MutatingWebhookPlugin {
         for (_, webhooks) in installed {
             for webhook in webhooks {
                 let what = [on.operation, " ", &on.named].concat();
-                if !webhook.quiet_on_dry_run
-                    || !Self::concerns(webhook, &request, request.value.as_ref(), on)
-                {
+                let asked_in = Self::asked_in(webhook, &request, request.value.as_ref(), on);
+                let Some(version) = asked_in.filter(|_| webhook.quiet_on_dry_run) else {
                     continue;
-                }
+                };
                 let call = self
-                    .call(webhook, &request, request.value.as_ref(), on)
+                    .call(webhook, &request, request.value.as_ref(), on, &version)
                     .await;
                 let caller = Arc::clone(&self.caller);
                 let said = Arc::clone(&self.said);
@@ -1142,7 +1267,7 @@ pub struct StaticConfigSource {
     configs: Arc<Vec<Value>>,
     validating: Arc<Vec<Value>>,
     namespaces: BTreeMap<String, BTreeMap<String, String>>,
-    plurals: BTreeMap<(String, String), String>,
+    customs: BTreeMap<(String, String), CustomKind>,
 }
 
 impl StaticConfigSource {
@@ -1180,11 +1305,11 @@ impl StaticConfigSource {
         self
     }
 
-    /// A custom kind and the plural it is served under.
+    /// A custom kind and what it is served as.
     #[must_use]
-    pub fn plural(mut self, group: &str, kind: &str, plural: &str) -> Self {
-        self.plurals
-            .insert((group.to_string(), kind.to_string()), plural.to_string());
+    pub fn custom(mut self, group: &str, kind: &str, served: CustomKind) -> Self {
+        self.customs
+            .insert((group.to_string(), kind.to_string()), served);
         self
     }
 }
@@ -1203,8 +1328,8 @@ impl WebhookConfigSource for StaticConfigSource {
         self.namespaces.get(namespace).cloned()
     }
 
-    async fn custom_plural(&self, group: &str, kind: &str) -> Option<String> {
-        self.plurals
+    async fn custom_kind(&self, group: &str, kind: &str) -> Option<CustomKind> {
+        self.customs
             .get(&(group.to_string(), kind.to_string()))
             .cloned()
     }
@@ -2129,6 +2254,66 @@ mod tests {
         }
     }
 
+    fn widgets(versions: &[&str]) -> CustomKind {
+        CustomKind {
+            plural: "widgets".into(),
+            versions: versions.iter().map(ToString::to_string).collect(),
+            strategy: crate::crd_conversion::Strategy::Relabel,
+        }
+    }
+
+    /// A rule names `v1`; what is asked for each way an object is written.
+    #[tokio::test]
+    async fn an_object_is_shown_in_the_version_a_rule_names() {
+        let rules = json!([{ "operations": ["*"], "apiGroups": ["demo.io"],
+                             "apiVersions": ["v1"], "resources": ["widgets"] }]);
+        for (policy, written, asked) in [
+            ("Equivalent", "v1", Some("v1")),
+            ("Equivalent", "v1beta1", Some("v1")),
+            ("Exact", "v1", Some("v1")),
+            ("Exact", "v1beta1", None),
+        ] {
+            let guard = with(
+                validating_config(HOOK, "guard"),
+                json!({ "matchPolicy": policy, "rules": rules }),
+            );
+            let caller = answering(MockWebhookCaller::allow_review(MockWebhookCaller::ECHO)).await;
+            let source = StaticConfigSource::with_validating(vec![], vec![guard]).custom(
+                "demo.io",
+                "Widget",
+                widgets(&["v1beta1", "v1"]),
+            );
+            let plugin = MutatingWebhookPlugin::new(
+                Arc::new(source),
+                caller.clone(),
+                Box::new(|_, _, _| None),
+            );
+            let mut request = pod_request();
+            // A controller's key names the version the kind is kept under.
+            request.key = ResourceKey::namespaced("demo.io", "v1alpha1", "Widget", "default", "w");
+            let api_version = api_version("demo.io", written);
+            request.value = Some(json!({
+                "apiVersion": api_version, "kind": "Widget",
+                "metadata": { "name": "w" }
+            }));
+            plugin.review(&request).await.unwrap();
+            let calls = caller.calls().await;
+            let Some(asked) = asked else {
+                assert!(calls.is_empty(), "{policy} {written}");
+                continue;
+            };
+            let said = &calls[0].2["request"];
+            assert_eq!(said["kind"]["version"], asked, "{policy} {written}");
+            assert_eq!(said["resource"]["version"], asked);
+            assert_eq!(
+                said["object"]["apiVersion"],
+                ["demo.io", asked].join("/").as_str()
+            );
+            assert_eq!(said["requestKind"]["version"], written);
+            assert_eq!(said["requestResource"]["version"], written);
+        }
+    }
+
     #[tokio::test]
     async fn a_custom_kind_is_put_to_a_webhook_under_its_plural() {
         let guard = with(
@@ -2137,8 +2322,11 @@ mod tests {
                                 "apiVersions": ["v1"], "resources": ["widgets"] }] }),
         );
         let caller = answering(MockWebhookCaller::allow_review(MockWebhookCaller::ECHO)).await;
-        let source = StaticConfigSource::with_validating(vec![], vec![guard])
-            .plural("demo.io", "Widget", "widgets");
+        let source = StaticConfigSource::with_validating(vec![], vec![guard]).custom(
+            "demo.io",
+            "Widget",
+            widgets(&["v1"]),
+        );
         let plugin =
             MutatingWebhookPlugin::new(Arc::new(source), caller.clone(), Box::new(|_, _, _| None));
         let mut request = pod_request();
@@ -2335,6 +2523,7 @@ mod tests {
             namespace_selector: None,
             object_selector: None,
             quiet_on_dry_run: true,
+            exact: false,
             conditional: false,
         };
         assert!(rules_match(

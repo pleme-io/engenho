@@ -13,6 +13,7 @@ use engenho_controllers::MutatingWebhookPlugin;
 use engenho_controllers::admission_webhook::{
     Asks, Destination, Pluralizer, StoreServiceResolver, WebhookCaller, WebhookConfigSource,
 };
+use engenho_controllers::crd_conversion::CustomKind;
 use engenho_controllers::label_selector::labels_of;
 use engenho_store::{ResourceKey, StoreMesh};
 use engenho_types::generated_v1_34::RESOURCE_CATALOG;
@@ -64,18 +65,15 @@ impl WebhookConfigSource for StoreWebhookConfigSource {
         Some(labels)
     }
 
-    async fn custom_plural(&self, group: &str, kind: &str) -> Option<String> {
+    async fn custom_kind(&self, group: &str, kind: &str) -> Option<CustomKind> {
         self.every("apiextensions.k8s.io", "CustomResourceDefinition")
             .await
             .iter()
-            .filter_map(|crd| crd.get("spec"))
-            .find(|spec| {
-                spec.get("group").and_then(Value::as_str) == Some(group)
-                    && spec.pointer("/names/kind").and_then(Value::as_str) == Some(kind)
-            })?
-            .pointer("/names/plural")?
-            .as_str()
-            .map(str::to_string)
+            .find(|crd| {
+                crd.pointer("/spec/group").and_then(Value::as_str) == Some(group)
+                    && crd.pointer("/spec/names/kind").and_then(Value::as_str) == Some(kind)
+            })
+            .and_then(CustomKind::of)
     }
 }
 
