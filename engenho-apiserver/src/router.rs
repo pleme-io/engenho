@@ -1629,20 +1629,17 @@ async fn do_delete(
     ns: Option<&str>,
     name: &str,
     headers: &HeaderMap,
-    p: &ListWatchParams,
+    how: &crate::removal::Removal,
     user_info: &UserInfo,
     dry_run: DryRun,
 ) -> Result<Response, ApiError> {
-    // `?resourceVersion=N` is the K8s DELETE precondition
-    // (`Preconditions.resourceVersion`); absent/"0" → unconditional.
-    let expected = p.precondition()?;
     // The K8s DELETE wire returns a NON-empty typed body (the deleted
     // object, or a `metav1.Status{status:"Success"}` when the name was
     // absent). An empty 200 crashes kubectl's `json.Unmarshal([]byte{})`
     // ("unexpected end of JSON input"). This is the SAME content-negotiated
     // emission chokepoint create/get use — zero new serialization code.
     let obj = h
-        .delete_with_precondition(ns, name, expected, user_info, dry_run)
+        .delete_with_precondition(ns, name, how, user_info, dry_run)
         .await?;
     let codec = ResponseCodec::from_headers(headers)?;
     // PROTOBUF CAVEAT: the deleted-object branch encodes cleanly (its GVK
@@ -1682,11 +1679,14 @@ async fn do_delete_collection(
     h: &Arc<dyn ResourceHandler>,
     ns: Option<&str>,
     p: &ListWatchParams,
+    how: &crate::removal::Removal,
     user_info: &UserInfo,
     dry_run: DryRun,
 ) -> Result<Response, ApiError> {
     let sel = p.selectors()?;
-    let list = h.delete_collection(ns, &sel, user_info, dry_run).await?;
+    let list = h
+        .delete_collection(ns, &sel, how, user_info, dry_run)
+        .await?;
     Ok(Json(list).into_response())
 }
 
@@ -2705,6 +2705,9 @@ pub struct WriteParams {
     /// [`Directive::parse`].
     #[serde(rename = "fieldValidation")]
     pub field_validation: Option<String>,
+    /// `?propagationPolicy=`, read on DELETE alone.
+    #[serde(rename = "propagationPolicy")]
+    pub propagation_policy: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2958,6 +2961,7 @@ async fn resource_delete(
     raw: Bytes,
 ) -> Result<Response, ApiError> {
     let dry_run = DryRun::for_delete(write.dry_run.as_deref(), &raw)?;
+    let policy = write.propagation_policy.as_deref();
     // DELETE on a subresource is invalid — no subresource supports delete
     // (status/scale are get/patch/update only). Typed BadRequest, never a
     // stub Ok.
@@ -2976,6 +2980,7 @@ async fn resource_delete(
                 &h,
                 coords.namespace.as_deref(),
                 &p,
+                &crate::removal::Removal::asked(None, policy, &raw)?,
                 &user_info.0,
                 dry_run,
             )
@@ -2990,7 +2995,7 @@ async fn resource_delete(
         coords.namespace.as_deref(),
         name,
         &headers,
-        &p,
+        &crate::removal::Removal::asked(p.precondition()?, policy, &raw)?,
         &user_info.0,
         dry_run,
     )
@@ -3403,7 +3408,7 @@ mod tests {
             &self,
             _ns: Option<&str>,
             _name: &str,
-            _expected: Option<engenho_store::Revision>,
+            _how: &crate::removal::Removal,
             _user_info: &engenho_types::auth::UserInfo,
             _dry_run: crate::params::DryRun,
         ) -> Result<serde_json::Value, ApiError> {

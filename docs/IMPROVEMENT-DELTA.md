@@ -99,7 +99,7 @@ records the plan's reason rather than a date.
 - Re-model the kubelet lifecycle as a maquina machine.
 - Adopt NATS as the fabric.
 - Normalize nulls in request bodies (it breaks merge-patch deletion; edge 9).
-- Widen gc to every served kind.
+- Widen gc to every served kind (done since; see the plan).
 - Build a self-differential trajectory oracle, or an effect ledger across all 28 controller types.
 - Persist a `writer` field on `ResourceCommand`, or add a `ResourceCommand` variant in a single release.
 - Change `[profile.release]` expecting a faster daemon.

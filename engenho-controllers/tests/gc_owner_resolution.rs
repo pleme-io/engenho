@@ -443,7 +443,8 @@ async fn a_foreground_deleting_owner_does_not_keep_its_pods() {
 }
 
 /// The other direction: a Terminating owner WITHOUT the foreground finalizer
-/// is solid (it may be orphaning its dependents), so its pod stays.
+/// is solid, so its pod stays. This one orphans: the pod is let go of, and
+/// then the owner goes.
 #[tokio::test]
 async fn a_terminating_owner_without_the_foreground_finalizer_keeps_its_pod() {
     let store = boot_store("gc-orphaning").await;
@@ -463,7 +464,11 @@ async fn a_terminating_owner_without_the_foreground_finalizer_keeps_its_pod() {
         )],
     )
     .await;
-    assert_eq!(tick(&store).await, 0);
+    assert_eq!(tick(&store).await, 1, "the reference goes");
+    let kept = store.get(&pod).await.expect("the pod stays");
+    assert!(owner_uids(&kept).is_empty(), "{kept}");
+    assert_eq!(tick(&store).await, 1, "the owner goes");
+    assert!(store.get(&key).await.is_none());
     assert!(store.get(&pod).await.is_some());
 }
 

@@ -386,7 +386,7 @@ impl ResourceHandler for MetricsHandler {
         &self,
         _namespace: Option<&str>,
         _name: &str,
-        _expected: Option<Revision>,
+        _how: &crate::removal::Removal,
         _user_info: &UserInfo,
         _dry_run: DryRun,
     ) -> Result<Value, ApiError> {

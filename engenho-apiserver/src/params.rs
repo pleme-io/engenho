@@ -401,7 +401,7 @@ impl DryRun {
         if Self::parse(query)?.is_dry() {
             return Ok(Self::All);
         }
-        let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+        let Some(v) = crate::removal::options(body)? else {
             return Ok(Self::Off);
         };
         let Some(entries) = v.get("dryRun").and_then(serde_json::Value::as_array) else {

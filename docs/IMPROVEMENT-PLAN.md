@@ -480,7 +480,7 @@ Both ship in wave 1, in adjacent releases. On ryn, native workloads already hold
 - **Take revoada or any second voter live, or adopt NATS as the fabric.**
 - **Harden code that no binary runs:** revoada, fonte, the CSI protocol, CRI, and the 8 dormant controllers.
 - **Normalize nulls in request bodies.** It breaks merge-patch deletion (edge 9).
-- **Widen gc to every served kind.** A GET at the storage version would read Absent and delete live dependents.
+- **Widen gc to every served kind.** Done since: an owner is looked for under every served version before it is called absent, and the walk copies only what may have to go (`runtime.owner_collection`).
 - **Build a self-differential trajectory oracle, or an effect ledger across all 28 controller types.**
 - **Persist a `writer` field on `ResourceCommand` now, or add a `ResourceCommand` variant in a single release.** Decoding must ship a release before emitting, or a rollback cannot read the log.
 - **Change `[profile.release]` expecting a faster daemon.**

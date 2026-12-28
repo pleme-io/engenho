@@ -4157,7 +4157,22 @@ impl Parts {
                     ServiceRoutingController::new(store.clone(), backend, ns()),
                 )
             }
-            Driver::Gc => self.watch(driver, GcController::new(store.clone(), ns())),
+            Driver::Gc => self.watch(
+                driver,
+                GcController::new(store.clone(), ns()).with_collects(
+                    match self.boot.owner_collection {
+                        engenho_config::OwnerCollection::Every => {
+                            engenho_controllers::gc::Collects::Every
+                        }
+                        engenho_config::OwnerCollection::Audit => {
+                            engenho_controllers::gc::Collects::Audit
+                        }
+                        engenho_config::OwnerCollection::PodsAndReplicaSets => {
+                            engenho_controllers::gc::Collects::PodsAndReplicaSets
+                        }
+                    },
+                ),
+            ),
             // Namespace: cascade-deletion of a Terminating namespace's
             // contents + finalizer clear. It reads every namespaced kind, so
             // each child's deletion wakes it; the fallback tick covers the

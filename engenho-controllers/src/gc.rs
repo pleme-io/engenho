@@ -54,14 +54,30 @@
 //! - **The foreground finalizer was ignored.** An owner being deleted with
 //!   `foregroundDeletion` waits for its dependents; it is not solid.
 //!
-//! The DEPENDENT side is still a scan of two kinds (Pods, `ReplicaSets`).
-//! Widening it to every served kind is refused (`IMPROVEMENT-PLAN` §9): it
-//! would put every kind's objects through this path on every tick.
+//! ## Every served kind is collected
+//!
+//! The dependents used to be Pods and `ReplicaSets` alone, and widening that
+//! was refused for two reasons that no longer hold. A lookup at one version
+//! could read a live owner as absent: [`owner_state`] now asks every served
+//! version first. And every object would pass through this path on every tick:
+//! [`Walk`] now goes over the catalog by reference, and an object whose owners
+//! are all there is settled without a copy or a read.
+//!
+//! ## What a delete asks for
+//!
+//! `propagationPolicy` arrives as a finalizer on the owner. `orphan`: what it
+//! made is let go of, then it goes. `foregroundDeletion`: what blocks it goes
+//! first, and that waits for its own in turn. Both are finished here.
+//!
+//! [`Collects`] says how far this goes on a node: a system that ran for months
+//! without it may hold objects whose owners went long ago.
 
 mod collect;
 mod served;
+mod walk;
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use engenho_store::{
@@ -70,34 +86,118 @@ use engenho_store::{
     revision::Revision,
 };
 use serde_json::{Value, json};
-use tracing::debug;
+use tracing::{debug, warn};
 
 pub use collect::{
     Candidate, Classification, Classified, Collected, Decision, FOREGROUND_DELETION, GcEnv,
     OwnerState, classify, collect, owner_references, owner_state,
 };
 pub use served::{ServedKind, ServedKinds, Unresolvable};
+pub use walk::{Ending, Named, ORPHAN_DEPENDENTS, Owned, Walk};
 
 use crate::controller::{Controller, ReconcileOutcome, ReconcileReport};
 use crate::effect::Effect;
 use crate::error::ControllerError;
 use crate::event_retention::{EventRetention, expire_events};
+use crate::meta::ObjectMeta;
 use crate::reads::{DeclaresReads, Reads};
+use crate::status::resource_version_of;
 
-/// The dependent kinds gc scans. Owners are resolved from each reference
-/// through the served catalog, so this list does not bound which OWNERS
-/// are recognised; it bounds which DEPENDENTS are collected.
-const DEPENDENT_KINDS: [(&str, &str, &str); 2] = [("", "v1", "Pod"), ("apps", "v1", "ReplicaSet")];
+/// The kinds collected whatever [`Collects`] says.
+const ALWAYS_COLLECTED: [(&str, &str); 2] = [("", "Pod"), ("apps", "ReplicaSet")];
+
+/// How many different findings an audit names before it falls silent.
+const SAID_AT_MOST: usize = 1024;
+
+/// Which objects go when their owner has gone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Collects {
+    /// Every served kind.
+    #[default]
+    Every,
+    /// Pods and replica sets; what else would go is logged once and stays.
+    Audit,
+    /// Pods and replica sets.
+    PodsAndReplicaSets,
+}
 
 pub struct GcController {
     store: Arc<StoreMesh>,
     namespace: Option<String>,
+    collects: Collects,
+    said: Mutex<BTreeSet<String>>,
 }
 
 impl GcController {
     #[must_use]
     pub fn new(store: Arc<StoreMesh>, namespace: Option<String>) -> Self {
-        Self { store, namespace }
+        Self {
+            store,
+            namespace,
+            collects: Collects::default(),
+            said: Mutex::new(BTreeSet::new()),
+        }
+    }
+
+    /// Collect what `collects` says.
+    #[must_use]
+    pub fn with_collects(mut self, collects: Collects) -> Self {
+        self.collects = collects;
+        self
+    }
+
+    /// Whether an object at `key` goes when its owner has gone.
+    fn takes(&self, served: &ServedKinds, key: &ResourceKey) -> bool {
+        served.find(&key.group, &key.version, &key.kind).is_some()
+            && (self.collects == Collects::Every
+                || ALWAYS_COLLECTED.contains(&(key.group.as_str(), key.kind.as_str())))
+    }
+
+    /// Finish `ending`, or do what it still waits for.
+    async fn finish(
+        &self,
+        env: &StoreEnv<'_>,
+        served: &ServedKinds,
+        walk: &Walk,
+        ending: &Ending,
+        report: &mut ReconcileReport,
+    ) -> Result<(), ControllerError> {
+        let done = if ending.held_by(ORPHAN_DEPENDENTS) {
+            let mut left = 0usize;
+            for owned in walk.owned.iter().filter(|o| o.names(&ending.uid)) {
+                left += 1;
+                report.record(env.let_go(&owned.candidate.key, &ending.uid).await?);
+            }
+            (left == 0).then_some(ORPHAN_DEPENDENTS)
+        } else {
+            let waits = walk
+                .owned
+                .iter()
+                .any(|o| o.blocks(&ending.uid) && self.takes(served, &o.candidate.key));
+            (!waits).then_some(FOREGROUND_DELETION)
+        };
+        if let Some(finalizer) = done {
+            debug!(owner = %ending.key.label(), finalizer, "nothing is left to wait for");
+            report.record(
+                env.hold(&ending.key, json!(ending.without(finalizer)), ending.at)
+                    .await?,
+            );
+        }
+        Ok(())
+    }
+
+    /// Say once that an audit would have collected `owned`.
+    fn say(&self, owned: &Owned, collected: &Collected) {
+        let fate = match collected {
+            Collected::Deleted(_) => "would be deleted",
+            Collected::ReferencesRemoved { .. } => "would lose the owners that are gone",
+            _ => return,
+        };
+        let who = owned.candidate.key.label();
+        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        if said.len() < SAID_AT_MOST && said.insert([who.as_str(), " ", fate].concat()) {
+            warn!(dependent = %who, fate, "under runtime.owner_collection: every");
+        }
     }
 
     /// Every kind served right now: the compiled-in catalog plus each
@@ -120,6 +220,71 @@ impl GcController {
 /// to, and a delete carries its clock (T3.6).
 struct StoreEnv<'a> {
     store: &'a StoreMesh,
+    goes_last: bool,
+}
+
+impl StoreEnv<'_> {
+    /// Say what holds the object at `key`, if it is still at `pinned`.
+    async fn hold(
+        &self,
+        key: &ResourceKey,
+        finalizers: Value,
+        pinned: Revision,
+    ) -> Result<Effect, ControllerError> {
+        let applied = self
+            .store
+            .propose(ResourceCommand::patch_cas(
+                key.clone(),
+                json!({"metadata": {"finalizers": finalizers}}),
+                Some(pinned),
+                Reason::GarbageCollector,
+            ))
+            .await?;
+        Ok(Effect::of(applied.op))
+    }
+
+    /// Take the owner `uid` off the object at `key`.
+    async fn let_go(&self, key: &ResourceKey, uid: &str) -> Result<Effect, ControllerError> {
+        let Some(live) = self.store.get(key).await else {
+            return Ok(Effect::Unchanged);
+        };
+        let (Ok(references), Some(pinned)) = (owner_references(&live), resource_version_of(&live))
+        else {
+            return Ok(Effect::Unchanged);
+        };
+        let rest: Vec<Value> = references
+            .iter()
+            .filter(|r| r.get("uid").and_then(Value::as_str) != Some(uid))
+            .cloned()
+            .collect();
+        if rest.len() == references.len() {
+            return Ok(Effect::Unchanged);
+        }
+        self.replace_owner_references(key, rest, pinned).await
+    }
+}
+
+/// [`GcEnv`] that reads and never writes.
+struct AuditEnv<'a>(&'a StoreMesh);
+
+#[async_trait]
+impl GcEnv for AuditEnv<'_> {
+    async fn get(&self, key: &ResourceKey) -> Option<Value> {
+        self.0.get(key).await
+    }
+
+    async fn delete(&self, _: &ResourceKey, _: Revision) -> Result<Effect, ControllerError> {
+        Ok(Effect::Unchanged)
+    }
+
+    async fn replace_owner_references(
+        &self,
+        _: &ResourceKey,
+        _: Vec<Value>,
+        _: Revision,
+    ) -> Result<Effect, ControllerError> {
+        Ok(Effect::Unchanged)
+    }
 }
 
 #[async_trait]
@@ -129,6 +294,20 @@ impl GcEnv for StoreEnv<'_> {
     }
 
     async fn delete(&self, key: &ResourceKey, pinned: Revision) -> Result<Effect, ControllerError> {
+        // What it made goes first: it is held, and goes on the tick that finds
+        // it held.
+        if self.goes_last
+            && let Some(live) = self.store.get(key).await
+            && !live.has_finalizer(FOREGROUND_DELETION)
+        {
+            let mut holds = live
+                .pointer("/metadata/finalizers")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            holds.push(json!(FOREGROUND_DELETION));
+            return self.hold(key, Value::Array(holds), pinned).await;
+        }
         let applied = self
             .store
             .propose(ResourceCommand::delete_at(
@@ -182,39 +361,64 @@ impl Controller for GcController {
         let mut report = ReconcileReport::default();
         let ns = self.namespace.as_deref();
         let served = self.served().await;
-        let env = StoreEnv { store: &self.store };
         expire_events(&self.store, ns, EventRetention::default(), &mut report).await?;
 
-        for (group, version, kind) in DEPENDENT_KINDS {
-            let dependents = self.store.list(group, version, kind, ns).await;
-            report.objects_examined += dependents.len();
-            for (key, value) in dependents {
-                let Some(candidate) = Candidate::listed(key, &value) else {
-                    continue;
-                };
-                match collect(&env, &served, &candidate).await? {
-                    Collected::Deleted(effect) => {
-                        debug!(dependent = %candidate.key.label(), "deleted: no owner is solid");
-                        report.record(effect);
-                    }
-                    Collected::ReferencesRemoved { uids, effect } => {
-                        debug!(
-                            dependent = %candidate.key.label(),
-                            removed = ?uids,
-                            "removed owner references that are not solid"
-                        );
-                        report.record(effect);
-                    }
-                    Collected::Unresolvable(why) => {
-                        debug!(dependent = %candidate.key.label(), %why, "left alone");
-                    }
-                    Collected::BeingDeleted
-                    | Collected::ItemGone
-                    | Collected::NoOwners
-                    | Collected::Unpinned
-                    | Collected::Kept => {}
-                }
+        let walk = Walk::over(&self.store, ns).await;
+        report.objects_examined += walk.owned.len();
+        for owned in &walk.owned {
+            if owned.candidate.being_deleted || walk.settled(owned) {
+                continue;
             }
+            let candidate = &owned.candidate;
+            if !self.takes(&served, &candidate.key) {
+                if self.collects == Collects::Audit
+                    && served
+                        .find(
+                            &candidate.key.group,
+                            &candidate.key.version,
+                            &candidate.key.kind,
+                        )
+                        .is_some()
+                {
+                    let would = collect(&AuditEnv(&self.store), &served, candidate).await?;
+                    self.say(owned, &would);
+                }
+                continue;
+            }
+            let env = StoreEnv {
+                store: &self.store,
+                goes_last: walk.goes_last(owned),
+            };
+            match collect(&env, &served, candidate).await? {
+                Collected::Deleted(effect) => {
+                    debug!(dependent = %candidate.key.label(), "deleted: no owner is solid");
+                    report.record(effect);
+                }
+                Collected::ReferencesRemoved { uids, effect } => {
+                    debug!(
+                        dependent = %candidate.key.label(),
+                        removed = ?uids,
+                        "removed owner references that are not solid"
+                    );
+                    report.record(effect);
+                }
+                Collected::Unresolvable(why) => {
+                    debug!(dependent = %candidate.key.label(), %why, "left alone");
+                }
+                Collected::BeingDeleted
+                | Collected::ItemGone
+                | Collected::NoOwners
+                | Collected::Unpinned
+                | Collected::Kept => {}
+            }
+        }
+        let env = StoreEnv {
+            store: &self.store,
+            goes_last: false,
+        };
+        for ending in &walk.ending {
+            self.finish(&env, &served, &walk, ending, &mut report)
+                .await?;
         }
         Ok(report.into())
     }

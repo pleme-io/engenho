@@ -491,6 +491,22 @@ pub enum TokenHolders {
     Off,
 }
 
+/// Which objects go when the owner they name has gone.
+///
+/// `Every` is the default and upstream's behaviour: any served kind. `Audit`
+/// collects pods and replica sets alone and logs what else would go, once for
+/// each: a system that ran without this may hold objects whose owners went
+/// long ago, and somebody should read that list first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum OwnerCollection {
+    #[default]
+    Every,
+    Audit,
+    PodsAndReplicaSets,
+}
+
 /// Where a node's declared manifests live unless its config says otherwise
 /// (`runtime.node_manifests_dir`).
 pub const DEFAULT_NODE_MANIFESTS_DIR: &str = "/etc/engenho/manifests.d";
@@ -752,6 +768,9 @@ pub struct RuntimeConfig {
     pub token_holders: TokenHolders,
     #[allow(missing_docs)]
     #[serde(default)]
+    pub owner_collection: OwnerCollection,
+    #[allow(missing_docs)]
+    #[serde(default)]
     pub stored_crds: StoredCrds,
     #[allow(missing_docs)]
     #[serde(default)]
@@ -848,6 +867,7 @@ impl TieredConfig for RuntimeConfig {
             native_workloads: NativeWorkloads::Bound,
             health_reasons: HealthReasons::Withheld,
             token_holders: TokenHolders::Enforce,
+            owner_collection: OwnerCollection::Every,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -934,6 +954,7 @@ impl TieredConfig for RuntimeConfig {
             native_workloads: NativeWorkloads::Bound,
             health_reasons: HealthReasons::Named,
             token_holders: TokenHolders::Enforce,
+            owner_collection: OwnerCollection::Every,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1018,6 +1039,7 @@ impl TieredConfig for RuntimeConfig {
             native_workloads: self.native_workloads,
             health_reasons: self.health_reasons,
             token_holders: self.token_holders,
+            owner_collection: self.owner_collection,
             stored_crds: self.stored_crds,
             batch_protobuf: self.batch_protobuf,
             deletion_generation: self.deletion_generation,
@@ -1350,6 +1372,7 @@ mod tests {
             native_workloads: NativeWorkloads::Bound,
             health_reasons: HealthReasons::Withheld,
             token_holders: TokenHolders::Enforce,
+            owner_collection: OwnerCollection::Every,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1844,6 +1867,30 @@ mod native_workloads_tests {
         assert!(
             EngenhoConfig::from_yaml_with_defaults("runtime:\n  native_workloads: detached\n")
                 .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod owner_collection_tests {
+    use super::OwnerCollection;
+    use crate::EngenhoConfig;
+
+    #[test]
+    fn every_kind_is_collected_unless_a_node_says_otherwise() {
+        let cfg = EngenhoConfig::from_yaml_with_defaults("{}\n").unwrap();
+        assert_eq!(cfg.runtime.owner_collection, OwnerCollection::Every);
+        for (wire, want) in [
+            ("every", OwnerCollection::Every),
+            ("audit", OwnerCollection::Audit),
+            ("pods_and_replica_sets", OwnerCollection::PodsAndReplicaSets),
+        ] {
+            let yaml = ["runtime:\n  owner_collection: ", wire, "\n"].concat();
+            let cfg = EngenhoConfig::from_yaml_with_defaults(&yaml).unwrap();
+            assert_eq!(cfg.runtime.owner_collection, want);
+        }
+        assert!(
+            EngenhoConfig::from_yaml_with_defaults("runtime:\n  owner_collection: some\n").is_err()
         );
     }
 }

@@ -500,7 +500,7 @@ def rungs()
     },
     {
       name: :face,
-      owes: 6,
+      owes: 5,
       gives: "a program written for Kubernetes finds what it was promised"
     },
     {
@@ -662,12 +662,6 @@ def owed()
         :face,
         "a group served by another server is reached through engenho",
         "Aggregation: the kind is stored today and does nothing.",
-        []
-      ],
-      [
-        :face,
-        "what an owner made goes when the owner goes, whatever its kind",
-        "Pods and replica sets are collected today, and nothing else is.",
         []
       ],
       [

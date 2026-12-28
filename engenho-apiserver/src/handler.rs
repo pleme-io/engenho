@@ -23,6 +23,7 @@ use crate::object_body::ObjectBody;
 use crate::params::{DryRun, ResumePoint, Selectors, body_precondition};
 use crate::pod_logs::{LogQuery, PodLogReader};
 use crate::pod_stream::{PodStreamKind, PodStreamProxy, PodStreamTarget, PodStreamUpstream};
+use crate::removal::Removal;
 use crate::scale::{Scale, project_scale};
 use crate::watch_start::{WatchRefusal, WatchStart};
 
@@ -33,6 +34,9 @@ use write_plan::WriteRequest;
 /// Bookmark cadence handed to `watch_from` when the client opted into
 /// bookmarks (`allowWatchBookmarks=true`). Mirrors the store default.
 const WATCH_BOOKMARK_EVERY: Duration = Duration::from_secs(5);
+
+/// How often a delete reads the object again when others write it meanwhile.
+const DEPENDENTS_ATTEMPTS: usize = 5;
 
 /// Typed K8s-resource CRUD trait. Each registered kind implements
 /// this; the router dispatches REST routes to the trait methods.
@@ -420,12 +424,10 @@ pub trait ResourceHandler: Send + Sync + 'static {
         dry_run: DryRun,
     ) -> Result<Value, ApiError>;
 
-    /// DELETE with an optimistic-concurrency precondition
-    /// (`Preconditions.resourceVersion`, surfaced as `?resourceVersion=`).
-    /// `expected = None` is an unconditional delete (identical to
-    /// [`Self::delete`]); `Some(N)` deletes iff the live object's
-    /// `mod_revision == N`, else a typed
-    /// [`ApiError::ResourceVersionConflict`] (409).
+    /// DELETE as `how` asks: under its revision and uid preconditions, else a
+    /// typed [`ApiError::ResourceVersionConflict`] (409), and with its word on
+    /// what becomes of what the object made. [`Removal::default`] is
+    /// [`Self::delete`].
     ///
     /// Returns the response BODY (deleted object, or Status-Success when
     /// the name was absent) — same contract as [`Self::delete`].
@@ -434,7 +436,7 @@ pub trait ResourceHandler: Send + Sync + 'static {
         &self,
         namespace: Option<&str>,
         name: &str,
-        expected: Option<Revision>,
+        how: &Removal,
         user_info: &UserInfo,
         dry_run: DryRun,
     ) -> Result<Value, ApiError>;
@@ -455,13 +457,14 @@ pub trait ResourceHandler: Send + Sync + 'static {
         &self,
         namespace: Option<&str>,
         sel: &Selectors,
+        how: &Removal,
         user_info: &UserInfo,
         dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         let (items, rv) = self.list_at(namespace, sel).await?;
         for item in &items {
             if let Some(name) = item.pointer("/metadata/name").and_then(Value::as_str) {
-                self.delete_with_precondition(namespace, name, None, user_info, dry_run)
+                self.delete_with_precondition(namespace, name, how, user_info, dry_run)
                     .await?;
             }
         }
@@ -1115,7 +1118,7 @@ impl ResourceHandler for StoreBackedHandler {
         if !ignores_budgets(&pod) {
             self.spend_budget(namespace, &pod, dry_run).await?;
         }
-        self.delete_with_precondition(namespace, name, expected, user_info, dry_run)
+        self.delete_with_precondition(namespace, name, &Removal::at(expected), user_info, dry_run)
             .await
             .map(|_| ())
     }
@@ -1473,7 +1476,7 @@ impl ResourceHandler for StoreBackedHandler {
     ) -> Result<Value, ApiError> {
         // Unconditional delete (no precondition). The precondition path
         // is [`Self::delete_with_precondition`], driven by `?resourceVersion=`.
-        self.delete_with_precondition(namespace, name, None, user_info, dry_run)
+        self.delete_with_precondition(namespace, name, &Removal::default(), user_info, dry_run)
             .await
     }
 
@@ -1481,7 +1484,7 @@ impl ResourceHandler for StoreBackedHandler {
         &self,
         namespace: Option<&str>,
         name: &str,
-        expected: Option<Revision>,
+        how: &Removal,
         user_info: &UserInfo,
         dry_run: DryRun,
     ) -> Result<Value, ApiError> {
@@ -1502,6 +1505,7 @@ impl ResourceHandler for StoreBackedHandler {
         // through `ApplyResult` is a larger store-layer change deferred to
         // a later brick.
         let prior = self.store.get(&key).await;
+        self.matches_uid(name, how, prior.as_ref())?;
         // DRY-RUN GATE. THE dangerous one: before this existed a
         // `kubectl delete --dry-run=server` really deleted. The pre-delete
         // image is exactly what a real delete returns, so the dry response is
@@ -1512,6 +1516,7 @@ impl ResourceHandler for StoreBackedHandler {
                 None => crate::error::delete_status_success(name, &self.kind),
             });
         }
+        let expected = self.settle_dependents(&key, name, how).await?;
         // Keep a clone for the DeletionPending re-read (the original is
         // moved into the proposed command).
         let key_for_reread = key.clone();
@@ -1563,6 +1568,73 @@ impl ResourceHandler for StoreBackedHandler {
 }
 
 impl StoreBackedHandler {
+    /// Refuse a delete that names another object than the one that is there.
+    fn matches_uid(&self, name: &str, how: &Removal, live: Option<&Value>) -> Result<(), ApiError> {
+        let (Some(asked), Some(live)) = (how.uid.as_deref(), live) else {
+            return Ok(());
+        };
+        let has = live
+            .pointer("/metadata/uid")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if has == asked {
+            return Ok(());
+        }
+        Err(ApiError::ResourceVersionConflict(
+            [
+                "Operation cannot be fulfilled on ",
+                &self.plural,
+                " \"",
+                name,
+                "\": Precondition failed: UID in precondition: ",
+                asked,
+                ", UID in object meta: ",
+                has,
+            ]
+            .concat(),
+        ))
+    }
+
+    /// Write what `how` says of the object's dependents on the object, and
+    /// answer the revision the delete is then pinned to.
+    ///
+    /// The delete is a second write. An object whose first write landed and
+    /// whose delete did not carries a finalizer and lives; the next delete that
+    /// names a policy sets it right.
+    async fn settle_dependents(
+        &self,
+        key: &ResourceKey,
+        name: &str,
+        how: &Removal,
+    ) -> Result<Option<Revision>, ApiError> {
+        for _ in 0..DEPENDENTS_ATTEMPTS {
+            let Some((live, meta)) = self.store.get_with_meta(key).await else {
+                return Ok(how.expected);
+            };
+            self.matches_uid(name, how, Some(&live))?;
+            let Some(finalizers) = how.finalizers(&live) else {
+                return Ok(how.expected);
+            };
+            if how.expected.is_some_and(|rv| rv != meta.mod_revision) {
+                return Err(self.rv_conflict(name, how.expected));
+            }
+            let result = self
+                .store
+                .propose(ResourceCommand::patch_cas(
+                    key.clone(),
+                    serde_json::json!({"metadata": {"finalizers": finalizers}}),
+                    Some(meta.mod_revision),
+                    Reason::Operator,
+                ))
+                .await
+                .map_err(|e| ApiError::StorageError(e.to_string()))?;
+            if result.op != ResourceOp::Conflict {
+                return Ok(None);
+            }
+        }
+        Err(self.rv_conflict(name, how.expected))
+    }
+
     /// Build the typed optimistic-concurrency 409 ("Conflict") error for
     /// a CAS failure on `name` with the caller's `expected` revision. The
     /// message mirrors kube-apiserver's optimistic-concurrency phrasing.

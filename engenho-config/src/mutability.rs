@@ -317,6 +317,7 @@ fn build() -> Vec<LeafSpec> {
         native_workloads => restart,
         health_reasons => restart,
         token_holders => restart,
+        owner_collection => restart,
         stored_crds => restart,
         batch_protobuf => restart,
         deletion_generation => restart,

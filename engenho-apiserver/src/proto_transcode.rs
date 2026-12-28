@@ -1582,6 +1582,8 @@ fn unwritable(field: &FieldDescriptor) -> TranscodeError {
 
 // ── descriptors and field access ────────────────────────────────────────────
 
+const DELETE_OPTIONS: &str = "k8s.io.apimachinery.pkg.apis.meta.v1.DeleteOptions";
+
 /// The vendored descriptor pool. engenho-kube-proto keeps it private, but
 /// every descriptor it hands out carries it, and `v1/Namespace` is in every
 /// vendored set.
@@ -1597,6 +1599,12 @@ fn pool() -> Result<DescriptorPool, TranscodeError> {
 ///
 /// [`TranscodeError::Uncataloged`] when no vendored message is the kind.
 pub fn descriptor_for(gvk: &Gvk) -> Result<MessageDescriptor, TranscodeError> {
+    // Sent with a DELETE under whatever group the object is in.
+    if gvk.kind == "DeleteOptions" {
+        return pool()?
+            .get_message_by_name(DELETE_OPTIONS)
+            .ok_or(TranscodeError::MissingDescriptor(DELETE_OPTIONS));
+    }
     engenho_kube_proto::message_for_gvk(gvk).map_err(|_| TranscodeError::Uncataloged {
         api_version: gvk.api_version.clone(),
         kind: gvk.kind.clone(),

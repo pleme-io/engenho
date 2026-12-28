@@ -506,8 +506,8 @@ const NO_GRAPH: &str = "engenho's gc keeps no dependency graph: owners are resol
 
 const DELETE_OPTIONS_ONLY: &str = "the row records only the DeleteOptions the delete carries \
      (propagationPolicy, uid/resourceVersion preconditions). engenho's store delete has no options \
-     body: no deletion propagation exists anywhere in engenho (the apiserver ignores propagationPolicy; \
-     nothing processes the orphan or foregroundDeletion finalizers), and its one precondition is the \
+     body: a policy is carried by the owner's finalizers, which the apiserver writes and the gc \
+     finishes (tests/an_owner_and_what_it_made.rs), and its one precondition is the \
      resourceVersion read. That the item IS deleted is pinned by tests/gc_owner_resolution.rs";
 
 const OUT_OF_SCOPE: &[OutOfScope] = &[
@@ -553,8 +553,7 @@ const OUT_OF_SCOPE: &[OutOfScope] = &[
     OutOfScope::kind(
         "integration",
         "needs CRD deletion to cascade to its custom resources (crd.rs: orphaned CRs stay in the \
-         store) and gc to collect ConfigMap dependents, a kind it does not scan (IMPROVEMENT-PLAN §9 \
-         refuses widening the dependent scan to every served kind)",
+         store)",
     ),
     OutOfScope::kind(
         "kube_runtime::reflector::ObjectRef::eq/hash",

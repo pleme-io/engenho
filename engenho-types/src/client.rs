@@ -160,13 +160,14 @@ pub struct ListOptions {
 
 /// Options for `KubeClient::delete`.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeleteOptions {
     /// Grace period before terminating the resource. `0` ⇒ immediate.
     /// `None` ⇒ apiserver default (often 30s for Pods).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grace_period_seconds: Option<u64>,
-    /// `Foreground` ⇒ wait for dependents; `Background` ⇒ orphan;
-    /// `Orphan` ⇒ explicitly keep dependents.
+    /// `Foreground` ⇒ dependents go first; `Background` ⇒ they go behind it;
+    /// `Orphan` ⇒ they stay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub propagation_policy: Option<PropagationPolicy>,
     /// Optimistic-concurrency guard. If set, the delete only proceeds
@@ -189,6 +190,7 @@ pub enum PropagationPolicy {
 
 /// Optimistic-concurrency preconditions for a delete.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeletePreconditions {
     /// Only delete when the live object's `resourceVersion` matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]

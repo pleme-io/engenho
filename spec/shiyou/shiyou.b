@@ -306,6 +306,11 @@ def promises()
       ],
       [
         :truth,
+        "what an owner made goes when the owner goes whatever its kind",
+        "A delete says whether it goes first, goes behind, or stays; a node may only log it while it is brought across."
+      ],
+      [
+        :truth,
         "a token dies with the account or pod it names",
         "Every request asks whether both are still there; a node may only log it while it is brought across."
       ],
@@ -462,13 +467,6 @@ def claims()
         "aggregation proxy",
         :there,
         "a group served by another server is reached through engenho"
-      ],
-      [
-        "only pods and replica sets are collected when their owner goes",
-        "engenho-controllers/src/gc.rs",
-        "const DEPENDENT_KINDS: [(&str, &str, &str); 2]",
-        :there,
-        "what an owner made goes when the owner goes, whatever its kind"
       ]
     ]
   )
