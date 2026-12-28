@@ -363,7 +363,10 @@ impl StoreServiceIpSource {
                     key: key.clone(),
                     revision,
                 }],
-                success: vec![TxnOp::Delete { key }],
+                success: vec![TxnOp::Delete {
+                    key,
+                    deletion_timestamp: None,
+                }],
                 failure: Vec::new(),
                 reason: Reason::Admission,
             })
