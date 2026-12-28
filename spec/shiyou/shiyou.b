@@ -376,6 +376,11 @@ def promises()
       ],
       [
         :truth,
+        "a spec edit rebuilds no daemon",
+        "The spec is read by people and checks, so it is no input of the binary."
+      ],
+      [
+        :truth,
         "an address is given once whichever member is asked",
         "An object of its own holds each one, made only where none is, so the history says whose it is."
       ],

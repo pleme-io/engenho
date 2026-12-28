@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 59 | 139 | 13 | 0 |
+| 60 | 138 | 13 | 0 |
 
 ```mermaid
 flowchart LR
@@ -307,7 +307,7 @@ flowchart TD
   leave["leave · 11<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
-  renew["renew · 5<br/>a chart changes what machines are made of"]
+  renew["renew · 4<br/>a chart changes what machines are made of"]
   span["span · 21<br/>many systems answer as one, and a namespace can move between them"]
   reshape["reshape · 8<br/>a system is split, joined to another or redrawn while it serves"]
   split["split · 4<br/>one system writes faster than one log allows"]
@@ -476,7 +476,6 @@ flowchart TD
 - ⚪ **every ground a system can stand on starts and ends cleanly**. Given, tended and own are each raised and taken down on the simulated cloud.
 - ⚪ **a system on its own ground cannot remove what it stands on**. To delete or replace the ground takes a hand from outside.
 - ⚪ **a new image takes one machine before it takes the rest**. The first must be ready and stay ready; the image before it is kept.
-- ⚪ **a spec edit rebuilds no daemon**. The spec is read by people and checks, so it is no input of the binary.
 
 ### span: many systems answer as one, and a namespace can move between them
 
@@ -786,6 +785,7 @@ Each is held by a test of the same name.
 | hands | The mesh is in it, off until a config names the system and where to bind. |
 | hands | Each writes against the version it read, so the second is refused and looks again. |
 | truth | Affinity, spread and gates are judged by whoever places a pod, and a rule nobody can read refuses every node by name. |
+| truth | The spec is read by people and checks, so it is no input of the binary. |
 | truth | An object of its own holds each one, made only where none is, so the history says whose it is. |
 | truth | `ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go. |
 | truth | Those that may change an object are asked first, then its schema is checked, then those that judge. |

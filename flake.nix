@@ -94,9 +94,14 @@
       # engenho-revoada's retracted_safety_claims reads docs/*.md.
       prose = "excluded";
 
+      # Each crate is built from its own directory and the files its Cargo.toml
+      # declares ([package.metadata.substrate] sources), so an edit elsewhere,
+      # the spec included, rebuilds neither it nor the daemon.
+      memberSource = "own";
+
       base = substrate.rust.workspace {
         src = ./.;
-        inherit prose;
+        inherit prose memberSource;
         member = "engenho";
         tests.cargo = testsCargo;
       };
@@ -211,7 +216,7 @@
       # build dropped it. Restore as a second member build grafted per-system.
       mcpBase = substrate.rust.workspace {
         src = ./.;
-        inherit prose;
+        inherit prose memberSource;
         member = "engenho-mcp";
       };
       # `engenho-cluster-config-render` — the SAME graft, for the same
@@ -233,7 +238,7 @@
       # nothing else flagged it.
       renderBase = substrate.rust.workspace {
         src = ./.;
-        inherit prose;
+        inherit prose memberSource;
         member = "engenho-cluster-config-render";
       };
       mcpSystems = builtins.attrNames base.packages;
@@ -548,6 +553,15 @@
             pkgs = pkgsFor system;
           };
           flake-surface = flakeSurface system;
+          a-spec-edit-rebuilds-no-daemon = import ./nix/tests/a-spec-edit-rebuilds-no-daemon.nix {
+            inherit lib;
+            pkgs = pkgsFor system;
+            tree = ./.;
+            daemon = src: (substrate.rust.workspace {
+              inherit src prose memberSource;
+              member = "engenho";
+            }).packages.${system}.default.drvPath;
+          };
           property-stress = propertyStressTests system;
           gitops = gitopsTests system;
           cri = criTests system;

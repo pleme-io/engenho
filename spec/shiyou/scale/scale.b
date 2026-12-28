@@ -535,7 +535,7 @@ def rungs()
       gives: "the system buys and returns its own machines"
     },
     {name: :warm, owes: 5, gives: "room is ready before it is needed"},
-    {name: :renew, owes: 5, gives: "a chart changes what machines are made of"},
+    {name: :renew, owes: 4, gives: "a chart changes what machines are made of"},
     {
       name: :span,
       owes: 21,
@@ -1243,12 +1243,6 @@ def owed()
           "a machine that leaves is drained first and forgotten after",
           "a second try at one claim buys one machine"
         ]
-      ],
-      [
-        :renew,
-        "a spec edit rebuilds no daemon",
-        "The spec is read by people and checks, so it is no input of the binary.",
-        []
       ],
       [
         :span,

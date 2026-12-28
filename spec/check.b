@@ -5,7 +5,7 @@ engenho's spec held against engenho's code, both ways. `blue run spec/check.b` s
 """
 
 use("jisho", [:keys])
-use("retsu", %i[first flat_map index_of is_empty size])
+use("retsu", %i[first flat_map index_of is_empty last size])
 
 use("shiyou", %i[chapters claims layers promises standings])
 
@@ -113,11 +113,23 @@ def sources_of(dir)
   filter((p) -> ends_with?(p, ".rs") or ends_with?(p, ".b"), walk_dir(at(dir)))
 end
 
+@doc """
+nix_test: the test a file of `nix/tests` holds, which is its own name as a sentence.
+
+    nix_test("nix/tests/a-door-shuts.nix") #=> "a door shuts"
+"""
+def nix_test(path)
+  replace(replace(last(split(path, "/")), ".nix", ""), "-", " ")
+end
+
 def tests_of(names)
   distinct(
-    flat_map(
-      append(names, ["tools"]),
-      (n) -> flat_map(sources_of(n), (p) -> tests_in(p, read_file(p)))
+    append(
+      flat_map(
+        append(names, ["tools"]),
+        (n) -> flat_map(sources_of(n), (p) -> tests_in(p, read_file(p)))
+      ),
+      map(nix_test, walk_dir(at("nix/tests")))
     )
   )
 end

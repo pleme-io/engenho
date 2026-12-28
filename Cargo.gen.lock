@@ -11,7 +11,7 @@
     "engenho-config/Cargo.toml": "a1925e191bad3ac410129baf5c908b3824ba47ef39b6348610ada8bb287d8e56",
     "engenho-control-client/Cargo.toml": "2bc4ee44336fcaead277a5f6a93440b3076f5a988450cd9afdfb9fcb58963de8",
     "engenho-control-server/Cargo.toml": "04f883c3bdc3cddb47558bdfaf37b00c3418e3c036ca405b400a9f4948f2b7e6",
-    "engenho-control-types/Cargo.toml": "7c829b3b1bf788421930d9ca76ead15aadac4c7b36cadac51ba13c4dfdf458f4",
+    "engenho-control-types/Cargo.toml": "c1c1ef7320a4e8ed6ac9bbd1ff885847e3ab65ee85deb627fd9bcb1af9fc7b1f",
     "engenho-controllers/Cargo.toml": "c938f24c05c76c822af83e8cb961b4f18983c2963033ec198548309d87c91b90",
     "engenho-csi/Cargo.toml": "3c39cb1483e2bcb62a63b87a826fb365c2b971852859e9008352768538a919d3",
     "engenho-diff/Cargo.toml": "b58a040e9e4ade051db52e99e78ad8c20b3c48581751017f66b040081a64d311",

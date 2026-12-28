@@ -47,5 +47,8 @@ typify       = "0.8"
 [dev-dependencies]
 serde_norway = { workspace = true }
 
+[package.metadata.substrate]
+sources = ["../spec/engenho-control.openapi.yaml"]
+
 [lints]
 workspace = true
