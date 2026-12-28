@@ -258,6 +258,65 @@ def machine()
 end
 
 @doc """
+renewal: how one machine of a system is replaced by one with a newer engenho, in order, with no gap. No running engenho is upgraded in place: where the hardware cannot be replaced, the new engenho starts beside the old one on the same machine, with its own key and store, and the steps are the same. `agreed` is what the majority writes down at that step, and `settles` is what may be late and is only waited for: the next step starts when `until` is true and never by a clock. Every step before `:end` is undone by ending the new machine. The rules go up once, after the last machine, so until then the older engenho can return.
+
+    first(map((s) -> s[:name], renewal)) #=> :claim
+    last(map((s) -> s[:name], renewal)) #=> :rules
+"""
+def renewal()
+  [
+    {
+      name: :claim,
+      agreed: "one more machine is wanted, on the new image",
+      settles: "the cloud's list of machines",
+      until: "the machine has shown its proof of birth"
+    },
+    {
+      name: :follow,
+      agreed: "it is a member without a seat",
+      settles: "the history, copied while the system serves",
+      until: "it holds everything that was agreed when it asked"
+    },
+    {
+      name: :serve,
+      agreed: "nothing",
+      settles: "routes, news and who is asked first",
+      until: "it is ready, and has stayed ready"
+    },
+    {
+      name: :seat,
+      agreed: "it takes the seat of the machine that goes, when that one has a seat",
+      settles: "nothing: a seat is never assumed",
+      until: "the majority of the new seats has it on disk"
+    },
+    {
+      name: :hand_over,
+      agreed: "the lead and every duty of the machine that goes are held elsewhere",
+      settles: "who the clients call",
+      until: "nothing is held under its name"
+    },
+    {
+      name: :drain,
+      agreed: "it takes no new pod",
+      settles: "each pod is ready elsewhere before the old one ends, and its watchers go on at another member",
+      until: "it runs nothing and serves nobody"
+    },
+    {
+      name: :end,
+      agreed: "it is no member",
+      settles: "the machine is ended and its address forgotten",
+      until: "the cloud no longer lists it"
+    },
+    {
+      name: :rules,
+      agreed: "the history is written under the newest rules every member can read",
+      settles: "nothing",
+      until: "no older engenho is a member"
+    }
+  ]
+end
+
+@doc """
 ends: the states a machine may rest in.
 
     ends #=> [:gone]
@@ -535,7 +594,7 @@ def rungs()
       gives: "the system buys and returns its own machines"
     },
     {name: :warm, owes: 5, gives: "room is ready before it is needed"},
-    {name: :renew, owes: 4, gives: "a chart changes what machines are made of"},
+    {name: :renew, owes: 9, gives: "a chart changes what machines are made of"},
     {
       name: :span,
       owes: 21,
@@ -1233,6 +1292,47 @@ def owed()
           "one module renders the image of every cloud and architecture",
           "a machine that leaves is drained first and forgotten after",
           "a second try at one claim buys one machine"
+        ]
+      ],
+      [
+        :renew,
+        "a new rule is written only when every member can read it",
+        "A leader on a newer engenho writes as the oldest member reads, so the older one can return until the last machine is new.",
+        ["two versions of engenho share one system while it is upgraded"]
+      ],
+      [
+        :renew,
+        "a new machine is ready before the one it replaces is asked to go",
+        "One more is made, never one fewer, and an upgrade that stops half way is a whole system.",
+        [
+          "two versions of engenho share one system while it is upgraded",
+          "a machine that leaves is drained first and forgotten after",
+          "every member holds the history and serves the API"
+        ]
+      ],
+      [
+        :renew,
+        "a seat is handed over and there is never one too few",
+        "The new voter has caught up before it is counted, and the lead moves before the old voter goes.",
+        [
+          "a new machine is ready before the one it replaces is asked to go",
+          "three voters outlive any one of them"
+        ]
+      ],
+      [
+        :renew,
+        "a system of one is upgraded through a second",
+        "Its one machine is replaced as any other is: the second follows, takes the seat, and the first goes.",
+        ["a seat is handed over and there is never one too few"]
+      ],
+      [
+        :renew,
+        "no client is refused while a whole system is upgraded",
+        "Reads, writes, watches and requests to a service go on through every step, and the judge reads the record.",
+        [
+          "a seat is handed over and there is never one too few",
+          "a watch begun at one member goes on at another",
+          "a reclaimed machine leaves no gap in any service that can move"
         ]
       ],
       [
