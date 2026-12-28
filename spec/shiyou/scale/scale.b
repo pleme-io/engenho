@@ -495,7 +495,7 @@ def rungs()
     },
     {
       name: :light,
-      owes: 5,
+      owes: 4,
       gives: "news stops waiting in line behind decisions"
     },
     {
@@ -577,12 +577,6 @@ def owed()
         :measure,
         "a slower store is refused before it ships",
         "The numbers are a check, so a gain stays gained.",
-        []
-      ],
-      [
-        :light,
-        "a new leader waits one full silence before it calls a node lost",
-        "It has not heard yet, which is not the same as silence.",
         []
       ],
       [
@@ -1099,8 +1093,7 @@ def owed()
         "Its pods are placed elsewhere, and it cannot come back and run them twice.",
         [
           "what is held is changed only under its newest number",
-          "the shipped binary can join a system",
-          "a new leader waits one full silence before it calls a node lost"
+          "the shipped binary can join a system"
         ]
       ],
       [

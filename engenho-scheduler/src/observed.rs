@@ -34,8 +34,9 @@ use crate::ledger::node_name_of;
 
 /// A Node whose `Ready` condition was derived from its Lease.
 ///
-/// The field is private and [`Self::project`] is the only constructor, so
-/// every value of this type has been through the projection.
+/// The field is private: every value of this type has been through the
+/// projection, or came while it was too soon to judge the node
+/// ([`engenho_controllers::node_lease::too_soon_to_tell`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObservedNode {
     value: Value,
@@ -52,6 +53,10 @@ impl ObservedNode {
     #[must_use]
     pub fn project(mut node: Value, lease: Option<&Value>, now: &str) -> Self {
         project_ready_condition(&mut node, lease, now);
+        Self { value: node }
+    }
+
+    pub(crate) fn as_stored(node: Value) -> Self {
         Self { value: node }
     }
 

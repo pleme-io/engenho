@@ -189,6 +189,11 @@ def promises()
         "A node's lease is light. A leader's lease is a decision, and is kept. Off until `runtime.light_room` leaves numbers for it."
       ],
       [
+        :truth,
+        "a new leader waits one full silence before it calls a node lost",
+        "It has not heard yet, which is not the same as silence."
+      ],
+      [
         :judgement,
         "a cluster controller stands by on a learner and runs on the leader",
         "One copy of each cluster loop acts at a time."

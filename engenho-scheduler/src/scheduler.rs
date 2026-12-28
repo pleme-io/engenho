@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use engenho_controllers::node_lease::lease_key;
+use engenho_controllers::node_lease::{lease_key, too_soon_to_tell};
 use engenho_controllers::{Controller, ControllerError, ReconcileOutcome, ReconcileReport};
 use engenho_store::{
     StoreMesh,
@@ -28,6 +28,7 @@ pub struct Scheduler {
     strategy: Box<dyn SchedulingStrategy>,
     /// Which pods this scheduler places.
     scope: NamespaceScope,
+    silence: std::time::Duration,
 }
 
 impl Scheduler {
@@ -55,7 +56,16 @@ impl Scheduler {
             store,
             strategy,
             scope,
+            silence: engenho_controllers::node_lease::GRACE_PERIOD,
         }
+    }
+
+    /// How long this member must have listened to one leader before a node
+    /// with no fresh heartbeat stops taking pods.
+    #[must_use]
+    pub fn with_silence(mut self, silence: std::time::Duration) -> Self {
+        self.silence = silence;
+        self
     }
 
     /// The store this scheduler reads and writes.
@@ -207,7 +217,14 @@ impl Scheduler {
                 Some(name) => self.store.get(&lease_key(name)).await,
                 None => None,
             };
-            observed.push(ObservedNode::project(node, lease.as_ref(), &now));
+            let listened = self.store.listened_for();
+            observed.push(
+                if too_soon_to_tell(&node, lease.as_ref(), listened, self.silence) {
+                    ObservedNode::as_stored(node)
+                } else {
+                    ObservedNode::project(node, lease.as_ref(), &now)
+                },
+            );
         }
         observed
     }

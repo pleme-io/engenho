@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 21 | 151 | 20 | 0 |
+| 22 | 150 | 20 | 0 |
 
 ```mermaid
 flowchart LR
@@ -296,7 +296,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 ```mermaid
 flowchart TD
   measure["measure · 1<br/>the size and speed of one store are known"]
-  light["light · 5<br/>news stops waiting in line behind decisions"]
+  light["light · 4<br/>news stops waiting in line behind decisions"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 7<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
@@ -318,7 +318,6 @@ flowchart TD
   inception --> join
   join --> reach
   join --> leave
-  light --> leave
   leave --> breathe
   boot --> warm
   breathe --> warm
@@ -345,7 +344,6 @@ flowchart TD
 
 ### light: news stops waiting in line behind decisions
 
-- ⚪ **a new leader waits one full silence before it calls a node lost**. It has not heard yet, which is not the same as silence.
 - ⚪ **a status that can be seen again is not kept by the quorum**. Load, readiness and conditions are told, and told again after a loss.
 - ⚪ **an event is forgotten in time and never kept by the quorum**. It is light, with an hour to live.
 - ⚪ **a custom kind says how its state may travel**. Strict until its owner says otherwise, so a controller we never met is safe.
@@ -772,6 +770,7 @@ Each is held by a test of the same name.
 | truth | A job that finished, a volume that was bound, an outside id; and a status that allows an act, such as a disruption budget. |
 | truth | The number was safe, but its memory holds what the store no longer does. |
 | truth | A node's lease is light. A leader's lease is a decision, and is kept. Off until `runtime.light_room` leaves numbers for it. |
+| truth | It has not heard yet, which is not the same as silence. |
 | judgement | One copy of each cluster loop acts at a time. |
 | judgement | A pod no node can take says so, in the condition a scaler reads. |
 | judgement | A cordoned node takes no new pod, and the reason is the true one. |

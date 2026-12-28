@@ -56,7 +56,7 @@
 use std::time::Duration;
 
 use crate::effect::Effect;
-use crate::node_lease::{find_ready_condition, project_ready_condition};
+use crate::node_lease::{find_ready_condition, project_ready_condition, too_soon_to_tell};
 use crate::status::resource_version_of;
 use engenho_store::{
     ResourceKey, ResourceValue, StoreError, StoreMesh,
@@ -195,16 +195,20 @@ impl Attempt {
 /// `lease` is this node's Lease as read from the store (`None` when it has
 /// none); `now` stamps `lastHeartbeatTime`. `refresh` is how old a stored
 /// heartbeat may grow before an unchanged condition is written again; `None`
-/// writes only on a change of status or reason.
+/// writes only on a change of status or reason. `silence` is how long a leader
+/// must have led before the lack of a heartbeat says anything.
 pub async fn publish_ready(
     store: &StoreMesh,
     key: &ResourceKey,
     lease: Option<&ResourceValue>,
     now: &str,
     refresh: Option<Duration>,
+    silence: Duration,
 ) -> ReadinessPublish {
     match ObservedNode::read(store, key).await {
-        Ok(observed) => publish_ready_onto(store, key, observed, lease, now, refresh).await,
+        Ok(observed) => {
+            publish_ready_onto(store, key, observed, lease, now, refresh, silence).await
+        }
         Err(why) => why.into(),
     }
 }
@@ -221,8 +225,9 @@ pub async fn publish_ready_onto(
     lease: Option<&ResourceValue>,
     now: &str,
     refresh: Option<Duration>,
+    silence: Duration,
 ) -> ReadinessPublish {
-    if let Some(done) = attempt(store, key, &observed, lease, now, refresh)
+    if let Some(done) = attempt(store, key, &observed, lease, now, refresh, silence)
         .await
         .settled(false)
     {
@@ -233,7 +238,7 @@ pub async fn publish_ready_onto(
         Ok(fresh) => fresh,
         Err(why) => return why.into(),
     };
-    attempt(store, key, &fresh, lease, now, refresh)
+    attempt(store, key, &fresh, lease, now, refresh, silence)
         .await
         .settled(true)
         .unwrap_or(ReadinessPublish::Contended)
@@ -247,7 +252,11 @@ async fn attempt(
     lease: Option<&ResourceValue>,
     now: &str,
     refresh: Option<Duration>,
+    silence: Duration,
 ) -> Attempt {
+    if too_soon_to_tell(&observed.value, lease, store.listened_for(), silence) {
+        return Attempt::Unchanged;
+    }
     let mut desired = observed.value.clone();
     project_ready_condition(&mut desired, lease, now);
     // `project_ready_condition` leaves a Ready condition on every JSON
@@ -396,6 +405,7 @@ mod tests {
             Some(&lease),
             &engenho_types::time::now_rfc3339_utc(),
             None,
+            Duration::ZERO,
         )
         .await;
 
@@ -451,6 +461,7 @@ mod tests {
             Some(&lease),
             &engenho_types::time::now_rfc3339_utc(),
             None,
+            Duration::ZERO,
         )
         .await;
 
@@ -478,6 +489,7 @@ mod tests {
             Some(&lease),
             &engenho_types::time::now_rfc3339_utc(),
             None,
+            Duration::ZERO,
         )
         .await;
         assert!(
@@ -494,6 +506,7 @@ mod tests {
             Some(&lease),
             &engenho_types::time::now_rfc3339_utc(),
             None,
+            Duration::ZERO,
         )
         .await;
         assert!(matches!(second, ReadinessPublish::Unchanged), "{second:?}");
@@ -512,6 +525,7 @@ mod tests {
             Some(&lease),
             &engenho_types::time::now_rfc3339_utc(),
             None,
+            Duration::ZERO,
         )
         .await;
         assert!(matches!(outcome, ReadinessPublish::NoNode), "{outcome:?}");
@@ -528,7 +542,15 @@ mod tests {
         seed_node(&store).await;
         let lease = fresh_lease();
         let now = engenho_types::time::now_rfc3339_utc();
-        let first = publish_ready(&store, &node_key(), Some(&lease), &now, None).await;
+        let first = publish_ready(
+            &store,
+            &node_key(),
+            Some(&lease),
+            &now,
+            None,
+            Duration::ZERO,
+        )
+        .await;
         assert!(
             matches!(first, ReadinessPublish::Published { .. }),
             "{first:?}"
@@ -541,6 +563,7 @@ mod tests {
             Some(&lease),
             &now,
             Some(REPORT_FREQUENCY),
+            Duration::ZERO,
         )
         .await;
         assert!(matches!(young, ReadinessPublish::Unchanged), "{young:?}");
@@ -569,6 +592,7 @@ mod tests {
             Some(&lease),
             &now,
             Some(REPORT_FREQUENCY),
+            Duration::ZERO,
         )
         .await;
         assert!(matches!(due, ReadinessPublish::Published { .. }), "{due:?}");

@@ -338,6 +338,13 @@ pub struct StoreMesh {
     deletion_generation: crate::command::DeletionGeneration,
     light: Arc<LightRoad>,
     teller: Option<OwnedTask>,
+    listening: std::sync::Mutex<Option<Listening>>,
+}
+
+struct Listening {
+    term: u64,
+    leader: RaftNodeId,
+    since: tokio::time::Instant,
 }
 
 impl StoreMesh {
@@ -518,6 +525,7 @@ impl StoreMesh {
             router: Arc::new(router),
             light,
             teller: None,
+            listening: std::sync::Mutex::new(None),
             rpc_pump,
             deletion_generation: crate::command::DeletionGeneration::Bumped,
         })
@@ -1210,6 +1218,36 @@ impl StoreMesh {
         self.store.watch_subscriber_count().await
     }
 
+    /// How long the leader this member follows has led without a break, as
+    /// this member saw it. The count starts at the first question.
+    #[must_use]
+    pub fn listened_for(&self) -> Duration {
+        let (term, leader) = {
+            let metrics = self.raft.metrics();
+            let now = metrics.borrow();
+            (now.current_term, now.current_leader)
+        };
+        let mut listening = self
+            .listening
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(leader) = leader else {
+            *listening = None;
+            return Duration::ZERO;
+        };
+        match &*listening {
+            Some(held) if held.term == term && held.leader == leader => held.since.elapsed(),
+            _ => {
+                *listening = Some(Listening {
+                    term,
+                    leader,
+                    since: tokio::time::Instant::now(),
+                });
+                Duration::ZERO
+            }
+        }
+    }
+
     pub async fn is_leader(&self) -> bool {
         let metrics = self.raft.metrics().borrow().clone();
         metrics.current_leader == Some(self.node_id)
@@ -1390,6 +1428,7 @@ impl StoreMesh {
             deletion_generation: _,
             light: _,
             teller,
+            listening: _,
         } = self;
         if let Some(teller) = teller {
             let _ = teller.stop().await;

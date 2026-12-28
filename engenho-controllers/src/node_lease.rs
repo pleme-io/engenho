@@ -153,6 +153,31 @@ pub fn readiness(since_renew: Option<Duration>) -> NodeReadiness {
     }
 }
 
+/// Whether it is too soon to say anything of a node but what was last said.
+///
+/// A heartbeat is told, not kept, so a new leader may hold none for a node
+/// that is well. It must listen for one full `silence` before the lack of a
+/// heartbeat means anything.
+#[must_use]
+pub fn too_soon_to_tell(
+    node: &ResourceValue,
+    lease: Option<&ResourceValue>,
+    listened: Duration,
+    silence: Duration,
+) -> bool {
+    listened < silence
+        && find_ready_condition(node).is_some()
+        && readiness(since_renew(lease)) != NodeReadiness::Ready
+}
+
+fn since_renew(lease: Option<&ResourceValue>) -> Option<Duration> {
+    lease?
+        .get("spec")?
+        .get("renewTime")?
+        .as_str()
+        .and_then(engenho_types::time::age_since_rfc3339)
+}
+
 /// The `Ready` condition to publish on `Node.status`.
 ///
 /// `previous` is the condition currently on the Node, when there is one.
@@ -204,6 +229,15 @@ pub fn ready_condition(
     })
 }
 
+fn was_heard(previous: Option<&ResourceValue>) -> bool {
+    let reason = previous
+        .and_then(|p| p.get("reason"))
+        .and_then(ResourceValue::as_str);
+    [NodeReadiness::Ready, NodeReadiness::Stale]
+        .iter()
+        .any(|state| reason == Some(state.reason()))
+}
+
 /// Find the `Ready` condition in a Node's `status.conditions`, if present.
 ///
 /// By `type`, never by index: the array's order is not a contract, and
@@ -236,16 +270,13 @@ pub fn find_ready_condition(node: &ResourceValue) -> Option<&ResourceValue> {
 /// `lease` is that node's Lease, `None` when it has none. Conditions the
 /// kubelet does not own are preserved; only `Ready` is replaced.
 pub fn project_ready_condition(node: &mut ResourceValue, lease: Option<&ResourceValue>, now: &str) {
-    let since_renew = lease
-        .and_then(|l| l.get("spec"))
-        .and_then(|s| s.get("renewTime"))
-        .and_then(|t| t.as_str())
-        .and_then(engenho_types::time::age_since_rfc3339);
-    let state = readiness(since_renew);
-
     // Carry `lastTransitionTime` from whatever is stored, so the derived value
     // still answers "how long has it been like this" when the status agrees.
     let previous = find_ready_condition(node).cloned();
+    let state = match readiness(since_renew(lease)) {
+        NodeReadiness::Unknown if was_heard(previous.as_ref()) => NodeReadiness::Stale,
+        state => state,
+    };
     let condition = ready_condition(state, now, previous.as_ref());
 
     let mut conditions: Vec<ResourceValue> = node

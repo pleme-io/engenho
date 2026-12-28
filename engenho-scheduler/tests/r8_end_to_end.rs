@@ -302,7 +302,8 @@ async fn scheduler_namespace_filter_works() {
 /// Tick once over one pending pod and return (report, where it landed).
 async fn schedule_one(store: &Arc<StoreMesh>) -> (engenho_scheduler::TickReport, Option<String>) {
     put_pending_pod(store, "p").await;
-    let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None);
+    let sched = Scheduler::new(store.clone(), RoundRobinStrategy::new(), None)
+        .with_silence(std::time::Duration::ZERO);
     let report = sched.tick().await.unwrap();
     drop(sched);
     (report, pod_node_name(store, "p").await)

@@ -110,6 +110,7 @@ pub fn unschedulable_message(pod: &Value) -> Option<&str> {
 
 pub async fn tick(store: &Arc<StoreMesh>, strategy: RoundRobinStrategy) -> TickReport {
     Scheduler::new(store.clone(), strategy, None)
+        .with_silence(std::time::Duration::ZERO)
         .tick()
         .await
         .unwrap()

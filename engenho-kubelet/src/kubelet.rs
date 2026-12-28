@@ -1291,6 +1291,7 @@ impl Kubelet {
             lease.as_ref(),
             &engenho_types::time::now_rfc3339_utc(),
             Some(REPORT_FREQUENCY),
+            crate::node_lease::GRACE_PERIOD,
         )
         .await
         {

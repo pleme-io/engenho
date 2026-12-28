@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use engenho_store::StoreMesh;
@@ -7,18 +8,30 @@ use engenho_store::resource::ResourceKey;
 use crate::controller::{Controller, ReconcileOutcome, ReconcileReport};
 use crate::effect::{Effect, Refusal};
 use crate::error::ControllerError;
-use crate::node_lease::lease_key;
+use crate::node_lease::{GRACE_PERIOD, lease_key};
 use crate::node_readiness::{ReadinessPublish, publish_ready};
 use crate::reads::{DeclaresReads, Reads, gvk};
 
 pub struct NodeLifecycleController {
     store: Arc<StoreMesh>,
+    silence: Duration,
 }
 
 impl NodeLifecycleController {
     #[must_use]
     pub fn new(store: Arc<StoreMesh>) -> Self {
-        Self { store }
+        Self {
+            store,
+            silence: GRACE_PERIOD,
+        }
+    }
+
+    /// How long this member must have listened to one leader before a node
+    /// with no fresh heartbeat is called lost.
+    #[must_use]
+    pub fn with_silence(mut self, silence: Duration) -> Self {
+        self.silence = silence;
+        self
     }
 }
 
@@ -55,7 +68,7 @@ impl Controller for NodeLifecycleController {
             record(
                 &mut report,
                 &key,
-                publish_ready(&self.store, &key, lease.as_ref(), &now, None).await,
+                publish_ready(&self.store, &key, lease.as_ref(), &now, None, self.silence).await,
             );
         }
         Ok(ReconcileOutcome::from(report))
@@ -89,8 +102,6 @@ fn record(report: &mut ReconcileReport, key: &ResourceKey, outcome: ReadinessPub
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use engenho_store::command::{Reason, ResourceCommand};
     use engenho_store::{InProcessRouter, WatchEventKind, WatchOpts, WatchSignal, default_config};
     use serde_json::json;
@@ -165,7 +176,7 @@ mod tests {
             .await
             .unwrap();
 
-        let controller = NodeLifecycleController::new(store.clone());
+        let controller = NodeLifecycleController::new(store.clone()).with_silence(Duration::ZERO);
         controller.tick().await.unwrap();
 
         let after = store.get(&node_key()).await.unwrap();
@@ -227,5 +238,84 @@ mod tests {
             .unwrap();
         let after = store.get(&node_key()).await.unwrap();
         assert_eq!(find_ready_condition(&after).unwrap()["status"], "True");
+    }
+
+    async fn until<T>(mut ask: impl AsyncFnMut() -> Option<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(answer) = ask().await {
+                    return answer;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("it never came")
+    }
+
+    async fn ready(store: &StoreMesh) -> serde_json::Value {
+        let node = store.get(&node_key()).await.unwrap();
+        find_ready_condition(&node).unwrap().clone()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_new_leader_waits_one_full_silence_before_it_calls_a_node_lost() {
+        let router = InProcessRouter::new();
+        let mut meshes = Vec::new();
+        for id in 1..=3u64 {
+            let cfg = default_config("node-lifecycle-new-leader").unwrap();
+            let mesh = StoreMesh::start(id, format!("n{id}"), router.clone(), cfg)
+                .await
+                .unwrap()
+                .with_light_room(16);
+            meshes.push(Arc::new(mesh));
+        }
+        let voters = (1..=3u64).map(|id| (id, format!("n{id}"))).collect();
+        meshes[0].initialize_with_voters(voters).await.unwrap();
+        let first = until(async || {
+            for (at, mesh) in meshes.iter().enumerate() {
+                if mesh.is_leader().await {
+                    return Some(at);
+                }
+            }
+            None
+        })
+        .await;
+        let old = &meshes[first];
+        seed_ready_node(old).await;
+        let now = engenho_types::time::now_rfc3339_utc();
+        put(old, lease_key("node-A"), lease_value("node-A", &now, 0)).await;
+        let silence = Duration::from_secs(3);
+        let judge =
+            |on: &Arc<StoreMesh>| NodeLifecycleController::new(on.clone()).with_silence(silence);
+        judge(old).tick().await.unwrap();
+        assert_eq!(ready(old).await["status"], "True");
+
+        let new = &meshes[(first + 1) % 3];
+        until(async || {
+            new.campaign().await.ok()?;
+            new.is_leader().await.then_some(())
+        })
+        .await;
+        put(new, lease_key("node-B"), lease_value("node-B", &now, 0)).await;
+        let lost = ResourceCommand::delete(lease_key("node-A"), Reason::Controller);
+        new.propose(lost).await.unwrap();
+        let controller = judge(new);
+        controller.tick().await.unwrap();
+        assert_eq!(
+            ready(new).await["status"],
+            "True",
+            "not heard is not silent"
+        );
+
+        tokio::time::sleep(silence).await;
+        controller.tick().await.unwrap();
+        let lost = ready(new).await;
+        assert_eq!(lost["status"], "Unknown");
+        assert_eq!(lost["reason"], "NodeStatusUnknown");
+
+        put(new, lease_key("node-A"), lease_value("node-A", &now, 0)).await;
+        controller.tick().await.unwrap();
+        assert_eq!(ready(new).await["status"], "True");
     }
 }
