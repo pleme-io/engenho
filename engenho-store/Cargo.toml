@@ -48,6 +48,10 @@ mesh-quic = ["dep:quinn", "dep:rustls", "dep:engenho-control-types"]
 # guarantee there, and `data_dir_lock` refuses rather than fakes it elsewhere.
 libc               = "0.2"
 
+[[test]]
+name = "judged"
+required-features = ["test-support"]
+
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"

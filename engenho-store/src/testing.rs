@@ -16,6 +16,8 @@ use crate::mesh::{StoreError, StoreMesh};
 use crate::network::{InProcessNetwork, InProcessRouter, MeshNetwork, RpcRequest};
 use crate::type_config::{RaftNodeId, TypeConfig};
 
+pub mod judge;
+
 pub type Link = (RaftNodeId, RaftNodeId);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
