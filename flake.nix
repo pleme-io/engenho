@@ -70,6 +70,9 @@
         else if cargoTestSkips.engenho-diff or [ ] != lib.filter (n: builtins.pathExists (./engenho-diff/tests + "/${n}.rs")) oracleBinaries
         then throw "engenho flake: Cargo.toml metadata.substrate.tests.skip.engenho-diff must name the oracle binaries .config/nextest.toml filters out"
         else oracleBinaries ++ crateSkips;
+      # GNU ld holds all it links in memory, about 2.2 GB for each test binary, so
+      # a dozen at once ran a 29 GB builder out of memory.
+      linuxLinkFlags = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS";
       testsCargo = {
         runs = [
           {
@@ -78,8 +81,9 @@
           }
           { args = [ "--workspace" "--all-features" "--doc" "--no-fail-fast" ]; }
         ];
-        nativeBuildInputs = [ "pkg-config" ];
+        nativeBuildInputs = [ "pkg-config" "lld" ];
         buildInputs = [ "openssl" ];
+        env.${linuxLinkFlags} = "-C link-arg=-fuse-ld=lld";
       };
 
       # The build reads code, not prose: a documentation edit must not rebuild
@@ -107,6 +111,7 @@
         tests.cargo = {
           runs = [{ args = [ "-p" "engenho-kubelet" "--all-features" "--test" "wasm_backend_blue_component" "--no-fail-fast" ]; }];
           env.ENGENHO_BLUE_GREETER_COMPONENT = "${blueGreeterComponent system}";
+          env.${linuxLinkFlags} = testsCargo.env.${linuxLinkFlags};
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
       }).checks.${system}.tests;
@@ -118,6 +123,7 @@
           runs = [{ args = [ "-p" "engenho-apiserver" "--test" "crd_schema_upstream_parity" "--no-fail-fast" "--" "--nocapture" ]; }];
           env.ENGENHO_KUBE_APISERVER = "${(pkgsFor system).kubernetes}/bin/kube-apiserver";
           env.ENGENHO_ETCD = "${(pkgsFor system).etcd}/bin/etcd";
+          env.${linuxLinkFlags} = testsCargo.env.${linuxLinkFlags};
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
       }).checks.${system}.tests;
@@ -131,6 +137,7 @@
             { args = [ "-p" "engenho-gitops" "--all-features" "--no-fail-fast" ]; }
             { args = [ "-p" "engenho-runtime" "--lib" "--no-fail-fast" ]; }
           ];
+          env.${linuxLinkFlags} = testsCargo.env.${linuxLinkFlags};
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
       }).checks.${system}.tests;
@@ -147,6 +154,7 @@
             { args = [ "-p" "engenho-kubelet" "--test" "backend_conformance" "--no-fail-fast" ]; }
             { args = [ "-p" "engenho-kubelet" "--test" "exec_over_a_real_socket" "--no-fail-fast" ]; }
           ];
+          env.${linuxLinkFlags} = testsCargo.env.${linuxLinkFlags};
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
       }).checks.${system}.tests;
@@ -158,6 +166,7 @@
         member = "engenho";
         tests.cargo = {
           runs = [{ args = [ "-p" "engenho-store" "--no-fail-fast" ]; }];
+          env.${linuxLinkFlags} = testsCargo.env.${linuxLinkFlags};
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
       }).checks.${system}.tests;
@@ -169,6 +178,7 @@
         tests.cargo = {
           runs = [{ args = [ "-p" "engenho-store" "--features" "test-support" "--test" "judged" "--no-fail-fast" "--" "--nocapture" "--test-threads=1" ]; }];
           env.ENGENHO_TRIAL_SEEDS = lib.concatMapStringsSep "," toString trialSeeds;
+          env.${linuxLinkFlags} = testsCargo.env.${linuxLinkFlags};
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
       }).checks.${system}.tests;
@@ -181,6 +191,7 @@
           env.ENGENHO_STORE_SIZES = lib.concatMapStringsSep "," toString storeSizes;
           env.ENGENHO_STORE_CATCH_UP_SIZES = lib.concatMapStringsSep "," toString storeCatchUpSizes;
           env.ENGENHO_STORE_SHAPE = shape;
+          env.${linuxLinkFlags} = testsCargo.env.${linuxLinkFlags};
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
       }).checks.${system}.tests;
@@ -190,7 +201,7 @@
         member = "engenho";
         tests.cargo = testsCargo // {
           runs = [ ((builtins.head testsCargo.runs) // { args = (builtins.head testsCargo.runs).args ++ [ "--profile" "stress" ]; }) ];
-          env.PROPTEST_CASES = "4096";
+          env = testsCargo.env // { PROPTEST_CASES = "4096"; };
         };
       }).checks.${system}.tests;
 
