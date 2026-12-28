@@ -23,6 +23,9 @@
 //! nix:/nix/store/00pjg4wzlg32ihqpcfw7jcm5q99r55vk-postgresql-16.15
 //! ```
 //!
+//! An image may name one such path for each kind of machine
+//! ([`engenho_types::nix_image`]); this node takes its own.
+//!
 //! A realised store path, absolute, under the store root. The prefix checks
 //! below are not ceremony: `nix:/tmp/whatever` would name a mutable path that
 //! nothing guarantees the content of, which discards the entire reason for
@@ -30,12 +33,13 @@
 
 use std::path::{Path, PathBuf};
 
+use engenho_types::nix_image;
+
+use crate::node_info::{kube_arch, kube_os};
+
 /// The Nix store root. A closure reference that does not live under this is
 /// not content-addressed, whatever it is.
 const STORE_ROOT: &str = "/nix/store/";
-
-/// The scheme that marks a closure reference.
-const NIX_SCHEME: &str = "nix:";
 
 /// Why an image reference could not be understood.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +58,10 @@ pub enum ImageSourceError {
     TraversesUpward { path: String },
     /// A `nix:` reference naming the store root itself, with no package.
     NoPackage,
+    /// Builds for other kinds of machine, and none for this one.
+    NoBuildFor { system: String, named: Vec<String> },
+    /// More than one build for this kind of machine.
+    NamedTwice { system: String },
 }
 
 impl std::fmt::Display for ImageSourceError {
@@ -72,6 +80,14 @@ impl std::fmt::Display for ImageSourceError {
                 )
             }
             Self::NoPackage => write!(f, "nix:{STORE_ROOT} names no package"),
+            Self::NoBuildFor { system, named } => write!(
+                f,
+                "this machine is {system} and the image names a build for {}",
+                named.join(", ")
+            ),
+            Self::NamedTwice { system } => {
+                write!(f, "the image names more than one build for {system}")
+            }
         }
     }
 }
@@ -89,7 +105,7 @@ pub enum ImageSource {
 }
 
 impl ImageSource {
-    /// Classify an image reference.
+    /// Classify an image reference, for the machine this runs on.
     ///
     /// # Errors
     /// [`ImageSourceError`] for a malformed `nix:` reference. An unrecognised
@@ -97,39 +113,35 @@ impl ImageSource {
     /// is what every existing pod spec in the fleet contains and misreporting
     /// those as malformed would be a worse lie than classifying them honestly.
     pub fn parse(image: &str) -> Result<Self, ImageSourceError> {
+        Self::parse_for(image, &nix_image::system(kube_arch(), kube_os()))
+    }
+
+    fn parse_for(image: &str, system: &str) -> Result<Self, ImageSourceError> {
         if image.is_empty() {
             return Err(ImageSourceError::Empty);
         }
-        let Some(raw) = image.strip_prefix(NIX_SCHEME) else {
+        let Some(builds) = nix_image::builds(image) else {
             return Ok(Self::Oci(image.to_string()));
         };
-        // ── ★ A CHART-APPENDED TAG IS IGNORED, BY SPEC ───────────────────
-        // Helm composes an image as `repository:tag` and has no way to emit a
-        // bare reference — pleme-lib's helper falls back to the chart
-        // AppVersion, then "latest", so `nix:/nix/store/…` arrives as
-        // `nix:/nix/store/…:latest`.
-        //
-        // A closure is already content-addressed: its hash IS the version, so
-        // a tag carries no information and there is nothing to resolve. `nix:`
-        // is our own scheme, so defining that it MAY carry a trailing
-        // OCI-style tag which is discarded is a spec decision, not a guess —
-        // and it lets every existing chart name a closure without being
-        // modified.
-        //
-        // Bounded deliberately: only a final `:` segment matching the OCI tag
-        // grammar (no `/`, no `:`) is stripped, so a path containing a colon
-        // is not silently truncated.
-        let path = match raw.rsplit_once(':') {
-            Some((head, tag))
-                if !tag.is_empty()
-                    && !tag.contains('/')
-                    && tag
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) =>
-            {
-                head
+        let mine: Vec<&str> = builds
+            .iter()
+            .filter(|build| build.system.is_none_or(|named| named == system))
+            .map(|build| build.path)
+            .collect();
+        let path = match *mine {
+            [path] => path,
+            [] => {
+                let named = builds.iter().filter_map(|b| b.system).map(str::to_owned);
+                return Err(ImageSourceError::NoBuildFor {
+                    system: system.to_owned(),
+                    named: named.collect(),
+                });
             }
-            _ => raw,
+            _ => {
+                return Err(ImageSourceError::NamedTwice {
+                    system: system.to_owned(),
+                });
+            }
         };
         if !path.starts_with(STORE_ROOT) {
             return Err(ImageSourceError::NotAStorePath {
@@ -166,6 +178,46 @@ impl ImageSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_takes_the_build_made_for_it_and_no_other() {
+        let image = "nix:x86_64-linux=/nix/store/a-app,aarch64-darwin=/nix/store/b-app:latest";
+        let taken = |system: &str| ImageSource::parse_for(image, system);
+        let closure = |path: &str| Ok(ImageSource::NixClosure(PathBuf::from(path)));
+        assert_eq!(taken("x86_64-linux"), closure("/nix/store/a-app"));
+        assert_eq!(taken("aarch64-darwin"), closure("/nix/store/b-app"));
+        let none = taken("aarch64-linux").expect_err("there is no build for it");
+        assert_eq!(
+            none.to_string(),
+            "this machine is aarch64-linux and the image names a build for \
+             x86_64-linux, aarch64-darwin"
+        );
+    }
+
+    #[test]
+    fn a_build_named_for_a_machine_is_held_to_the_same_rules() {
+        let taken = |image: &str| ImageSource::parse_for(image, "x86_64-linux");
+        assert_eq!(
+            taken("nix:x86_64-linux=/tmp/app"),
+            Err(ImageSourceError::NotAStorePath {
+                path: "/tmp/app".into()
+            })
+        );
+        for twice in [
+            "nix:x86_64-linux=/nix/store/a,x86_64-linux=/nix/store/b",
+            "nix:x86_64-linux=/nix/store/a,/nix/store/b",
+        ] {
+            assert_eq!(
+                taken(twice),
+                Err(ImageSourceError::NamedTwice {
+                    system: "x86_64-linux".into()
+                }),
+                "{twice}"
+            );
+        }
+        assert!(taken("nix:x86_64-linux=").is_err());
+        assert!(taken("nix:").is_err());
+    }
 
     /// The real closure this host has, measured 2026-09-17:
     /// `postgresql_16` resolves for aarch64-darwin with `available = 1`.

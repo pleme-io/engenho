@@ -306,6 +306,11 @@ def promises()
       ],
       [
         :hands,
+        "one pod names a build for each kind of machine",
+        "`nix:x86_64-linux=<closure>,aarch64-darwin=<closure>`: a node takes its own, and one that has none is passed over."
+      ],
+      [
+        :hands,
         "a missing closure with a broken store is unavailable naming the path",
         "A closure that cannot be had is named, never waited for in silence."
       ],

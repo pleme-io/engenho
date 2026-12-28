@@ -166,3 +166,47 @@ async fn a_node_that_advertises_no_runtime_is_not_judged_on_runtime() {
     assert_eq!(report.bound.len(), 1, "{report:?}");
     teardown(store).await;
 }
+
+#[tokio::test]
+async fn one_pod_names_a_build_for_each_kind_of_machine() {
+    let of = |arch: &str, os: &str| {
+        let mut labels = native_only();
+        labels["kubernetes.io/arch"] = json!(arch);
+        labels["kubernetes.io/os"] = json!(os);
+        labels
+    };
+    const LINUX: &str = "x86_64-linux=/nix/store/a-app";
+    const MAC: &str = "aarch64-darwin=/nix/store/b-app";
+    let store = boot_store().await;
+    put_node(&store, "mac", of("arm64", "darwin"), json!([])).await;
+    put_node(&store, "pc", of("amd64", "linux"), json!([])).await;
+    put_node(&store, "pi", of("arm64", "linux"), json!([])).await;
+    for (name, image) in [
+        ("on-a-mac", format!("nix:{MAC}:latest")),
+        ("on-linux", format!("nix:{LINUX}")),
+        ("on-both", format!("nix:{LINUX},{MAC}")),
+        ("also-on-both", format!("nix:{MAC},{LINUX}")),
+        ("nowhere", "nix:riscv64-linux=/nix/store/c-app".to_owned()),
+    ] {
+        put_pod(&store, name, &image, json!({})).await;
+    }
+
+    let report = tick(&store, RoundRobinStrategy::new()).await;
+    let mut both = Vec::new();
+    for name in ["on-both", "also-on-both"] {
+        both.push(bound_node(&get_pod(&store, name).await).map(str::to_owned));
+    }
+
+    assert_eq!(report.bound.len(), 4, "{report:?}");
+    assert_eq!(bound_node(&get_pod(&store, "on-a-mac").await), Some("mac"));
+    assert_eq!(bound_node(&get_pod(&store, "on-linux").await), Some("pc"));
+    assert!(
+        both.iter().flatten().all(|node| node != "pi"),
+        "a machine with no build was given the pod: {both:?}"
+    );
+    assert_eq!(
+        unschedulable_message(&get_pod(&store, "nowhere").await),
+        Some("0/3 nodes are available: 3 node(s) lacked capability system riscv64-linux."),
+    );
+    teardown(store).await;
+}

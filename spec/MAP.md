@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 36 | 152 | 19 | 0 |
+| 37 | 151 | 19 | 0 |
 
 ```mermaid
 flowchart LR
@@ -303,7 +303,7 @@ flowchart TD
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 18<br/>a second machine joins with the binary we ship"]
-  reach["reach · 5<br/>pods on two machines are one system to each other"]
+  reach["reach · 4<br/>pods on two machines are one system to each other"]
   leave["leave · 12<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
@@ -439,7 +439,6 @@ flowchart TD
 
 - ⚪ **a pod on one machine reaches a pod on another**. Each node has its own range of addresses, and the ranges are routed.
 - ⚪ **a service name resolves on every node**. The system's DNS runs in the shipped binary.
-- ⚪ **one pod names a build for each kind of machine**. A Mac and a Linux machine run the same pod, each from its own closure, and a machine that has none is passed over.
 - ⚪ **a pod on a Mac is held to its access**. Today it runs as the daemon and sees what the daemon sees; Linux holds it already.
 - ⚪ **logs and exec work whichever node holds the pod**. The API finds the node, and the node knows it is the API asking.
 
@@ -791,6 +790,7 @@ Each is held by a test of the same name.
 | faces | A disruption budget stops an eviction and is named in the refusal. |
 | faces | Secrets are sealed on disk and still readable after a restart. |
 | hands | The daemon can be replaced while its pods run on, where a node asks for that. |
+| hands | `nix:x86_64-linux=<closure>,aarch64-darwin=<closure>`: a node takes its own, and one that has none is passed over. |
 | hands | A closure that cannot be had is named, never waited for in silence. |
 | whole | What ships is known by name, and drafts stay out of it. |
 

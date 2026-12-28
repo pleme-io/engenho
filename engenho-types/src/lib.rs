@@ -80,6 +80,7 @@ pub mod informer;
 pub mod kind;
 pub mod meta;
 pub mod name;
+pub mod nix_image;
 pub mod nomad_v1;
 pub mod openapi_v3;
 pub mod patch;

@@ -728,14 +728,15 @@ mod registration_tests {
         register_node(&store, NODE, &host().advertising(Some(&native)))
             .await
             .expect("first boot");
-        assert_eq!(NodeCapabilities::observe(&node(&store).await), native);
+        let seen = NodeCapabilities::observe(&node(&store).await);
+        assert_eq!(seen.runtimes(), native.runtimes());
 
         register_node(&store, NODE, &host().advertising(Some(&oci)))
             .await
             .expect("restart on an OCI backend");
         assert_eq!(
-            NodeCapabilities::observe(&node(&store).await),
-            oci,
+            NodeCapabilities::observe(&node(&store).await).runtimes(),
+            oci.runtimes(),
             "a runtime the node no longer runs is still advertised"
         );
     }

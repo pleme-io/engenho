@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU32;
 
+use engenho_types::nix_image;
 use serde_json::Value;
 
 pub const LABEL_PREFIX: &str = "capability.engenho.pleme.io/";
@@ -16,7 +17,10 @@ const HOUSE_LABEL: &str = "capability.engenho.pleme.io/house";
 const GPU_REQUIREMENT: &str = "requirements.engenho.pleme.io/gpu";
 const HOUSE_REQUIREMENT: &str = "requirements.engenho.pleme.io/house";
 
-pub const NIX_IMAGE_PREFIX: &str = "nix:";
+pub const NIX_IMAGE_PREFIX: &str = nix_image::SCHEME;
+
+const ARCH_LABEL: &str = "kubernetes.io/arch";
+const OS_LABEL: &str = "kubernetes.io/os";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Runtime {
@@ -47,6 +51,8 @@ pub struct NodeCapabilities {
     runtimes: Option<BTreeSet<Runtime>>,
     gpus: u32,
     house: bool,
+    /// The kind of machine, in Nix's words, when the node says.
+    system: Option<String>,
 }
 
 impl NodeCapabilities {
@@ -56,6 +62,7 @@ impl NodeCapabilities {
             runtimes: Some(runtimes.into_iter().collect()),
             gpus: 0,
             house: false,
+            system: None,
         }
     }
 
@@ -74,6 +81,9 @@ impl NodeCapabilities {
             runtimes,
             gpus: label(GPU_LABEL).and_then(|v| v.parse().ok()).unwrap_or(0),
             house: label(HOUSE_LABEL) == Some("true"),
+            system: label(ARCH_LABEL)
+                .zip(label(OS_LABEL))
+                .map(|(arch, os)| nix_image::system(arch, os)),
         }
     }
 
@@ -97,6 +107,8 @@ impl NodeCapabilities {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Requirement {
     Runtime(Runtime),
+    /// One of these kinds of machine: the image names a build for each.
+    System(BTreeSet<String>),
     Gpus(NonZeroU32),
     House,
     Unreadable(String),
@@ -106,6 +118,14 @@ impl fmt::Display for Requirement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Runtime(r) => f.write_str(r.name()),
+            Self::System(any) => {
+                f.write_str("system ")?;
+                for (at, one) in any.iter().enumerate() {
+                    f.write_str(if at == 0 { "" } else { "|" })?;
+                    f.write_str(one)?;
+                }
+                Ok(())
+            }
             Self::Gpus(_) => f.write_str("gpu"),
             Self::House => f.write_str("house"),
             Self::Unreadable(key) => f.write_str(key),
@@ -130,12 +150,18 @@ impl WorkloadRequirements {
                 .filter_map(|c| c.get("image").and_then(Value::as_str))
                 .filter(|i| !i.is_empty())
             {
-                let runtime = if image.starts_with(NIX_IMAGE_PREFIX) {
-                    Runtime::Native
-                } else {
-                    Runtime::Oci
+                let Some(builds) = nix_image::builds(image) else {
+                    needs.insert(Requirement::Runtime(Runtime::Oci));
+                    continue;
                 };
-                needs.insert(Requirement::Runtime(runtime));
+                needs.insert(Requirement::Runtime(Runtime::Native));
+                let systems: Option<BTreeSet<String>> = builds
+                    .iter()
+                    .map(|build| build.system.map(str::to_owned))
+                    .collect();
+                if let Some(systems) = systems {
+                    needs.insert(Requirement::System(systems));
+                }
             }
         }
         let annotations = pod
@@ -185,6 +211,7 @@ impl CapabilityMatcher for LabelCapabilityMatcher {
             .iter()
             .find(|need| !match need {
                 Requirement::Runtime(r) => node.runtimes.as_ref().is_none_or(|rs| rs.contains(r)),
+                Requirement::System(any) => node.system.as_ref().is_none_or(|s| any.contains(s)),
                 Requirement::Gpus(n) => node.gpus >= n.get(),
                 Requirement::House => node.house,
                 Requirement::Unreadable(_) => false,

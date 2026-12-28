@@ -525,7 +525,7 @@ def rungs()
     },
     {
       name: :reach,
-      owes: 5,
+      owes: 4,
       gives: "pods on two machines are one system to each other"
     },
     {name: :leave, owes: 12, gives: "machines come and go and nothing is lost"},
@@ -1069,12 +1069,6 @@ def owed()
         "a service name resolves on every node",
         "The system's DNS runs in the shipped binary.",
         ["a pod on one machine reaches a pod on another"]
-      ],
-      [
-        :reach,
-        "one pod names a build for each kind of machine",
-        "A Mac and a Linux machine run the same pod, each from its own closure, and a machine that has none is passed over.",
-        []
       ],
       [
         :reach,
