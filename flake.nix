@@ -161,6 +161,17 @@
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
       }).checks.${system}.tests;
+      trialSeeds = lib.genList (n: n + 1) 12;
+      storeTrial = system: (substrate.rust.workspace {
+        src = ./.;
+        inherit prose;
+        member = "engenho";
+        tests.cargo = {
+          runs = [{ args = [ "-p" "engenho-store" "--features" "test-support" "--test" "judged" "--no-fail-fast" "--" "--nocapture" "--test-threads=1" ]; }];
+          env.ENGENHO_TRIAL_SEEDS = lib.concatMapStringsSep "," toString trialSeeds;
+          inherit (testsCargo) nativeBuildInputs buildInputs;
+        };
+      }).checks.${system}.tests;
       storeSizeTests = shape: system: (substrate.rust.workspace {
         src = ./.;
         inherit prose;
@@ -530,6 +541,7 @@
           gitops = gitopsTests system;
           cri = criTests system;
           store = storeTests system;
+          store-trial = storeTrial system;
           store-size = storeSizeTests "image" system;
           store-size-records = storeSizeTests "records" system;
         } // lib.optionalAttrs (lib.hasSuffix "-linux" system) {
