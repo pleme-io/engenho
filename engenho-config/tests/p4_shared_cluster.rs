@@ -93,7 +93,6 @@ fn a_shared_block_missing_a_field_or_carrying_an_unknown_one_is_refused() {
 
 const QUIC: &str = "fabric:\n  quic:\n    bind: 127.0.0.1:7946\n";
 
-#[cfg(feature = "mesh-quic")]
 #[test]
 fn a_quic_fabric_parses_for_a_shared_member_and_is_refused_without_one() {
     use engenho_config::Fabric;
@@ -113,10 +112,4 @@ fn a_quic_fabric_parses_for_a_shared_member_and_is_refused_without_one() {
         Fabric::InBinary,
         "the default fabric stays in-binary"
     );
-}
-
-#[cfg(not(feature = "mesh-quic"))]
-#[test]
-fn a_quic_fabric_is_refused_at_parse_by_a_build_without_it() {
-    assert!(EngenhoConfig::from_yaml_with_defaults(&format!("{SHARED}{QUIC}")).is_err());
 }

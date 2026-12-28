@@ -24,7 +24,7 @@ anyhow             = { workspace = true }
 engenho-types      = { workspace = true }
 # The NATS Raft transport is fenced off with engenho-teia's client
 # (docs/IMPROVEMENT-PLAN.md §5.1, T5.2): only under `teia-nats`, off by
-# default. The shipped Raft transport is the in-process router.
+# default. The shipped Raft transports are the in-process router and QUIC.
 engenho-teia       = { workspace = true, optional = true }
 engenho-substrate  = { workspace = true }
 futures            = { workspace = true }
@@ -33,15 +33,14 @@ fjall              = { workspace = true }
 blake3             = "1"
 base64             = "0.22"
 chacha20poly1305   = { version = "0.10", default-features = false, features = ["alloc", "getrandom"] }
-quinn                 = { version = "0.11.9", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
-rustls                = { workspace = true, optional = true }
-engenho-control-types = { workspace = true, features = ["tls"], optional = true }
+quinn                 = { version = "0.11.9", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls                = { workspace = true }
+engenho-control-types = { workspace = true, features = ["tls"] }
 
 [features]
 default = []
 teia-nats = ["dep:engenho-teia", "engenho-teia/teia-nats"]
 test-support = []
-mesh-quic = ["dep:quinn", "dep:rustls", "dep:engenho-control-types"]
 
 [target.'cfg(unix)'.dependencies]
 # flock(2) for the data-dir lock. Unix-only on purpose: the lock is a real

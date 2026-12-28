@@ -174,7 +174,7 @@ impl BootConfig {
             shared,
         } = cluster;
         let membership = Membership::read(shared.as_ref());
-        let (mesh_fabric, fabric_not_run) = read_fabric(fabric, legacy_teia.as_ref())?;
+        let (mesh_fabric, fabric_not_run) = read_fabric(fabric, legacy_teia.as_ref());
         if mesh_fabric.carries_peers() && membership.shared().is_none() {
             return Err(Unhonoured::MeshWithoutIdentity);
         }
@@ -479,36 +479,31 @@ fn read_topology(revoada: &RevoadaConfig, joins: bool) -> Result<NotRun, Unhonou
 /// is in-process (`boot_store`) — so it records nothing. A `teia:` section
 /// still in the file is accepted for one release and read by nothing (I11,
 /// T5.2); that is the not-run record.
-#[cfg_attr(feature = "mesh-quic", allow(clippy::unnecessary_wraps))]
-fn read_fabric(
+const fn read_fabric(
     fabric: &Fabric,
     legacy_teia: Option<&LegacyTeiaSection>,
-) -> Result<(MeshFabric, Option<NotRun>), Unhonoured> {
-    #[allow(unreachable_patterns)]
+) -> (MeshFabric, Option<NotRun>) {
     let mesh = match fabric {
         Fabric::InBinary => MeshFabric::InProcess,
-        #[cfg(feature = "mesh-quic")]
         Fabric::Quic { bind } => MeshFabric::Quic { bind: *bind },
-        #[cfg(not(feature = "mesh-quic"))]
-        _ => return Err(Unhonoured::FabricNotBuilt),
     };
-    Ok((mesh, legacy_teia.map(|_| NotRun::Teia)))
+    let not_run = match legacy_teia {
+        Some(_) => Some(NotRun::Teia),
+        None => None,
+    };
+    (mesh, not_run)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MeshFabric {
     InProcess,
-    #[cfg(feature = "mesh-quic")]
-    Quic {
-        bind: std::net::SocketAddr,
-    },
+    Quic { bind: std::net::SocketAddr },
 }
 
 impl MeshFabric {
     pub(crate) const fn carries_peers(self) -> bool {
         match self {
             Self::InProcess => false,
-            #[cfg(feature = "mesh-quic")]
             Self::Quic { .. } => true,
         }
     }
@@ -609,8 +604,6 @@ pub enum Unhonoured {
         /// How many masters it names.
         masters: u32,
     },
-    #[error("fabric names a transport this build does not carry; build with mesh-quic")]
-    FabricNotBuilt,
     #[error(
         "fabric quic carries raft between shared-cluster members, and cluster.shared is not set"
     )]
@@ -885,19 +878,21 @@ mod tests {
         let joins = read(|c| {
             formation(c);
             c.cluster.shared = Some(shared(vec!["127.0.0.1:7946".parse().unwrap()]));
-            #[cfg(feature = "mesh-quic")]
-            {
-                c.fabric = engenho_config::Fabric::Quic {
-                    bind: "127.0.0.1:0".parse().unwrap(),
-                };
-            }
+            c.fabric = engenho_config::Fabric::Quic {
+                bind: "127.0.0.1:0".parse().unwrap(),
+            };
         });
-        #[cfg(feature = "mesh-quic")]
         assert!(joins.unwrap().not_run.contains(&NotRun::Topology {
             strategy: TopologyStrategyKind::Quorum3M
         }));
-        #[cfg(not(feature = "mesh-quic"))]
-        assert_eq!(joins.map(|_| ()).unwrap_err(), Unhonoured::SeedsWithoutMesh);
+        let unreachable = read(|c| {
+            formation(c);
+            c.cluster.shared = Some(shared(vec!["127.0.0.1:7946".parse().unwrap()]));
+        });
+        assert_eq!(
+            unreachable.map(|_| ()).unwrap_err(),
+            Unhonoured::SeedsWithoutMesh
+        );
     }
 
     #[test]

@@ -31,7 +31,6 @@ gethostname        = "1"
 
 [features]
 default = []
-mesh-quic = []
 
 [dev-dependencies]
 tempfile = "3"

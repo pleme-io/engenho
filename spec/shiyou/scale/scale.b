@@ -520,7 +520,7 @@ def rungs()
     },
     {
       name: :join,
-      owes: 18,
+      owes: 17,
       gives: "a second machine joins with the binary we ship"
     },
     {
@@ -894,27 +894,21 @@ def owed()
       ],
       [
         :join,
-        "the shipped binary can join a system",
-        "The mesh is in the binary we ship, not behind a feature.",
-        []
-      ],
-      [
-        :join,
         "gossip is never an object and never has a version number",
         "What has a number is history, and what has none is gossip; a reader of the API meets only the first.",
-        ["the shipped binary can join a system"]
+        []
       ],
       [
         :join,
         "gossip stops at the edge of its system",
         "No engenho hears the gossip of a system it is not in, however near it is.",
-        ["the shipped binary can join a system"]
+        []
       ],
       [
         :join,
         "what is held is changed only under its newest number",
         "A seat, a duty, a pod, a volume and a home are one kind of thing, with one test for all: what acts looks at the number.",
-        ["the shipped binary can join a system"]
+        []
       ],
       [
         :join,
@@ -929,7 +923,7 @@ def owed()
         :join,
         "a machine joins without holding the system key",
         "A machine makes its own key and is admitted once, against one claim.",
-        ["the shipped binary can join a system"]
+        []
       ],
       [
         :join,
@@ -962,13 +956,13 @@ def owed()
         :join,
         "an address is given once whichever member is asked",
         "What one member gave and has not yet written is known to it alone today.",
-        ["the shipped binary can join a system"]
+        []
       ],
       [
         :join,
         "a reader is told how old its answer is",
         "A member that fell behind says so; a strict read asks the majority.",
-        ["the shipped binary can join a system"]
+        []
       ],
       [
         :join,
@@ -1002,19 +996,19 @@ def owed()
         :join,
         "two schedulers cannot both place one pod",
         "The second is refused by the version it read.",
-        ["the shipped binary can join a system"]
+        []
       ],
       [
         :join,
         "two versions of engenho share one system while it is upgraded",
         "The history says which rules it was written under.",
-        ["the shipped binary can join a system"]
+        []
       ],
       [
         :reach,
         "a pod on one machine reaches a pod on another",
         "Each node has its own range of addresses, and the ranges are routed.",
-        ["the shipped binary can join a system"]
+        []
       ],
       [
         :reach,
@@ -1044,10 +1038,7 @@ def owed()
         :leave,
         "a machine that vanishes gives its pods back",
         "Its pods are placed elsewhere, and it cannot come back and run them twice.",
-        [
-          "what is held is changed only under its newest number",
-          "the shipped binary can join a system"
-        ]
+        ["what is held is changed only under its newest number"]
       ],
       [
         :leave,
@@ -1419,10 +1410,7 @@ def owed()
         :span,
         "the road between systems is changed by a setting",
         "NATS first; the sealed line in the binary can carry the same news.",
-        [
-          "news is believed for its signature and not for its road",
-          "the shipped binary can join a system"
-        ]
+        ["news is believed for its signature and not for its road"]
       ],
       [
         :span,

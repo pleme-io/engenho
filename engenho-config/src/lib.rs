@@ -298,7 +298,6 @@ impl EngenhoConfig {
         self.runtime.validate()?;
         self.control.validate()?;
 
-        #[cfg(feature = "mesh-quic")]
         if matches!(self.fabric, Fabric::Quic { .. }) && self.cluster.shared.is_none() {
             return Err(ConfigError::Incoherent(
                 "fabric quic carries raft between the members of a shared cluster, and \

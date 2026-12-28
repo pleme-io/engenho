@@ -10,7 +10,6 @@ use crate::error::RuntimeError;
 pub(crate) const SINGLETON: RaftNodeId = 1;
 
 pub(crate) struct NodeIdentity {
-    #[cfg_attr(not(feature = "mesh-quic"), allow(dead_code))]
     key: KeyMaterial,
     id: RaftNodeId,
 }
@@ -43,7 +42,6 @@ impl NodeIdentity {
         self.id
     }
 
-    #[cfg(feature = "mesh-quic")]
     pub(crate) fn into_key(self) -> KeyMaterial {
         self.key
     }
@@ -75,14 +73,12 @@ pub(crate) fn ca_dir(boot: &BootConfig) -> PathBuf {
     }
 }
 
-#[cfg(feature = "mesh-quic")]
 pub(crate) struct BoundMesh {
     pub(crate) router: engenho_store::QuicRouter,
     pub(crate) listen: String,
     pub(crate) socket: std::net::SocketAddr,
 }
 
-#[cfg(feature = "mesh-quic")]
 pub(crate) fn bind_mesh(
     boot: &BootConfig,
     bind: std::net::SocketAddr,
@@ -126,7 +122,6 @@ pub(crate) fn bind_mesh(
     })
 }
 
-#[cfg(feature = "mesh-quic")]
 pub(crate) async fn join(
     boot: &BootConfig,
     store: &engenho_store::StoreMesh,
@@ -167,7 +162,6 @@ pub(crate) async fn join(
     Ok(())
 }
 
-#[cfg(feature = "mesh-quic")]
 fn advertised(bound: std::net::SocketAddr, advertise: &str) -> Option<std::net::SocketAddr> {
     if !bound.ip().is_unspecified() {
         return Some(bound);
@@ -180,7 +174,7 @@ fn advertised(bound: std::net::SocketAddr, advertise: &str) -> Option<std::net::
     Some(std::net::SocketAddr::new(host, bound.port()))
 }
 
-#[cfg(all(test, feature = "mesh-quic"))]
+#[cfg(test)]
 mod tests {
     use std::path::Path;
     use std::time::Duration;

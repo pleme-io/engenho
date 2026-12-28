@@ -427,7 +427,6 @@ fn address(id: RaftNodeId) -> String {
     format!("fault-router://{id}")
 }
 
-#[cfg(feature = "mesh-quic")]
 pub async fn quic_loopback(
     cluster_name: &str,
     size: u64,

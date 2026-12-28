@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 55 | 143 | 15 | 0 |
+| 56 | 142 | 14 | 0 |
 
 ```mermaid
 flowchart LR
@@ -302,7 +302,7 @@ flowchart TD
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
-  join["join · 18<br/>a second machine joins with the binary we ship"]
+  join["join · 17<br/>a second machine joins with the binary we ship"]
   reach["reach · 4<br/>pods on two machines are one system to each other"]
   leave["leave · 12<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
@@ -408,7 +408,6 @@ flowchart TD
 
 ### join: a second machine joins with the binary we ship
 
-- ⚪ **the shipped binary can join a system**. The mesh is in the binary we ship, not behind a feature.
 - ⚪ **gossip is never an object and never has a version number**. What has a number is history, and what has none is gossip; a reader of the API meets only the first.
 - ⚪ **gossip stops at the edge of its system**. No engenho hears the gossip of a system it is not in, however near it is.
 - ⚪ **what is held is changed only under its newest number**. A seat, a duty, a pod, a volume and a home are one kind of thing, with one test for all: what acts looks at the number.
@@ -535,7 +534,6 @@ Read from the code. When the code changes, the check says so.
 
 | 🔴 today | where | ended by |
 |---|---|---|
-| the shipped binary has no mesh, so it can only be a system of one | `engenho/Cargo.toml` | the shipped binary can join a system |
 | joining needs the system's own private key | `engenho-runtime/src/membership.rs` | a machine joins without holding the system key |
 | a node that joined is never made a voter | `engenho-runtime/src` | three voters outlive any one of them |
 | a node that left stays a member | `engenho-runtime/src` | a machine that leaves is drained first and forgotten after |
@@ -746,8 +744,8 @@ Each is held by a test of the same name.
 |---|---|
 | truth | A write that changes nothing makes no history. |
 | truth | Every stored kind says how it comes back after a loss. |
-| truth | A second node can join, follow and write through the leader, in a build that has the mesh. |
-| truth | A build with no mesh says so instead of running alone in silence. |
+| truth | A second node can join, follow and write through the leader. |
+| truth | An engenho told to join a system over a fabric that reaches none says so instead of running alone in silence. |
 | truth | Writes a second, delay, memory, disk and time to start, at a thousand, ten thousand and a hundred thousand objects. Every later size is chosen from these. |
 | truth | `store-size` measures both forms and fails past a limit: bytes written for each write, memory for each object, and wide limits on time. |
 | truth | Where a node asks for it, each object is its own record on disk. The whole state in one piece is still the default. |
@@ -789,6 +787,7 @@ Each is held by a test of the same name.
 | truth | A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch. |
 | truth | What the kubelet, the scheduler and the controllers write into one is put to it, under upstream's names for them. |
 | hands | With less than the declared room left on its disk, what makes or grows an object is refused by name, and a person is told before that. |
+| hands | The mesh is in it, off until a config names the system and where to bind. |
 | truth | `ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go. |
 | truth | Those that may change an object are asked first, then its schema is checked, then those that judge. |
 | truth | Callers wait in their own lines, by `FlowSchema` and `PriorityLevelConfiguration`; leases go first. |

@@ -147,12 +147,12 @@ def promises()
       [
         :truth,
         "a node with seeds boots as a learner serves what the leader wrote and its own writes reach the leader",
-        "A second node can join, follow and write through the leader, in a build that has the mesh."
+        "A second node can join, follow and write through the leader."
       ],
       [
         :truth,
-        "a quic fabric is refused at parse by a build without it",
-        "A build with no mesh says so instead of running alone in silence."
+        "seeds without the quic fabric are refused",
+        "An engenho told to join a system over a fabric that reaches none says so instead of running alone in silence."
       ],
       [
         :truth,
@@ -360,6 +360,11 @@ def promises()
         "With less than the declared room left on its disk, what makes or grows an object is refused by name, and a person is told before that."
       ],
       [
+        :hands,
+        "the shipped binary can join a system",
+        "The mesh is in it, off until a config names the system and where to bind."
+      ],
+      [
         :truth,
         "a namespace given a share is refused past it",
         "`ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go."
@@ -416,19 +421,12 @@ end
 @doc """
 claims: what is true of the code today and stands between engenho and more than one machine. Each is seen as a text that is there or gone, so the day the code changes the check asks for this list to be settled. `ends` names the debt that will end it.
 
-    map((c) -> c[:stands], take(1, claims)) #=> [:gone]
+    map((c) -> c[:stands], take(1, claims)) #=> [:there]
 """
 def claims()
   map(
     (c) -> {says: c[0], file: c[1], text: c[2], stands: c[3], ends: c[4]},
     [
-      [
-        "the shipped binary has no mesh, so it can only be a system of one",
-        "engenho/Cargo.toml",
-        "mesh-quic",
-        :gone,
-        "the shipped binary can join a system"
-      ],
       [
         "joining needs the system's own private key",
         "engenho-runtime/src/membership.rs",

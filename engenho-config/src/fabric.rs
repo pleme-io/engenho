@@ -7,17 +7,14 @@
 //! nothing reads.
 
 use std::fmt;
-#[cfg(feature = "mesh-quic")]
 use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
 /// How engenho's components reach one another.
 ///
-/// One arm. There is no arm for an external broker, so "this node's fabric is
-/// a NATS server" has no representation: `fabric: nats` is refused at parse.
-/// When the multi-node transport is built (§5.1 (d), gated by edge 18) it also
-/// lives inside the binary and arrives as a new arm here.
+/// There is no arm for an external broker, so "this node's fabric is a NATS
+/// server" has no representation: `fabric: nats` is refused at parse.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "FabricWire", into = "FabricWire")]
 pub enum Fabric {
@@ -28,7 +25,6 @@ pub enum Fabric {
     InBinary,
     /// The store's Raft traffic rides QUIC between nodes, bound at `bind`,
     /// each peer admitted by its SPKI pin. Needs `cluster.shared`.
-    #[cfg(feature = "mesh-quic")]
     Quic {
         /// The UDP address the mesh endpoint binds.
         bind: SocketAddr,
@@ -39,10 +35,7 @@ pub enum Fabric {
 #[serde(untagged)]
 enum FabricWire {
     Named(FabricName),
-    #[cfg(feature = "mesh-quic")]
-    Quic {
-        quic: QuicFabric,
-    },
+    Quic { quic: QuicFabric },
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -51,7 +44,6 @@ enum FabricName {
     InBinary,
 }
 
-#[cfg(feature = "mesh-quic")]
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct QuicFabric {
@@ -62,7 +54,6 @@ impl From<FabricWire> for Fabric {
     fn from(wire: FabricWire) -> Self {
         match wire {
             FabricWire::Named(FabricName::InBinary) => Self::InBinary,
-            #[cfg(feature = "mesh-quic")]
             FabricWire::Quic {
                 quic: QuicFabric { bind },
             } => Self::Quic { bind },
@@ -74,7 +65,6 @@ impl From<Fabric> for FabricWire {
     fn from(fabric: Fabric) -> Self {
         match fabric {
             Fabric::InBinary => Self::Named(FabricName::InBinary),
-            #[cfg(feature = "mesh-quic")]
             Fabric::Quic { bind } => Self::Quic {
                 quic: QuicFabric { bind },
             },

@@ -67,6 +67,38 @@ in
         collision the derivation exists to prevent.
       '';
       region = optional types.str "Cloud region / homelab location identifier.";
+      shared = mkOption {
+        default = null;
+        description = ''
+          This node's place in a system of more than one engenho. Null, the
+          default: a system of its own. Needs `fabric.quic`.
+        '';
+        type = types.nullOr (types.submodule {
+          options = {
+            name = mkOption {
+              type = types.str;
+              description = "The system's name, the same on every member.";
+            };
+            caCertPath = mkOption {
+              type = types.path;
+              description = "The CA certificate every member serves under.";
+            };
+            caKeyPath = mkOption {
+              type = types.path;
+              description = "That CA's private key, placed by the secrets of the node, never by the store of nix.";
+            };
+            identityKeyPath = mkOption {
+              type = types.path;
+              description = "This node's own key, made there when absent.";
+            };
+            seeds = mkOption {
+              type = types.listOf types.str;
+              default = [ ];
+              description = "Mesh addresses (`ip:port`) of members to join through. Empty: this node forms the system.";
+            };
+          };
+        });
+      };
     };
 
     runtime = {
@@ -786,9 +818,15 @@ in
       };
     };
 
-    fabric = optional (types.enum [ "in_binary" ]) ''
-      How engenho's parts reach one another. `in_binary` is the only value and
-      engenho's own default, so leaving this unset is equivalent. There is no
+    fabric = optional (types.either (types.enum [ "in_binary" ]) (types.submodule {
+      options.quic.bind = mkOption {
+        type = types.str;
+        description = "The `ip:port` (UDP) this node's mesh binds.";
+      };
+    })) ''
+      How engenho's parts reach one another. `in_binary`, engenho's default:
+      they are all in this one process. `quic.bind`: the store is shared with
+      the other members of `cluster.shared` over QUIC. There is no
       NATS value: NATS is not engenho's fabric (docs/IMPROVEMENT-PLAN.md §5.1).
     '';
 
@@ -864,7 +902,18 @@ in
           (lib.mapAttrs (_: v: if lib.isAttrs v && !lib.isDerivation v then prune v else v) attrs);
     in
     lib.mkDefault (prune {
-      cluster = { inherit (cfg.cluster) name region; };
+      cluster = {
+        inherit (cfg.cluster) name region;
+        shared =
+          if cfg.cluster.shared == null
+          then null
+          else {
+            inherit (cfg.cluster.shared) name seeds;
+            ca_cert_path = cfg.cluster.shared.caCertPath;
+            ca_key_path = cfg.cluster.shared.caKeyPath;
+            identity_key_path = cfg.cluster.shared.identityKeyPath;
+          };
+      };
       runtime = {
         listen_addr = cfg.runtime.listenAddr;
         kubelet_listen_addr = cfg.runtime.kubeletListenAddr;

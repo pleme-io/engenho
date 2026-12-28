@@ -106,7 +106,6 @@ mod image_cadence;
 mod lease;
 mod light_road;
 pub mod mesh;
-#[cfg(feature = "mesh-quic")]
 pub mod mesh_join;
 #[cfg(feature = "teia-nats")]
 pub mod nats_listener;
@@ -116,9 +115,7 @@ pub mod network;
 pub mod owned_task;
 pub mod pagination;
 pub mod patch_apply;
-#[cfg(feature = "mesh-quic")]
 pub mod peer_table;
-#[cfg(feature = "mesh-quic")]
 pub mod quic_network;
 pub mod read;
 mod records;
@@ -154,7 +151,6 @@ pub use drv_committal::{
 };
 pub use fjall_store::{FjallStore, Flushed, IMAGE_GATE, ImageInconsistency, ImageTripwire};
 pub use mesh::{Guard, MeshFlushed, Quiesced, StoreError, StoreMesh, default_config};
-#[cfg(feature = "mesh-quic")]
 pub use mesh_join::{JoinGate, JoinKey};
 #[cfg(feature = "teia-nats")]
 pub use nats_listener::NatsListener;
@@ -168,9 +164,7 @@ pub use patch_apply::{
     PatchDirective, PatchError, PatchSchemaEnv, StructuralPatchEnv, apply as apply_patch_algorithm,
     list_element_key, strategic_merge,
 };
-#[cfg(feature = "mesh-quic")]
 pub use peer_table::{Peer, PeerTable, PeerTableError};
-#[cfg(feature = "mesh-quic")]
 pub use quic_network::{MeshAddr, QuicMeshError, QuicRouter};
 pub use read::{ReadConsistency, ReadRefused};
 pub use records::{StoreOptions, StoreShape};

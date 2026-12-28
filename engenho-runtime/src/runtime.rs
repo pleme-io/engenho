@@ -2402,7 +2402,6 @@ pub(crate) async fn boot_store(
             let (store, kind) = open_store(boot, node_id, listen, InProcessRouter::new()).await?;
             Ok((Arc::new(store), kind))
         }
-        #[cfg(feature = "mesh-quic")]
         crate::boot_config::MeshFabric::Quic { bind } => {
             let identity = identity.ok_or(crate::Unhonoured::MeshWithoutIdentity)?;
             let mesh = crate::membership::bind_mesh(boot, bind, identity)?;

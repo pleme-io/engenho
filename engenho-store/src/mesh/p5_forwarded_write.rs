@@ -72,7 +72,6 @@ macro_rules! over_every_mesh {
                 super::$name(cluster).await;
             }
 
-            #[cfg(feature = "mesh-quic")]
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
             async fn quic() {
                 let cluster = crate::testing::quic_loopback(stringify!($name), 3)

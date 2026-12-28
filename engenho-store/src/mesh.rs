@@ -1935,7 +1935,7 @@ mod p3_durable_vote;
 #[cfg(test)]
 mod terminate_releases_the_directory;
 
-#[cfg(all(test, feature = "mesh-quic"))]
+#[cfg(test)]
 mod p4_learner_join;
 
 #[cfg(test)]

@@ -1,5 +1,3 @@
-#![cfg(feature = "mesh-quic")]
-
 mod support;
 
 use std::path::{Path, PathBuf};
