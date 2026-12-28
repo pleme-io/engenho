@@ -225,6 +225,11 @@ def promises()
       ],
       [
         :truth,
+        "a member that stops and starts again under faults loses nothing",
+        "The judged runs also stop members and start them on the disk they had. A member that just started votes for nobody until the lease it may owe is over."
+      ],
+      [
+        :truth,
         "the judge names a planted fault",
         "A judge that never says no proves nothing."
       ],

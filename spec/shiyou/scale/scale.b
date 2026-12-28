@@ -495,7 +495,7 @@ def rungs()
     },
     {
       name: :trial,
-      owes: 10,
+      owes: 9,
       gives: "what clients saw under faults is judged, and a rare failure can be played again"
     },
     {
@@ -581,15 +581,9 @@ def owed()
       ],
       [
         :trial,
-        "a member that stops and starts again under faults loses nothing",
-        "The judged runs also stop members and start them on the disk they had.",
-        []
-      ],
-      [
-        :trial,
         "members join and leave while the judge looks on",
         "The set of voters changes under the same faults.",
-        ["a member that stops and starts again under faults loses nothing"]
+        []
       ],
       [
         :trial,
@@ -622,7 +616,7 @@ def owed()
         :trial,
         "two versions serve one system while links are cut",
         "Every release is tried beside the one before it.",
-        ["a member that stops and starts again under faults loses nothing"]
+        []
       ],
       [
         :trial,
@@ -640,10 +634,7 @@ def owed()
         :trial,
         "light writes are on from the first start",
         "They stay off until the judge has let them pass.",
-        [
-          "a member that stops and starts again under faults loses nothing",
-          "a member that stalls and wakes writes nothing as leader"
-        ]
+        ["a member that stalls and wakes writes nothing as leader"]
       ],
       [
         :keep,
