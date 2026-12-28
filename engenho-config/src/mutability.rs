@@ -318,6 +318,7 @@ fn build() -> Vec<LeafSpec> {
         health_reasons => restart,
         token_holders => restart,
         owner_collection => restart,
+        custom_versions => restart,
         admission_webhooks => restart,
         stored_crds => restart,
         batch_protobuf => restart,

@@ -524,6 +524,21 @@ pub enum OwnerCollection {
     PodsAndReplicaSets,
 }
 
+/// Whether the versions of a custom kind are one set of objects.
+///
+/// `One` is the default and upstream's behaviour: an object is kept once and
+/// converted to the version it is asked for in. `Apart` is how engenho was
+/// before: each version sees what was written through it. A kind that has been
+/// brought together stays so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum CustomVersions {
+    #[default]
+    One,
+    Apart,
+}
+
 /// Where a node's declared manifests live unless its config says otherwise
 /// (`runtime.node_manifests_dir`).
 pub const DEFAULT_NODE_MANIFESTS_DIR: &str = "/etc/engenho/manifests.d";
@@ -788,6 +803,9 @@ pub struct RuntimeConfig {
     pub owner_collection: OwnerCollection,
     #[allow(missing_docs)]
     #[serde(default)]
+    pub custom_versions: CustomVersions,
+    #[allow(missing_docs)]
+    #[serde(default)]
     pub admission_webhooks: AdmissionWebhooks,
     #[allow(missing_docs)]
     #[serde(default)]
@@ -888,6 +906,7 @@ impl TieredConfig for RuntimeConfig {
             health_reasons: HealthReasons::Withheld,
             token_holders: TokenHolders::Enforce,
             owner_collection: OwnerCollection::Every,
+            custom_versions: CustomVersions::One,
             admission_webhooks: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
@@ -976,6 +995,7 @@ impl TieredConfig for RuntimeConfig {
             health_reasons: HealthReasons::Named,
             token_holders: TokenHolders::Enforce,
             owner_collection: OwnerCollection::Every,
+            custom_versions: CustomVersions::One,
             admission_webhooks: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
@@ -1062,6 +1082,7 @@ impl TieredConfig for RuntimeConfig {
             health_reasons: self.health_reasons,
             token_holders: self.token_holders,
             owner_collection: self.owner_collection,
+            custom_versions: self.custom_versions,
             admission_webhooks: self.admission_webhooks,
             stored_crds: self.stored_crds,
             batch_protobuf: self.batch_protobuf,
@@ -1396,6 +1417,7 @@ mod tests {
             health_reasons: HealthReasons::Withheld,
             token_holders: TokenHolders::Enforce,
             owner_collection: OwnerCollection::Every,
+            custom_versions: CustomVersions::One,
             admission_webhooks: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
@@ -1917,6 +1939,25 @@ mod admission_webhooks_tests {
             EngenhoConfig::from_yaml_with_defaults("runtime:\n  admission_webhooks: some\n")
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod custom_versions_tests {
+    use super::CustomVersions;
+    use crate::EngenhoConfig;
+
+    #[test]
+    fn a_custom_kind_is_one_set_unless_a_node_says_otherwise() {
+        let read = |yaml: &str| {
+            EngenhoConfig::from_yaml_with_defaults(yaml).map(|c| c.runtime.custom_versions)
+        };
+        assert_eq!(read("{}\n").unwrap(), CustomVersions::One);
+        assert_eq!(
+            read("runtime:\n  custom_versions: apart\n").unwrap(),
+            CustomVersions::Apart
+        );
+        assert!(read("runtime:\n  custom_versions: many\n").is_err());
     }
 }
 

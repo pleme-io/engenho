@@ -1,348 +1,785 @@
-//! CRD CONVERSION — reading a stored custom resource at a version other
-//! than the one it was written in.
+//! One custom kind served in several versions, as one set of objects.
 //!
-//! ★ THE BUG THIS CLOSES IS SILENT AND CORRUPTING. engenho serves every
-//! `served: true` version of a CRD, and every one of them reads and writes
-//! the SAME stored object at its own GVK — `storage: true` was recorded and
-//! not load-bearing. So a CR written as `v1beta1` is handed to a `v1`
-//! client verbatim, with `apiVersion` still claiming `v1beta1` and fields
-//! laid out the way the older schema expected. The client does not error:
-//! it reads the fields it recognises, silently misses the ones that moved,
-//! and writes back a shape the other version cannot parse.
+//! An object is kept once, in the CRD's storage version, and converted to
+//! the version it is asked for in. Its store key has a version too, and that
+//! one is only an address: the kind's [`KEPT_UNDER`], chosen once and written
+//! on the CRD. A CRD that changes its storage version therefore moves
+//! nothing, and no watch is told of a deletion that did not happen. What an
+//! object is written in is what its own `apiVersion` says.
 //!
-//! ★ THERE IS EXACTLY ONE STORAGE VERSION, AND IT IS AN INVARIANT, NOT A
-//! CONVENTION. A CRD declaring two is not "ambiguous" — it is invalid, and
-//! accepting it means the same object is written to two schemas and neither
-//! reader can trust what it gets. [`storage_version`] refuses rather than
-//! picking, because picking is how the corruption starts.
-//!
-//! ★ `None` IS A LEGAL STRATEGY AND IT IS NOT "NO CONVERSION". Upstream's
-//! `strategy: None` means "the versions are structurally identical, just
-//! relabel `apiVersion`". That is a real, correct conversion for the common
-//! case of a version bump with no schema change — and it is why a relabel
-//! must actually happen rather than the object being passed through
-//! untouched with a stale `apiVersion` a client will believe.
-//!
-//! ★ A WEBHOOK STRATEGY WITHOUT A REACHABLE WEBHOOK FAILS THE READ. It does
-//! NOT fall back to a relabel. Falling back would hand the client an object
-//! in the wrong schema while reporting success, which is precisely the
-//! silent corruption above — only now with a configuration that claims to
-//! prevent it.
+//! `strategy: None` relabels and does nothing else. `strategy: Webhook` asks
+//! the webhook, and one that cannot be asked fails the request: a relabel
+//! instead would hand a client fields in the shape of another version.
 
-use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use engenho_store::command::{Reason, ResourceCommand, ResourceOp, TxnCompare, TxnOp};
+use engenho_store::{ResourceKey, StoreMesh, mint_uid};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use thiserror::Error;
+use tracing::{info, warn};
+
+use crate::admission_webhook::WebhookCaller;
+use crate::outbound::{Destination, ServiceRef, ServiceResolver};
+
+/// The CRD annotation naming the version its objects' store keys carry.
+pub const KEPT_UNDER: &str = "engenho.pleme.io/kept-under";
+
+/// How long a conversion webhook has, as upstream's.
+const ANSWERS_WITHIN_SECONDS: u32 = 30;
+
+/// The objects already said to have another at home by their name.
+pub type Told = BTreeSet<String>;
+
+const GROUP: &str = "apiextensions.k8s.io";
 
 /// How a CRD says its versions convert.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Strategy {
-    /// Versions are structurally identical; only `apiVersion` changes.
-    None,
-    /// An external webhook performs the conversion.
-    Webhook { url: String },
+    /// The versions have one shape; only `apiVersion` changes.
+    Relabel,
+    /// A webhook converts.
+    Webhook(Hook),
 }
 
-/// Why a conversion could not be performed.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ConversionError {
-    /// The CRD declares no storage version, or more than one.
-    #[error("CRD must declare exactly one storage version, found {found}")]
-    StorageVersionAmbiguous { found: usize },
-    /// The requested version is not served by this CRD.
-    #[error("version {version:?} is not served by this CRD")]
-    VersionNotServed { version: String },
-    /// A webhook strategy is declared but the webhook could not be used.
-    ///
-    /// Deliberately NOT a fallback to a relabel — see the module note.
-    #[error("conversion webhook is required for this CRD but is unavailable: {reason}")]
-    WebhookUnavailable { reason: String },
-    /// The stored object does not carry an `apiVersion`.
-    #[error("stored object has no apiVersion to convert from")]
-    MissingApiVersion,
+/// `spec.conversion.webhook.clientConfig`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct Hook {
+    pub url: Option<String>,
+    pub service: Option<ServiceRef>,
+    pub ca_bundle: Option<String>,
 }
 
-/// The single storage version a CRD declares.
-///
-/// Refuses on zero or many rather than picking one: a CRD with two storage
-/// versions writes the same object to two schemas, and neither reader can
-/// trust what it gets. Picking is how that corruption starts.
-pub fn storage_version(crd: &Value) -> Result<String, ConversionError> {
-    let versions = crd
-        .get("spec")
-        .and_then(|s| s.get("versions"))
+/// A kind whose versions are one set of objects.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KindVersions {
+    /// The version in every store key of the kind.
+    pub kept_under: String,
+    /// The version an object is written in.
+    pub stored: String,
+    #[allow(missing_docs)]
+    pub strategy: Strategy,
+}
+
+/// Why an object could not be converted.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+#[error("conversion webhook for {kind} failed: {why}")]
+#[allow(missing_docs)]
+pub struct ConversionError {
+    pub kind: String,
+    pub why: String,
+}
+
+fn text<'a>(at: &'a Value, pointer: &str) -> Option<&'a str> {
+    at.pointer(pointer).and_then(Value::as_str)
+}
+
+/// The versions a CRD declares, served or not.
+fn declared(crd: &Value) -> Vec<&str> {
+    crd.pointer("/spec/versions")
         .and_then(Value::as_array)
-        .map_or_else(Vec::new, |vs| {
-            vs.iter()
-                .filter(|v| v.get("storage").and_then(Value::as_bool) == Some(true))
-                .filter_map(|v| v.get("name").and_then(Value::as_str))
-                .collect()
-        });
-    match versions.as_slice() {
-        [one] => Ok((*one).to_string()),
-        other => Err(ConversionError::StorageVersionAmbiguous { found: other.len() }),
-    }
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.get("name")?.as_str())
+        .collect()
 }
 
-/// Read a CRD's conversion strategy.
-///
-/// Absent `spec.conversion` means `None` — upstream's default, and the
-/// right one: a CRD with a single version needs no conversion machinery.
+/// The one version marked `storage`. `None` for a CRD with none or several.
 #[must_use]
-pub fn strategy_of(crd: &Value) -> Strategy {
-    let conv = crd.get("spec").and_then(|s| s.get("conversion"));
-    let named = conv
-        .and_then(|c| c.get("strategy"))
-        .and_then(Value::as_str)
-        .unwrap_or("None");
-    if named != "Webhook" {
-        return Strategy::None;
-    }
-    let url = conv
-        .and_then(|c| c.get("webhook"))
-        .and_then(|w| w.get("clientConfig"))
-        .and_then(|cc| cc.get("url"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    Strategy::Webhook { url }
+pub fn storage_version(crd: &Value) -> Option<&str> {
+    let mut marked = crd
+        .pointer("/spec/versions")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter(|v| v.get("storage").and_then(Value::as_bool) == Some(true))
+        .filter_map(|v| v.get("name")?.as_str());
+    marked.next().filter(|_| marked.next().is_none())
 }
 
-/// Is `version` served by this CRD?
-#[must_use]
-pub fn is_served(crd: &Value, version: &str) -> bool {
-    crd.get("spec")
-        .and_then(|s| s.get("versions"))
-        .and_then(Value::as_array)
-        .is_some_and(|vs| {
-            vs.iter().any(|v| {
-                v.get("name").and_then(Value::as_str) == Some(version)
-                    && v.get("served").and_then(Value::as_bool) != Some(false)
-            })
+fn strategy(crd: &Value) -> Strategy {
+    if text(crd, "/spec/conversion/strategy") != Some("Webhook") {
+        return Strategy::Relabel;
+    }
+    let client = crd.pointer("/spec/conversion/webhook/clientConfig");
+    let of = |key: &str| Some(client?.get(key)?.as_str()?.to_string());
+    Strategy::Webhook(Hook {
+        url: of("url"),
+        service: client
+            .and_then(|c| c.get("service"))
+            .and_then(ServiceRef::read),
+        ca_bundle: of("caBundle"),
+    })
+}
+
+impl KindVersions {
+    /// `None` while the CRD does not say where its objects are kept, or says
+    /// they are where a CRD with one version keeps them anyway.
+    #[must_use]
+    pub fn of(crd: &Value) -> Option<Self> {
+        let kept_under = crd
+            .pointer("/metadata/annotations")?
+            .get(KEPT_UNDER)?
+            .as_str()?;
+        if declared(crd) == [kept_under] {
+            return None;
+        }
+        Some(Self {
+            kept_under: kept_under.to_string(),
+            stored: storage_version(crd)?.to_string(),
+            strategy: strategy(crd),
         })
+    }
 }
 
-/// Convert a stored object to `target_version` under the `None` strategy.
-///
-/// The relabel is the WHOLE conversion here, and it must actually happen:
-/// passing the object through untouched leaves an `apiVersion` the client
-/// will believe, and a client that asked for `v1` and is told `v1beta1`
-/// either errors or — worse — proceeds against the wrong schema.
-pub fn convert_none(
-    crd: &Value,
-    object: &Value,
-    target_version: &str,
-) -> Result<Value, ConversionError> {
-    if !is_served(crd, target_version) {
-        return Err(ConversionError::VersionNotServed {
-            version: target_version.to_string(),
+/// Converts objects of custom kinds.
+pub struct Converter {
+    caller: Arc<dyn WebhookCaller>,
+    resolver: Arc<dyn ServiceResolver>,
+}
+
+impl Converter {
+    #[allow(missing_docs)]
+    #[must_use]
+    pub fn new(caller: Arc<dyn WebhookCaller>, resolver: Arc<dyn ServiceResolver>) -> Self {
+        Self { caller, resolver }
+    }
+
+    /// `objects` in `api_version`, in the order they came. One that is there
+    /// already is not sent anywhere.
+    ///
+    /// # Errors
+    /// The webhook gave no answer that can be used.
+    pub async fn convert(
+        &self,
+        strategy: &Strategy,
+        api_version: &str,
+        mut objects: Vec<Value>,
+    ) -> Result<Vec<Value>, ConversionError> {
+        let others: Vec<usize> = objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| text(o, "/apiVersion") != Some(api_version))
+            .map(|(i, _)| i)
+            .collect();
+        let hook = match strategy {
+            _ if others.is_empty() => return Ok(objects),
+            Strategy::Relabel => {
+                for at in others {
+                    if let Some(object) = objects[at].as_object_mut() {
+                        object.insert("apiVersion".into(), api_version.into());
+                    }
+                }
+                return Ok(objects);
+            }
+            Strategy::Webhook(hook) => hook,
+        };
+        let asked: Vec<Value> = others.iter().map(|at| objects[*at].clone()).collect();
+        let kind = [
+            text(&asked[0], "/apiVersion").unwrap_or_default(),
+            ", Kind=",
+            text(&asked[0], "/kind").unwrap_or_default(),
+        ]
+        .concat();
+        let converted = self
+            .ask(hook, api_version, &asked)
+            .await
+            .map_err(|why| ConversionError { kind, why })?;
+        for (at, object) in others.into_iter().zip(converted) {
+            objects[at] = object;
+        }
+        Ok(objects)
+    }
+
+    async fn ask(
+        &self,
+        hook: &Hook,
+        api_version: &str,
+        asked: &[Value],
+    ) -> Result<Vec<Value>, String> {
+        let to = match (&hook.url, &hook.service) {
+            (Some(url), _) => Destination::url(url),
+            (None, Some(service)) => {
+                Destination::service(service, self.resolver.address(service).await?)
+            }
+            (None, None) => return Err("its clientConfig names no url and no service".into()),
+        };
+        let uid = mint_uid(
+            &asked
+                .iter()
+                .filter_map(|o| text(o, "/metadata/uid"))
+                .chain([api_version])
+                .collect::<Vec<_>>()
+                .join(" "),
+            engenho_store::Revision::default(),
+        );
+        let review = json!({
+            "apiVersion": "apiextensions.k8s.io/v1",
+            "kind": "ConversionReview",
+            "request": { "uid": uid, "desiredAPIVersion": api_version, "objects": asked },
         });
+        let answer = self
+            .caller
+            .call(
+                &to,
+                hook.ca_bundle.as_deref(),
+                ANSWERS_WITHIN_SECONDS,
+                &review,
+            )
+            .await?;
+        read(&answer, &uid, api_version, asked)
     }
-    let current = object
-        .get("apiVersion")
-        .and_then(Value::as_str)
-        .ok_or(ConversionError::MissingApiVersion)?;
-    // Keep the group, replace only the version — `example.com/v1beta1`
-    // becomes `example.com/v1`. Rebuilding the whole string from the CRD's
-    // group would silently "fix" an object stored under a different group,
-    // which is a mismatch worth surfacing rather than papering over.
-    let group = current.rsplit_once('/').map_or("", |(g, _)| g);
-    let mut out = object.clone();
-    out["apiVersion"] = Value::String(if group.is_empty() {
-        target_version.to_string()
-    } else {
-        format!("{group}/{target_version}")
-    });
-    Ok(out)
 }
 
-/// Plan the conversion for a read at `target_version`.
-///
-/// Returns the converted object for the `None` strategy, or the error
-/// naming why a webhook is needed. A caller that CAN reach the webhook
-/// calls it; one that cannot must surface this rather than fall back.
-pub fn convert_for_read(
-    crd: &Value,
-    object: &Value,
-    target_version: &str,
-) -> Result<Value, ConversionError> {
-    // The storage version must be unambiguous before anything is read, or
-    // the object's provenance is already unknowable.
-    let _ = storage_version(crd)?;
-    match strategy_of(crd) {
-        Strategy::None => convert_none(crd, object, target_version),
-        Strategy::Webhook { url } => Err(ConversionError::WebhookUnavailable {
-            reason: if url.is_empty() {
-                "strategy is Webhook but clientConfig declares no url".to_string()
-            } else {
-                format!("webhook at {url} has not been called")
-            },
-        }),
+/// What the webhook answered, held to upstream's rules: every object, in
+/// order, in the version asked for, and still the same object. It may change
+/// labels and annotations and nothing else in `metadata`.
+fn read(
+    answer: &Value,
+    uid: &str,
+    api_version: &str,
+    asked: &[Value],
+) -> Result<Vec<Value>, String> {
+    let response = answer
+        .get("response")
+        .ok_or("it answered without a response")?;
+    if text(response, "/uid") != Some(uid) {
+        return Err("it answered another request".into());
     }
+    if text(response, "/result/status") != Some("Success") {
+        return Err(text(response, "/result/message")
+            .unwrap_or("it refused and did not say why")
+            .to_string());
+    }
+    let converted = response
+        .get("convertedObjects")
+        .and_then(Value::as_array)
+        .filter(|converted| converted.len() == asked.len())
+        .ok_or("it did not answer with as many objects as it was sent")?;
+    asked
+        .iter()
+        .zip(converted)
+        .map(|(was, is)| {
+            if text(is, "/apiVersion") != Some(api_version) {
+                return Err(["it did not convert to ", api_version].concat());
+            }
+            if is.get("kind") != was.get("kind") {
+                return Err("it changed the kind".to_string());
+            }
+            for field in ["name", "namespace", "uid"] {
+                if is.pointer(&["/metadata/", field].concat())
+                    != was.pointer(&["/metadata/", field].concat())
+                {
+                    return Err(["it changed metadata.", field].concat());
+                }
+            }
+            let mut kept = is.clone();
+            let mut metadata = was.get("metadata").cloned().unwrap_or_else(|| json!({}));
+            if let Some(metadata) = metadata.as_object_mut() {
+                for field in ["labels", "annotations"] {
+                    metadata.remove(field);
+                    if let Some(new) = is.pointer(&["/metadata/", field].concat()) {
+                        metadata.insert(field.to_string(), new.clone());
+                    }
+                }
+            }
+            kept["metadata"] = metadata;
+            Ok(kept)
+        })
+        .collect()
+}
+
+/// Bring every CRD's objects under one version, and answer the CRDs as they
+/// then are.
+///
+/// Older releases kept an object under the version it was written through, so
+/// one kind could be two sets. The home is the version that already holds the
+/// objects, and the storage version when several do or none does; what is
+/// elsewhere is moved whole, in one transaction. Two objects of one name
+/// cannot become one: the one that is home is served and the other is kept
+/// where it is and named in the log.
+pub async fn bring_together(store: &StoreMesh, crds: &mut [(ResourceKey, Value)], told: &mut Told) {
+    for (crd_key, crd) in crds {
+        let versions: Vec<String> = declared(crd).into_iter().map(str::to_string).collect();
+        let (Some(group), Some(kind), Some(stored)) = (
+            text(crd, "/spec/group").map(str::to_string),
+            text(crd, "/spec/names/kind").map(str::to_string),
+            storage_version(crd).map(str::to_string),
+        ) else {
+            continue;
+        };
+        let said = crd
+            .pointer("/metadata/annotations")
+            .and_then(|a| a.get(KEPT_UNDER))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if versions.len() < 2 && said.is_none() {
+            continue;
+        }
+        let mut held: BTreeMap<&String, Vec<(ResourceKey, Value)>> = BTreeMap::new();
+        for version in &versions {
+            let objects = store.list(&group, version, &kind, None).await;
+            if !objects.is_empty() {
+                held.insert(version, objects);
+            }
+        }
+        let home = said.clone().unwrap_or_else(|| {
+            let mut holders = held.keys();
+            match (holders.next(), holders.next()) {
+                (Some(one), None) => (*one).clone(),
+                _ => stored,
+            }
+        });
+        if said.is_none() {
+            match say_home(store, crd_key, crd, &home).await {
+                Ok(said) => *crd = said,
+                Err(why) => {
+                    warn!(crd = %crd_key.name, %why, "a custom kind's versions stay apart for now");
+                    continue;
+                }
+            }
+        }
+        for (version, objects) in held {
+            if *version == home {
+                continue;
+            }
+            for (key, object) in objects {
+                match rehome(store, &key, object, &home).await {
+                    Ok(true) => {
+                        info!(object = %key.label(), under = %home, "moved to where its kind is kept");
+                    }
+                    Ok(false) if !told.insert(key.label()) => {}
+                    Ok(false) => {
+                        warn!(object = %key.label(), under = %home, "not served: another object has its name");
+                    }
+                    Err(why) => {
+                        warn!(object = %key.label(), %why, "not moved to where its kind is kept");
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn say_home(
+    store: &StoreMesh,
+    key: &ResourceKey,
+    crd: &Value,
+    home: &str,
+) -> Result<Value, String> {
+    let read = text(crd, "/metadata/resourceVersion")
+        .and_then(|rv| rv.parse().ok())
+        .map(engenho_store::Revision);
+    let result = store
+        .propose(ResourceCommand::patch_cas(
+            key.clone(),
+            json!({ "metadata": { "annotations": { KEPT_UNDER: home } } }),
+            read,
+            Reason::Controller,
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+    if result.op == ResourceOp::Conflict {
+        return Err("the CRD changed meanwhile".into());
+    }
+    store
+        .get(key)
+        .await
+        .ok_or_else(|| "the CRD is gone".to_string())
+}
+
+/// `Ok(false)` when the name is taken at home.
+async fn rehome(
+    store: &StoreMesh,
+    key: &ResourceKey,
+    mut object: Value,
+    home: &str,
+) -> Result<bool, String> {
+    let revision = text(&object, "/metadata/resourceVersion")
+        .and_then(|rv| rv.parse().ok())
+        .map(engenho_store::Revision)
+        .ok_or("it has no revision")?;
+    if let Some(object) = object.as_object_mut() {
+        object
+            .entry("apiVersion")
+            .or_insert_with(|| api_version(&key.group, &key.version).into());
+        object
+            .entry("kind")
+            .or_insert_with(|| key.kind.clone().into());
+    }
+    let to = ResourceKey {
+        version: home.to_string(),
+        ..key.clone()
+    };
+    if store.get(&to).await.is_some() {
+        return Ok(false);
+    }
+    let mut free = object.clone();
+    if let Some(metadata) = free.get_mut("metadata").and_then(Value::as_object_mut) {
+        metadata.remove("finalizers");
+        metadata.remove("deletionTimestamp");
+    }
+    let result = store
+        .propose(ResourceCommand::Txn {
+            compares: vec![
+                TxnCompare::NotExists { key: to.clone() },
+                TxnCompare::ModRevisionEq {
+                    key: key.clone(),
+                    revision,
+                },
+            ],
+            success: vec![
+                TxnOp::Put {
+                    key: to.clone(),
+                    value: object,
+                },
+                TxnOp::Put {
+                    key: key.clone(),
+                    value: free,
+                },
+                TxnOp::Delete {
+                    key: key.clone(),
+                    deletion_timestamp: None,
+                },
+            ],
+            failure: Vec::new(),
+            reason: Reason::Controller,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    if result.op == ResourceOp::NoOp {
+        return Err("it changed meanwhile".into());
+    }
+    Ok(true)
+}
+
+/// `group/version`, or the version alone for the core group.
+#[must_use]
+pub fn api_version(group: &str, version: &str) -> String {
+    if group.is_empty() {
+        version.to_string()
+    } else {
+        [group, "/", version].concat()
+    }
+}
+
+/// Where CRDs are kept.
+pub(crate) async fn stored_crds(store: &StoreMesh) -> Vec<(ResourceKey, Value)> {
+    store
+        .list(GROUP, "v1", "CustomResourceDefinition", None)
+        .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use crate::outbound::MockServiceResolver;
+    use async_trait::async_trait;
+    use engenho_store::{InProcessRouter, default_config};
+    use std::sync::Mutex;
+    use std::time::Duration;
 
-    fn crd(versions: Value, conversion: Option<Value>) -> Value {
-        let mut c = json!({ "spec": { "group": "example.com", "versions": versions } });
-        if let Some(conv) = conversion {
-            c["spec"]["conversion"] = conv;
-        }
-        c
+    fn crd(versions: Value) -> Value {
+        json!({
+            "apiVersion": "apiextensions.k8s.io/v1",
+            "kind": "CustomResourceDefinition",
+            "metadata": { "name": "widgets.example.com" },
+            "spec": {
+                "group": "example.com", "scope": "Namespaced",
+                "names": { "plural": "widgets", "kind": "Widget" },
+                "versions": versions,
+            }
+        })
     }
 
-    fn two_versions() -> Value {
+    fn two() -> Value {
         json!([
             { "name": "v1beta1", "served": true, "storage": false },
             { "name": "v1", "served": true, "storage": true }
         ])
     }
 
-    fn stored() -> Value {
+    fn widget(version: &str, name: &str) -> Value {
         json!({
-            "apiVersion": "example.com/v1beta1",
-            "kind": "Widget",
-            "metadata": { "name": "w" },
-            "spec": { "size": 3 }
+            "apiVersion": api_version("example.com", version), "kind": "Widget",
+            "metadata": {
+                "name": name, "namespace": "default", "uid": name,
+                "labels": { "was": "there" }, "finalizers": ["example.com/hold"]
+            },
+            "spec": { "size": 1 }
         })
     }
 
-    #[test]
-    fn a_read_at_another_version_relabels_the_object() {
-        // Anti-vacuity, and the bug: before this a v1 client received an
-        // object still claiming v1beta1 and proceeded against the wrong
-        // schema without an error.
-        let c = crd(two_versions(), None);
-        let out = convert_for_read(&c, &stored(), "v1").expect("converts");
-        assert_eq!(out["apiVersion"], "example.com/v1");
-        // Everything else is untouched — a None-strategy conversion is a
-        // relabel, not a rewrite.
-        assert_eq!(out["spec"]["size"], 3);
-        assert_eq!(out["metadata"]["name"], "w");
+    /// Answers with what `answer` makes of the request.
+    struct Hooked<F> {
+        answer: F,
+        seen: Mutex<Vec<Value>>,
     }
 
-    #[test]
-    fn exactly_one_storage_version_is_an_invariant_not_a_convention() {
-        // A CRD with two writes the same object to two schemas and neither
-        // reader can trust what it gets. Refusing beats picking.
-        assert_eq!(storage_version(&crd(two_versions(), None)), Ok("v1".into()));
-
-        let none = json!([{ "name": "v1", "served": true, "storage": false }]);
-        assert_eq!(
-            storage_version(&crd(none, None)),
-            Err(ConversionError::StorageVersionAmbiguous { found: 0 })
-        );
-
-        let two = json!([
-            { "name": "v1", "served": true, "storage": true },
-            { "name": "v2", "served": true, "storage": true }
-        ]);
-        assert_eq!(
-            storage_version(&crd(two, None)),
-            Err(ConversionError::StorageVersionAmbiguous { found: 2 })
-        );
-    }
-
-    #[test]
-    fn a_webhook_strategy_fails_the_read_rather_than_falling_back() {
-        // Falling back to a relabel would hand the client an object in the
-        // WRONG schema while reporting success — the silent corruption this
-        // module exists to stop, with a configuration that claims to
-        // prevent it.
-        let c = crd(
-            two_versions(),
-            Some(json!({
-                "strategy": "Webhook",
-                "webhook": { "clientConfig": { "url": "https://conv.example/convert" } }
-            })),
-        );
-        match convert_for_read(&c, &stored(), "v1") {
-            Err(ConversionError::WebhookUnavailable { reason }) => {
-                assert!(reason.contains("conv.example"), "got: {reason}");
-            }
-            other => panic!("expected WebhookUnavailable, got {other:?}"),
+    #[async_trait]
+    impl<F: Fn(&Value) -> Value + Send + Sync> WebhookCaller for Hooked<F> {
+        async fn call(
+            &self,
+            _: &Destination,
+            _: Option<&str>,
+            _: u32,
+            review: &Value,
+        ) -> Result<Value, String> {
+            self.seen.lock().unwrap().push(review.clone());
+            Ok((self.answer)(&review["request"]))
         }
     }
 
-    #[test]
-    fn a_webhook_strategy_with_no_url_says_which_half_is_missing() {
-        // "the webhook is unavailable" and "you never configured one" are
-        // different operator actions.
-        let c = crd(
-            two_versions(),
-            Some(json!({ "strategy": "Webhook", "webhook": { "clientConfig": {} } })),
-        );
-        match convert_for_read(&c, &stored(), "v1") {
-            Err(ConversionError::WebhookUnavailable { reason }) => {
-                assert!(reason.contains("no url"), "got: {reason}");
-            }
-            other => panic!("expected WebhookUnavailable, got {other:?}"),
-        }
+    fn webhook() -> Strategy {
+        Strategy::Webhook(Hook {
+            url: Some("https://convert.example/".into()),
+            ..Hook::default()
+        })
     }
 
-    #[test]
-    fn an_absent_conversion_block_means_the_none_strategy() {
-        // Upstream's default, and the right one: a single-version CRD needs
-        // no conversion machinery.
-        assert_eq!(strategy_of(&crd(two_versions(), None)), Strategy::None);
-        assert_eq!(
-            strategy_of(&crd(two_versions(), Some(json!({ "strategy": "None" })))),
-            Strategy::None
-        );
+    async fn converted(
+        answer: impl Fn(&Value) -> Value + Send + Sync + 'static,
+        objects: Vec<Value>,
+    ) -> (Result<Vec<Value>, ConversionError>, Vec<Value>) {
+        let hook = Arc::new(Hooked {
+            answer,
+            seen: Mutex::default(),
+        });
+        let converter = Converter::new(hook.clone(), Arc::new(MockServiceResolver::new()));
+        let done = converter
+            .convert(&webhook(), "example.com/v1", objects)
+            .await;
+        let seen = hook.seen.lock().unwrap().clone();
+        (done, seen)
     }
 
-    #[test]
-    fn an_unserved_version_is_refused() {
-        // Serving a version the CRD withdrew would resurrect a schema the
-        // author deliberately retired.
-        let versions = json!([
-            { "name": "v1", "served": true, "storage": true },
-            { "name": "v1alpha1", "served": false, "storage": false }
-        ]);
-        let c = crd(versions, None);
-        assert!(!is_served(&c, "v1alpha1"));
-        assert_eq!(
-            convert_for_read(&c, &stored(), "v1alpha1"),
-            Err(ConversionError::VersionNotServed {
-                version: "v1alpha1".into()
+    fn honest(request: &Value) -> Value {
+        let objects: Vec<Value> = request["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| {
+                let mut o = o.clone();
+                o["apiVersion"] = request["desiredAPIVersion"].clone();
+                o["spec"] = json!({ "extent": o["spec"]["size"] });
+                o["metadata"]["labels"] = json!({ "now": "here" });
+                o["metadata"]["finalizers"] = json!([]);
+                o
             })
-        );
+            .collect();
+        json!({ "response": {
+            "uid": request["uid"], "result": { "status": "Success" }, "convertedObjects": objects
+        } })
     }
 
-    #[test]
-    fn the_group_is_preserved_not_rebuilt_from_the_crd() {
-        // Rebuilding it would silently "fix" an object stored under a
-        // different group — a mismatch worth surfacing, not papering over.
-        let c = crd(two_versions(), None);
-        let mut foreign = stored();
-        foreign["apiVersion"] = json!("other.io/v1beta1");
-        let out = convert_for_read(&c, &foreign, "v1").expect("converts");
-        assert_eq!(out["apiVersion"], "other.io/v1");
-    }
-
-    #[test]
-    fn an_object_with_no_api_version_is_refused_not_guessed() {
-        let c = crd(two_versions(), None);
-        let mut bare = stored();
-        bare.as_object_mut().unwrap().remove("apiVersion");
+    #[tokio::test]
+    async fn only_what_is_in_another_version_is_sent_and_comes_back_in_its_place() {
+        let (done, seen) = converted(
+            honest,
+            vec![
+                widget("v1beta1", "a"),
+                widget("v1", "b"),
+                widget("v1beta1", "c"),
+            ],
+        )
+        .await;
+        let done = done.unwrap();
+        let names: Vec<_> = done.iter().map(|o| o["metadata"]["name"].clone()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        assert_eq!(done[0]["spec"], json!({ "extent": 1 }));
+        assert_eq!(done[1]["spec"], json!({ "size": 1 }));
+        assert_eq!(done[0]["metadata"]["labels"], json!({ "now": "here" }));
         assert_eq!(
-            convert_for_read(&c, &bare, "v1"),
-            Err(ConversionError::MissingApiVersion)
+            done[0]["metadata"]["finalizers"],
+            json!(["example.com/hold"]),
+            "a webhook moves labels and annotations and nothing else"
         );
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0]["request"]["objects"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_not_the_same_objects_converted_is_refused() {
+        type Spoil = fn(&mut Value);
+        let spoils: [(Spoil, &str); 8] = [
+            (|r| r["response"]["uid"] = json!("other"), "another request"),
+            (
+                |r| {
+                    r["response"]["result"] =
+                        json!({ "status": "Failed", "message": "no such field" })
+                },
+                "no such field",
+            ),
+            (|r| r["response"]["result"] = json!({}), "did not say why"),
+            (
+                |r| r["response"]["convertedObjects"] = json!([]),
+                "as many objects",
+            ),
+            (
+                |r| r["response"]["convertedObjects"][0]["apiVersion"] = json!("example.com/v2"),
+                "did not convert to example.com/v1",
+            ),
+            (
+                |r| r["response"]["convertedObjects"][0]["kind"] = json!("Gadget"),
+                "changed the kind",
+            ),
+            (
+                |r| r["response"]["convertedObjects"][0]["metadata"]["name"] = json!("z"),
+                "changed metadata.name",
+            ),
+            (|r| *r = json!({}), "without a response"),
+        ];
+        for (spoil, says) in spoils {
+            let (done, _) = converted(
+                move |request| {
+                    let mut answer = honest(request);
+                    spoil(&mut answer);
+                    answer
+                },
+                vec![widget("v1beta1", "a")],
+            )
+            .await;
+            let refused = done.unwrap_err().to_string();
+            assert!(refused.contains(says), "{says}: {refused}");
+            assert!(refused.contains("example.com/v1beta1, Kind=Widget"));
+        }
     }
 
     #[test]
-    fn an_ambiguous_storage_version_fails_the_read_before_anything_is_converted() {
-        // The object's provenance is already unknowable at that point;
-        // converting anyway would produce a confident wrong answer.
-        let two = json!([
-            { "name": "v1", "served": true, "storage": true },
-            { "name": "v2", "served": true, "storage": true }
-        ]);
+    fn a_kind_is_one_set_once_its_crd_says_where_it_is_kept() {
+        let mut crd = crd(two());
+        assert_eq!(KindVersions::of(&crd), None);
+        crd["metadata"]["annotations"] = json!({ KEPT_UNDER: "v1beta1" });
+        let versions = KindVersions::of(&crd).unwrap();
         assert_eq!(
-            convert_for_read(&crd(two, None), &stored(), "v1"),
-            Err(ConversionError::StorageVersionAmbiguous { found: 2 })
+            (versions.kept_under.as_str(), versions.stored.as_str()),
+            ("v1beta1", "v1")
         );
+        assert_eq!(versions.strategy, Strategy::Relabel);
+        crd["spec"]["versions"] = json!([{ "name": "v1", "served": true, "storage": true }]);
+        assert!(
+            KindVersions::of(&crd).is_some(),
+            "a version that is gone may still be the address"
+        );
+        crd["metadata"]["annotations"] = json!({ KEPT_UNDER: "v1" });
+        assert_eq!(KindVersions::of(&crd), None);
+    }
+
+    #[test]
+    fn one_storage_version_or_none() {
+        assert_eq!(storage_version(&crd(two())), Some("v1"));
+        let marked =
+            |a, b| crd(json!([{ "name": "a", "storage": a }, { "name": "b", "storage": b }]));
+        assert_eq!(storage_version(&marked(true, true)), None);
+        assert_eq!(storage_version(&marked(false, false)), None);
+    }
+
+    async fn store() -> StoreMesh {
+        let store = StoreMesh::start(
+            1,
+            "in-process://1".into(),
+            InProcessRouter::new(),
+            default_config("versions-as-one").unwrap(),
+        )
+        .await
+        .unwrap();
+        store.initialize_singleton().await.unwrap();
+        assert!(store.wait_for_leadership(Duration::from_secs(5)).await);
+        store
+    }
+
+    async fn keep(store: &StoreMesh, version: &str, name: &str) {
+        store
+            .propose(ResourceCommand::put(
+                ResourceKey::namespaced("example.com", version, "Widget", "default", name),
+                widget(version, name),
+                Reason::Operator,
+            ))
+            .await
+            .unwrap();
+    }
+
+    async fn together(store: &StoreMesh, versions: Value) -> String {
+        store
+            .propose(ResourceCommand::put(
+                ResourceKey::cluster_scoped(
+                    GROUP,
+                    "v1",
+                    "CustomResourceDefinition",
+                    "widgets.example.com",
+                ),
+                crd(versions),
+                Reason::Operator,
+            ))
+            .await
+            .unwrap();
+        let mut crds = stored_crds(store).await;
+        bring_together(store, &mut crds, &mut Told::new()).await;
+        crds[0].1["metadata"]["annotations"][KEPT_UNDER]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_kind_stays_where_its_objects_already_are() {
+        let store = store().await;
+        keep(&store, "v1beta1", "a").await;
+        assert_eq!(together(&store, two()).await, "v1beta1");
+        assert_eq!(
+            store
+                .list("example.com", "v1beta1", "Widget", None)
+                .await
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_kind_with_one_version_is_left_alone() {
+        let store = store().await;
+        let one = json!([{ "name": "v1", "served": true, "storage": true }]);
+        assert_eq!(together(&store, one).await, "");
+    }
+
+    #[tokio::test]
+    async fn two_sets_become_one_and_nothing_is_lost() {
+        let store = store().await;
+        keep(&store, "v1beta1", "old").await;
+        keep(&store, "v1beta1", "both").await;
+        keep(&store, "v1", "both").await;
+        assert_eq!(together(&store, two()).await, "v1");
+        let names = |objects: Vec<(ResourceKey, Value)>| {
+            objects
+                .into_iter()
+                .map(|(k, v)| (k.name, text(&v, "/apiVersion").unwrap().to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(store.list("example.com", "v1", "Widget", None).await),
+            [
+                ("both".to_string(), "example.com/v1".to_string()),
+                ("old".to_string(), "example.com/v1beta1".to_string())
+            ]
+        );
+        assert_eq!(
+            names(store.list("example.com", "v1beta1", "Widget", None).await),
+            [("both".to_string(), "example.com/v1beta1".to_string())],
+            "the one whose name is taken is kept where it is"
+        );
+        let moved = store
+            .get(&ResourceKey::namespaced(
+                "example.com",
+                "v1",
+                "Widget",
+                "default",
+                "old",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(moved["metadata"]["uid"], "old", "it is the same object");
+        assert_eq!(moved["metadata"]["finalizers"], json!(["example.com/hold"]));
     }
 }

@@ -311,6 +311,11 @@ def promises()
       ],
       [
         :truth,
+        "a custom kind is converted by its own webhook",
+        "Its versions are one set of objects, each kept once; a version that cannot be converted is refused and never relabelled."
+      ],
+      [
+        :truth,
         "an admission webhook is called and its authority is checked",
         "Whoever writes, a controller too; a node may only log what one would have said while it is brought across."
       ],

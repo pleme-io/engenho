@@ -272,6 +272,7 @@ mod tests {
             serves_status: false,
             schema,
             printer_columns: Vec::new(),
+            versions: None,
         }
     }
 

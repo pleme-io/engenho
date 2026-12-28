@@ -45,6 +45,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::controller::{Controller, ReconcileOutcome, ReconcileReport};
+use crate::crd_conversion::{self, KindVersions, Told};
 use crate::effect::Effect;
 use crate::error::ControllerError;
 use crate::reads::{DeclaresReads, Reads, gvk};
@@ -201,6 +202,9 @@ pub struct CrdEntry {
     pub schema: Value,
     #[serde(default)]
     pub printer_columns: Vec<Value>,
+    /// How this version is one face of the kind; `None` where it is the kind.
+    #[serde(default)]
+    pub versions: Option<KindVersions>,
 }
 
 impl CrdEntry {
@@ -296,6 +300,8 @@ pub struct CrdHandlerSpec {
     /// enforcement a no-op.
     pub schema: Value,
     pub printer_columns: Vec<Value>,
+    /// How this version is one face of the kind; `None` where it is the kind.
+    pub versions: Option<KindVersions>,
 }
 
 impl From<&CrdEntry> for CrdHandlerSpec {
@@ -318,6 +324,7 @@ impl From<&CrdEntry> for CrdHandlerSpec {
                 .cloned()
                 .unwrap_or(Value::Null),
             printer_columns: e.printer_columns.clone(),
+            versions: e.versions.clone(),
         }
     }
 }
@@ -339,6 +346,9 @@ pub struct CrdController {
     /// because `tick()` takes `&self` (the `Controller` trait), but the set
     /// is mutated across ticks.
     registered: std::sync::Mutex<BTreeMap<(String, String, String), CrdEntry>>,
+    /// The names already said to be taken, or `None` where a kind's versions
+    /// stay apart.
+    together: Option<tokio::sync::Mutex<Told>>,
 }
 
 impl CrdController {
@@ -350,7 +360,16 @@ impl CrdController {
             store,
             sink,
             registered: std::sync::Mutex::new(BTreeMap::new()),
+            together: Some(tokio::sync::Mutex::default()),
         }
+    }
+
+    /// Leave the objects of a kind under each version they were written
+    /// through, as engenho used to. A kind already brought together stays so.
+    #[must_use]
+    pub fn with_versions_apart(mut self) -> Self {
+        self.together = None;
+        self
     }
 
     /// Parse a CRD manifest into the typed [`CrdSpec`]. `None` if `spec` is
@@ -387,6 +406,7 @@ impl CrdController {
         } else {
             spec.names.list_kind.clone()
         };
+        let versions = KindVersions::of(crd);
         spec.versions
             .iter()
             .filter(|v| v.served)
@@ -406,6 +426,7 @@ impl CrdController {
                     .is_some_and(|sr| sr.status.is_some()),
                 schema: v.schema.clone(),
                 printer_columns: v.additional_printer_columns.clone(),
+                versions: versions.clone(),
             })
             .collect()
     }
@@ -433,14 +454,7 @@ impl CrdController {
 /// window made no progress for about 40 minutes). The controller's first tick
 /// registers the same entries again, an overwrite of the same handler.
 pub async fn serve_stored_crds(store: &StoreMesh, sink: &dyn DynamicHandlerSink) -> usize {
-    let crds = store
-        .list(
-            "apiextensions.k8s.io",
-            "v1",
-            "CustomResourceDefinition",
-            None,
-        )
-        .await;
+    let crds = crd_conversion::stored_crds(store).await;
     let mut registered = 0;
     for entry in crds
         .iter()
@@ -450,6 +464,13 @@ pub async fn serve_stored_crds(store: &StoreMesh, sink: &dyn DynamicHandlerSink)
         registered += 1;
     }
     registered
+}
+
+/// Bring every stored custom kind's versions together. The boot does it before
+/// the apiserver binds: what has to move then moves while nobody watches.
+pub async fn bring_stored_versions_together(store: &StoreMesh) {
+    let mut crds = crd_conversion::stored_crds(store).await;
+    crd_conversion::bring_together(store, &mut crds, &mut Told::new()).await;
 }
 
 /// The CRDs whose served versions it registers handlers for.
@@ -470,15 +491,10 @@ impl Controller for CrdController {
     }
 
     async fn tick(&self) -> Result<ReconcileOutcome, ControllerError> {
-        let crds = self
-            .store
-            .list(
-                "apiextensions.k8s.io",
-                "v1",
-                "CustomResourceDefinition",
-                None,
-            )
-            .await;
+        let mut crds = crd_conversion::stored_crds(&self.store).await;
+        if let Some(told) = &self.together {
+            crd_conversion::bring_together(&self.store, &mut crds, &mut *told.lock().await).await;
+        }
         let mut report = ReconcileReport::default();
         report.objects_examined = crds.len();
 

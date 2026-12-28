@@ -17,7 +17,7 @@ use engenho_types::kind::Scope;
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::crd::CrdController;
+use crate::crd::{CrdController, CrdEntry};
 
 /// One kind served at one group/version: a `RESTMapper` row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +78,23 @@ fn parse_group_version(api_version: &str) -> Option<(&str, &str)> {
     }
 }
 
+/// `entries`, and one more where no entry is the version the objects are
+/// kept under: whoever reads the store by these would find none of them.
+fn with_where_kept(mut entries: Vec<CrdEntry>) -> Vec<CrdEntry> {
+    let kept = entries
+        .first()
+        .and_then(|e| Some(e.versions.as_ref()?.kept_under.clone()));
+    if let Some(kept) = kept
+        && entries.iter().all(|e| e.version != kept)
+    {
+        entries.push(CrdEntry {
+            version: kept,
+            ..entries[0].clone()
+        });
+    }
+    entries
+}
+
 /// Every kind served right now.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServedKinds {
@@ -107,27 +124,27 @@ impl ServedKinds {
 
     /// Add every served version of each `CustomResourceDefinition`, read the
     /// way the CRD controller registers its handlers
-    /// ([`CrdController::extract_entries`]). A CRD whose spec does not parse
+    /// ([`CrdController::extract_entries`]), and the version its objects are
+    /// kept under where that one is not served. A CRD whose spec does not parse
     /// serves nothing and adds nothing.
     #[must_use]
     pub fn with_crds<'a>(mut self, crds: impl IntoIterator<Item = &'a Value>) -> Self {
         for crd in crds {
-            self.kinds
-                .extend(
-                    CrdController::extract_entries(crd)
-                        .into_iter()
-                        .map(|e| ServedKind {
-                            group: e.group,
-                            version: e.version,
-                            kind: e.kind,
-                            plural: e.plural,
-                            scope: if e.scope.is_namespaced() {
-                                Scope::Namespaced
-                            } else {
-                                Scope::Cluster
-                            },
-                        }),
-                );
+            self.kinds.extend(
+                with_where_kept(CrdController::extract_entries(crd))
+                    .into_iter()
+                    .map(|e| ServedKind {
+                        group: e.group,
+                        version: e.version,
+                        kind: e.kind,
+                        plural: e.plural,
+                        scope: if e.scope.is_namespaced() {
+                            Scope::Namespaced
+                        } else {
+                            Scope::Cluster
+                        },
+                    }),
+            );
         }
         self
     }

@@ -340,6 +340,13 @@ in
         on, and what it would have refused or changed is logged once each.
         `off`: none is asked.
       '';
+      customVersions = optional (types.enum [ "one" "apart" ]) ''
+        Whether the versions of a custom kind are one set of objects. `one`
+        (engenho's default): an object is kept once and converted to the
+        version it is asked for in, as upstream does. `apart`: each version
+        sees what was written through it; a kind already brought together
+        stays so.
+      '';
       ownerCollection = optional (types.enum [ "every" "audit" "pods_and_replica_sets" ]) ''
         Which objects go when the owner they name has gone. `every`
         (engenho's default): any served kind, as upstream does. `audit`:
@@ -848,6 +855,7 @@ in
         health_reasons = cfg.runtime.healthReasons;
         token_holders = cfg.runtime.tokenHolders;
         owner_collection = cfg.runtime.ownerCollection;
+        custom_versions = cfg.runtime.customVersions;
         admission_webhooks = cfg.runtime.admissionWebhooks;
         stored_crds = cfg.runtime.storedCrds;
         batch_protobuf = cfg.runtime.batchProtobuf;

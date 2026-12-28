@@ -17,7 +17,7 @@ use engenho_store::resource::ResourceKey;
 use serde_json::Value;
 
 /// A Service reference: `{namespace, name, path?, port?}`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)]
 pub struct ServiceRef {
     pub namespace: String,

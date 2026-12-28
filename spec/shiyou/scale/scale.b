@@ -500,7 +500,7 @@ def rungs()
     },
     {
       name: :face,
-      owes: 7,
+      owes: 6,
       gives: "a program written for Kubernetes finds what it was promised"
     },
     {
@@ -660,15 +660,9 @@ def owed()
       ],
       [
         :face,
-        "a custom kind is converted by its own webhook",
-        "Two versions of one kind are served, as its owner wrote.",
-        []
-      ],
-      [
-        :face,
         "a webhook knows a custom kind by its other versions",
         "Its rules name one version, and an object written in another passes it.",
-        ["a custom kind is converted by its own webhook"]
+        []
       ],
       [
         :face,

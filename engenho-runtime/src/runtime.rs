@@ -552,6 +552,9 @@ impl Runtime {
 
         rec.enter(BootPhase::BindApiserver)?;
         if boot.stored_crds == engenho_config::StoredCrds::BeforeBind {
+            if boot.custom_versions == engenho_config::CustomVersions::One {
+                engenho_controllers::bring_stored_versions_together(store).await;
+            }
             let served = engenho_controllers::serve_stored_crds(store, handler_sink.as_ref()).await;
             info!(
                 versions = served,
@@ -4256,10 +4259,16 @@ impl Parts {
             // become routable + discoverable with no parallel codepath. The
             // fallback tick covers a CRD installed before the driver
             // subscribed.
-            Driver::Crd => self.watch(
-                driver,
-                CrdController::new(store.clone(), self.handler_sink.clone()),
-            ),
+            Driver::Crd => {
+                let crds = CrdController::new(store.clone(), self.handler_sink.clone());
+                self.watch(
+                    driver,
+                    match self.boot.custom_versions {
+                        engenho_config::CustomVersions::One => crds,
+                        engenho_config::CustomVersions::Apart => crds.with_versions_apart(),
+                    },
+                )
+            }
             // Scheduler: pending Pod → spec.nodeName, in `scheduler.namespace`,
             // falling back every `scheduler.tick_interval_seconds` (T5.8).
             Driver::Scheduler => self.watch(

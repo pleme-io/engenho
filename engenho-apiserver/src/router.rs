@@ -1776,6 +1776,8 @@ struct WatchStreamState {
     deadline: Option<tokio::time::Instant>,
     /// Project every emitted object to its metadata (see `watch_response`).
     partial: bool,
+    /// The last line has been sent.
+    over: bool,
 }
 
 impl WatchStreamState {
@@ -1913,10 +1915,14 @@ async fn watch_response(
         progress,
         deadline: p.timeout()?.map(|d| tokio::time::Instant::now() + d),
         partial,
+        over: false,
     };
 
     let live = futures::stream::unfold(init, |mut st| async move {
         loop {
+            if st.over {
+                return None;
+            }
             // Honour `?timeoutSeconds=N`: at the deadline the server ENDS the
             // stream cleanly (`None`), which is a normal close on the wire, not
             // an error. The client re-LISTs and re-WATCHes — the K8s contract.
@@ -1929,8 +1935,11 @@ async fn watch_response(
                 },
                 None => st.stream.next().await,
             };
+            if st.handler.is_retired() {
+                return None;
+            }
             match next {
-                Some(Ok(WatchSignal::Event(ev))) => {
+                Some(Ok(WatchSignal::Event(mut ev))) => {
                     // Filter to this handler's GVK + requested namespace,
                     // then by selectors. A change to another kind / ns /
                     // non-matching object advances the shared revision
@@ -1938,11 +1947,22 @@ async fn watch_response(
                     if !gvk_ns_matches(
                         &ev.key,
                         st.handler.group(),
-                        st.handler.version(),
+                        st.handler.kept_version(),
                         st.handler.kind(),
                         st.namespace.as_deref(),
-                    ) || !st.selectors.matches(&ev.object)
-                    {
+                    ) {
+                        continue;
+                    }
+                    if st.handler.converts() {
+                        match st.handler.shown(std::mem::take(&mut ev.object)).await {
+                            Ok(shown) => ev.object = shown,
+                            Err(err) => {
+                                st.over = true;
+                                return Some((Ok(error_line(&err.to_status_object())), st));
+                            }
+                        }
+                    }
+                    if !st.selectors.matches(&ev.object) {
                         continue;
                     }
                     let api_version = st.handler.api_version();

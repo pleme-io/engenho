@@ -148,11 +148,11 @@ pub use reconcilers::{
 pub use revoada::{RevoadaConfig, TopologyConfig, TopologyStrategyKind};
 pub use runtime::{
     AdmissionWebhooks, ApiAudit, BatchProtobuf, CertRotation, ClosureLocalBuilds,
-    CustomResourceSchema, DEFAULT_NODE_MANIFESTS_DIR, DeletionGeneration, HealthReasons, KeptClass,
-    KubeconfigVisibility, KubeletAuth, KubeletBackendKind, KubeletBackendRefusal, NativeCgroups,
-    NativeFsGroup, NativeMounts, NativeSeatbelt, NativeSecurity, NativeSlices, NativeWorkloads,
-    OwnerCollection, RESERVED_RUNTIME_CLASSES, RuntimeClassBinding, RuntimeConfig, SecretsAtRest,
-    StoreShape, StoredCrds, TokenHolders,
+    CustomResourceSchema, CustomVersions, DEFAULT_NODE_MANIFESTS_DIR, DeletionGeneration,
+    HealthReasons, KeptClass, KubeconfigVisibility, KubeletAuth, KubeletBackendKind,
+    KubeletBackendRefusal, NativeCgroups, NativeFsGroup, NativeMounts, NativeSeatbelt,
+    NativeSecurity, NativeSlices, NativeWorkloads, OwnerCollection, RESERVED_RUNTIME_CLASSES,
+    RuntimeClassBinding, RuntimeConfig, SecretsAtRest, StoreShape, StoredCrds, TokenHolders,
 };
 pub use scheduler::{SchedulerConfig, SchedulerStrategyKind};
 pub use teia::TeiaConfig;

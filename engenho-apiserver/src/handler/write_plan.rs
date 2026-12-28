@@ -513,6 +513,18 @@ impl From<WriteRefusal> for ApiError {
     }
 }
 
+/// `prior` with a patch of `algorithm` applied.
+pub(super) fn patched(
+    algorithm: PatchType,
+    prior: &Value,
+    patch: &Value,
+    gvk: &Gvk,
+) -> Result<Value, ApiError> {
+    let body = PatchBody::from_raw(algorithm, patch.clone()).map_err(WriteRefusal::from)?;
+    apply_patch_algorithm(algorithm, prior, &body, &*PATCH_SCHEMA, gvk)
+        .map_err(|e| WriteRefusal::from(e).into())
+}
+
 impl StoreBackedHandler {
     /// ★ THE write path for a main object: plan, then propose once, re-planning
     /// only when the store moved between the read and the proposal and the
@@ -534,7 +546,10 @@ impl StoreBackedHandler {
         // is what every replica stores.
         let now = engenho_types::time::now_rfc3339_utc();
         for _ in 0..WRITE_ATTEMPTS {
-            let prior = self.store.get_with_meta(&key).await;
+            let prior = match self.store.get_with_meta(&key).await {
+                Some((prior, meta)) => Some((self.one_shown(prior).await?, meta)),
+                None => None,
+            };
             let plan = match self
                 .plan(
                     &key,
@@ -553,6 +568,7 @@ impl StoreBackedHandler {
                 Planned::Unchanged(stored) => return Ok(self.typed(&stored)),
                 Planned::Write(plan) => plan,
             };
+            let mut plan = plan;
             // DRY-RUN GATE. Every rule above ran — including admission and
             // the precondition — because that is what makes a dry run worth
             // asking for. Only the proposal is skipped, and the object that
@@ -562,6 +578,7 @@ impl StoreBackedHandler {
             if dry_run.is_dry() {
                 return Ok(self.typed(&plan.candidate));
             }
+            plan.candidate = self.as_stored(plan.candidate).await?;
             match self.commit(&key, plan).await? {
                 Committed::Stored => return self.read_back(&key, name).await,
                 Committed::Released => {
@@ -596,6 +613,7 @@ impl StoreBackedHandler {
         dry_run: DryRun,
         fields: &mut PatchFields,
     ) -> Result<Planned, ApiError> {
+        let key = &self.asked_key(key);
         // ── 2. LIFECYCLE, from what the store holds. ──────────────────────
         // A POST is a create whatever the store holds: a taken name is
         // refused after every rule has run, because upstream validates
@@ -974,7 +992,7 @@ impl StoreBackedHandler {
     /// Read back the committed object, with the revision it committed at.
     async fn read_back(&self, key: &ResourceKey, name: &str) -> Result<Value, ApiError> {
         match self.store.get(key).await {
-            Some(stored) => Ok(self.typed(&stored)),
+            Some(stored) => Ok(self.typed(&self.one_shown(stored).await?)),
             None => Err(WriteRefusal::Unreadable(self.object_ref(name)).into()),
         }
     }

@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 40 | 151 | 17 | 0 |
+| 41 | 150 | 17 | 0 |
 
 ```mermaid
 flowchart LR
@@ -298,7 +298,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 flowchart TD
   trial["trial · 5<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
-  face["face · 7<br/>a program written for Kubernetes finds what it was promised"]
+  face["face · 6<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
@@ -361,7 +361,6 @@ flowchart TD
 
 - ⚪ **a webhook is asked about a status and an exec**. What is written or opened under an object goes round the guards on it today.
 - ⚪ **a webhook is asked only when its conditions hold**. Its match conditions are not read, so it is asked too often and never too seldom.
-- ⚪ **a custom kind is converted by its own webhook**. Two versions of one kind are served, as its owner wrote.
 - ⚪ **a webhook knows a custom kind by its other versions**. Its rules name one version, and an object written in another passes it.
 - ⚪ **a group served by another server is reached through engenho**. Aggregation: the kind is stored today and does nothing.
 - ⚪ **a namespace given a share is refused past it**. The quota kinds are stored today, and nothing obeys them.
@@ -789,6 +788,7 @@ Each is held by a test of the same name.
 | faces | Secrets are sealed on disk and still readable after a restart. |
 | hands | The daemon can be replaced while its pods run on, where a node asks for that. |
 | truth | A delete says whether it goes first, goes behind, or stays; a node may only log it while it is brought across. |
+| truth | Its versions are one set of objects, each kept once; a version that cannot be converted is refused and never relabelled. |
 | truth | Whoever writes, a controller too; a node may only log what one would have said while it is brought across. |
 | truth | Every request asks whether both are still there; a node may only log it while it is brought across. |
 | hands | `nix:x86_64-linux=<closure>,aarch64-darwin=<closure>`: a node takes its own, and one that has none is passed over. |

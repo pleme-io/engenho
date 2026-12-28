@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use serde_json::Value;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use engenho_controllers::admission::{
@@ -30,6 +31,8 @@ use crate::watch_start::{WatchRefusal, WatchStart};
 mod write_plan;
 
 use write_plan::WriteRequest;
+mod presented;
+use presented::Presented;
 
 /// Bookmark cadence handed to `watch_from` when the client opted into
 /// bookmarks (`allowWatchBookmarks=true`). Mirrors the store default.
@@ -47,6 +50,24 @@ const DEPENDENTS_ATTEMPTS: usize = 5;
 pub trait ResourceHandler: Send + Sync + 'static {
     fn group(&self) -> &str;
     fn version(&self) -> &str;
+    /// The version in the store keys of this kind: this one, except for a
+    /// custom kind whose versions are one set of objects.
+    fn kept_version(&self) -> &str {
+        self.version()
+    }
+    /// Whether what the store holds has to go through [`Self::shown`].
+    fn converts(&self) -> bool {
+        false
+    }
+    /// A stored object in the version this handler serves.
+    async fn shown(&self, object: Value) -> Result<Value, ApiError> {
+        Ok(object)
+    }
+    /// Whether another handler has taken this one's place: a watch on it
+    /// ends, and the client's next one is served as the kind is now.
+    fn is_retired(&self) -> bool {
+        false
+    }
     fn kind(&self) -> &str;
     fn plural(&self) -> &str;
     fn namespaced(&self) -> bool;
@@ -571,6 +592,8 @@ pub struct StoreBackedHandler {
     /// revision advances. [`WATCH_BOOKMARK_EVERY`] unless
     /// [`Self::with_bookmark_every`] set it.
     bookmark_every: Duration,
+    presented: Option<Presented>,
+    retired: Arc<AtomicBool>,
 }
 
 impl StoreBackedHandler {
@@ -608,6 +631,8 @@ impl StoreBackedHandler {
             log_reader: None,
             stream_proxy: None,
             bookmark_every: WATCH_BOOKMARK_EVERY,
+            presented: None,
+            retired: Arc::default(),
         }
     }
 
@@ -744,10 +769,13 @@ impl StoreBackedHandler {
         let Some(chain) = &self.admission else {
             return Ok(());
         };
-        let current = self.store.get(key).await;
+        let current = match self.store.get(key).await {
+            Some(current) => Some(self.one_shown(current).await?),
+            None => None,
+        };
         let request = admission_request(
             AdmissionAction::Delete,
-            key,
+            &self.asked_key(key),
             None,
             current,
             user_info,
@@ -829,8 +857,10 @@ impl StoreBackedHandler {
             )));
         }
         Ok(match namespace {
-            Some(ns) => ResourceKey::namespaced(&self.group, &self.version, &self.kind, ns, name),
-            None => ResourceKey::cluster_scoped(&self.group, &self.version, &self.kind, name),
+            Some(ns) => {
+                ResourceKey::namespaced(&self.group, self.kept_version(), &self.kind, ns, name)
+            }
+            None => ResourceKey::cluster_scoped(&self.group, self.kept_version(), &self.kind, name),
         })
     }
 }
@@ -842,6 +872,20 @@ impl ResourceHandler for StoreBackedHandler {
     }
     fn version(&self) -> &str {
         &self.version
+    }
+    fn kept_version(&self) -> &str {
+        self.presented
+            .as_ref()
+            .map_or(&self.version, |p| &p.versions.kept_under)
+    }
+    fn converts(&self) -> bool {
+        self.presented.is_some()
+    }
+    async fn shown(&self, object: Value) -> Result<Value, ApiError> {
+        self.one_shown(object).await
+    }
+    fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Relaxed)
     }
     fn kind(&self) -> &str {
         &self.kind
@@ -919,7 +963,13 @@ impl ResourceHandler for StoreBackedHandler {
         // metadata.resourceVersion (kubectl PUT /status round-trips the live
         // rv); absent → fall back to the live rv so a no-rv PUT still
         // conflicts on a concurrent change rather than blindly clobbering.
-        let expected = body_precondition(&incoming)?.or_else(|| revision_of(&live));
+        let pinned = body_precondition(&incoming)?;
+        if self.presented.is_some() {
+            return self
+                .write_shown_status(&key, name, pinned, |_| Ok(incoming.clone()))
+                .await;
+        }
+        let expected = pinned.or_else(|| revision_of(&live));
         let ops = match incoming.get("status").filter(|s| !s.is_null()) {
             Some(status) => {
                 serde_json::json!([{ "op": "add", "path": "/status", "value": status }])
@@ -957,6 +1007,14 @@ impl ResourceHandler for StoreBackedHandler {
         //     a typed rejection (no silent spec write through /status).
         let scoped = scope_status_patch(&patch, patch_type)?;
         let expected = body_precondition(&scoped)?;
+        if self.presented.is_some() {
+            let gvk = engenho_store::Gvk::from(&self.asked_key(&key));
+            return self
+                .write_shown_status(&key, name, expected, |shown| {
+                    write_plan::patched(patch_type, shown, &scoped, &gvk)
+                })
+                .await;
+        }
         self.propose_scoped_patch_typed(&key, name, scoped, patch_type, expected)
             .await
     }
@@ -1181,6 +1239,7 @@ impl ResourceHandler for StoreBackedHandler {
             .get(&key)
             .await
             .ok_or_else(|| ApiError::NotFound(format!("{}/{}", self.kind, name)))?;
+        let v = self.one_shown(v).await?;
         Ok(inject_type_meta(&v, self.api_version(), &self.kind))
     }
 
@@ -1210,8 +1269,9 @@ impl ResourceHandler for StoreBackedHandler {
         // (the store is GVK-keyed).
         let (entries, rv) = self
             .store
-            .list_at_revision(&self.group, &self.version, &self.kind, namespace)
+            .list_at_revision(&self.group, self.kept_version(), &self.kind, namespace)
             .await;
+        let entries = self.entries_shown(entries).await?;
         let items: Vec<Value> = entries
             .into_iter()
             .filter(|(_, v)| sel.matches(v))
@@ -1244,13 +1304,14 @@ impl ResourceHandler for StoreBackedHandler {
                 .store
                 .list_page_at_revision(
                     &self.group,
-                    &self.version,
+                    self.kept_version(),
                     &self.kind,
                     namespace,
                     cursor.as_ref(),
                     0,
                 )
                 .await;
+            let entries = self.entries_shown(entries).await?;
             let rv = series_snapshot.unwrap_or(snap);
             let items: Vec<Value> = entries
                 .into_iter()
@@ -1286,7 +1347,7 @@ impl ResourceHandler for StoreBackedHandler {
                 .store
                 .list_page_at_revision(
                     &self.group,
-                    &self.version,
+                    self.kept_version(),
                     &self.kind,
                     namespace,
                     cursor.as_ref(),
@@ -1299,6 +1360,7 @@ impl ResourceHandler for StoreBackedHandler {
             store_tail_remaining = remaining;
 
             let store_page_empty = entries.is_empty();
+            let entries = self.entries_shown(entries).await?;
             for (k, v) in entries {
                 if sel.matches(&v) {
                     accepted.push(strip_type_meta(&v));
@@ -1517,7 +1579,10 @@ impl ResourceHandler for StoreBackedHandler {
         // `propose`. Threading the apply outcome's `Change.prior` back
         // through `ApplyResult` is a larger store-layer change deferred to
         // a later brick.
-        let prior = self.store.get(&key).await;
+        let prior = match self.store.get(&key).await {
+            Some(prior) => Some(self.one_shown(prior).await?),
+            None => None,
+        };
         self.matches_uid(name, how, prior.as_ref())?;
         // DRY-RUN GATE. THE dangerous one: before this existed a
         // `kubectl delete --dry-run=server` really deleted. The pre-delete
@@ -1570,6 +1635,7 @@ impl ResourceHandler for StoreBackedHandler {
             // The store kept the object Terminating; surface the live
             // (stamped) object so kubectl shows the deletionTimestamp.
             if let Some(live) = self.store.get(&key_for_reread).await {
+                let live = self.one_shown(live).await?;
                 return Ok(inject_type_meta(&live, self.api_version(), &self.kind));
             }
         }
@@ -1934,7 +2000,11 @@ pub fn handlers_from_catalog_with_admission(
 // + names, then lands it via `RouterState::register`. NO parallel CR
 // codepath — a registered CR handler IS a StoreBackedHandler.
 
+use engenho_controllers::crd_conversion::Converter;
+use engenho_controllers::outbound::StoreServiceResolver;
 use engenho_controllers::{CrdHandlerSpec, DynamicHandlerSink};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 /// Apiserver-provided [`DynamicHandlerSink`] over the live
 /// [`crate::router::RouterState`]. Built once at boot + shared (as
@@ -1948,6 +2018,10 @@ pub struct RouterHandlerSink {
     /// shared `ArcSwap`, so the change is visible to in-flight requests.
     router: crate::router::RouterState,
     crd_schema_enforcement: crate::schema_validation::Enforcement,
+    converter: Arc<Converter>,
+    /// What each served version was last registered as, and the flag that
+    /// ends the watches opened on it.
+    served: Mutex<BTreeMap<(String, String, String), (CrdHandlerSpec, Arc<AtomicBool>)>>,
 }
 
 impl RouterHandlerSink {
@@ -1959,10 +2033,16 @@ impl RouterHandlerSink {
         admission: Arc<AdmissionChain>,
         router: crate::router::RouterState,
     ) -> Self {
+        let converter = Arc::new(Converter::new(
+            Arc::new(crate::outbound_client::OutboundClient::default()),
+            Arc::new(StoreServiceResolver::new(store.clone())),
+        ));
         Self {
             store,
             admission,
             router,
+            converter,
+            served: Mutex::default(),
             crd_schema_enforcement: crate::schema_validation::Enforcement::Structural,
         }
     }
@@ -2008,58 +2088,89 @@ impl DynamicHandlerSink for RouterHandlerSink {
         );
         let singular: &'static str = Box::leak(spec.singular.clone().into_boxed_str());
 
-        let handler: Arc<dyn ResourceHandler> = Arc::new(
-            StoreBackedHandler::new(
-                self.store.clone(),
-                spec.group.clone(),
-                spec.version.clone(),
-                spec.kind.clone(),
-                spec.plural.clone(),
-                spec.namespaced,
-            )
-            .with_registration_metadata(short_names, singular, categories)
-            // ── ★ A CRD'S DECLARED `/status` IS NOW SERVED ──────────────
-            // Dynamically-registered CRs used to serve NO subresource
-            // (`subresources: &[]` in `new`), so a controller writing
-            // `.status` — which is what every controller does — got
-            // `does not serve subresource` and could never record an
-            // outcome. Measured against pangea-operator on 2026-08-27:
-            // it reconciled correctly and then failed writing status,
-            // so the CR sat at `Pending` forever with the real result
-            // discarded.
-            //
-            // No type change was needed. `subresources` is `&'static`
-            // because the cataloged path sources it from the static
-            // RESOURCE_CATALOG — but the VALUE here is a constant, so
-            // the dynamic decision is only WHICH static slice to point
-            // at. That keeps CRDs off the metadata-leak path the rest of
-            // this function uses for genuinely per-CRD strings.
-            .with_subresources(if spec.serves_status {
-                const STATUS_ONLY: &[Subresource] = &[Subresource::Status];
-                STATUS_ONLY
-            } else {
-                // A CRD that declares no status subresource must keep
-                // 404-ing, exactly as kube does — serving it anyway would
-                // let a controller silently write a field the CRD author
-                // never opted into.
-                &[]
-            })
-            .with_admission(self.admission.clone())
-            // The CRD's own schema, ENFORCED. Threaded from CrdEntry through
-            // CrdHandlerSpec so the handler can reject a CR that violates the
-            // types its author declared.
-            .with_crd_schema(spec.schema.clone())
-            .with_crd_schema_enforcement(self.crd_schema_enforcement)
-            .with_printer_columns(&spec.printer_columns)
-            // A dynamically-registered CR lives in a namespace like anything
-            // else, so the same NamespaceLifecycle rule applies.
-            .with_namespace_lifecycle(),
+        let mut handler = StoreBackedHandler::new(
+            self.store.clone(),
+            spec.group.clone(),
+            spec.version.clone(),
+            spec.kind.clone(),
+            spec.plural.clone(),
+            spec.namespaced,
+        )
+        .with_registration_metadata(short_names, singular, categories)
+        // ── ★ A CRD'S DECLARED `/status` IS NOW SERVED ──────────────
+        // Dynamically-registered CRs used to serve NO subresource
+        // (`subresources: &[]` in `new`), so a controller writing
+        // `.status` — which is what every controller does — got
+        // `does not serve subresource` and could never record an
+        // outcome. Measured against pangea-operator on 2026-08-27:
+        // it reconciled correctly and then failed writing status,
+        // so the CR sat at `Pending` forever with the real result
+        // discarded.
+        //
+        // No type change was needed. `subresources` is `&'static`
+        // because the cataloged path sources it from the static
+        // RESOURCE_CATALOG — but the VALUE here is a constant, so
+        // the dynamic decision is only WHICH static slice to point
+        // at. That keeps CRDs off the metadata-leak path the rest of
+        // this function uses for genuinely per-CRD strings.
+        .with_subresources(if spec.serves_status {
+            const STATUS_ONLY: &[Subresource] = &[Subresource::Status];
+            STATUS_ONLY
+        } else {
+            // A CRD that declares no status subresource must keep
+            // 404-ing, exactly as kube does — serving it anyway would
+            // let a controller silently write a field the CRD author
+            // never opted into.
+            &[]
+        })
+        .with_admission(self.admission.clone())
+        // The CRD's own schema, ENFORCED. Threaded from CrdEntry through
+        // CrdHandlerSpec so the handler can reject a CR that violates the
+        // types its author declared.
+        .with_crd_schema(spec.schema.clone())
+        .with_crd_schema_enforcement(self.crd_schema_enforcement)
+        .with_printer_columns(&spec.printer_columns)
+        // A dynamically-registered CR lives in a namespace like anything
+        // else, so the same NamespaceLifecycle rule applies.
+        .with_namespace_lifecycle();
+        if let Some(versions) = &spec.versions {
+            handler = handler.with_versions(versions.clone(), self.converter.clone());
+        }
+        let route = (
+            spec.group.clone(),
+            spec.version.clone(),
+            spec.plural.clone(),
         );
-        self.router.register(handler);
+        let mut served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = served.insert(route, (spec.clone(), handler.retired.clone()));
+        if let Some((was, retired)) = &before
+            && *was == spec
+        {
+            handler.retired = retired.clone();
+            if let Some(now) = served.get_mut(&(spec.group, spec.version, spec.plural)) {
+                now.1 = retired.clone();
+            }
+            self.router.register(Arc::new(handler));
+            return;
+        }
+        self.router.register(Arc::new(handler));
+        if let Some((_, retired)) = before {
+            retired.store(true, Ordering::Relaxed);
+        }
     }
 
     fn unregister_crd(&self, group: &str, version: &str, plural: &str) -> bool {
-        self.router.unregister(group, version, plural)
+        let route = (group.to_string(), version.to_string(), plural.to_string());
+        let was = self
+            .served
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&route);
+        let removed = self.router.unregister(group, version, plural);
+        if let Some((_, retired)) = was {
+            retired.store(true, Ordering::Relaxed);
+        }
+        removed
     }
 }
 

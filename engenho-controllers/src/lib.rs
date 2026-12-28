@@ -127,7 +127,7 @@ pub use controller::{
 };
 pub use crd::{
     CrdController, CrdEntry, CrdError, CrdHandlerSpec, CrdNames, CrdScope, CrdSpec, CrdVersion,
-    DynamicHandlerSink, serve_stored_crds,
+    DynamicHandlerSink, bring_stored_versions_together, serve_stored_crds,
 };
 pub use crd_validator::{CrdValidationWebhook, ValidationRegistry, crd_validation_webhook};
 pub use create_stamp::{
