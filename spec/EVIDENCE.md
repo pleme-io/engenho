@@ -107,9 +107,27 @@ one run each, at 100,000 objects, by `store-size` and `store-size-records`:
 
 The stall is gone and the delay no longer grows with the store: the slowest write
 is 5 to 6 ms at every size. Memory is not better, because the whole state is
-still held in it. Sending the whole state to a voter that fell far behind still
-holds every write while it is made; that is not measured. The debt stays owed
-while `image` is the default.
+still held in it. The debt stays owed while `image` is the default.
+
+#### A voter that fell far behind
+
+Its missing log is gone, so it is sent the whole state, and making that holds
+every write. Measured on 2026-12-28 by the same two checks: three voters in one
+process on one disk, one writer, one run each. The slowest write in each phase:
+
+| | `image`, the default | `records` |
+|---|---|---|
+| 10,000 objects, the voter is missing | 175 ms | 🟢 13 ms |
+| 10,000 objects, it catches up | 213 ms | 🟢 57 ms |
+| 10,000 objects, all present | 247 ms | 🟢 14 ms |
+| 50,000 objects, the voter is missing | 🔴 971 ms | 🟢 20 ms |
+| 50,000 objects, it catches up | 🔴 1,075 ms | 341 ms |
+| 50,000 objects, all present | 🔴 1,063 ms | 🟢 33 ms |
+
+With `records` the pause comes only while the voter is given the state, and it
+grows with the store. A voter that is only missing causes none. The voter caught
+up in 0.8 s and 2.4 s with `records`, and in 1.0 s and 3.0 s with `image`. A
+network between the voters is not measured.
 
 ## Beside this
 
