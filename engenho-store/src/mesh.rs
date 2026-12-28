@@ -448,6 +448,7 @@ impl StoreMesh {
             store,
             store_path,
             lost,
+            BTreeMap::new(),
         )
         .await
     }
@@ -490,9 +491,20 @@ impl StoreMesh {
             }
         };
         let lost = comeback::read_mark(&path).map_err(on_disk)?;
-        Self::start_fjall(node_id, listen_addr, router, config, store, path, lost).await
+        Self::start_fjall(
+            node_id,
+            listen_addr,
+            router,
+            config,
+            store,
+            path,
+            lost,
+            others,
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn start_fjall<N: MeshNetwork>(
         node_id: RaftNodeId,
         listen_addr: String,
@@ -501,6 +513,7 @@ impl StoreMesh {
         store: FjallStore,
         path: std::path::PathBuf,
         lost: Option<BTreeMap<RaftNodeId, String>>,
+        told_of: BTreeMap<RaftNodeId, String>,
     ) -> Result<Self, StoreError> {
         let (comeback, mark) = if let Some(others) = lost {
             (
@@ -510,12 +523,14 @@ impl StoreMesh {
         } else {
             let known = store.membership().await;
             let voters: std::collections::BTreeSet<_> = known.voter_ids().collect();
-            let others = known
+            let others: BTreeMap<_, _> = known
                 .nodes()
                 .filter(|(id, _)| voters.contains(&node_id) && voters.contains(id))
                 .filter(|(id, _)| **id != node_id)
                 .map(|(id, node)| (*id, node.addr.clone()))
                 .collect();
+            // A disk from before the others joined names nobody but itself.
+            let others = if others.is_empty() { told_of } else { others };
             (Comeback::among(others, false), None)
         };
         if !comeback.is_back() {
@@ -1267,15 +1282,14 @@ impl StoreMesh {
             .unwrap_or(false)
     }
 
+    /// Whether this member is the only voter there is. One that knows of no
+    /// voter at all has yet to hear from them, and one that comes back may
+    /// remember a time when it was alone.
     fn single_voter(&self) -> bool {
-        self.raft
-            .metrics()
-            .borrow()
-            .membership_config
-            .membership()
-            .voter_ids()
-            .count()
-            <= 1
+        let metrics = self.raft.metrics();
+        let metrics = metrics.borrow();
+        let voters = metrics.membership_config.membership().voter_ids();
+        self.comeback.is_back() && voters.eq([self.node_id])
     }
 
     /// Wait, up to `wait`, for this replica to reach the revision

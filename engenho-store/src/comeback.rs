@@ -333,4 +333,23 @@ mod tests {
         write_mark(&store, &others(&[2, 3])).unwrap();
         assert_eq!(read_mark(&store).unwrap(), Some(others(&[2, 3])));
     }
+
+    #[tokio::test]
+    async fn a_member_that_knows_of_no_voter_answers_no_read_of_the_latest() {
+        use crate::{InProcessRouter, ReadConsistency, ResourceKey, StoreMesh};
+        let config = crate::default_config("knows-nobody").unwrap();
+        let mesh = StoreMesh::start(1, "m1".into(), InProcessRouter::new(), config)
+            .await
+            .unwrap();
+        let key = ResourceKey::namespaced("", "v1", "ConfigMap", "default", "a");
+        let wait = Duration::from_millis(200);
+        let read = |consistency| mesh.get_consistent(&key, consistency, wait);
+        assert!(
+            read(ReadConsistency::Latest).await.is_err(),
+            "it said there is no such object, and knows nothing"
+        );
+        mesh.initialize_singleton().await.unwrap();
+        assert!(mesh.wait_for_leadership(Duration::from_secs(20)).await);
+        assert_eq!(read(ReadConsistency::Latest).await.unwrap(), None);
+    }
 }
