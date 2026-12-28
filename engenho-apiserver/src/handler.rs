@@ -31,7 +31,10 @@ use crate::watch_start::{WatchRefusal, WatchStart};
 mod write_plan;
 
 use write_plan::WriteRequest;
+mod parts;
 mod presented;
+pub use parts::Door;
+use parts::Part;
 use presented::Presented;
 
 /// Bookmark cadence handed to `watch_from` when the client opted into
@@ -145,6 +148,8 @@ pub trait ResourceHandler: Send + Sync + 'static {
         _namespace: Option<&str>,
         name: &str,
         _incoming: Value,
+        _user_info: &UserInfo,
+        _dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         Err(self.no_subresource("status", name))
     }
@@ -158,6 +163,8 @@ pub trait ResourceHandler: Send + Sync + 'static {
         name: &str,
         _patch: Value,
         _patch_type: engenho_types::patch::PatchType,
+        _user_info: &UserInfo,
+        _dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         Err(self.no_subresource("status", name))
     }
@@ -178,6 +185,8 @@ pub trait ResourceHandler: Send + Sync + 'static {
         _namespace: Option<&str>,
         name: &str,
         _incoming: Value,
+        _user_info: &UserInfo,
+        _dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         Err(self.no_subresource("scale", name))
     }
@@ -191,6 +200,8 @@ pub trait ResourceHandler: Send + Sync + 'static {
         name: &str,
         _patch: Value,
         _patch_type: engenho_types::patch::PatchType,
+        _user_info: &UserInfo,
+        _dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         Err(self.no_subresource("scale", name))
     }
@@ -239,6 +250,19 @@ pub trait ResourceHandler: Send + Sync + 'static {
         _dry_run: DryRun,
     ) -> Result<(), ApiError> {
         Err(self.no_subresource("eviction", name))
+    }
+
+    /// Put what is sent to a door of an object to whoever guards it, and
+    /// answer it as they left it. Nothing guards a kind by default.
+    async fn admit_at(
+        &self,
+        _namespace: Option<&str>,
+        _name: &str,
+        door: Door,
+        _user_info: &UserInfo,
+        _dry_run: DryRun,
+    ) -> Result<Value, ApiError> {
+        Ok(door.sent)
     }
 
     /// Open the kubelet side of a Pod `exec`/`attach`/`portforward` stream.
@@ -951,41 +975,14 @@ impl ResourceHandler for StoreBackedHandler {
         namespace: Option<&str>,
         name: &str,
         incoming: Value,
+        user_info: &UserInfo,
+        dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         let key = self.key(namespace, name)?;
-        // The object MUST exist (you can't set status on a missing object).
-        let live = self
-            .store
-            .get(&key)
-            .await
-            .ok_or_else(|| ApiError::NotFound(format!("{}/{}", self.kind, name)))?;
-        // CAS precondition: from the incoming object's
-        // metadata.resourceVersion (kubectl PUT /status round-trips the live
-        // rv); absent → fall back to the live rv so a no-rv PUT still
-        // conflicts on a concurrent change rather than blindly clobbering.
         let pinned = body_precondition(&incoming)?;
-        if self.presented.is_some() {
-            return self
-                .write_shown_status(&key, name, pinned, |_| Ok(incoming.clone()))
-                .await;
-        }
-        let expected = pinned.or_else(|| revision_of(&live));
-        let ops = match incoming.get("status").filter(|s| !s.is_null()) {
-            Some(status) => {
-                serde_json::json!([{ "op": "add", "path": "/status", "value": status }])
-            }
-            None if live.get("status").is_some() => {
-                serde_json::json!([{ "op": "remove", "path": "/status" }])
-            }
-            None => serde_json::json!([]),
-        };
-        self.propose_scoped_patch_typed(
-            &key,
-            name,
-            ops,
-            engenho_types::patch::PatchType::Json,
-            expected,
-        )
+        self.write_part(&key, Part::Status, pinned, (user_info, dry_run), |_| {
+            Ok(incoming.clone())
+        })
         .await
     }
 
@@ -995,28 +992,22 @@ impl ResourceHandler for StoreBackedHandler {
         name: &str,
         patch: Value,
         patch_type: engenho_types::patch::PatchType,
+        user_info: &UserInfo,
+        dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         let key = self.key(namespace, name)?;
         if self.store.get(&key).await.is_none() {
             return Err(ApiError::NotFound(format!("{}/{}", self.kind, name)));
         }
-        // Scope the patch to `.status` per K8s /status semantics:
-        //   * merge/strategic: a /status patch that names `spec` is IGNORED —
-        //     keep only the `status` key from the patch body.
-        //   * json-patch: every op MUST target `/status...`; an op outside is
-        //     a typed rejection (no silent spec write through /status).
+        // A merge or strategic patch loses every key but `status`; a JSON
+        // patch with an op outside it is refused.
         let scoped = scope_status_patch(&patch, patch_type)?;
-        let expected = body_precondition(&scoped)?;
-        if self.presented.is_some() {
-            let gvk = engenho_store::Gvk::from(&self.asked_key(&key));
-            return self
-                .write_shown_status(&key, name, expected, |shown| {
-                    write_plan::patched(patch_type, shown, &scoped, &gvk)
-                })
-                .await;
-        }
-        self.propose_scoped_patch_typed(&key, name, scoped, patch_type, expected)
-            .await
+        let pinned = body_precondition(&scoped)?;
+        let gvk = engenho_store::Gvk::from(&self.asked_key(&key));
+        self.write_part(&key, Part::Status, pinned, (user_info, dry_run), |shown| {
+            write_plan::patched(patch_type, shown, &scoped, &gvk)
+        })
+        .await
     }
 
     async fn get_scale(&self, namespace: Option<&str>, name: &str) -> Result<Value, ApiError> {
@@ -1039,37 +1030,26 @@ impl ResourceHandler for StoreBackedHandler {
         namespace: Option<&str>,
         name: &str,
         incoming: Value,
+        user_info: &UserInfo,
+        dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         let key = self.key(namespace, name)?;
-        let live = self
-            .store
-            .get(&key)
-            .await
-            .ok_or_else(|| ApiError::NotFound(format!("{}/{}", self.kind, name)))?;
-        // The parent must be projectable BEFORE anything is written, as
-        // upstream converts the old object to a Scale first: otherwise the
-        // write lands and the re-projection below answers 500 for it.
-        project_scale(&live)?;
-        // Deserialize the incoming autoscaling/v1 Scale + take spec.replicas.
         let scale: Scale = serde_json::from_value(incoming)
             .map_err(|e| ApiError::BadRequest(format!("invalid Scale body: {e}")))?;
-        // CAS from the incoming Scale's metadata.resourceVersion (which is the
-        // parent's rv — see project_scale); absent → the live parent's rv.
-        let expected = scale
+        // A Scale carries its parent's resourceVersion (see `project_scale`).
+        let pinned = scale
             .metadata
             .resource_version
             .parse::<u64>()
             .ok()
-            .map(engenho_store::Revision)
-            .or_else(|| revision_of(&live));
-        // Write ONLY spec.replicas. This bumps generation (a real spec
-        // change) — correct, scale IS a spec mutation.
-        let scoped = serde_json::json!({ "spec": { "replicas": scale.spec.replicas } });
-        let _ = self
-            .propose_scoped_patch(&key, name, scoped, expected)
-            .await?;
-        // Re-project the now-updated parent for the Scale response.
-        self.get_scale(namespace, name).await
+            .map(Revision);
+        self.write_scale(
+            &key,
+            pinned,
+            Some(scale.spec.replicas.into()),
+            (user_info, dry_run),
+        )
+        .await
     }
 
     async fn patch_scale(
@@ -1078,32 +1058,30 @@ impl ResourceHandler for StoreBackedHandler {
         name: &str,
         patch: Value,
         _patch_type: engenho_types::patch::PatchType,
+        user_info: &UserInfo,
+        dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         let key = self.key(namespace, name)?;
-        let live = self
-            .store
-            .get(&key)
-            .await
-            .ok_or_else(|| ApiError::NotFound(format!("{}/{}", self.kind, name)))?;
-        // Projectable before anything is written (see `put_scale`).
-        project_scale(&live)?;
-        // Translate the Scale-shaped patch's spec.replicas into a scoped
-        // `{"spec":{"replicas":N}}` merge patch on the parent. A scale patch
-        // that doesn't carry spec.replicas is a no-op replica change → leave
-        // the parent's replicas alone (empty scoped patch).
+        // A patch that names no count leaves the parent's as it is.
         let replicas = patch
-            .get("spec")
-            .and_then(|s| s.get("replicas"))
-            .and_then(Value::as_i64);
-        let scoped = match replicas {
-            Some(n) => serde_json::json!({ "spec": { "replicas": n } }),
-            None => serde_json::json!({}),
-        };
-        let expected = body_precondition(&patch)?;
-        let _ = self
-            .propose_scoped_patch(&key, name, scoped, expected)
-            .await?;
-        self.get_scale(namespace, name).await
+            .pointer("/spec/replicas")
+            .filter(|n| n.is_i64())
+            .cloned();
+        let pinned = body_precondition(&patch)?;
+        self.write_scale(&key, pinned, replicas, (user_info, dry_run))
+            .await
+    }
+
+    async fn admit_at(
+        &self,
+        namespace: Option<&str>,
+        name: &str,
+        door: Door,
+        user_info: &UserInfo,
+        dry_run: DryRun,
+    ) -> Result<Value, ApiError> {
+        let key = self.key(namespace, name)?;
+        self.admit_door(&key, door, user_info, dry_run).await
     }
 
     async fn logs(
@@ -1728,75 +1706,27 @@ impl StoreBackedHandler {
         ))
     }
 
-    /// Propose a scoped RFC7396 merge `Patch` (the subresource write shape)
-    /// and read back the committed object. REUSES `ResourceCommand::Patch`
-    /// + the `patch_apply` interpreter verbatim — no new store command. The
-    /// `patch` is already scoped to `{"status":…}` or
-    /// `{"spec":{"replicas":N}}` by the caller, so the untouched half of the
-    /// object is preserved by the merge. A CAS failure → typed 409; a
-    /// rejected patch → the same typed Status the main patch path returns.
-    async fn propose_scoped_patch(
+    async fn write_scale(
         &self,
         key: &ResourceKey,
-        name: &str,
-        patch: Value,
-        expected: Option<Revision>,
+        pinned: Option<Revision>,
+        replicas: Option<Value>,
+        writer: (&UserInfo, DryRun),
     ) -> Result<Value, ApiError> {
-        self.propose_scoped_patch_typed(
-            key,
-            name,
-            patch,
-            engenho_types::patch::PatchType::Merge,
-            expected,
-        )
-        .await
-    }
-
-    /// Like [`Self::propose_scoped_patch`] but with an explicit
-    /// [`PatchType`] — used by `/status` PATCH where the request's typed
-    /// patch algorithm (merge / strategic / json-patch) flows through to the
-    /// interpreter after the body has been scoped to `.status`.
-    async fn propose_scoped_patch_typed(
-        &self,
-        key: &ResourceKey,
-        name: &str,
-        patch: Value,
-        patch_type: engenho_types::patch::PatchType,
-        expected: Option<Revision>,
-    ) -> Result<Value, ApiError> {
-        let result = self
-            .store
-            .propose(ResourceCommand::Patch {
-                key: key.clone(),
-                patch,
-                patch_type,
-                // Subresource SSA (apply on `/status` or `/scale`) is a
-                // separate brick — subresource managedFields tracking isn't
-                // wired here, so an apply-typed subresource patch carries no
-                // ApplyMeta and the store returns a typed rejection (a 400,
-                // never a silent merge). The main-object apply path is the
-                // one this brick implements.
-                apply: None,
-                expected,
-                reason: Reason::Operator,
+        let written = self
+            .write_part(key, Part::Scale, pinned, writer, |shown| {
+                let mut next = shown.clone();
+                if let (Some(n), Some(spec)) = (
+                    &replicas,
+                    next.get_mut("spec").and_then(Value::as_object_mut),
+                ) {
+                    spec.insert("replicas".into(), n.clone());
+                }
+                Ok(next)
             })
-            .await
-            .map_err(|e| ApiError::StorageError(e.to_string()))?;
-        if result.op == ResourceOp::Conflict {
-            return Err(self.rv_conflict(name, expected));
-        }
-        if result.op == ResourceOp::PatchRejected {
-            let msg = result
-                .patch_error
-                .unwrap_or_else(|| "patch rejected".to_string());
-            return Err(ApiError::BadRequest(msg));
-        }
-        let stored = self
-            .store
-            .get(key)
-            .await
-            .ok_or_else(|| ApiError::Internal("subresource patch lost during commit".into()))?;
-        Ok(inject_type_meta(&stored, self.api_version(), &self.kind))
+            .await?;
+        serde_json::to_value(project_scale(&written)?)
+            .map_err(|e| ApiError::Internal(format!("scale projection serialize: {e}")))
     }
 }
 
@@ -1862,23 +1792,11 @@ impl StoreBackedHandler {
     }
 }
 
-/// Read a stored object's `metadata.resourceVersion` as a [`Revision`] —
-/// the CAS `expected` fallback for a subresource write whose incoming body
-/// carried no rv. `None` when absent/unparseable.
 fn unreadable_secret(key: &ResourceKey, fault: SealFault, count: usize) -> ApiError {
     ApiError::StorageError(format!(
         "{count} stored object(s) cannot be read, first {}: {fault}",
         key.label()
     ))
-}
-
-fn revision_of(value: &Value) -> Option<Revision> {
-    value
-        .get("metadata")
-        .and_then(|m| m.get("resourceVersion"))
-        .and_then(|rv| rv.as_str())
-        .and_then(|s| s.parse::<u64>().ok())
-        .map(Revision)
 }
 
 /// Scope a `/status` PATCH body to the `.status` field, per K8s /status
@@ -2215,6 +2133,7 @@ fn admission_request(
     dry_run: DryRun,
 ) -> AdmissionRequest {
     AdmissionRequest {
+        under: None,
         dry_run: dry_run.is_dry(),
         action,
         key: key.clone(),

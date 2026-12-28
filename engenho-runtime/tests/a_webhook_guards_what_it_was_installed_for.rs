@@ -31,15 +31,23 @@ async fn answer(State(seen): State<Seen>, uri: Uri, Json(review): Json<Value>) -
     };
     let mut response = json!({ "uid": asked["uid"], "allowed": true });
     if uri.path() == "/touch" {
-        let labels = &asked["object"]["metadata"]["labels"];
-        let ops = if labels.is_object() {
-            json!([{ "op": "add", "path": "/metadata/labels/touched", "value": "yes" }])
-        } else {
-            json!([{ "op": "add", "path": "/metadata/labels", "value": { "touched": "yes" } }])
-        };
-        response["patchType"] = json!("JSONPatch");
-        response["patch"] =
-            json!(base64::engine::general_purpose::STANDARD.encode(ops.to_string()));
+        if asked["operation"] != "DELETE" {
+            let labels = &asked["object"]["metadata"]["labels"];
+            let ops = if labels.is_object() {
+                json!([{ "op": "add", "path": "/metadata/labels/touched", "value": "yes" }])
+            } else {
+                json!([{ "op": "add", "path": "/metadata/labels", "value": { "touched": "yes" } }])
+            };
+            response["patchType"] = json!("JSONPatch");
+            response["patch"] =
+                json!(base64::engine::general_purpose::STANDARD.encode(ops.to_string()));
+        }
+    } else if uri.path() == "/parts" {
+        let object = &asked["object"];
+        if object["spec"]["replicas"] == 9 || object.to_string().contains("forbidden") {
+            response["allowed"] = json!(false);
+            response["status"] = json!({ "message": "the guard says no" });
+        }
     } else if label("object", "forbidden")
         || (asked["operation"] == "DELETE" && label("oldObject", "kept"))
     {
@@ -310,6 +318,172 @@ async fn an_admission_webhook_is_called_and_its_authority_is_checked() {
             "a server that is not the webhook is told nothing"
         );
     }
+
+    rt.shutdown().await.unwrap();
+    guard.server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_webhook_is_asked_about_a_status_and_an_exec() {
+    let dir = tempfile::tempdir().unwrap();
+    let guard = Guard::stand().await;
+    let (rt, api) = boot(dir.path(), AdmissionWebhooks::Enforce).await;
+    publish(&api, "guard", guard.server.local_addr()).await;
+    let mut parts = guard.configuration("ValidatingWebhookConfiguration", "/parts", "guard", true);
+    parts["webhooks"][0]["rules"] = json!([{
+        "operations": ["*"], "apiGroups": ["", "apps"], "apiVersions": ["v1"],
+        "resources": [
+            "pods/status", "pods/exec", "pods/eviction",
+            "serviceaccounts/token", "deployments/scale"
+        ]
+    }]);
+    api.make(
+        &[HOOKS, "/validatingwebhookconfigurations"].concat(),
+        &parts,
+    )
+    .await;
+    let (status, said) = api.make_pod("plain", json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    api.make(
+        "/apis/apps/v1/namespaces/default/deployments",
+        &json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": { "name": "web" },
+            "spec": {
+                "replicas": 0,
+                "selector": { "matchLabels": { "app": "web" } },
+                "template": {
+                    "metadata": { "labels": { "app": "web" } },
+                    "spec": { "containers": [{ "name": "main", "image": "podinfo:6" }] }
+                }
+            }
+        }),
+    )
+    .await;
+    api.make(
+        "/api/v1/namespaces/default/serviceaccounts",
+        &json!({
+            "apiVersion": "v1", "kind": "ServiceAccount", "metadata": { "name": "bot" }
+        }),
+    )
+    .await;
+    assert!(
+        guard.seen.lock().unwrap().is_empty(),
+        "a rule for a part does not name the object"
+    );
+    let last = || guard.seen.lock().unwrap().last().cloned().unwrap();
+    let merge = |path: &str, body: Value| {
+        api.client
+            .patch(["http://", &api.at.to_string(), path].concat())
+            .bearer_auth(&api.token)
+            .header("content-type", "application/merge-patch+json")
+            .body(body.to_string())
+            .send()
+    };
+
+    let pod_status = [PODS, "/plain/status"].concat();
+    let refused = merge(&pod_status, json!({ "status": { "message": "forbidden" } }))
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let asked = last();
+    assert_eq!(asked["operation"], "UPDATE");
+    assert_eq!(asked["subResource"], "status");
+    assert_eq!(asked["resource"]["resource"], "pods");
+    assert_eq!(asked["object"]["kind"], "Pod");
+    assert_eq!(asked["oldObject"]["metadata"]["name"], "plain");
+    let taken = merge(&pod_status, json!({ "status": { "message": "fine" } }))
+        .await
+        .unwrap();
+    assert_eq!(taken.status(), StatusCode::OK);
+
+    let scale = "/apis/apps/v1/namespaces/default/deployments/web/scale";
+    let refused = merge(scale, json!({ "spec": { "replicas": 9 } }))
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let asked = last();
+    assert_eq!(
+        asked["kind"],
+        json!({ "group": "autoscaling", "version": "v1", "kind": "Scale" })
+    );
+    assert_eq!(asked["resource"]["group"], "apps");
+    assert_eq!(asked["oldObject"]["spec"]["replicas"], 0);
+    let dry = [scale, "?dryRun=All"].concat();
+    let taken = merge(&dry, json!({ "spec": { "replicas": 2 } }))
+        .await
+        .unwrap();
+    assert_eq!(taken.status(), StatusCode::OK);
+    assert_eq!(last()["dryRun"], true);
+    let (_, now) = api.send(Method::GET, scale, None).await;
+    assert_eq!(
+        now["spec"]["replicas"].as_i64().unwrap_or(0),
+        0,
+        "neither the refused scale nor the dry one is written: {now}"
+    );
+
+    let exec = |command: &str| {
+        let path = [PODS, "/plain/exec?stdout=true&command=", command].concat();
+        api.client
+            .get(["http://", &api.at.to_string(), &path].concat())
+            .bearer_auth(&api.token)
+            .header("connection", "Upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .header("sec-websocket-protocol", "v5.channel.k8s.io")
+            .send()
+    };
+    assert_eq!(
+        exec("forbidden").await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let asked = last();
+    assert_eq!(asked["operation"], "CONNECT");
+    assert_eq!(asked["subResource"], "exec");
+    assert_eq!(asked["name"], "plain");
+    assert_eq!(asked["options"], Value::Null);
+    assert_eq!(
+        asked["object"],
+        json!({
+            "apiVersion": "v1", "kind": "PodExecOptions",
+            "command": ["forbidden"], "stdout": true
+        })
+    );
+    assert_ne!(
+        exec("true").await.unwrap().status(),
+        StatusCode::FORBIDDEN,
+        "one it lets through goes on"
+    );
+
+    let (status, said) = api
+        .send(
+            Method::POST,
+            "/api/v1/namespaces/default/serviceaccounts/bot/token",
+            Some(&json!({
+                "apiVersion": "authentication.k8s.io/v1", "kind": "TokenRequest",
+                "spec": { "audiences": ["forbidden"] }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{said}");
+    assert_eq!(last()["kind"]["kind"], "TokenRequest");
+
+    let (status, said) = api
+        .send(
+            Method::POST,
+            &[PODS, "/plain/eviction"].concat(),
+            Some(&json!({
+                "apiVersion": "policy/v1", "kind": "Eviction",
+                "metadata": { "name": "plain", "labels": { "forbidden": "yes" } }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{said}");
+    let (status, _) = api
+        .send(Method::GET, &[PODS, "/plain"].concat(), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "it was not evicted");
 
     rt.shutdown().await.unwrap();
     guard.server.shutdown().await.unwrap();

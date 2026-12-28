@@ -92,7 +92,7 @@ pub use discovery::{
 };
 pub use error::{ApiError, ErrorKind, forbidden_message, status_object};
 pub use handler::{
-    ResourceHandler, RouterHandlerSink, StoreBackedHandler, handlers_from_catalog,
+    Door, ResourceHandler, RouterHandlerSink, StoreBackedHandler, handlers_from_catalog,
     handlers_from_catalog_with_admission,
 };
 pub use health::{ChildLiveness, DrainState, LivenessSource, VersionInfo};

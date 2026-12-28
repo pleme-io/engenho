@@ -31,6 +31,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use engenho_store::resource::ResourceKey;
+use engenho_types::kind::GroupVersionKind;
 use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::Mutex;
@@ -59,6 +60,17 @@ pub enum AdmissionAction {
     Patch,
     /// `Delete` of an existing resource.
     Delete,
+    /// A connection to it is opened: exec, attach, port-forward.
+    Connect,
+}
+
+/// The part of an object a request is for, when it is not the object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Under {
+    /// `status`, `scale`, `exec`, …
+    pub subresource: &'static str,
+    /// The kind that is sent there, when that is not the object's own.
+    pub sends: Option<GroupVersionKind>,
 }
 
 /// The complete admission request handed to a webhook.
@@ -66,6 +78,8 @@ pub enum AdmissionAction {
 pub struct AdmissionRequest {
     /// Nothing will be written: a hook must leave no trace either.
     pub dry_run: bool,
+    /// The part of the object it is for; `None` for the object.
+    pub under: Option<Under>,
     /// What's being done.
     pub action: AdmissionAction,
     /// The target resource.
@@ -103,6 +117,13 @@ engenho_substrate::impl_error_kind! {
 pub trait AdmissionWebhook: Send + Sync {
     /// Webhook identifier for telemetry.
     fn name(&self) -> &'static str;
+
+    /// Whether it judges what is sent to a part of an object too. One that
+    /// does not is never shown such a request, whose value may be of another
+    /// kind than the object.
+    fn judges_parts(&self) -> bool {
+        false
+    }
 
     /// Inspect / mutate / reject `request`.
     ///
@@ -147,6 +168,9 @@ impl AdmissionChain {
     /// mutated) on Allow; the Deny reason on rejection.
     pub async fn review(&self, mut request: AdmissionRequest) -> AdmissionDecision {
         for hook in &self.hooks {
+            if request.under.is_some() && !hook.judges_parts() {
+                continue;
+            }
             let decision = match hook.review(&request).await {
                 Ok(d) => d,
                 Err(_) => match self.mode {
@@ -279,6 +303,7 @@ mod tests {
 
     fn req(action: AdmissionAction, name: &str, value: Value) -> AdmissionRequest {
         AdmissionRequest {
+            under: None,
             dry_run: false,
             action,
             key: ResourceKey::namespaced("", "v1", "Pod", "default", name),

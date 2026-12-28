@@ -648,8 +648,8 @@ def owed()
       ],
       [
         :face,
-        "a webhook is asked about a status and an exec",
-        "What is written or opened under an object goes round the guards on it today.",
+        "a webhook is asked about a status engenho writes itself",
+        "A client's is put to it; what the kubelet and the controllers write into a status is not.",
         []
       ],
       [

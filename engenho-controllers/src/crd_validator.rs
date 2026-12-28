@@ -246,6 +246,7 @@ mod tests {
             None => ResourceKey::cluster_scoped("engenho.io", "v1", kind, "x"),
         };
         AdmissionRequest {
+            under: None,
             dry_run: false,
             action,
             key,
@@ -296,6 +297,7 @@ mod tests {
     async fn core_kind_bypasses_registry() {
         let w = webhook_with(vec![]);
         let req = AdmissionRequest {
+            under: None,
             dry_run: false,
             action: AdmissionAction::Put,
             key: ResourceKey::namespaced("", "v1", "Pod", "default", "x"),

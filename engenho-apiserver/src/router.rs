@@ -44,6 +44,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use bytes::Bytes;
+use engenho_controllers::admission::{AdmissionAction, Under};
+use engenho_controllers::reads::gvk;
 use engenho_kube_proto::{CONTENT_TYPE_PROTOBUF, Gvk, is_protobuf_content_type};
 use engenho_store::{Revision, WatchEventKind, WatchSignal, WatchStream};
 use engenho_types::auth::UserInfo;
@@ -57,7 +59,7 @@ use crate::error::ApiError;
 use crate::field_validation::{
     Directive, KindRef, PatchBytes, PatchFields, Warnings, WriteOptions, subresource_directive,
 };
-use crate::handler::ResourceHandler;
+use crate::handler::{Door, ResourceHandler};
 use crate::health;
 use crate::object_body::ObjectBody;
 use crate::openapi::ApiDoc;
@@ -2308,6 +2310,8 @@ async fn do_token_request(
     name: &str,
     headers: &HeaderMap,
     raw: &Bytes,
+    user_info: &UserInfo,
+    dry_run: DryRun,
 ) -> Result<Response, ApiError> {
     let Some(namespace) = namespace else {
         return Err(ApiError::BadRequest(
@@ -2346,6 +2350,17 @@ async fn do_token_request(
     } else {
         decode_write_body(headers, raw)?
     };
+    let door = Door {
+        action: AdmissionAction::Put,
+        under: Under {
+            subresource: "token",
+            sends: Some(gvk("authentication.k8s.io", "v1", "TokenRequest")),
+        },
+        sent: req,
+    };
+    let req = h
+        .admit_at(Some(namespace), name, door, user_info, dry_run)
+        .await?;
     let spec = req.get("spec");
 
     let audiences: Vec<String> = spec
@@ -2490,9 +2505,11 @@ async fn do_put_status(
     name: &str,
     headers: &HeaderMap,
     raw: &[u8],
+    user_info: &UserInfo,
+    dry_run: DryRun,
 ) -> Result<Response, ApiError> {
     let body = decode_write_body(headers, raw)?;
-    let v = h.put_status(ns, name, body).await?;
+    let v = h.put_status(ns, name, body, user_info, dry_run).await?;
     let codec = ResponseCodec::from_headers(headers)?;
     render_object(codec, &handler_gvk(h), &h.printer(), StatusCode::OK, v)
 }
@@ -2503,10 +2520,14 @@ async fn do_patch_status(
     name: &str,
     headers: &HeaderMap,
     raw: &[u8],
+    user_info: &UserInfo,
+    dry_run: DryRun,
 ) -> Result<Response, ApiError> {
     let gvk = handler_gvk(h);
     let (patch, patch_type) = decode_patch(headers, raw, &gvk)?;
-    let v = h.patch_status(ns, name, patch, patch_type).await?;
+    let v = h
+        .patch_status(ns, name, patch, patch_type, user_info, dry_run)
+        .await?;
     let codec = ResponseCodec::from_headers(headers)?;
     render_object(codec, &gvk, &h.printer(), StatusCode::OK, v)
 }
@@ -2656,9 +2677,11 @@ async fn do_put_scale(
     name: &str,
     headers: &HeaderMap,
     raw: &[u8],
+    user_info: &UserInfo,
+    dry_run: DryRun,
 ) -> Result<Response, ApiError> {
     let body = decode_write_body(headers, raw)?;
-    let v = h.put_scale(ns, name, body).await?;
+    let v = h.put_scale(ns, name, body, user_info, dry_run).await?;
     Ok((StatusCode::OK, Json(v)).into_response())
 }
 
@@ -2668,10 +2691,14 @@ async fn do_patch_scale(
     name: &str,
     headers: &HeaderMap,
     raw: &[u8],
+    user_info: &UserInfo,
+    dry_run: DryRun,
 ) -> Result<Response, ApiError> {
     let gvk = handler_gvk(h);
     let (patch, patch_type) = decode_patch(headers, raw, &gvk)?;
-    let v = h.patch_scale(ns, name, patch, patch_type).await?;
+    let v = h
+        .patch_scale(ns, name, patch, patch_type, user_info, dry_run)
+        .await?;
     Ok((StatusCode::OK, Json(v)).into_response())
 }
 
@@ -2688,6 +2715,20 @@ async fn do_eviction(
     dry_run: DryRun,
 ) -> Result<Response, ApiError> {
     let body = decode_write_body(headers, raw)?;
+    let dry_run = if crate::eviction::Eviction::from_body(&body, name)?.dry_run {
+        DryRun::All
+    } else {
+        dry_run
+    };
+    let door = Door {
+        action: AdmissionAction::Put,
+        under: Under {
+            subresource: "eviction",
+            sends: Some(gvk("policy", "v1", "Eviction")),
+        },
+        sent: body,
+    };
+    let body = h.admit_at(ns, name, door, user_info, dry_run).await?;
     let eviction = crate::eviction::Eviction::from_body(&body, name)?;
     h.evict(ns, name, &eviction, user_info, dry_run).await?;
     Ok((
@@ -2706,6 +2747,7 @@ async fn do_pod_stream(
     kind: PodStreamKind,
     upgrade: Result<StreamUpgrade, UpgradeRefusal>,
     uri: &axum::http::Uri,
+    user_info: &UserInfo,
 ) -> Result<Response, ApiError> {
     let upgrade = upgrade.map_err(|r| crate::pod_stream::websocket_only(kind, r))?;
     if upgrade.is_spdy() && kind != PodStreamKind::PortForward {
@@ -2714,15 +2756,29 @@ async fn do_pod_stream(
             UpgradeRefusal::SpdyStreamProtocol,
         ));
     }
-    let query = uri.query().unwrap_or_default();
-    let Query(pairs) = Query::<Vec<(String, String)>>::try_from_uri(uri)
+    let mut query = std::borrow::Cow::Borrowed(uri.query().unwrap_or_default());
+    let Query(mut pairs) = Query::<Vec<(String, String)>>::try_from_uri(uri)
         .map_err(|e| ApiError::BadRequest(format!("malformed query: {e}")))?;
+    let asked = kind.options(&pairs);
+    let door = Door {
+        action: AdmissionAction::Connect,
+        under: Under {
+            subresource: kind.subresource(),
+            sends: Some(gvk("", "v1", kind.options_kind())),
+        },
+        sent: asked.clone(),
+    };
+    let admitted = h.admit_at(ns, name, door, user_info, DryRun::Off).await?;
+    if admitted != asked {
+        pairs = PodStreamKind::asking(&admitted);
+        query = crate::pod_stream::query_of(&pairs).into();
+    }
     let container = pairs
         .iter()
         .find(|(k, _)| k == "container")
         .map(|(_, v)| v.as_str());
     let upstream = h
-        .open_pod_stream(ns, name, kind, container, query, upgrade.protocols())
+        .open_pod_stream(ns, name, kind, container, &query, upgrade.protocols())
         .await?;
     Ok(upgrade.relay(upstream))
 }
@@ -2735,6 +2791,7 @@ async fn resource_get_or_list(
     // The whole classification, not just the coords: list-vs-watch is
     // `info.is_watch()`, the verb authz judged.
     info: crate::coords::RequestInfo,
+    user_info: ExtractUserInfo,
     headers: HeaderMap,
     uri: axum::http::Uri,
     upgrade: Result<StreamUpgrade, UpgradeRefusal>,
@@ -2765,7 +2822,7 @@ async fn resource_get_or_list(
                 let Some(kind) = PodStreamKind::of(subresource) else {
                     return Err(ApiError::Internal("unclassified stream subresource".into()));
                 };
-                do_pod_stream(&h, coords.namespace.as_deref(), name, kind, upgrade, &uri).await
+                do_pod_stream(&h, coords.namespace.as_deref(), name, kind, upgrade, &uri, &user_info.0).await
             }
             // `/token` is WRITE-ONLY (POST/create). A GET cannot return the
             // last token because none is stored — the mint is the only copy
@@ -2852,7 +2909,16 @@ async fn resource_create(
         if let Some(SubresourceTarget { subresource, name }) = target
             && let Some(kind) = PodStreamKind::of(subresource)
         {
-            return do_pod_stream(&h, coords.namespace.as_deref(), name, kind, upgrade, &uri).await;
+            return do_pod_stream(
+                &h,
+                coords.namespace.as_deref(),
+                name,
+                kind,
+                upgrade,
+                &uri,
+                &user_info.0,
+            )
+            .await;
         }
         if let Some(SubresourceTarget {
             subresource: Subresource::Eviction,
@@ -2892,6 +2958,8 @@ async fn resource_create(
                 name,
                 &headers,
                 &raw,
+                &user_info.0,
+                dry_run,
             )
             .await;
             return Ok(warnings.attach(result));
@@ -2944,15 +3012,34 @@ async fn resource_put(
     let mut warnings = Warnings::default();
     // The target's name IS `name` (both read `coords.name`); only the variant
     // is needed here because the main-object arm needs the name as well.
+    let dry_run = DryRun::parse(write.dry_run.as_deref())?;
     match resolve_subresource(&coords, &h)?.map(|t| t.subresource) {
         Some(Subresource::Status) => {
             subresource_directive(raw_directive, WriteOptions::Update, "status", &mut warnings)?;
-            let result = do_put_status(&h, coords.namespace.as_deref(), name, &headers, &raw).await;
+            let result = do_put_status(
+                &h,
+                coords.namespace.as_deref(),
+                name,
+                &headers,
+                &raw,
+                &user_info.0,
+                dry_run,
+            )
+            .await;
             Ok(warnings.attach(result))
         }
         Some(Subresource::Scale) => {
             subresource_directive(raw_directive, WriteOptions::Update, "scale", &mut warnings)?;
-            let result = do_put_scale(&h, coords.namespace.as_deref(), name, &headers, &raw).await;
+            let result = do_put_scale(
+                &h,
+                coords.namespace.as_deref(),
+                name,
+                &headers,
+                &raw,
+                &user_info.0,
+                dry_run,
+            )
+            .await;
             Ok(warnings.attach(result))
         }
         // `/token` is create-only; PUT has no meaning on a thing that is
@@ -2973,7 +3060,6 @@ async fn resource_put(
         // update verb. Store-backed handlers do a real optimistic-concurrency
         // replace; handlers that don't override `replace` keep the typed 400.
         None => {
-            let dry_run = DryRun::parse(write.dry_run.as_deref())?;
             let mut border = Border::new(
                 Directive::parse(raw_directive, WriteOptions::Update)?,
                 &state,
@@ -3014,17 +3100,34 @@ async fn resource_patch(
     let raw_directive = apply_params.field_validation.as_deref();
     let mut warnings = Warnings::default();
     // As in `resource_put`: the target's name is `name`, needed by every arm.
+    let dry_run = DryRun::parse(apply_params.dry_run.as_deref())?;
     match resolve_subresource(&coords, &h)?.map(|t| t.subresource) {
         Some(Subresource::Status) => {
             subresource_directive(raw_directive, WriteOptions::Patch, "status", &mut warnings)?;
-            let result =
-                do_patch_status(&h, coords.namespace.as_deref(), name, &headers, &raw).await;
+            let result = do_patch_status(
+                &h,
+                coords.namespace.as_deref(),
+                name,
+                &headers,
+                &raw,
+                &user_info.0,
+                dry_run,
+            )
+            .await;
             Ok(warnings.attach(result))
         }
         Some(Subresource::Scale) => {
             subresource_directive(raw_directive, WriteOptions::Patch, "scale", &mut warnings)?;
-            let result =
-                do_patch_scale(&h, coords.namespace.as_deref(), name, &headers, &raw).await;
+            let result = do_patch_scale(
+                &h,
+                coords.namespace.as_deref(),
+                name,
+                &headers,
+                &raw,
+                &user_info.0,
+                dry_run,
+            )
+            .await;
             Ok(warnings.attach(result))
         }
         // `/token` is create-only; PATCH has no meaning on a thing that is

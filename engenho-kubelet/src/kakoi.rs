@@ -1453,6 +1453,7 @@ mod tests {
         current: Option<serde_json::Value>,
     ) -> AdmissionRequest {
         AdmissionRequest {
+            under: None,
             dry_run: false,
             action: engenho_controllers::admission::AdmissionAction::Put,
             key: engenho_store::ResourceKey::namespaced("", "v1", "Pod", "ns", "p"),

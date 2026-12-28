@@ -60,6 +60,8 @@ async fn a_status_put_replaces_the_whole_status_and_a_main_put_drops_omitted_spe
         Some(NS),
         "core1",
         environment(json!({}), Some(json!({"phase": "a", "held": ["x"]}))),
+        &UserInfo::default(),
+        DryRun::Off,
     )
     .await
     .expect("first status put");
@@ -67,6 +69,8 @@ async fn a_status_put_replaces_the_whole_status_and_a_main_put_drops_omitted_spe
         Some(NS),
         "core1",
         environment(json!({"size": "ignored"}), Some(json!({"phase": "b"}))),
+        &UserInfo::default(),
+        DryRun::Off,
     )
     .await
     .expect("second status put");
@@ -83,9 +87,15 @@ async fn a_status_put_replaces_the_whole_status_and_a_main_put_drops_omitted_spe
         "a /status PUT ignores .spec"
     );
 
-    h.put_status(Some(NS), "core1", environment(json!({}), None))
-        .await
-        .expect("status put with no status");
+    h.put_status(
+        Some(NS),
+        "core1",
+        environment(json!({}), None),
+        &UserInfo::default(),
+        DryRun::Off,
+    )
+    .await
+    .expect("status put with no status");
     let stored = h.get(Some(NS), "core1").await.expect("get");
     assert!(
         stored.get("status").is_none(),
@@ -96,6 +106,8 @@ async fn a_status_put_replaces_the_whole_status_and_a_main_put_drops_omitted_spe
         Some(NS),
         "core1",
         environment(json!({}), Some(json!({"phase": "c", "held": ["y"]}))),
+        &UserInfo::default(),
+        DryRun::Off,
     )
     .await
     .expect("status put before main put");

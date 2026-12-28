@@ -13,6 +13,7 @@ use engenho_types::generated_v1_34::Subresource;
 use engenho_types::stream_protocol;
 use futures::{Sink, SinkExt, Stream, StreamExt};
 use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -65,6 +66,51 @@ impl PodStreamKind {
         }
     }
 
+    /// The connection as the options object an admission webhook is shown.
+    #[must_use]
+    pub fn options(self, query: &[(String, String)]) -> Value {
+        let mut options = json!({ "apiVersion": "v1", "kind": self.options_kind() });
+        for (name, value) in query {
+            let on = matches!(value.as_str(), "true" | "1");
+            match (self, name.as_str()) {
+                (Self::Exec | Self::Attach, "container") => options["container"] = json!(value),
+                (Self::Exec | Self::Attach, "stdin" | "stdout" | "stderr" | "tty") => {
+                    options[name.as_str()] = json!(on);
+                }
+                (Self::Exec, "command") => push(&mut options, "command", json!(value)),
+                (Self::PortForward, "ports") => {
+                    for port in value
+                        .split(',')
+                        .filter_map(|p| p.trim().parse::<u16>().ok())
+                    {
+                        push(&mut options, "ports", json!(port));
+                    }
+                }
+                _ => {}
+            }
+        }
+        options
+    }
+
+    /// The query that asks for `options`: [`Self::options`] turned back.
+    #[must_use]
+    pub fn asking(options: &Value) -> Vec<(String, String)> {
+        let text = |value: &Value| match value {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        options
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(name, _)| !matches!(name.as_str(), "apiVersion" | "kind"))
+            .flat_map(|(name, value)| match value {
+                Value::Array(all) => all.iter().map(|v| (name.clone(), text(v))).collect(),
+                one => vec![(name.clone(), text(one))],
+            })
+            .collect()
+    }
+
     #[must_use]
     pub const fn kubelet_segment(self) -> &'static str {
         match self {
@@ -82,6 +128,70 @@ impl PodStreamKind {
     #[must_use]
     pub fn is_streaming_subresource(segment: &str) -> bool {
         matches!(segment, "exec" | "attach" | "portforward")
+    }
+}
+
+/// `pairs` as a query string.
+#[must_use]
+pub fn query_of(pairs: &[(String, String)]) -> String {
+    let plain = |s: &str| {
+        percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
+    };
+    pairs
+        .iter()
+        .map(|(name, value)| [plain(name), plain(value)].join("="))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn push(options: &mut Value, name: &str, one: Value) {
+    match options[name].as_array_mut() {
+        Some(all) => all.push(one),
+        None => options[name] = json!([one]),
+    }
+}
+
+#[cfg(test)]
+mod options_tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_is_shown_as_its_options_and_read_back() {
+        let query: Vec<(String, String)> = [
+            ("command", "sh"),
+            ("command", "-c"),
+            ("container", "main"),
+            ("stdin", "1"),
+            ("tty", "false"),
+            ("unknown", "x"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .to_vec();
+        let options = PodStreamKind::Exec.options(&query);
+        assert_eq!(
+            options,
+            json!({
+                "apiVersion": "v1", "kind": "PodExecOptions",
+                "command": ["sh", "-c"], "container": "main", "stdin": true, "tty": false
+            })
+        );
+        assert_eq!(
+            PodStreamKind::Exec.options(&PodStreamKind::asking(&options)),
+            options
+        );
+        assert_eq!(
+            query_of(&[
+                ("command".into(), "a b&c".into()),
+                ("tty".into(), "true".into())
+            ]),
+            "command=a%20b%26c&tty=true"
+        );
+        let ports = PodStreamKind::PortForward.options(&[("ports".into(), "80,443".into())]);
+        assert_eq!(ports["ports"], json!([80, 443]));
+        assert_eq!(
+            PodStreamKind::PortForward.options(&PodStreamKind::asking(&ports)),
+            ports
+        );
     }
 }
 

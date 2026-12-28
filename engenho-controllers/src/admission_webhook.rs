@@ -40,10 +40,12 @@
 //! will be stored. The webhook configurations themselves are never put to a
 //! webhook, or a broken one could not be removed.
 //!
-//! Not asked yet, each owed in `spec/shiyou/scale`: subresources and
-//! `CONNECT`; `matchConditions` (the webhook is asked, and once per webhook
-//! the log says its conditions were not read); an object of a custom kind in
-//! a version its rules do not name.
+//! What is written or opened under an object is put to the webhooks whose
+//! rules name that part: `pods/status`, `deployments/scale`, `pods/exec`.
+//!
+//! Not asked yet, each owed in `spec/shiyou/scale`: `matchConditions` (the
+//! webhook is asked, and once per webhook the log says its conditions were
+//! not read); an object of a custom kind in a version its rules do not name.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -386,6 +388,7 @@ pub fn operation_for(action: AdmissionAction) -> &'static str {
         AdmissionAction::Put => "CREATE",
         AdmissionAction::Patch => "UPDATE",
         AdmissionAction::Delete => "DELETE",
+        AdmissionAction::Connect => "CONNECT",
     }
 }
 
@@ -397,13 +400,15 @@ fn rule_field_matches(patterns: &[String], value: &str) -> bool {
 /// `*` is every resource and none of their subresources; `pods/*` and `*/*`
 /// take the object and everything under it.
 fn resource_matches(patterns: &[String], resource: &str) -> bool {
+    let (resource, part) = resource.split_once('/').unwrap_or((resource, ""));
     patterns.iter().any(|p| {
         let (of, under) = p.split_once('/').unwrap_or((p, ""));
-        (of == "*" || of == resource) && (under.is_empty() || under == "*")
+        (of == "*" || of == resource) && (under == part || under == "*")
     })
 }
 
 /// Does `webhook`'s `rules` match `(group, version, resource, operation)`?
+/// A part of a resource is `pods/exec`.
 /// A webhook matches if ANY of its rules matches on every axis.
 #[must_use]
 pub fn rules_match(
@@ -431,14 +436,29 @@ pub fn rules_match(
 //  AdmissionReview request build + response read (typed serde_json — no format!)
 // ═══════════════════════════════════════════════════════════════════════════
 
+fn options(kind: &str) -> Value {
+    json!({ "apiVersion": "meta.k8s.io/v1", "kind": kind })
+}
+
 /// Build a v1 `AdmissionReview` request object for `request` targeting
 /// `resource` (the plural). `uid` is the per-call correlation id.
 #[must_use]
 pub fn build_admission_review(request: &AdmissionRequest, resource: &str, uid: &str) -> Value {
     let key = &request.key;
     let user = &request.user_info;
+    let sent = request.under.as_ref().and_then(|u| u.sends);
+    let key = &match sent {
+        Some(sent) => engenho_store::resource::ResourceKey {
+            group: sent.group.into(),
+            version: sent.version.into(),
+            kind: sent.kind.into(),
+            ..key.clone()
+        },
+        None => key.clone(),
+    };
     let kind = json!({ "group": key.group, "version": key.version, "kind": key.kind });
-    let resource = json!({ "group": key.group, "version": key.version, "resource": resource });
+    let of = &request.key;
+    let resource = json!({ "group": of.group, "version": of.version, "resource": resource });
     let mut asked = json!({
         "uid": uid,
         "kind": kind,
@@ -456,15 +476,17 @@ pub fn build_admission_review(request: &AdmissionRequest, resource: &str, uid: &
         "object": typed(request.value.as_ref(), key),
         "oldObject": typed(request.current.as_ref(), key),
         "dryRun": request.dry_run,
-        "options": {
-            "apiVersion": "meta.k8s.io/v1",
-            "kind": match request.action {
-                AdmissionAction::Put => "CreateOptions",
-                AdmissionAction::Patch => "UpdateOptions",
-                AdmissionAction::Delete => "DeleteOptions",
-            },
+        "options": match request.action {
+            AdmissionAction::Put => options("CreateOptions"),
+            AdmissionAction::Patch => options("UpdateOptions"),
+            AdmissionAction::Delete => options("DeleteOptions"),
+            AdmissionAction::Connect => Value::Null,
         },
     });
+    if let Some(under) = &request.under {
+        asked["subResource"] = json!(under.subresource);
+        asked["requestSubResource"] = json!(under.subresource);
+    }
     if let Some(namespace) = &key.namespace {
         asked["namespace"] = json!(namespace);
     }
@@ -650,6 +672,8 @@ pub struct MutatingWebhookPlugin {
 /// What every webhook is told about one request.
 struct Occasion {
     resource: String,
+    /// The resource as a rule names it: `pods`, `pods/exec`.
+    named: String,
     operation: &'static str,
     /// `None` for a cluster-scoped object that is not a `Namespace`: a
     /// namespace selector does not apply to it.
@@ -769,7 +793,12 @@ impl MutatingWebhookPlugin {
                 .map(labels_of),
             None => None,
         };
+        let named = match &request.under {
+            Some(under) => [resource.as_str(), "/", under.subresource].concat(),
+            None => resource.clone(),
+        };
         Some(Occasion {
+            named,
             resource,
             operation: operation_for(request.action),
             namespace,
@@ -790,7 +819,7 @@ impl MutatingWebhookPlugin {
             webhook,
             &key.group,
             &key.version,
-            &on.resource,
+            &on.named,
             on.operation,
             key.namespace.is_some(),
         ) && webhook.object_selector.as_ref().is_none_or(|selector| {
@@ -988,7 +1017,7 @@ impl MutatingWebhookPlugin {
         request.dry_run = true;
         for (_, webhooks) in installed {
             for webhook in webhooks {
-                let what = [on.operation, " ", &on.resource].concat();
+                let what = [on.operation, " ", &on.named].concat();
                 if !webhook.quiet_on_dry_run
                     || !Self::concerns(webhook, &request, request.value.as_ref(), on)
                 {
@@ -1068,6 +1097,10 @@ fn exempt(key: &engenho_store::resource::ResourceKey) -> bool {
 impl AdmissionWebhook for MutatingWebhookPlugin {
     fn name(&self) -> &'static str {
         "admission-webhooks"
+    }
+
+    fn judges_parts(&self) -> bool {
+        true
     }
 
     async fn review(
@@ -1338,6 +1371,7 @@ mod tests {
 
     fn pod_request() -> AdmissionRequest {
         AdmissionRequest {
+            under: None,
             dry_run: false,
             action: AdmissionAction::Put,
             key: ResourceKey::namespaced("", "v1", "Pod", "default", "podinfo"),

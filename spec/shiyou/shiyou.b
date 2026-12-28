@@ -326,6 +326,11 @@ def promises()
       ],
       [
         :truth,
+        "a webhook is asked about a status and an exec",
+        "And about a scale, an eviction and a token: what is written or opened under an object is put to the guards whose rules name that part."
+      ],
+      [
+        :truth,
         "a token dies with the account or pod it names",
         "Every request asks whether both are still there; a node may only log it while it is brought across."
       ],

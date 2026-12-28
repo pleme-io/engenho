@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 42 | 151 | 16 | 0 |
+| 43 | 151 | 16 | 0 |
 
 ```mermaid
 flowchart LR
@@ -359,7 +359,7 @@ flowchart TD
 
 ### face: a program written for Kubernetes finds what it was promised
 
-- ⚪ **a webhook is asked about a status and an exec**. What is written or opened under an object goes round the guards on it today.
+- ⚪ **a webhook is asked about a status engenho writes itself**. A client's is put to it; what the kubelet and the controllers write into a status is not.
 - ⚪ **a webhook is asked only when its conditions hold**. Its match conditions are not read, so it is asked too often and never too seldom.
 - ⚪ **a webhook knows a custom kind by its other versions**. Its rules name one version, and an object written in another passes it.
 - ⚪ **an exec on a group served by another server is carried**. A connection that is taken over is refused there today; a request, a watch and a log are passed on.
@@ -791,6 +791,7 @@ Each is held by a test of the same name.
 | truth | It is told who asks by engenho alone, under a certificate no other caller can hold; a group engenho serves itself cannot be given away. |
 | truth | Its versions are one set of objects, each kept once; a version that cannot be converted is refused and never relabelled. |
 | truth | Whoever writes, a controller too; a node may only log what one would have said while it is brought across. |
+| truth | And about a scale, an eviction and a token: what is written or opened under an object is put to the guards whose rules name that part. |
 | truth | Every request asks whether both are still there; a node may only log it while it is brought across. |
 | hands | `nix:x86_64-linux=<closure>,aarch64-darwin=<closure>`: a node takes its own, and one that has none is passed over. |
 | hands | A closure that cannot be had is named, never waited for in silence. |

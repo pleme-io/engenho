@@ -319,6 +319,7 @@ mod tests {
 
     fn pod_req(image: &str) -> AdmissionRequest {
         AdmissionRequest {
+            under: None,
             dry_run: false,
             action: AdmissionAction::Put,
             key: ResourceKey::namespaced("", "v1", "Pod", "default", "x"),
@@ -332,6 +333,7 @@ mod tests {
 
     fn deployment_req(image: &str) -> AdmissionRequest {
         AdmissionRequest {
+            under: None,
             dry_run: false,
             action: AdmissionAction::Put,
             key: ResourceKey::namespaced("apps", "v1", "Deployment", "default", "x"),
@@ -349,6 +351,7 @@ mod tests {
 
     fn cronjob_req(image: &str) -> AdmissionRequest {
         AdmissionRequest {
+            under: None,
             dry_run: false,
             action: AdmissionAction::Put,
             key: ResourceKey::namespaced("batch", "v1", "CronJob", "default", "x"),
@@ -414,6 +417,7 @@ mod tests {
         let w = TameshiAttestationWebhook::new(v.clone());
         let r = w
             .review(&AdmissionRequest {
+                under: None,
                 dry_run: false,
                 action: AdmissionAction::Put,
                 key: ResourceKey::namespaced("", "v1", "ConfigMap", "default", "cm"),
@@ -436,6 +440,7 @@ mod tests {
         let w = TameshiAttestationWebhook::new(v.clone());
         let r = w
             .review(&AdmissionRequest {
+                under: None,
                 dry_run: false,
                 action: AdmissionAction::Delete,
                 key: ResourceKey::namespaced("", "v1", "Pod", "default", "x"),
@@ -455,6 +460,7 @@ mod tests {
         let w = TameshiAttestationWebhook::new(v);
         let r = w
             .review(&AdmissionRequest {
+                under: None,
                 dry_run: false,
                 action: AdmissionAction::Patch,
                 key: ResourceKey::namespaced("", "v1", "Pod", "default", "x"),
@@ -483,6 +489,7 @@ mod tests {
         // "bad:1" intentionally unsigned.
         let w = TameshiAttestationWebhook::new(v);
         let req = AdmissionRequest {
+            under: None,
             dry_run: false,
             action: AdmissionAction::Put,
             key: ResourceKey::namespaced("", "v1", "Pod", "default", "x"),

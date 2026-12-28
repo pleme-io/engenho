@@ -5,15 +5,12 @@
 //! object in the version the client asked in.
 
 use engenho_controllers::crd_conversion::{Converter, KindVersions, api_version};
-use engenho_store::command::{Reason, ResourceCommand, ResourceOp};
-use engenho_store::{Revision, resource::ResourceKey};
+use engenho_store::resource::ResourceKey;
 use serde_json::Value;
 use std::sync::Arc;
 
 use super::{ResourceHandler, StoreBackedHandler};
 use crate::error::ApiError;
-
-const STATUS_ATTEMPTS: usize = 5;
 
 /// A kind's versions and what converts between them.
 #[derive(Clone)]
@@ -101,54 +98,6 @@ impl StoreBackedHandler {
         one(self
             .turned(&self.version, &presented.versions.stored, vec![object])
             .await?)
-    }
-
-    /// Write `.status` through this version. `edit` is given the object as
-    /// this version shows it and answers it with the new status.
-    ///
-    /// The whole object is written and not its status alone: the one that is
-    /// there may still be in an older version, and half of it in another
-    /// would be neither.
-    pub(super) async fn write_shown_status(
-        &self,
-        key: &ResourceKey,
-        name: &str,
-        pinned: Option<Revision>,
-        edit: impl Fn(&Value) -> Result<Value, ApiError>,
-    ) -> Result<Value, ApiError> {
-        for _ in 0..STATUS_ATTEMPTS {
-            let (live, meta) = self
-                .store
-                .get_with_meta(key)
-                .await
-                .ok_or_else(|| ApiError::NotFound([self.kind.as_str(), "/", name].concat()))?;
-            if pinned.is_some_and(|rv| rv != meta.mod_revision) {
-                break;
-            }
-            let shown = self.one_shown(live).await?;
-            let status = edit(&shown)?.get("status").cloned();
-            let mut next = shown;
-            if let Some(next) = next.as_object_mut() {
-                match status.filter(|s| !s.is_null()) {
-                    Some(status) => next.insert("status".into(), status),
-                    None => next.remove("status"),
-                };
-            }
-            let result = self
-                .store
-                .propose(ResourceCommand::Put {
-                    key: key.clone(),
-                    value: self.as_stored(next).await?,
-                    expected: Some(meta.mod_revision),
-                    reason: Reason::Operator,
-                })
-                .await
-                .map_err(|e| ApiError::StorageError(e.to_string()))?;
-            if result.op != ResourceOp::Conflict {
-                return self.get(key.namespace.as_deref(), name).await;
-            }
-        }
-        Err(self.rv_conflict(name, pinned))
     }
 }
 
