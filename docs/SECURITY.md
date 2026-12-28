@@ -136,6 +136,21 @@ Every create, update and delete is put to the admission webhooks installed in th
 
 `runtime.admission_webhooks` is `enforce` by default. `audit` asks each one as a dry run while the write goes on, and logs once each thing it would have refused or changed: read that log before enforcing on a system that ran without this. `off` asks none. `runtime.admission_policies` is the same choice about the policies.
 
+## Whose turn it is
+
+`runtime.requests_at_once` requests run at once on a member (600, upstream's sum). The seats are shared out by the cluster's `PriorityLevelConfiguration`s, and a `FlowSchema` says which level a request belongs to. A new cluster gets upstream's levels and schemas; one that is there already is left as it was set.
+
+| | |
+|---|---|
+| ✅ a level that is full | its requests wait in lines dealt by caller, and the line that has had the least of the server goes next; or they are turned away, if the level says so |
+| ✅ turned away | 429 with `Retry-After: 1`: no seat, a full line, or 15 seconds of waiting |
+| ✅ lending | a level's idle seats are used by others, up to what it lends and what they may borrow |
+| ✅ no seat taken | an exec, an attach, a port-forward, a proxy and a log; an open watch, once it has started |
+| ✅ who is it | `X-Kubernetes-PF-FlowSchema-UID` and `X-Kubernetes-PF-PriorityLevel-UID` on each answer |
+| ⚪ not yet | a list of many objects takes one seat, where upstream's takes up to ten; the `apiserver_flowcontrol_*` metrics |
+
+`runtime.requests_at_once: 0` turns it off: every request runs at once.
+
 ## What a namespace may hold
 
 | | |

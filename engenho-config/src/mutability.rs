@@ -321,6 +321,7 @@ fn build() -> Vec<LeafSpec> {
         owner_collection => restart,
         custom_versions => restart,
         aggregation => restart,
+        requests_at_once => restart,
         admission_webhooks => restart,
         admission_policies => restart,
         namespace_limits => restart,

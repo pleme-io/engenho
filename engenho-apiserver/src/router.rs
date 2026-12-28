@@ -153,6 +153,8 @@ pub struct RouterState {
     /// Sends the groups other servers serve to them; `None` ⇒ only what
     /// engenho serves itself is served.
     pub aggregator: Option<Arc<crate::aggregated::Aggregator>>,
+    /// Makes requests take turns; `None` ⇒ each runs at once.
+    pub fairness: Option<Arc<crate::fairness::Fairness>>,
     /// The API audit log, wrapped around every route by [`build`].
     ///
     /// `None` ⇒ nothing is recorded. The runtime installs one unless
@@ -259,6 +261,7 @@ impl RouterState {
             health_reasons: crate::health::FailureReasons::default(),
             metrics_source: None,
             aggregator: None,
+            fairness: None,
             audit_log: None,
             cert_renewals: None,
             api_face: engenho_types::ApiFace::VENDORED,
@@ -358,6 +361,14 @@ impl RouterState {
     #[must_use]
     pub fn with_aggregator(mut self, aggregator: Arc<crate::aggregated::Aggregator>) -> Self {
         self.aggregator = Some(aggregator);
+        self
+    }
+
+    /// Make requests take turns. Builder style, before any clone of this
+    /// state, because [`build`] reads it once.
+    #[must_use]
+    pub fn with_fairness(mut self, fairness: Arc<crate::fairness::Fairness>) -> Self {
+        self.fairness = Some(fairness);
         self
     }
 
@@ -507,6 +518,7 @@ pub fn build(state: RouterState) -> Router {
     let audit_log = state.audit_log.clone();
     let batch_protobuf = state.batch_protobuf;
     let aggregator = state.aggregator.clone();
+    let fairness = state.fairness.clone();
     let router = build_routes(state).layer(axum::middleware::from_fn(tell_what_was_said));
     let router = match aggregator {
         Some(aggregator) => router.layer(axum::middleware::from_fn(
@@ -526,22 +538,31 @@ pub fn build(state: RouterState) -> Router {
     //      `watch`) into `Extension<RequestInfo>`; upstream runs
     //      `WithRequestInfo` before authentication too.
     //   2. authn — populates `Extension<UserInfo>`.
-    //   3. authz — judges the stored RequestInfo as that user.
+    //   3. fairness — holds the request until that user has a seat for it.
+    //   4. authz — judges the stored RequestInfo as that user.
     //
-    // All three wrap the WHOLE route table (discovery + SAR + health + the
+    // All four wrap the WHOLE route table (discovery + SAR + health + the
     // fallback), and every route comes from `route_table`, so no route can be
     // reached without a classification. Dispatch reads the same stored value
     // (the `ResourceCoords` / `RequestInfo` extractors), so what authz judged
     // is what runs. The always-allow check is the first branch inside the
     // authz middleware after the lookup (health/version are pre-authz so they
     // work with an unseeded RBAC store).
-    let router = router
-        .layer(axum::middleware::from_fn(
+    let router = router.layer(axum::middleware::from_fn(
+        move |req: axum::http::Request<Body>, next: axum::middleware::Next| {
+            let authorizer = authorizer.clone();
+            async move { authz_middleware(authorizer, req, next).await }
+        },
+    ));
+    let router = match fairness {
+        Some(fairness) => router.layer(axum::middleware::from_fn(
             move |req: axum::http::Request<Body>, next: axum::middleware::Next| {
-                let authorizer = authorizer.clone();
-                async move { authz_middleware(authorizer, req, next).await }
+                crate::fairness::take_turns(fairness.clone(), req, next)
             },
-        ))
+        )),
+        None => router,
+    };
+    let router = router
         .layer(axum::middleware::from_fn(
             move |req: axum::http::Request<Body>, next: axum::middleware::Next| {
                 let authenticator = authenticator.clone();

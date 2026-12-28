@@ -1,7 +1,10 @@
 //! ADVERTISED-BUT-INERT KINDS — making a no-op say so.
 //!
 //! `APIService` is one of them only with `runtime.aggregation: off`; its
-//! server is asked otherwise ([`crate::aggregated`]).
+//! server is asked otherwise ([`crate::aggregated`]). `FlowSchema` and
+//! `PriorityLevelConfiguration` are two only with
+//! `runtime.requests_at_once: 0`; a schema is told otherwise whether its
+//! level exists, as upstream's `Dangling` says it.
 //!
 //! ★ THE GAP THIS CLOSES. Three kinds are in the catalog and therefore in
 //! discovery, and nothing implements their behaviour: `APIService` (no
@@ -363,6 +366,45 @@ pub struct ServedCapabilityController {
     store: Arc<StoreMesh>,
     ask: Option<Arc<dyn AskRemote>>,
     answered: Answered,
+    fair: bool,
+}
+
+const DANGLING: &str = "Dangling";
+
+/// The conditions of a flow schema whose level exists or does not, keeping
+/// the time of one that says the same already.
+fn dangling(schema: &Value, levels: &[String], now: &str) -> Value {
+    let wants = schema
+        .pointer("/spec/priorityLevelConfiguration/name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let found = levels.iter().any(|level| level == wants);
+    let (status, reason, ends) = if found {
+        ("False", "Found", "\" and it exists")
+    } else {
+        ("True", "NotFound", "\" but there is no such object")
+    };
+    let since = schema
+        .pointer("/status/conditions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|had| had["type"] == DANGLING && had["status"] == status)
+        .and_then(|had| had["lastTransitionTime"].as_str())
+        .unwrap_or(now);
+    let message = [
+        "This FlowSchema references the PriorityLevelConfiguration object named \"",
+        wants,
+        ends,
+    ]
+    .concat();
+    json!([{
+        "type": DANGLING,
+        "status": status,
+        "reason": reason,
+        "message": message,
+        "lastTransitionTime": since,
+    }])
 }
 
 impl ServedCapabilityController {
@@ -373,7 +415,57 @@ impl ServedCapabilityController {
             store,
             ask: None,
             answered: Answered::default(),
+            fair: false,
         }
+    }
+
+    /// The API server shares its seats out by these objects.
+    #[must_use]
+    pub fn with_priority_and_fairness(mut self) -> Self {
+        self.fair = true;
+        self
+    }
+
+    async fn say_which_levels_exist(
+        &self,
+        now: &str,
+        report: &mut ReconcileReport,
+    ) -> Result<(), ControllerError> {
+        let of = |kind: InertKind| {
+            let (group, version) = kind.group_version();
+            self.store.list(group, version, kind.kind_name(), None)
+        };
+        let levels = of(InertKind::PriorityLevelConfiguration).await;
+        let schemas = of(InertKind::FlowSchema).await;
+        report.objects_examined += levels.len() + schemas.len();
+        let names: Vec<String> = levels.iter().map(|(key, _)| key.name.clone()).collect();
+        let desired = schemas
+            .into_iter()
+            .map(|(key, schema)| {
+                let says = dangling(&schema, &names, now);
+                (key, schema, says)
+            })
+            .chain(
+                levels
+                    .into_iter()
+                    .filter(|(_, level)| level.pointer("/status/conditions").is_some())
+                    .map(|(key, level)| (key, level, json!([]))),
+            );
+        for (key, object, conditions) in desired {
+            if object.pointer("/status/conditions") == Some(&conditions) {
+                continue;
+            }
+            let applied = self
+                .store
+                .propose(ResourceCommand::patch(
+                    key,
+                    json!({ "status": { "conditions": conditions } }),
+                    Reason::Controller,
+                ))
+                .await?;
+            report.record(Effect::of(applied.op));
+        }
+        Ok(())
     }
 
     /// Groups other servers serve are reached: an `APIService` says whether
@@ -412,8 +504,15 @@ impl Controller for ServedCapabilityController {
         if let Some(ask) = &self.ask {
             say_which_are_reached(&self.store, ask.as_ref(), &self.answered, &mut report).await;
         }
+        if self.fair {
+            self.say_which_levels_exist(&now, &mut report).await?;
+        }
         for kind in InertKind::all() {
-            if self.ask.is_some() && kind == InertKind::ApiService {
+            let served = match kind {
+                InertKind::ApiService => self.ask.is_some(),
+                InertKind::FlowSchema | InertKind::PriorityLevelConfiguration => self.fair,
+            };
+            if served {
                 continue;
             }
             let (group, version) = kind.group_version();
@@ -473,6 +572,21 @@ mod producer_tests {
         store.initialize_singleton().await.unwrap();
         assert!(store.wait_for_leadership(Duration::from_secs(3)).await);
         store
+    }
+
+    #[test]
+    fn a_schema_is_told_whether_its_level_exists() {
+        let mut schema = json!({ "spec": { "priorityLevelConfiguration": { "name": "a" } } });
+        let first = dangling(&schema, &["a".into()], "then");
+        assert_eq!(first[0]["status"], "False");
+        schema["status"] = json!({ "conditions": first });
+        assert_eq!(dangling(&schema, &["a".into()], "now"), first);
+        let gone = dangling(&schema, &["b".into()], "now");
+        assert_eq!(
+            (&gone[0]["status"], &gone[0]["reason"]),
+            (&json!("True"), &json!("NotFound"))
+        );
+        assert_eq!(gone[0]["lastTransitionTime"], "now");
     }
 
     #[tokio::test]

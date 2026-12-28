@@ -40,6 +40,7 @@ pub mod defaulting;
 pub mod discovery;
 pub mod error;
 pub mod eviction;
+pub mod fairness;
 pub mod field_validation;
 pub mod handler;
 pub mod health;

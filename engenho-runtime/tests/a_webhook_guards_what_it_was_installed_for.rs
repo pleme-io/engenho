@@ -4,6 +4,7 @@ mod support;
 
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -42,6 +43,8 @@ async fn answer(State(seen): State<Seen>, uri: Uri, Json(review): Json<Value>) -
             response["patch"] =
                 json!(base64::engine::general_purpose::STANDARD.encode(ops.to_string()));
         }
+    } else if uri.path() == "/slow" {
+        tokio::time::sleep(Duration::from_millis(100)).await;
     } else if uri.path() == "/parts" {
         let object = &asked["object"];
         if object["spec"]["replicas"] == 9 || object.to_string().contains("forbidden") {
@@ -142,6 +145,31 @@ impl Api {
         (answer.status(), answer.json().await.unwrap_or(Value::Null))
     }
 
+    /// The same server as an account of `default` sees it.
+    async fn account(&self, name: &str) -> Arc<Self> {
+        let accounts = "/api/v1/namespaces/default/serviceaccounts";
+        self.make(
+            accounts,
+            &json!({ "apiVersion": "v1", "kind": "ServiceAccount", "metadata": { "name": name } }),
+        )
+        .await;
+        let (status, made) = self
+            .send(
+                Method::POST,
+                &[accounts, "/", name, "/token"].concat(),
+                Some(&json!({
+                    "apiVersion": "authentication.k8s.io/v1", "kind": "TokenRequest", "spec": {}
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        Arc::new(Self {
+            client: self.client.clone(),
+            at: self.at,
+            token: made["status"]["token"].as_str().unwrap().to_string(),
+        })
+    }
+
     async fn make(&self, path: &str, body: &Value) {
         let (status, said) = self.send(Method::POST, path, Some(body)).await;
         assert_eq!(status, StatusCode::CREATED, "{path}: {said}");
@@ -161,6 +189,10 @@ const PODS: &str = "/api/v1/namespaces/default/pods";
 const HOOKS: &str = "/apis/admissionregistration.k8s.io/v1";
 
 async fn boot(dir: &Path, webhooks: AdmissionWebhooks) -> (Runtime, Api) {
+    boot_with(dir, |cfg| cfg.runtime.admission_webhooks = webhooks).await
+}
+
+async fn boot_with(dir: &Path, edit: impl FnOnce(&mut EngenhoConfig)) -> (Runtime, Api) {
     let mut cfg = EngenhoConfig::prescribed_default();
     cfg.runtime.listen_addr = "127.0.0.1:0".into();
     support::place(&mut cfg, dir);
@@ -168,7 +200,7 @@ async fn boot(dir: &Path, webhooks: AdmissionWebhooks) -> (Runtime, Api) {
     cfg.runtime.kubelet_backend = KubeletBackendKind::Fake;
     cfg.runtime.leadership_timeout_seconds = 10;
     cfg.runtime.tls.enabled = false;
-    cfg.runtime.admission_webhooks = webhooks;
+    edit(&mut cfg);
     cfg.controllers.enable.deployment = true;
     cfg.controllers.enable.replicaset = true;
     cfg.controllers.fallback_interval_seconds = 1;
@@ -748,4 +780,133 @@ async fn a_namespace_given_a_share_is_refused_past_it() {
         "2"
     );
     rt.shutdown().await.unwrap();
+}
+
+const MAPS: &str = "/api/v1/namespaces/default/configmaps";
+
+/// `many` configmaps written at once by `who`; each counts itself in `done`.
+fn flood(
+    who: &Arc<Api>,
+    round: &'static str,
+    many: usize,
+    done: &Arc<AtomicUsize>,
+) -> tokio::task::JoinSet<reqwest::Response> {
+    let mut writers = tokio::task::JoinSet::new();
+    for n in 0..many {
+        let (who, done) = (who.clone(), done.clone());
+        writers.spawn(async move {
+            let name = [round, "-", &n.to_string()].concat();
+            let map = json!({
+                "apiVersion": "v1", "kind": "ConfigMap",
+                "metadata": { "name": name }
+            });
+            let answer = who
+                .client
+                .post(["http://", &who.at.to_string(), MAPS].concat())
+                .bearer_auth(&who.token)
+                .json(&map)
+                .send()
+                .await
+                .unwrap();
+            done.fetch_add(1, Ordering::SeqCst);
+            answer
+        });
+    }
+    writers
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_busy_caller_cannot_starve_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let guard = Guard::stand().await;
+    let (rt, api) = boot_with(dir.path(), |cfg| cfg.runtime.requests_at_once = 8).await;
+    publish(&api, "guard", guard.server.local_addr()).await;
+    api.make(
+        "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings",
+        &json!({
+            "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
+            "metadata": { "name": "accounts" },
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole",
+                "name": "cluster-admin"
+            },
+            "subjects": [{
+                "apiGroup": "rbac.authorization.k8s.io", "kind": "Group",
+                "name": "system:serviceaccounts:default"
+            }]
+        }),
+    )
+    .await;
+    let busy = api.account("busy").await;
+    let quiet = api.account("quiet").await;
+    let mut slow = guard.configuration("ValidatingWebhookConfiguration", "/slow", "guard", true);
+    slow["webhooks"][0]["rules"][0]["resources"] = json!(["configmaps"]);
+    api.make(&[HOOKS, "/validatingwebhookconfigurations"].concat(), &slow)
+        .await;
+
+    let done = Arc::new(AtomicUsize::new(0));
+    let mut writers = flood(&busy, "first", 80, &done);
+    while done.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let lease = json!({
+        "apiVersion": "coordination.k8s.io/v1", "kind": "Lease",
+        "metadata": { "name": "busy" }, "spec": { "holderIdentity": "busy" }
+    });
+    busy.make(
+        "/apis/coordination.k8s.io/v1/namespaces/default/leases",
+        &lease,
+    )
+    .await;
+    let at_lease = done.load(Ordering::SeqCst);
+    for _ in 0..4 {
+        let (status, _) = quiet.send(Method::GET, PODS, None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let at_quiet = done.load(Ordering::SeqCst);
+    assert!(at_lease < 20, "a lease waited for {at_lease} of 80");
+    assert!(at_quiet < 60, "another caller waited for {at_quiet} of 80");
+    while let Some(answer) = writers.join_next().await {
+        let answer = answer.unwrap();
+        assert_eq!(answer.status(), StatusCode::CREATED);
+        assert!(
+            answer
+                .headers()
+                .contains_key("x-kubernetes-pf-flowschema-uid")
+        );
+    }
+
+    let flow = "/apis/flowcontrol.apiserver.k8s.io/v1";
+    let low = [flow, "/prioritylevelconfigurations/workload-low"].concat();
+    let (_, mut level) = api.send(Method::GET, &low, None).await;
+    level["spec"]["limited"]["limitResponse"] = json!({ "type": "Reject" });
+    let (status, said) = api.send(Method::PUT, &low, Some(&level)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let mut turned_away = 0;
+    for answer in flood(&busy, "second", 30, &done).join_all().await {
+        if answer.status() == StatusCode::CREATED {
+            continue;
+        }
+        assert_eq!(answer.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(answer.headers()["retry-after"], "1");
+        let said: Value = answer.json().await.unwrap();
+        assert_eq!(said["reason"], "TooManyRequests");
+        turned_away += 1;
+    }
+    assert!((1..30).contains(&turned_away), "{turned_away} of 30");
+
+    let schema = [flow, "/flowschemas/service-accounts"].concat();
+    let mut says = Value::Null;
+    for _ in 0..100 {
+        (_, says) = api.send(Method::GET, &schema, None).await;
+        if says["status"]["conditions"][0]["type"] == "Dangling" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(says["status"]["conditions"][0]["status"], "False", "{says}");
+
+    rt.shutdown().await.unwrap();
+    guard.server.shutdown().await.unwrap();
 }

@@ -822,6 +822,13 @@ pub struct RuntimeConfig {
     #[allow(missing_docs)]
     #[serde(default)]
     pub aggregation: Aggregation,
+    /// How many API requests this member runs at once. They are shared out
+    /// among the priority levels, and a request with no seat waits its turn.
+    /// An open watch, a log and an exec take none. Zero: every request runs
+    /// at once, and the priority levels are stored and mean nothing. The
+    /// default is upstream's 600.
+    #[serde(default = "requests_at_once")]
+    pub requests_at_once: u32,
     #[allow(missing_docs)]
     #[serde(default)]
     pub admission_webhooks: AdmissionWebhooks,
@@ -897,6 +904,10 @@ pub struct RuntimeConfig {
     pub tls: TlsConfig,
 }
 
+const fn requests_at_once() -> u32 {
+    600
+}
+
 impl TieredConfig for RuntimeConfig {
     fn bare() -> Self {
         Self {
@@ -934,6 +945,7 @@ impl TieredConfig for RuntimeConfig {
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
+            requests_at_once: requests_at_once(),
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
@@ -1026,6 +1038,7 @@ impl TieredConfig for RuntimeConfig {
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
+            requests_at_once: requests_at_once(),
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
@@ -1116,6 +1129,7 @@ impl TieredConfig for RuntimeConfig {
             owner_collection: self.owner_collection,
             custom_versions: self.custom_versions,
             aggregation: self.aggregation,
+            requests_at_once: self.requests_at_once,
             admission_webhooks: self.admission_webhooks,
             admission_policies: self.admission_policies,
             namespace_limits: self.namespace_limits,
@@ -1454,6 +1468,7 @@ mod tests {
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
+            requests_at_once: requests_at_once(),
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,

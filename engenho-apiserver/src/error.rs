@@ -121,6 +121,10 @@ pub enum ApiError {
     /// Upstream's 413 `RequestEntityTooLarge`.
     #[error("{0}")]
     TooLarge(String),
+    /// Upstream's 429 for a request its priority level has no room for
+    /// ([`crate::fairness`]).
+    #[error("too many requests, please try again later")]
+    TooManyRequests,
 }
 
 /// Stable kind tag used in error JSON for clients to dispatch on.
@@ -144,6 +148,7 @@ pub enum ErrorKind {
     ServiceUnavailable,
     DisruptionBudget,
     TooLarge,
+    TooManyRequests,
     MethodNotAllowed,
 }
 
@@ -169,6 +174,7 @@ impl ApiError {
             Self::ServiceUnavailable(_) => ErrorKind::ServiceUnavailable,
             Self::DisruptionBudget(_) => ErrorKind::DisruptionBudget,
             Self::TooLarge(_) => ErrorKind::TooLarge,
+            Self::TooManyRequests => ErrorKind::TooManyRequests,
             Self::MethodNotAllowed(_) => ErrorKind::MethodNotAllowed,
         }
     }
@@ -199,7 +205,7 @@ impl ApiError {
             Self::TooLargeResourceVersion(_) => StatusCode::GATEWAY_TIMEOUT,
             Self::Internal(_) | Self::StorageError(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-            Self::DisruptionBudget(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::DisruptionBudget(_) | Self::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
             Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::MethodNotAllowed(_) => StatusCode::METHOD_NOT_ALLOWED,
         }
@@ -438,7 +444,7 @@ impl ApiError {
             Self::TooLargeResourceVersion(_) => "Timeout",
             Self::Internal(_) => "InternalError",
             Self::StorageError(_) | Self::ServiceUnavailable(_) => "ServiceUnavailable",
-            Self::DisruptionBudget(_) => "TooManyRequests",
+            Self::DisruptionBudget(_) | Self::TooManyRequests => "TooManyRequests",
             Self::TooLarge(_) => "RequestEntityTooLarge",
             Self::MethodNotAllowed(_) => "MethodNotAllowed",
         }
@@ -489,6 +495,16 @@ impl ApiError {
                 }),
             )
             .to_value(),
+            Self::TooManyRequests => K8sStatus::failure(
+                code,
+                self.reason(),
+                self.to_string(),
+                self.retry_after_seconds()
+                    .map(|retry_after_seconds| RetryAfterDetails {
+                        retry_after_seconds,
+                    }),
+            )
+            .to_value(),
             Self::DisruptionBudget(cause) => K8sStatus::failure(
                 code,
                 self.reason(),
@@ -512,6 +528,7 @@ impl ApiError {
             Self::TooLargeResourceVersion(_) => {
                 Some(crate::list_floor::TOO_LARGE_RETRY_AFTER_SECONDS)
             }
+            Self::TooManyRequests => Some(1),
             _ => None,
         }
     }

@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 48 | 150 | 16 | 0 |
+| 49 | 149 | 15 | 0 |
 
 ```mermaid
 flowchart LR
@@ -298,7 +298,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 flowchart TD
   trial["trial · 5<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
-  face["face · 6<br/>a program written for Kubernetes finds what it was promised"]
+  face["face · 5<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
@@ -364,7 +364,6 @@ flowchart TD
 - ⚪ **a policy written as expressions may change an object**. A `MutatingAdmissionPolicy` is not served; a webhook can do what it does.
 - ⚪ **an exec on a group served by another server is carried**. A connection that is taken over is refused there today; a request, a watch and a log are passed on.
 - ⚪ **the schemas of a group served by another server are shown**. The OpenAPI documents hold what engenho serves itself; discovery already lists both.
-- ⚪ **one busy caller cannot starve the rest**. Callers wait in their own lines, and leases and nodes go first.
 
 ### inception: a system starts from nothing, and a second is introduced to it
 
@@ -556,7 +555,6 @@ Read from the code. When the code changes, the check says so.
 | the whole state is written to disk again and again | `engenho-store/src/fjall_store.rs` | one change writes one change to disk |
 | the whole state is held in memory | `engenho-store/src/state.rs` | what is stored may be larger than memory |
 | the history a watch goes on from is lost at a restart | `engenho-store/src/state.rs` | a watch goes on after a restart |
-| callers have no lines of their own, so one can starve the rest | `engenho-apiserver/src` | one busy caller cannot starve the rest |
 | the etcd door refuses every write | `engenho-etcd/src/server.rs` | a kube apiserver we did not write runs on engenho |
 
 ## Decided
@@ -793,6 +791,7 @@ Each is held by a test of the same name.
 | truth | And about a scale, an eviction and a token: what is written or opened under an object is put to the guards whose rules name that part. |
 | truth | `ValidatingAdmissionPolicy`, judged in the process; a warning reaches whoever asked. |
 | truth | `ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go. |
+| truth | Callers wait in their own lines, by `FlowSchema` and `PriorityLevelConfiguration`; leases go first. |
 | truth | For its status too; what was stored before its rule can still be changed elsewhere. |
 | truth | A condition that has no answer refuses the request, unless the webhook says it may be done without. |
 | truth | An object written in one version is shown in the version the rules name, and what the webhook changes is converted back. |

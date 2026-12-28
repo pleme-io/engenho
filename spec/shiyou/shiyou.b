@@ -341,6 +341,11 @@ def promises()
       ],
       [
         :truth,
+        "one busy caller cannot starve the rest",
+        "Callers wait in their own lines, by `FlowSchema` and `PriorityLevelConfiguration`; leases go first."
+      ],
+      [
+        :truth,
         "a rule a custom kind declares about its fields is kept",
         "For its status too; what was stored before its rule can still be changed elsewhere."
       ],
@@ -484,13 +489,6 @@ def claims()
         "The ring is never persisted",
         :there,
         "a watch goes on after a restart"
-      ],
-      [
-        "callers have no lines of their own, so one can starve the rest",
-        "engenho-apiserver/src",
-        "FlowSchema",
-        :gone,
-        "one busy caller cannot starve the rest"
       ],
       [
         "the etcd door refuses every write",

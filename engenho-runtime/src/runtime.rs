@@ -520,6 +520,12 @@ impl Runtime {
             Some(aggregator) => router_state.with_aggregator(aggregator.clone()),
             None => router_state,
         };
+        let router_state = match boot.requests_at_once {
+            0 => router_state,
+            seats => router_state.with_fairness(Arc::new(
+                engenho_apiserver::fairness::Fairness::new(store.clone(), seats),
+            )),
+        };
         let router_state = match boot.api_audit {
             engenho_config::ApiAudit::Record => {
                 router_state.with_audit_log(Arc::new(engenho_apiserver::audit::AuditLog::open(
@@ -1224,6 +1230,37 @@ async fn seed_cluster(
     //    Then the snapshot CRDs, so the VolumeSnapshot controller spawned
     //    below is watching kinds this cluster actually serves.
     seed_snapshot_crds(store).await?;
+    if boot.requests_at_once > 0 {
+        seed_priority_levels(store).await?;
+    }
+    Ok(())
+}
+
+/// Give a cluster upstream's priority levels and flow schemas. One that is
+/// already there is left as somebody set it.
+async fn seed_priority_levels(store: &StoreMesh) -> Result<(), RuntimeError> {
+    use engenho_apiserver::fairness::given;
+    for (kind, objects) in [
+        (given::PRIORITY_LEVEL, given::levels()),
+        (given::FLOW_SCHEMA, given::schemas()),
+    ] {
+        for mut value in objects {
+            let name = value["metadata"]["name"].as_str().unwrap_or_default();
+            let key = ResourceKey::cluster_scoped(given::GROUP, "v1", kind, name.to_string());
+            if store.get(&key).await.is_some() {
+                continue;
+            }
+            stamp_creation_timestamp_value(&mut value);
+            store
+                .propose(ResourceCommand::Put {
+                    key,
+                    value,
+                    expected: None,
+                    reason: Reason::Operator,
+                })
+                .await?;
+        }
+    }
     Ok(())
 }
 
@@ -4311,17 +4348,22 @@ impl Parts {
                 DeclaredHere::new(self.scheduler.clone(), Reads::of(SCHEDULER_READS)),
             ),
             // Served-capability honesty: truthful status conditions on the
-            // kinds engenho advertises in discovery but does not implement
-            // (FlowSchema, PriorityLevelConfiguration), and on every
-            // APIService whether the server it names answers.
+            // kinds engenho advertises in discovery but was told not to
+            // serve, on every FlowSchema whether its level exists, and on
+            // every APIService whether the server it names answers.
             Driver::ServedCapability => self.watch(driver, {
                 let served =
                     engenho_controllers::served_capability::ServedCapabilityController::new(
                         store.clone(),
                     );
-                match &self.router.aggregator {
+                let served = match &self.router.aggregator {
                     Some(ask) => served.with_aggregation(ask.clone()),
                     None => served,
+                };
+                if self.boot.requests_at_once > 0 {
+                    served.with_priority_and_fairness()
+                } else {
+                    served
                 }
             }),
             // NetworkPolicy: translate every policy into enforcer rules AND

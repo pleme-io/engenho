@@ -354,6 +354,13 @@ in
         both are left alone, and what would have been refused is logged once.
         `off`: neither is read.
       '';
+      requestsAtOnce = optional types.ints.unsigned ''
+        How many API requests a node runs at once. They are shared out among
+        the priority levels, and a request with no seat waits its turn. An
+        open watch, a log and an exec take none. engenho's default is
+        upstream's 600. `0`: every request runs at once, and a
+        `PriorityLevelConfiguration` means nothing.
+      '';
       aggregation = optional (types.enum [ "served" "off" ]) ''
         Whether an API group another server serves is reached through
         engenho. `served` (engenho's default): a request for a group an
@@ -879,6 +886,7 @@ in
         custom_versions = cfg.runtime.customVersions;
         aggregation = cfg.runtime.aggregation;
         admission_webhooks = cfg.runtime.admissionWebhooks;
+        requests_at_once = cfg.runtime.requestsAtOnce;
         admission_policies = cfg.runtime.admissionPolicies;
         namespace_limits = cfg.runtime.namespaceLimits;
         stored_crds = cfg.runtime.storedCrds;

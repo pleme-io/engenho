@@ -563,7 +563,7 @@ fn resource_name_matches(resource_names: &[String], name: Option<&str>) -> bool 
 /// So `/apis/*` grants `/apis/v1` and `/apis/` but not `/apis`, which a rule
 /// must list on its own (the bootstrap roles do), and `/foo*` grants
 /// `/foobar`.
-fn non_resource_url_matches(pat: &str, url: &str) -> bool {
+pub(crate) fn non_resource_url_matches(pat: &str, url: &str) -> bool {
     pat == "*" || pat == url || (pat.ends_with('*') && url.starts_with(pat.trim_end_matches('*')))
 }
 

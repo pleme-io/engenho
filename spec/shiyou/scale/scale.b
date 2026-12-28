@@ -500,7 +500,7 @@ def rungs()
     },
     {
       name: :face,
-      owes: 6,
+      owes: 5,
       gives: "a program written for Kubernetes finds what it was promised"
     },
     {
@@ -674,12 +674,6 @@ def owed()
         :face,
         "the schemas of a group served by another server are shown",
         "The OpenAPI documents hold what engenho serves itself; discovery already lists both.",
-        []
-      ],
-      [
-        :face,
-        "one busy caller cannot starve the rest",
-        "Callers wait in their own lines, and leases and nodes go first.",
         []
       ],
       [
