@@ -194,6 +194,21 @@ def promises()
         "It has not heard yet, which is not the same as silence."
       ],
       [
+        :truth,
+        "a status that can be seen again is not kept by the quorum",
+        "Load, readiness and conditions are told, and told again after a loss. A kept write on the same object carries what it was made on."
+      ],
+      [
+        :truth,
+        "what clients saw is judged against one order",
+        "Clients write, read and watch while links are cut and leaders change. Each write has its own number, so every answer can be checked against the order the members ended with."
+      ],
+      [
+        :truth,
+        "the judge names a planted fault",
+        "A judge that never says no proves nothing."
+      ],
+      [
         :judgement,
         "a cluster controller stands by on a learner and runs on the leader",
         "One copy of each cluster loop acts at a time."
@@ -355,11 +370,11 @@ def claims()
         "a watch goes on after a restart"
       ],
       [
-        "every write goes the strict way, and asking for another is refused",
+        "a class of state cannot be given its own way of travelling",
         "engenho-runtime/src/boot_config.rs",
         "Unhonoured::ConsistencyTier {",
         :there,
-        "a status that can be seen again is not kept by the quorum"
+        "a setting puts any class back on the strict log"
       ],
       [
         "callers have no lines of their own, so one can starve the rest",

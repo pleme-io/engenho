@@ -484,7 +484,7 @@ end
 @doc """
 rungs: the steps in the order they are built, each with what a person can do after it. `owes` is how many debts it has, so one cannot be dropped in silence: paying it or adding one changes this number too.
 
-    length(rungs) #=> 17
+    length(rungs) #=> 18
 """
 def rungs()
   [
@@ -495,8 +495,13 @@ def rungs()
     },
     {
       name: :light,
-      owes: 4,
+      owes: 3,
       gives: "news stops waiting in line behind decisions"
+    },
+    {
+      name: :trial,
+      owes: 10,
+      gives: "what clients saw under faults is judged, and a rare failure can be played again"
     },
     {
       name: :keep,
@@ -581,12 +586,6 @@ def owed()
       ],
       [
         :light,
-        "a status that can be seen again is not kept by the quorum",
-        "Load, readiness and conditions are told, and told again after a loss.",
-        []
-      ],
-      [
-        :light,
         "an event is forgotten in time and never kept by the quorum",
         "It is light, with an hour to live.",
         []
@@ -595,13 +594,79 @@ def owed()
         :light,
         "a custom kind says how its state may travel",
         "Strict until its owner says otherwise, so a controller we never met is safe.",
-        ["a status that can be seen again is not kept by the quorum"]
+        []
       ],
       [
         :light,
         "a setting puts any class back on the strict log",
         "The light way can be turned off without a new binary.",
-        ["a status that can be seen again is not kept by the quorum"]
+        []
+      ],
+      [
+        :trial,
+        "a member that stops and starts again under faults loses nothing",
+        "The judged runs also stop members and start them on the disk they had.",
+        []
+      ],
+      [
+        :trial,
+        "members join and leave while the judge looks on",
+        "The set of voters changes under the same faults.",
+        ["a member that stops and starts again under faults loses nothing"]
+      ],
+      [
+        :trial,
+        "a disk that lies or fills up loses no kept write",
+        "A torn write, a sync that did not happen and a full disk are each played, and the member refuses rather than guesses.",
+        []
+      ],
+      [
+        :trial,
+        "a clock that jumps breaks no promise",
+        "Clocks move forward, back and at other speeds. A lease may end early, never late.",
+        []
+      ],
+      [
+        :trial,
+        "a member that stalls and wakes writes nothing as leader",
+        "It slept while another was chosen, and still believes that it leads.",
+        []
+      ],
+      [
+        :trial,
+        "a whole system runs again from one seed",
+        "Network, clock and disk are ours in the run, so a rare failure is played again until it is understood.",
+        [
+          "a clock that jumps breaks no promise",
+          "a disk that lies or fills up loses no kept write"
+        ]
+      ],
+      [
+        :trial,
+        "two versions serve one system while links are cut",
+        "Every release is tried beside the one before it.",
+        ["a member that stops and starts again under faults loses nothing"]
+      ],
+      [
+        :trial,
+        "each small protocol is tried in every order",
+        "Joining, handing over and splitting have few steps, so every order of them can be walked.",
+        []
+      ],
+      [
+        :trial,
+        "the binary we ship is judged from outside",
+        "Clients on the Kubernetes and etcd doors, faults on real machines, and a judge that we did not write.",
+        ["two versions serve one system while links are cut"]
+      ],
+      [
+        :trial,
+        "light writes are on from the first start",
+        "They stay off until the judge has let them pass.",
+        [
+          "a member that stops and starts again under faults loses nothing",
+          "a member that stalls and wakes writes nothing as leader"
+        ]
       ],
       [
         :keep,

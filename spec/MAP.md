@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 22 | 150 | 20 | 0 |
+| 25 | 159 | 20 | 0 |
 
 ```mermaid
 flowchart LR
@@ -296,7 +296,8 @@ In building order. The name is the test that will hold it. An arrow means a step
 ```mermaid
 flowchart TD
   measure["measure · 1<br/>the size and speed of one store are known"]
-  light["light · 4<br/>news stops waiting in line behind decisions"]
+  light["light · 3<br/>news stops waiting in line behind decisions"]
+  trial["trial · 10<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 7<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
@@ -344,10 +345,22 @@ flowchart TD
 
 ### light: news stops waiting in line behind decisions
 
-- ⚪ **a status that can be seen again is not kept by the quorum**. Load, readiness and conditions are told, and told again after a loss.
 - ⚪ **an event is forgotten in time and never kept by the quorum**. It is light, with an hour to live.
 - ⚪ **a custom kind says how its state may travel**. Strict until its owner says otherwise, so a controller we never met is safe.
 - ⚪ **a setting puts any class back on the strict log**. The light way can be turned off without a new binary.
+
+### trial: what clients saw under faults is judged, and a rare failure can be played again
+
+- ⚪ **a member that stops and starts again under faults loses nothing**. The judged runs also stop members and start them on the disk they had.
+- ⚪ **members join and leave while the judge looks on**. The set of voters changes under the same faults.
+- ⚪ **a disk that lies or fills up loses no kept write**. A torn write, a sync that did not happen and a full disk are each played, and the member refuses rather than guesses.
+- ⚪ **a clock that jumps breaks no promise**. Clocks move forward, back and at other speeds. A lease may end early, never late.
+- ⚪ **a member that stalls and wakes writes nothing as leader**. It slept while another was chosen, and still believes that it leads.
+- ⚪ **a whole system runs again from one seed**. Network, clock and disk are ours in the run, so a rare failure is played again until it is understood.
+- ⚪ **two versions serve one system while links are cut**. Every release is tried beside the one before it.
+- ⚪ **each small protocol is tried in every order**. Joining, handing over and splitting have few steps, so every order of them can be walked.
+- ⚪ **the binary we ship is judged from outside**. Clients on the Kubernetes and etcd doors, faults on real machines, and a judge that we did not write.
+- ⚪ **light writes are on from the first start**. They stay off until the judge has let them pass.
 
 ### keep: a store holds far more than its memory, and comes back from a copy
 
@@ -559,7 +572,7 @@ Read from the code. When the code changes, the check says so.
 | the whole state is written to disk again and again | `engenho-store/src/fjall_store.rs` | one change writes one change to disk |
 | the whole state is held in memory | `engenho-store/src/state.rs` | what is stored may be larger than memory |
 | the history a watch goes on from is lost at a restart | `engenho-store/src/state.rs` | a watch goes on after a restart |
-| every write goes the strict way, and asking for another is refused | `engenho-runtime/src/boot_config.rs` | a status that can be seen again is not kept by the quorum |
+| a class of state cannot be given its own way of travelling | `engenho-runtime/src/boot_config.rs` | a setting puts any class back on the strict log |
 | callers have no lines of their own, so one can starve the rest | `engenho-apiserver/src` | one busy caller cannot starve the rest |
 | the etcd door refuses every write | `engenho-etcd/src/server.rs` | a kube apiserver we did not write runs on engenho |
 | an admission webhook somebody installs is never called | `engenho-runtime/src/runtime.rs` | an admission webhook is called and its authority is checked |
@@ -771,6 +784,9 @@ Each is held by a test of the same name.
 | truth | The number was safe, but its memory holds what the store no longer does. |
 | truth | A node's lease is light. A leader's lease is a decision, and is kept. Off until `runtime.light_room` leaves numbers for it. |
 | truth | It has not heard yet, which is not the same as silence. |
+| truth | Load, readiness and conditions are told, and told again after a loss. A kept write on the same object carries what it was made on. |
+| truth | Clients write, read and watch while links are cut and leaders change. Each write has its own number, so every answer can be checked against the order the members ended with. |
+| truth | A judge that never says no proves nothing. |
 | judgement | One copy of each cluster loop acts at a time. |
 | judgement | A pod no node can take says so, in the condition a scaler reads. |
 | judgement | A cordoned node takes no new pod, and the reason is the true one. |

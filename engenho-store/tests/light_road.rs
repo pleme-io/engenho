@@ -338,3 +338,66 @@ async fn a_fact_that_cannot_be_seen_again_is_always_kept_by_the_quorum() {
     assert!(again.revision > newest, "{} after {newest}", again.revision);
     mesh.terminate().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_status_that_can_be_seen_again_is_not_kept_by_the_quorum() {
+    let meshes = three(ROOM).await;
+    let led = leader(&meshes).await;
+    let deployment = ResourceKey::namespaced("apps", "v1", "Deployment", "default", "d");
+    let body = json!({"spec": {"replicas": 1}, "status": {"readyReplicas": 0}});
+    meshes[led]
+        .propose(put(deployment.clone(), body))
+        .await
+        .unwrap();
+    let seen = |at: u64| {
+        ResourceCommand::patch(
+            deployment.clone(),
+            json!({"status": {"readyReplicas": at}}),
+            Reason::Controller,
+        )
+    };
+    meshes[led].propose(seen(1)).await.unwrap();
+
+    let before = meshes[led].last_applied_index().await;
+    let times = 10 * ROOM;
+    for at in 2..times + 2 {
+        let from = &meshes[usize::try_from(at).unwrap() % 3];
+        from.propose(seen(at)).await.unwrap();
+        let held = from.get(&deployment).await.unwrap();
+        assert_eq!(held["status"]["readyReplicas"], at, "read your own write");
+    }
+    let logged = meshes[led].last_applied_index().await - before;
+    assert!(
+        logged <= times / ROOM + 1,
+        "{times} statuses logged {logged}"
+    );
+
+    let asked = ResourceCommand::patch(
+        deployment.clone(),
+        json!({"spec": {"replicas": 5}}),
+        Reason::Operator,
+    );
+    let done = meshes[led].propose(asked).await.unwrap();
+    for mesh in &meshes {
+        assert!(mesh.wait_for_revision(Revision(done.revision), SOON).await);
+        let held = mesh.get(&deployment).await.unwrap();
+        assert_eq!(held["spec"]["replicas"], 5);
+        assert_eq!(held["status"]["readyReplicas"], times + 1);
+    }
+
+    let job = ResourceKey::namespaced("batch", "v1", "Job", "default", "j");
+    meshes[led]
+        .propose(put(job.clone(), json!({"spec": {}})))
+        .await
+        .unwrap();
+    let before = meshes[led].last_applied_index().await;
+    let ended = json!({"status": {"succeeded": 1}});
+    meshes[led]
+        .propose(ResourceCommand::patch(job, ended, Reason::Controller))
+        .await
+        .unwrap();
+    assert!(
+        meshes[led].last_applied_index().await > before,
+        "a job that ended is a fact"
+    );
+}
