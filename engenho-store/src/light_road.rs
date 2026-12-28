@@ -56,7 +56,10 @@ impl NewsGate {
             return;
         }
         let mut through = self.through.subscribe();
-        let _ = tokio::time::timeout(WAIT_FOR_NEWS, through.wait_for(|at| *at >= index)).await;
+        let heard = tokio::time::timeout(WAIT_FOR_NEWS, through.wait_for(|at| *at >= index)).await;
+        if heard.is_err() {
+            self.deaf();
+        }
     }
 
     pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
@@ -256,6 +259,7 @@ async fn tell_one(
     (peer, addr): (RaftNodeId, String),
 ) {
     let mut cursor = None;
+    let mut patience = NOT_YET_PAUSE;
     let mut metrics = raft.metrics();
     loop {
         told.borrow_and_update();
@@ -265,6 +269,9 @@ async fn tell_one(
         };
         let upto = news.upto;
         let answer = tokio::time::timeout(TELL_WITHIN, router.tell(peer, addr.clone(), news)).await;
+        if matches!(answer, Ok(Ok(_))) {
+            patience = NOT_YET_PAUSE;
+        }
         let pause = match answer {
             Ok(Ok(Heard::Taken)) => {
                 cursor = Some(upto);
@@ -278,7 +285,9 @@ async fn tell_one(
             Ok(Ok(Heard::Superseded)) => return,
             Ok(Err(TellFailed(reason))) => {
                 tracing::debug!(peer, reason, "light news was not told");
-                Some(TELLER_TICK)
+                let pause = patience;
+                patience = (patience * 2).min(TELLER_TICK);
+                Some(pause)
             }
             Err(_) => Some(TELLER_TICK),
         };
@@ -316,5 +325,22 @@ pub(crate) fn result_of(
         op: outcome.op,
         revision: catalog.revision().get(),
         patch_error: outcome.patch_error.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_member_that_waited_in_vain_waits_no_more_until_it_hears() {
+        let gate = NewsGate::default();
+        gate.heard(1);
+        gate.before(1).await;
+        assert!(gate.last().is_some(), "it heard what it waited for");
+        gate.before(2).await;
+        assert!(gate.last().is_none(), "every next entry would wait as long");
+        gate.heard(2);
+        assert!(gate.last().is_some());
     }
 }
