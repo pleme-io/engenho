@@ -427,7 +427,10 @@ impl Runtime {
             engenho_kubelet::kakoi::RootGrantAdmission::new(boot.native_security),
         );
         let admission = Arc::new(AdmissionChain::new(
-            vec![cluster_ip_hook, root_grant_hook, webhooks(boot, &store)],
+            [cluster_ip_hook, root_grant_hook]
+                .into_iter()
+                .chain(guards(boot, &store))
+                .collect(),
             AdmissionMode::FailClosed,
         ));
 
@@ -3945,16 +3948,19 @@ struct Parts {
 }
 
 /// The admission webhooks installed in the cluster.
-fn webhooks(boot: &BootConfig, store: &Arc<StoreMesh>) -> Arc<dyn AdmissionWebhook> {
+fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> [Arc<dyn AdmissionWebhook>; 2] {
+    use engenho_apiserver::webhook_admission::{installed_webhooks, policies_in_force};
+    use engenho_config::AdmissionWebhooks;
     use engenho_controllers::admission_webhook::Asks;
-    Arc::new(engenho_apiserver::webhook_admission::installed_webhooks(
-        store,
-        match boot.admission_webhooks {
-            engenho_config::AdmissionWebhooks::Enforce => Asks::Enforce,
-            engenho_config::AdmissionWebhooks::Audit => Asks::Audit,
-            engenho_config::AdmissionWebhooks::Off => Asks::Off,
-        },
-    ))
+    let asks = |set: AdmissionWebhooks| match set {
+        AdmissionWebhooks::Enforce => Asks::Enforce,
+        AdmissionWebhooks::Audit => Asks::Audit,
+        AdmissionWebhooks::Off => Asks::Off,
+    };
+    [
+        Arc::new(installed_webhooks(store, asks(boot.admission_webhooks))),
+        Arc::new(policies_in_force(store, asks(boot.admission_policies))),
+    ]
 }
 
 /// A child's shared piece built afresh before it is respawned
@@ -4002,7 +4008,7 @@ impl Parts {
             csi_drivers,
             events,
             admission: Arc::new(AdmissionChain::new(
-                vec![webhooks(boot, store)],
+                guards(boot, store).into(),
                 AdmissionMode::FailClosed,
             )),
             scheduler,

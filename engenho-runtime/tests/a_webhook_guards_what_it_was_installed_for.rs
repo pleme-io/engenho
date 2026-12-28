@@ -512,3 +512,132 @@ async fn an_audited_webhook_is_asked_and_holds_nothing_back() {
     rt.shutdown().await.unwrap();
     guard.server.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_written_as_expressions_is_enforced() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, api) = boot(dir.path(), AdmissionWebhooks::Enforce).await;
+    let policies = [HOOKS, "/validatingadmissionpolicies"].concat();
+    let bindings = [HOOKS, "/validatingadmissionpolicybindings"].concat();
+    let policy = |validations: Value| {
+        json!({
+            "apiVersion": "admissionregistration.k8s.io/v1",
+            "kind": "ValidatingAdmissionPolicy",
+            "metadata": { "name": "images" },
+            "spec": {
+                "paramKind": { "apiVersion": "v1", "kind": "ConfigMap" },
+                "matchConstraints": { "resourceRules": [{
+                    "operations": ["CREATE"],
+                    "apiGroups": [""], "apiVersions": ["v1"], "resources": ["pods"]
+                }] },
+                "variables": [
+                    { "name": "images", "expression": "object.spec.containers.map(c, c.image)" }
+                ],
+                "validations": validations
+            }
+        })
+    };
+    let bound = |name: &str, actions: Value, labels: Value| {
+        json!({
+            "apiVersion": "admissionregistration.k8s.io/v1",
+            "kind": "ValidatingAdmissionPolicyBinding",
+            "metadata": { "name": name },
+            "spec": {
+                "policyName": "images",
+                "paramRef": { "name": "allowed", "parameterNotFoundAction": "Deny" },
+                "matchResources": { "objectSelector": { "matchLabels": labels } },
+                "validationActions": actions
+            }
+        })
+    };
+
+    let (status, said) = api
+        .send(
+            Method::POST,
+            &policies,
+            Some(&policy(json!([{ "expression": "object.(" }]))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+    api.make(
+        &policies,
+        &policy(json!([{
+            "expression": "variables.images.all(i, i.startsWith(params.data.prefix))",
+            "messageExpression": "'an image must start with ' + params.data.prefix",
+            "reason": "Forbidden"
+        }])),
+    )
+    .await;
+    let (status, _) = api.make_pod("unbound", json!({ "tier": "deny" })).await;
+    assert_eq!(status, StatusCode::CREATED, "a policy nobody bound");
+
+    api.make(
+        &bindings,
+        &bound("deny", json!(["Deny"]), json!({ "tier": "deny" })),
+    )
+    .await;
+    api.make(
+        &bindings,
+        &bound("warn", json!(["Warn"]), json!({ "tier": "warn" })),
+    )
+    .await;
+
+    let (status, said) = api.make_pod("early", json!({ "tier": "deny" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+    assert!(
+        said["message"]
+            .as_str()
+            .unwrap()
+            .contains("no params found"),
+        "{said}"
+    );
+    let maps = "/api/v1/namespaces/default/configmaps";
+    let map = |prefix: &str| {
+        json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": { "name": "allowed" }, "data": { "prefix": prefix }
+        })
+    };
+    api.make(maps, &map("example.com/")).await;
+    let (status, said) = api.make_pod("foreign", json!({ "tier": "deny" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{said}");
+    assert_eq!(
+        said["message"],
+        "pods \"foreign\" is forbidden: ValidatingAdmissionPolicy 'images' with binding 'deny' \
+         denied request: an image must start with example.com/"
+    );
+    let (status, _) = api.make_pod("other", json!({})).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "its binding is not about this one"
+    );
+
+    let answer = api
+        .client
+        .post(["http://", &api.at.to_string(), PODS].concat())
+        .bearer_auth(&api.token)
+        .json(&json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": { "name": "warned", "labels": { "tier": "warn" } },
+            "spec": { "containers": [{ "name": "main", "image": "podinfo:6" }] }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), StatusCode::CREATED);
+    let warning = answer.headers()["warning"].to_str().unwrap();
+    assert!(
+        warning.contains("an image must start with example.com/"),
+        "{warning}"
+    );
+
+    let (status, _) = api
+        .send(Method::PUT, &[maps, "/allowed"].concat(), Some(&map("pod")))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, said) = api.make_pod("now", json!({ "tier": "deny" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+
+    rt.shutdown().await.unwrap();
+}

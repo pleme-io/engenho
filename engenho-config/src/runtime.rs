@@ -825,6 +825,10 @@ pub struct RuntimeConfig {
     #[allow(missing_docs)]
     #[serde(default)]
     pub admission_webhooks: AdmissionWebhooks,
+    /// The same choice about a `ValidatingAdmissionPolicy`, which engenho
+    /// judges itself.
+    #[serde(default)]
+    pub admission_policies: AdmissionWebhooks,
     #[allow(missing_docs)]
     #[serde(default)]
     pub stored_crds: StoredCrds,
@@ -927,6 +931,7 @@ impl TieredConfig for RuntimeConfig {
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
             admission_webhooks: AdmissionWebhooks::Enforce,
+            admission_policies: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1017,6 +1022,7 @@ impl TieredConfig for RuntimeConfig {
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
             admission_webhooks: AdmissionWebhooks::Enforce,
+            admission_policies: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1105,6 +1111,7 @@ impl TieredConfig for RuntimeConfig {
             custom_versions: self.custom_versions,
             aggregation: self.aggregation,
             admission_webhooks: self.admission_webhooks,
+            admission_policies: self.admission_policies,
             stored_crds: self.stored_crds,
             batch_protobuf: self.batch_protobuf,
             deletion_generation: self.deletion_generation,
@@ -1441,6 +1448,7 @@ mod tests {
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
             admission_webhooks: AdmissionWebhooks::Enforce,
+            admission_policies: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,

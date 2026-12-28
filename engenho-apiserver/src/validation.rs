@@ -63,6 +63,12 @@ impl Violation {
 /// returns them together and so does this.
 #[must_use]
 pub fn validate(group: &str, version: &str, kind: &str, body: &Value) -> Vec<Violation> {
+    if group == "admissionregistration.k8s.io" && kind == "ValidatingAdmissionPolicy" {
+        return engenho_controllers::admission_policy::unreadable(body)
+            .into_iter()
+            .map(|(field, why)| Violation::new(field, why))
+            .collect();
+    }
     // Core `v1` only, matching the defaulting stage's scope. A CRD is
     // validated by its structural schema, which is a different mechanism
     // with a different source of truth.

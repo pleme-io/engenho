@@ -129,9 +129,12 @@ Every create, update and delete is put to the admission webhooks installed in th
 | ✅ a part of an object | a status, a scale, an exec, an attach, a port-forward, an eviction and a token request, by a rule that names it: `pods/exec`, `*/scale` |
 | ✅ a custom kind | a webhook whose rules name one version is asked about an object written in any, shown in the version it knows; `matchPolicy: Exact` turns that off |
 | ✅ its `matchConditions` | read as upstream reads them; one with no answer refuses the request, or passes the webhook by under `failurePolicy: Ignore`. `authorizer`, `url` and `quantity` are not served, so an expression that uses one has no answer |
+| ✅ a policy | a `ValidatingAdmissionPolicy` in force through a binding, judged here: its variables, its parameter object, its conditions; `Deny`, `Warn` and `Audit`. One whose expressions cannot be read is refused when it is written |
+| ✅ a warning | what a webhook or a policy says beside its answer reaches whoever asked, as a `Warning` header |
+| ⚪ not yet | a `MutatingAdmissionPolicy`; a policy's `auditAnnotations`; `status.typeChecking` |
 | ⚪ not asked yet | about a status engenho's own kubelet and controllers write |
 
-`runtime.admission_webhooks` is `enforce` by default. `audit` asks each one as a dry run while the write goes on, and logs once each thing it would have refused or changed: read that log before enforcing on a system that ran without this. `off` asks none.
+`runtime.admission_webhooks` is `enforce` by default. `audit` asks each one as a dry run while the write goes on, and logs once each thing it would have refused or changed: read that log before enforcing on a system that ran without this. `off` asks none. `runtime.admission_policies` is the same choice about the policies.
 
 engenho checks certificates with rustls, which refuses one marked as an authority when a server presents it as its own. Upstream takes it.
 

@@ -507,7 +507,7 @@ pub fn build(state: RouterState) -> Router {
     let audit_log = state.audit_log.clone();
     let batch_protobuf = state.batch_protobuf;
     let aggregator = state.aggregator.clone();
-    let router = build_routes(state);
+    let router = build_routes(state).layer(axum::middleware::from_fn(tell_what_was_said));
     let router = match aggregator {
         Some(aggregator) => router.layer(axum::middleware::from_fn(
             move |req: axum::http::Request<Body>, next: axum::middleware::Next| {
@@ -558,6 +558,20 @@ pub fn build(state: RouterState) -> Router {
         )),
         None => router,
     }
+}
+
+/// Puts what the hooks of a request said to its sender on the answer.
+async fn tell_what_was_said(
+    req: axum::http::Request<Body>,
+    next: axum::middleware::Next,
+) -> Response {
+    let (mut response, said) = engenho_controllers::warned::listen(next.run(req)).await;
+    let mut warnings = crate::field_validation::Warnings::default();
+    for one in &said {
+        warnings.add(one);
+    }
+    warnings.write_to(response.headers_mut());
+    response
 }
 
 /// The audit middleware — the outermost layer. It reads only what the layers

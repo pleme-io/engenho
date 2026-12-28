@@ -45,9 +45,22 @@ pub enum AdmissionDecision {
     Mutate(Value),
     /// Reject the request with a human-readable reason.
     Deny(String),
+    /// Reject it for a reason the client is told by its code, in words that
+    /// already say who refused.
+    Refused(Refusal, String),
     /// Reject it because a hook that had to answer did not. Nothing was
     /// judged, so the same request may pass later.
     Unanswered(String),
+}
+
+/// The reason a refusal gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum Refusal {
+    Unauthorized,
+    Forbidden,
+    Invalid,
+    TooLarge,
 }
 
 /// What action the request is performing (mirrors `ResourceCommand`'s
@@ -191,8 +204,8 @@ impl AdmissionChain {
                 AdmissionDecision::Deny(reason) => {
                     return AdmissionDecision::Deny(format!("{}: {reason}", hook.name()));
                 }
-                AdmissionDecision::Unanswered(why) => {
-                    return AdmissionDecision::Unanswered(why);
+                refused @ (AdmissionDecision::Refused(..) | AdmissionDecision::Unanswered(_)) => {
+                    return refused;
                 }
             }
         }

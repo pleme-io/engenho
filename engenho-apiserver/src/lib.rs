@@ -130,4 +130,6 @@ pub use watch_end::{
     WatchEnd, WatchProgress,
 };
 pub use watch_start::{WatchRefusal, WatchStart};
-pub use webhook_admission::{StoreWebhookConfigSource, catalog_pluralizer, installed_webhooks};
+pub use webhook_admission::{
+    StoreWebhookConfigSource, catalog_pluralizer, installed_webhooks, policies_in_force,
+};

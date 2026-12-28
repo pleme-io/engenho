@@ -37,6 +37,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 pub mod admission;
+pub mod admission_policy;
 pub mod admission_webhook;
 pub mod aggregated;
 pub mod attestation;
@@ -106,6 +107,7 @@ pub mod sweep;
 pub mod tiered_build;
 pub mod tiered_reconciler;
 pub mod volume_snapshot;
+pub mod warned;
 pub mod watch_driver;
 
 pub use admission::{

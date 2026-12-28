@@ -120,6 +120,7 @@ impl StoreBackedHandler {
             AdmissionDecision::Allow => Ok(door.sent),
             AdmissionDecision::Mutate(admitted) => Ok(admitted),
             AdmissionDecision::Deny(reason) => Err(ApiError::Forbidden(reason)),
+            AdmissionDecision::Refused(why, said) => Err(ApiError::refused(why, said)),
             AdmissionDecision::Unanswered(why) => Err(ApiError::Internal(why)),
         }
     }
@@ -165,6 +166,9 @@ impl StoreBackedHandler {
                     AdmissionDecision::Allow => next,
                     AdmissionDecision::Mutate(admitted) => part.taken(&admitted, &next),
                     AdmissionDecision::Deny(reason) => return Err(ApiError::Forbidden(reason)),
+                    AdmissionDecision::Refused(why, said) => {
+                        return Err(ApiError::refused(why, said));
+                    }
                     AdmissionDecision::Unanswered(why) => return Err(ApiError::Internal(why)),
                 };
             }

@@ -4,6 +4,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use engenho_controllers::admission::Refusal;
 use serde::Serialize;
 
 #[derive(Debug, thiserror::Error)]
@@ -117,6 +118,9 @@ pub enum ApiError {
     /// `MethodNotAllowed` (a write on `metrics.k8s.io`).
     #[error("{0}")]
     MethodNotAllowed(String),
+    /// Upstream's 413 `RequestEntityTooLarge`.
+    #[error("{0}")]
+    TooLarge(String),
 }
 
 /// Stable kind tag used in error JSON for clients to dispatch on.
@@ -139,6 +143,7 @@ pub enum ErrorKind {
     StorageError,
     ServiceUnavailable,
     DisruptionBudget,
+    TooLarge,
     MethodNotAllowed,
 }
 
@@ -163,7 +168,18 @@ impl ApiError {
             Self::StorageError(_) => ErrorKind::StorageError,
             Self::ServiceUnavailable(_) => ErrorKind::ServiceUnavailable,
             Self::DisruptionBudget(_) => ErrorKind::DisruptionBudget,
+            Self::TooLarge(_) => ErrorKind::TooLarge,
             Self::MethodNotAllowed(_) => ErrorKind::MethodNotAllowed,
+        }
+    }
+
+    /// What a refusal is told as.
+    pub(crate) fn refused(refusal: Refusal, said: String) -> Self {
+        match refusal {
+            Refusal::Unauthorized => Self::Unauthorized(said),
+            Refusal::Forbidden => Self::AuthzForbidden(said),
+            Refusal::Invalid => Self::Invalid(said),
+            Refusal::TooLarge => Self::TooLarge(said),
         }
     }
 
@@ -184,6 +200,7 @@ impl ApiError {
             Self::Internal(_) | Self::StorageError(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::DisruptionBudget(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::MethodNotAllowed(_) => StatusCode::METHOD_NOT_ALLOWED,
         }
     }
@@ -422,6 +439,7 @@ impl ApiError {
             Self::Internal(_) => "InternalError",
             Self::StorageError(_) | Self::ServiceUnavailable(_) => "ServiceUnavailable",
             Self::DisruptionBudget(_) => "TooManyRequests",
+            Self::TooLarge(_) => "RequestEntityTooLarge",
             Self::MethodNotAllowed(_) => "MethodNotAllowed",
         }
     }

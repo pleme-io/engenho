@@ -660,8 +660,8 @@ def owed()
       ],
       [
         :face,
-        "a policy written as expressions is enforced",
-        "A `ValidatingAdmissionPolicy` and its binding are stored, and nothing is refused by them.",
+        "a policy written as expressions may change an object",
+        "A `MutatingAdmissionPolicy` is not served; a webhook can do what it does.",
         []
       ],
       [

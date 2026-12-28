@@ -10,14 +10,16 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use engenho_controllers::MutatingWebhookPlugin;
+use engenho_controllers::admission_policy::PolicyPlugin;
 use engenho_controllers::admission_webhook::{
     Asks, Destination, Pluralizer, StoreServiceResolver, WebhookCaller, WebhookConfigSource,
 };
-use engenho_controllers::crd_conversion::CustomKind;
+use engenho_controllers::crd_conversion::{CustomKind, KindVersions, api_version};
 use engenho_controllers::label_selector::labels_of;
 use engenho_store::{ResourceKey, StoreMesh};
 use engenho_types::generated_v1_34::RESOURCE_CATALOG;
 
+use crate::handler::inject_type_meta;
 use crate::outbound_client::OutboundClient;
 
 const GROUP: &str = "admissionregistration.k8s.io";
@@ -44,6 +46,16 @@ impl StoreWebhookConfigSource {
             .map(|(_, v)| v)
             .collect()
     }
+
+    async fn definition(&self, group: &str, kind: &str) -> Option<Value> {
+        self.every("apiextensions.k8s.io", "CustomResourceDefinition")
+            .await
+            .into_iter()
+            .find(|crd| {
+                crd.pointer("/spec/group").and_then(Value::as_str) == Some(group)
+                    && crd.pointer("/spec/names/kind").and_then(Value::as_str) == Some(kind)
+            })
+    }
 }
 
 #[async_trait]
@@ -65,14 +77,59 @@ impl WebhookConfigSource for StoreWebhookConfigSource {
         Some(labels)
     }
 
-    async fn custom_kind(&self, group: &str, kind: &str) -> Option<CustomKind> {
-        self.every("apiextensions.k8s.io", "CustomResourceDefinition")
+    async fn policies(&self) -> (Vec<Value>, Vec<Value>) {
+        let policies = self.every(GROUP, "ValidatingAdmissionPolicy").await;
+        if policies.is_empty() {
+            return (policies, Vec::new());
+        }
+        let bindings = self.every(GROUP, "ValidatingAdmissionPolicyBinding").await;
+        (policies, bindings)
+    }
+
+    async fn namespace(&self, namespace: &str) -> Option<Value> {
+        let key = ResourceKey::cluster_scoped("", "v1", "Namespace", namespace);
+        let stored = self.store.get(&key).await?;
+        Some(inject_type_meta(&stored, "v1".into(), "Namespace"))
+    }
+
+    async fn every_object(
+        &self,
+        group: &str,
+        version: &str,
+        kind: &str,
+    ) -> Option<(bool, Vec<Value>)> {
+        let built_in = RESOURCE_CATALOG
+            .iter()
+            .find(|d| d.group == group && d.version == version && d.kind == kind);
+        let (namespaced, kept_under) = match built_in {
+            Some(kind) => (kind.namespaced, version.to_string()),
+            None => {
+                let crd = self.definition(group, kind).await?;
+                let served = CustomKind::of(&crd)?.versions;
+                if !served.iter().any(|v| v == version) {
+                    return None;
+                }
+                (
+                    crd.pointer("/spec/scope").and_then(Value::as_str) == Some("Namespaced"),
+                    KindVersions::of(&crd).map_or(version.to_string(), |v| v.kept_under),
+                )
+            }
+        };
+        let api_version = api_version(group, &kept_under);
+        let all = self
+            .store
+            .list(group, &kept_under, kind, None)
             .await
             .iter()
-            .find(|crd| {
-                crd.pointer("/spec/group").and_then(Value::as_str) == Some(group)
-                    && crd.pointer("/spec/names/kind").and_then(Value::as_str) == Some(kind)
-            })
+            .map(|(_, object)| inject_type_meta(object, api_version.clone(), kind))
+            .collect();
+        Some((namespaced, all))
+    }
+
+    async fn custom_kind(&self, group: &str, kind: &str) -> Option<CustomKind> {
+        self.definition(group, kind)
+            .await
+            .as_ref()
             .and_then(CustomKind::of)
     }
 }
@@ -113,6 +170,12 @@ pub fn installed_webhooks(store: &Arc<StoreMesh>, asks: Asks) -> MutatingWebhook
     )
     .with_resolver(Arc::new(StoreServiceResolver::new(store.clone())))
     .with_asks(asks)
+}
+
+/// The policies in force in `store`. It goes last in its chain.
+#[must_use]
+pub fn policies_in_force(store: &Arc<StoreMesh>, asks: Asks) -> PolicyPlugin {
+    PolicyPlugin::new(Arc::new(installed_webhooks(store, Asks::Off)), asks)
 }
 
 #[cfg(test)]

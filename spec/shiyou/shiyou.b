@@ -331,6 +331,11 @@ def promises()
       ],
       [
         :truth,
+        "a policy written as expressions is enforced",
+        "`ValidatingAdmissionPolicy`, judged in the process; a warning reaches whoever asked."
+      ],
+      [
+        :truth,
         "a rule a custom kind declares about its fields is kept",
         "For its status too; what was stored before its rule can still be changed elsewhere."
       ],

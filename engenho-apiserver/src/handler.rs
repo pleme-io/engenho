@@ -808,6 +808,7 @@ impl StoreBackedHandler {
         match chain.review(request).await {
             AdmissionDecision::Allow | AdmissionDecision::Mutate(_) => Ok(()),
             AdmissionDecision::Deny(reason) => Err(ApiError::Forbidden(reason)),
+            AdmissionDecision::Refused(why, said) => Err(ApiError::refused(why, said)),
             AdmissionDecision::Unanswered(why) => Err(ApiError::Internal(why)),
         }
     }
@@ -2160,7 +2161,7 @@ fn strip_type_meta(v: &Value) -> Value {
 
 /// Add `kind` + `apiVersion` to a resource if missing. Matches
 /// what kubectl expects in single-resource GET responses.
-fn inject_type_meta(v: &Value, api_version: String, kind: &str) -> Value {
+pub(crate) fn inject_type_meta(v: &Value, api_version: String, kind: &str) -> Value {
     let mut out = v.clone();
     if let Some(obj) = out.as_object_mut() {
         obj.entry("kind".to_string())

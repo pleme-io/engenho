@@ -868,6 +868,7 @@ impl StoreBackedHandler {
                     .map_err(|e| e.admission_error(&self.version, &self.kind))
             }
             AdmissionDecision::Deny(reason) => Err(ApiError::Forbidden(reason)),
+            AdmissionDecision::Refused(why, said) => Err(ApiError::refused(why, said)),
             AdmissionDecision::Unanswered(why) => Err(ApiError::Internal(why)),
         }
     }

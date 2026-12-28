@@ -157,6 +157,19 @@ impl Seen {
         Self(shaped(schema, value, root))
     }
 
+    /// Values by their names.
+    #[must_use]
+    pub fn fields(fields: &[(String, Self)]) -> Self {
+        Self(Cel::Map(Map {
+            map: Arc::new(
+                fields
+                    .iter()
+                    .map(|(name, value)| (Key::from(name.as_str()), value.0.clone()))
+                    .collect(),
+            ),
+        }))
+    }
+
     /// One that may not be there.
     #[must_use]
     pub fn maybe(value: Option<Self>) -> Self {
@@ -212,6 +225,14 @@ fn shaped(schema: &Value, value: &Value, root: bool) -> Cel {
         }
         _ => seen(value),
     }
+}
+
+/// Whether `source` can be read.
+///
+/// # Errors
+/// Why it cannot.
+pub fn readable(source: &str) -> Result<(), ExpressionError> {
+    read(source).map(drop)
 }
 
 /// Whether `source` names `name`.
@@ -270,6 +291,19 @@ impl Scope {
             context.add_variable_from_value(name, value.0);
         }
         Ok(Self(context))
+    }
+
+    /// Let `name` stand for `value` from here on.
+    pub fn name(&mut self, name: &str, value: Seen) {
+        self.0.add_variable_from_value(name, value.0);
+    }
+
+    /// What `source` stands for here.
+    ///
+    /// # Errors
+    /// It cannot be read or it fails.
+    pub fn value(&self, source: &str) -> Result<Seen, ExpressionError> {
+        self.answer(source).map(Seen)
     }
 
     fn answer(&self, source: &str) -> Result<Cel, ExpressionError> {

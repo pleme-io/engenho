@@ -321,6 +321,7 @@ fn build() -> Vec<LeafSpec> {
         custom_versions => restart,
         aggregation => restart,
         admission_webhooks => restart,
+        admission_policies => restart,
         stored_crds => restart,
         batch_protobuf => restart,
         deletion_generation => restart,

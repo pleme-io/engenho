@@ -340,6 +340,12 @@ in
         on, and what it would have refused or changed is logged once each.
         `off`: none is asked.
       '';
+      admissionPolicies = optional (types.enum [ "enforce" "audit" "off" ]) ''
+        The same about a `ValidatingAdmissionPolicy`, which engenho judges
+        itself. `enforce` (engenho's default): what breaks one is refused.
+        `audit`: it is let through, and what would have been refused is
+        logged once for each kind of request. `off`: none is judged.
+      '';
       aggregation = optional (types.enum [ "served" "off" ]) ''
         Whether an API group another server serves is reached through
         engenho. `served` (engenho's default): a request for a group an
@@ -865,6 +871,7 @@ in
         custom_versions = cfg.runtime.customVersions;
         aggregation = cfg.runtime.aggregation;
         admission_webhooks = cfg.runtime.admissionWebhooks;
+        admission_policies = cfg.runtime.admissionPolicies;
         stored_crds = cfg.runtime.storedCrds;
         batch_protobuf = cfg.runtime.batchProtobuf;
         deletion_generation = cfg.runtime.deletionGeneration;

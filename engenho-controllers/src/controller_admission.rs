@@ -155,7 +155,9 @@ impl ControllerAdmission {
             user_info: self.who.clone(),
         };
         match self.chain.review(request).await {
-            AdmissionDecision::Deny(why) => Err(ControllerError::Refused(why)),
+            AdmissionDecision::Deny(why) | AdmissionDecision::Refused(_, why) => {
+                Err(ControllerError::Refused(why))
+            }
             AdmissionDecision::Unanswered(why) => Err(ControllerError::Unanswered(why)),
             AdmissionDecision::Mutate(mut new) if Some(&new) != value => {
                 if let Some(meta) = new.get_mut("metadata").and_then(Value::as_object_mut) {

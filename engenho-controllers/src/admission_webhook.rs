@@ -148,6 +148,52 @@ pub struct RuleWithOperations {
     pub resources: Vec<String>,
     /// `scope` — `Cluster` / `Namespaced` / `*`.
     pub scope: String,
+    /// `resourceNames` — of a policy's rule: only these, or any when empty.
+    pub names: Vec<String>,
+}
+
+impl RuleWithOperations {
+    fn takes(
+        &self,
+        group: &str,
+        version: &str,
+        resource: &str,
+        operation: &str,
+        namespaced: bool,
+    ) -> bool {
+        rule_field_matches(&self.operations, operation)
+            && rule_field_matches(&self.api_groups, group)
+            && rule_field_matches(&self.api_versions, version)
+            && resource_matches(&self.resources, resource)
+            && match self.scope.as_str() {
+                "Cluster" => !namespaced,
+                "Namespaced" => namespaced,
+                _ => true,
+            }
+    }
+}
+
+/// The requests somebody wants to hear about.
+#[derive(Clone, Copy)]
+pub(crate) struct Reach<'a> {
+    /// `None` is every request.
+    pub(crate) rules: Option<&'a [RuleWithOperations]>,
+    pub(crate) excluded: &'a [RuleWithOperations],
+    pub(crate) exact: bool,
+    pub(crate) namespaces: Option<&'a LabelSelector>,
+    pub(crate) objects: Option<&'a LabelSelector>,
+}
+
+impl MutatingWebhook {
+    fn reach(&self) -> Reach<'_> {
+        Reach {
+            rules: Some(&self.rules),
+            excluded: &[],
+            exact: self.exact,
+            namespaces: self.namespace_selector.as_ref(),
+            objects: self.object_selector.as_ref(),
+        }
+    }
 }
 
 /// `failurePolicy` discriminant.
@@ -293,6 +339,27 @@ pub trait WebhookConfigSource: Send + Sync {
     async fn custom_kind(&self, _group: &str, _kind: &str) -> Option<CustomKind> {
         None
     }
+
+    /// Every `ValidatingAdmissionPolicy`, and every binding of one.
+    async fn policies(&self) -> (Vec<Value>, Vec<Value>) {
+        (Vec::new(), Vec::new())
+    }
+
+    /// A namespace as it is stored.
+    async fn namespace(&self, _namespace: &str) -> Option<Value> {
+        None
+    }
+
+    /// Every object of a kind, as it is stored, and whether the kind is
+    /// namespaced. `None` when nothing serves the kind in that version.
+    async fn every_object(
+        &self,
+        _group: &str,
+        _version: &str,
+        _kind: &str,
+    ) -> Option<(bool, Vec<Value>)> {
+        None
+    }
 }
 
 /// The HTTP(S) call-out seam. Production POSTs the `AdmissionReview` request
@@ -342,11 +409,7 @@ fn parse_one_webhook(hook: &Value) -> Option<MutatingWebhook> {
             .and_then(Value::as_str)
             .map(str::to_string),
     };
-    let rules = hook
-        .get("rules")
-        .and_then(Value::as_array)
-        .map(|rs| rs.iter().map(parse_rule).collect())
-        .unwrap_or_default();
+    let rules = parse_rules(hook, "rules");
     let failure_policy = match hook.get("failurePolicy").and_then(Value::as_str) {
         Some("Ignore") => FailurePolicy::Ignore,
         // default + explicit "Fail"
@@ -380,6 +443,16 @@ fn parse_one_webhook(hook: &Value) -> Option<MutatingWebhook> {
     })
 }
 
+/// The rules listed under `field`.
+pub(crate) fn parse_rules(of: &Value, field: &str) -> Vec<RuleWithOperations> {
+    of.get(field)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(parse_rule)
+        .collect()
+}
+
 fn parse_rule(rule: &Value) -> RuleWithOperations {
     let strs = |key: &str| -> Vec<String> {
         rule.get(key)
@@ -401,6 +474,7 @@ fn parse_rule(rule: &Value) -> RuleWithOperations {
             .and_then(Value::as_str)
             .unwrap_or("*")
             .to_string(),
+        names: strs("resourceNames"),
     }
 }
 
@@ -446,17 +520,10 @@ pub fn rules_match(
     operation: &str,
     namespaced: bool,
 ) -> bool {
-    webhook.rules.iter().any(|r| {
-        rule_field_matches(&r.operations, operation)
-            && rule_field_matches(&r.api_groups, group)
-            && rule_field_matches(&r.api_versions, version)
-            && resource_matches(&r.resources, resource)
-            && match r.scope.as_str() {
-                "Cluster" => !namespaced,
-                "Namespaced" => namespaced,
-                _ => true,
-            }
-    })
+    webhook
+        .rules
+        .iter()
+        .any(|r| r.takes(group, version, resource, operation, namespaced))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -558,6 +625,8 @@ pub struct WebhookResponse {
     pub allowed: bool,
     /// `response.status.message` when denied.
     pub message: Option<String>,
+    /// `response.warnings`, for whoever sent the request.
+    pub warnings: Vec<String>,
     /// `response.patch` decoded + base64-decoded → RFC6902 op array, IF the
     /// webhook returned a `JSONPatch`. `None` if no patch.
     pub patch: Option<Value>,
@@ -631,6 +700,13 @@ pub fn read_admission_review(
         uid,
         allowed,
         message,
+        warnings: resp
+            .get("warnings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|one| one.as_str().map(str::to_string))
+            .collect(),
         patch,
     })
 }
@@ -713,18 +789,68 @@ impl ServiceResolver for Nowhere {
 }
 
 /// What every webhook is told about one request.
-struct Occasion {
+pub(crate) struct Occasion {
     /// The version the object was written in. A controller's key names the
     /// one the kind is kept under, which says nothing about the object.
-    version: String,
+    pub(crate) version: String,
     custom: Option<CustomKind>,
-    resource: String,
+    pub(crate) resource: String,
     /// The resource as a rule names it: `pods`, `pods/exec`.
-    named: String,
-    operation: &'static str,
+    pub(crate) named: String,
+    pub(crate) operation: &'static str,
     /// `None` for a cluster-scoped object that is not a `Namespace`: a
     /// namespace selector does not apply to it.
     namespace: Option<BTreeMap<String, String>>,
+}
+
+impl Occasion {
+    /// The version somebody is asked in, when they are asked at all: the
+    /// object's own if their rules name it, else another the kind has.
+    pub(crate) fn asked_in(
+        &self,
+        reach: &Reach<'_>,
+        request: &AdmissionRequest,
+        object: Option<&Value>,
+    ) -> Option<String> {
+        let key = &request.key;
+        let taken = |rules: &[RuleWithOperations], version: &str| {
+            rules.iter().any(|rule| {
+                rule.takes(
+                    &key.group,
+                    version,
+                    &self.named,
+                    self.operation,
+                    key.namespace.is_some(),
+                ) && (rule.names.is_empty() || rule.names.contains(&key.name))
+            })
+        };
+        let others = self
+            .custom
+            .iter()
+            .filter(|_| !reach.exact)
+            .flat_map(|custom| &custom.versions);
+        let versions = || std::iter::once(&self.version).chain(others.clone());
+        if versions().any(|version| taken(reach.excluded, version)) {
+            return None;
+        }
+        let version = match reach.rules {
+            Some(rules) => versions().find(|version| taken(rules, version))?,
+            None => &self.version,
+        };
+        let holds = |selector: &LabelSelector, labels: &BTreeMap<String, String>| {
+            selector.unreadable() || selector.matches(labels)
+        };
+        let selected = reach.objects.is_none_or(|selector| {
+            [object, request.current.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|o| holds(selector, &labels_of(o)))
+        }) && match (reach.namespaces, &self.namespace) {
+            (Some(selector), Some(labels)) => holds(selector, labels),
+            _ => true,
+        };
+        selected.then(|| version.clone())
+    }
 }
 
 /// A call ready to be made.
@@ -829,7 +955,7 @@ impl MutatingWebhookPlugin {
         ]
     }
 
-    async fn occasion(&self, request: &AdmissionRequest) -> Option<Occasion> {
+    pub(crate) async fn occasion(&self, request: &AdmissionRequest) -> Option<Occasion> {
         let key = &request.key;
         let (resource, custom) = match (self.pluralize)(&key.group, &key.version, &key.kind) {
             Some(plural) => (plural, None),
@@ -872,52 +998,42 @@ impl MutatingWebhookPlugin {
         })
     }
 
-    /// The version `webhook` is asked in, when it is asked at all: the
-    /// object's own if its rules name it, else another the kind has.
-    fn asked_in(
-        webhook: &MutatingWebhook,
-        request: &AdmissionRequest,
-        object: Option<&Value>,
-        on: &Occasion,
-    ) -> Option<String> {
-        let key = &request.key;
-        let named_in = |version: &str| {
-            rules_match(
-                webhook,
-                &key.group,
-                version,
-                &on.named,
-                on.operation,
-                key.namespace.is_some(),
-            )
+    /// The policies and their bindings.
+    pub(crate) async fn policies(&self) -> (Vec<Value>, Vec<Value>) {
+        self.source.policies().await
+    }
+
+    /// A namespace, or null when it is not there.
+    pub(crate) async fn namespace(&self, namespace: &str) -> Value {
+        self.source.namespace(namespace).await.unwrap_or_default()
+    }
+
+    /// Every object of a kind in the version asked for, and whether the kind
+    /// is namespaced; `None` when nothing serves it.
+    pub(crate) async fn every(
+        &self,
+        wanted: &str,
+        kind: &str,
+    ) -> Result<Option<(bool, Vec<Value>)>, String> {
+        let (group, version) = wanted.split_once('/').unwrap_or(("", wanted));
+        let Some((namespaced, mut all)) = self.source.every_object(group, version, kind).await
+        else {
+            return Ok(None);
         };
-        let others = on
-            .custom
-            .iter()
-            .filter(|_| !webhook.exact)
-            .flat_map(|custom| &custom.versions);
-        let version = std::iter::once(&on.version)
-            .chain(others)
-            .find(|version| named_in(version))?;
-        let holds = |selector: &LabelSelector, labels: &BTreeMap<String, String>| {
-            selector.unreadable() || selector.matches(labels)
-        };
-        let selected = webhook.object_selector.as_ref().is_none_or(|selector| {
-            [object, request.current.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|o| holds(selector, &labels_of(o)))
-        }) && match (&webhook.namespace_selector, &on.namespace) {
-            (Some(selector), Some(labels)) => holds(selector, labels),
-            _ => true,
-        };
-        selected.then(|| version.clone())
+        if let Some(custom) = self.source.custom_kind(group, kind).await {
+            all = Converter::new(Arc::clone(&self.caller), Arc::clone(&self.resolver))
+                .convert(&custom.strategy, wanted, all)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(Some((namespaced, all)))
     }
 
     /// `object` in `version`. Only an object of a custom kind has others.
-    async fn shown(
+    /// `who` is shown it.
+    pub(crate) async fn shown(
         &self,
-        webhook: &MutatingWebhook,
+        who: &str,
         request: &AdmissionRequest,
         on: &Occasion,
         object: Option<&Value>,
@@ -940,7 +1056,7 @@ impl MutatingWebhookPlugin {
             .await
             .map(|mut converted| converted.pop())
             .map_err(|e| WebhookError::Unconvertible {
-                webhook: webhook.name.clone(),
+                webhook: who.to_string(),
                 reason: e.to_string(),
             })
     }
@@ -954,9 +1070,17 @@ impl MutatingWebhookPlugin {
         version: &str,
     ) -> Result<Option<Call>, WebhookError> {
         let mut asked = request.clone();
-        asked.value = self.shown(webhook, request, on, object, version).await?;
+        asked.value = self
+            .shown(&webhook.name, request, on, object, version)
+            .await?;
         asked.current = self
-            .shown(webhook, request, on, request.current.as_ref(), version)
+            .shown(
+                &webhook.name,
+                request,
+                on,
+                request.current.as_ref(),
+                version,
+            )
             .await?;
         asked.key.version = version.to_string();
         let uid = self.uid(webhook, request);
@@ -1089,6 +1213,9 @@ impl MutatingWebhookPlugin {
             ));
         }
         let response = call.make(self.caller.as_ref()).await?;
+        for warning in &response.warnings {
+            crate::warned::warn(warning.as_str());
+        }
         if !response.allowed {
             return Ok(Answer::Refused(denied(webhook, &response)));
         }
@@ -1105,7 +1232,7 @@ impl MutatingWebhookPlugin {
         gvk.version = version.to_string();
         let new = apply_webhook_patch(&webhook.name, shown, &ops, &gvk)?;
         let back = self
-            .shown(webhook, request, on, Some(&new), &on.version)
+            .shown(&webhook.name, request, on, Some(&new), &on.version)
             .await?;
         Ok(back.map_or(Answer::Fine, Answer::Changed))
     }
@@ -1123,7 +1250,7 @@ impl MutatingWebhookPlugin {
         for (part, webhooks) in installed {
             let mut asked: Vec<(&MutatingWebhook, Option<Value>)> = Vec::new();
             for webhook in webhooks {
-                let Some(version) = Self::asked_in(webhook, request, passage.object.as_ref(), on)
+                let Some(version) = on.asked_in(&webhook.reach(), request, passage.object.as_ref())
                 else {
                     continue;
                 };
@@ -1137,7 +1264,7 @@ impl MutatingWebhookPlugin {
                 for (webhook, left) in asked {
                     if left != passage.object
                         && let Some(version) =
-                            Self::asked_in(webhook, request, passage.object.as_ref(), on)
+                            on.asked_in(&webhook.reach(), request, passage.object.as_ref())
                     {
                         self.put_to(webhook, *part, request, on, &version, &mut passage)
                             .await?;
@@ -1161,7 +1288,7 @@ impl MutatingWebhookPlugin {
         for (_, webhooks) in installed {
             for webhook in webhooks {
                 let what = [on.operation, " ", &on.named].concat();
-                let asked_in = Self::asked_in(webhook, &request, request.value.as_ref(), on);
+                let asked_in = on.asked_in(&webhook.reach(), &request, request.value.as_ref());
                 let Some(version) = asked_in.filter(|_| webhook.quiet_on_dry_run) else {
                     continue;
                 };
@@ -1226,7 +1353,7 @@ fn conditions_hold(webhook: &MutatingWebhook, asked: &Value) -> Result<bool, Web
 /// How many different cases are remembered as said.
 const SAID: usize = 1024;
 
-fn first(said: &StdMutex<BTreeSet<String>>, of: &[&str]) -> bool {
+pub(crate) fn first(said: &StdMutex<BTreeSet<String>>, of: &[&str]) -> bool {
     let mut said = said
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1253,7 +1380,7 @@ fn denied(webhook: &MutatingWebhook, response: &WebhookResponse) -> String {
 
 /// The configurations are never put to a webhook: one that refuses
 /// everything would refuse its own removal.
-fn exempt(key: &engenho_store::resource::ResourceKey) -> bool {
+pub(crate) fn exempt(key: &engenho_store::resource::ResourceKey) -> bool {
     key.group == "admissionregistration.k8s.io"
 }
 
@@ -2605,6 +2732,7 @@ mod tests {
                 api_versions: vec!["*".into()],
                 resources: vec!["*".into()],
                 scope: "*".into(),
+                names: Vec::new(),
             }],
             failure_policy: FailurePolicy::Fail,
             timeout_seconds: 10,
