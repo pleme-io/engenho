@@ -90,14 +90,14 @@ use openraft::{
 };
 use tokio::sync::Mutex;
 
-use crate::at_rest::{
-    EntryRefused, SealFault, SealWrites, SecretSealer, is_envelope, is_sealed_kind,
-};
+use crate::at_rest::{EntryRefused, SealWrites, SecretSealer, is_envelope, is_sealed_kind};
 use crate::command::ResourceCommand;
 use crate::image_cadence::ImageCadence;
 use crate::mesh::StoreError;
 use crate::owned_task::TaskStop;
 use crate::records::{RecordsHead, StoreOptions, StoreShape, record_key};
+use crate::resource::ResourceKey;
+use crate::room::{Disk, Room, asks_for_room};
 use crate::state::{ResourceCatalog, RestRecord, Road};
 use crate::type_config::{ApplyResult, RaftNodeId, TypeConfig};
 use crate::watch_backend::{
@@ -388,6 +388,7 @@ struct FjallInner {
     /// `Poisoned`, then `Storage(Unrecoverable)`, and never opened again.
     /// See `crate::data_dir_lock`.
     _dir_lock: crate::data_dir_lock::DataDirLock,
+    disk: Disk,
     keyspace: fjall::Keyspace,
     #[cfg(any(test, feature = "test-support"))]
     full: std::sync::atomic::AtomicBool,
@@ -720,7 +721,7 @@ impl FjallInner {
         &self,
         state: &mut MaterializedState,
         found: Option<StoreShape>,
-        stale_seals: &[crate::resource::ResourceKey],
+        stale_seals: &[ResourceKey],
     ) -> Result<(), StoreError> {
         let failed = |e: WriteFailed| StoreError::Fatal(format!("convert the store: {e}"));
         match (&self.records, found) {
@@ -782,7 +783,7 @@ impl FjallInner {
         &self,
         records: &fjall::PartitionHandle,
         state: &MaterializedState,
-        changed: &std::collections::BTreeSet<crate::resource::ResourceKey>,
+        changed: &std::collections::BTreeSet<ResourceKey>,
         membership_changed: bool,
     ) -> Result<(), StorageError<RNodeId>> {
         let mut batch = self
@@ -815,7 +816,7 @@ impl FjallInner {
         &self,
         records: &fjall::PartitionHandle,
         state: &MaterializedState,
-        keys: &[crate::resource::ResourceKey],
+        keys: &[ResourceKey],
     ) -> Result<(), WriteFailed> {
         if keys.is_empty() {
             return Ok(());
@@ -936,7 +937,6 @@ impl FjallStore {
         options: impl Into<StoreOptions>,
     ) -> Result<Self, StoreError> {
         let path = path.into();
-        let StoreOptions { writes, shape } = options.into();
         // ── ★ TAKE THE DIRECTORY BEFORE READING A BYTE OF IT ──────────────
         // fjall will happily open a directory a live process is already
         // writing, and the result is an unrecoverable store rather than an
@@ -951,7 +951,7 @@ impl FjallStore {
         // lock, which is a false conflict (caught by this crate's own tests).
         let dir_lock = crate::data_dir_lock::DataDirLock::acquire(&path)
             .map_err(|e| StoreError::Fatal(e.to_string()))?;
-        Self::open_held(path, StoreOptions { writes, shape }, dir_lock)
+        Self::open_held(path, options.into(), dir_lock)
     }
 
     /// Whether the store at `path` can be read. A store another process holds
@@ -977,7 +977,11 @@ impl FjallStore {
 
     fn open_held(
         path: PathBuf,
-        StoreOptions { writes, shape }: StoreOptions,
+        StoreOptions {
+            writes,
+            shape,
+            room,
+        }: StoreOptions,
         dir_lock: crate::data_dir_lock::DataDirLock,
     ) -> Result<Self, StoreError> {
         let keyspace = fjall::Config::new(&path)
@@ -1054,6 +1058,7 @@ impl FjallStore {
         };
         let mut inner = FjallInner {
             _dir_lock: dir_lock,
+            disk: Disk::new(&path, room),
             keyspace,
             #[cfg(any(test, feature = "test-support"))]
             full: std::sync::atomic::AtomicBool::new(false),
@@ -1143,19 +1148,35 @@ impl FjallStore {
         &self.inner.news_gate
     }
 
-    /// What refuses this write, when it touches a sealed kind this store cannot
-    /// seal now or a sealed value it cannot open.
-    pub(crate) async fn write_refusal(&self, cmd: &ResourceCommand) -> Option<(String, SealFault)> {
+    /// How this store stands on its disk, read now.
+    pub(crate) fn room(&self) -> Room {
+        self.inner.disk.room()
+    }
+
+    /// What refuses this write: it touches a sealed kind this store cannot
+    /// seal now or a sealed value it cannot open, or it asks for room there is
+    /// not.
+    pub(crate) async fn write_refusal(&self, cmd: &ResourceCommand) -> Option<StoreError> {
+        let unreadable = |key: &ResourceKey, fault| StoreError::SecretUnreadable {
+            subject: key.label(),
+            fault,
+        };
         if let Some(fault) = self.inner.sealer.write_fault()
             && let Some(key) = cmd.keys().into_iter().find(|key| is_sealed_kind(key))
         {
-            return Some((key.label(), fault));
+            return Some(unreadable(key, fault));
         }
+        let room = self.room();
         let state = self.inner.state.lock().await;
-        state
-            .catalog
-            .unreadable_touched_by(cmd)
-            .map(|(key, fault)| (key.label(), fault))
+        if let Some((key, fault)) = state.catalog.unreadable_touched_by(cmd) {
+            return Some(unreadable(key, fault));
+        }
+        match room {
+            Room::Full { free } if asks_for_room(cmd, |key| state.catalog.get(key)) => {
+                Some(StoreError::Full { free })
+            }
+            _ => None,
+        }
     }
 
     /// How many times each [`ImageInconsistency`] was hit since this store
@@ -1209,7 +1230,7 @@ impl FjallStore {
         kind: &str,
         namespace: Option<&str>,
     ) -> (
-        Vec<(crate::resource::ResourceKey, crate::resource::ResourceValue)>,
+        Vec<(ResourceKey, crate::resource::ResourceValue)>,
         crate::revision::Revision,
     ) {
         self.inner
@@ -1228,7 +1249,7 @@ impl FjallStore {
     pub async fn list_page_at_revision(
         &self,
         scope: crate::resource::ListScope<'_>,
-        after: Option<&crate::resource::ResourceKey>,
+        after: Option<&ResourceKey>,
         limit: usize,
     ) -> crate::pagination::PageAtRevision {
         self.inner
@@ -1241,10 +1262,7 @@ impl FjallStore {
 
     /// Direct catalog read by typed key (skips Raft — the local
     /// replica has the data once apply has caught up).
-    pub async fn get_resource(
-        &self,
-        key: &crate::resource::ResourceKey,
-    ) -> Option<crate::resource::ResourceValue> {
+    pub async fn get_resource(&self, key: &ResourceKey) -> Option<crate::resource::ResourceValue> {
         self.inner.state.lock().await.catalog.get(key).cloned()
     }
 
@@ -1818,8 +1836,7 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         let records_were_behind = std::mem::replace(&mut state.records_behind, true);
         let mut reshaped = false;
         let mut lost = false;
-        let mut kept: std::collections::BTreeSet<crate::resource::ResourceKey> =
-            std::collections::BTreeSet::new();
+        let mut kept: std::collections::BTreeSet<ResourceKey> = std::collections::BTreeSet::new();
 
         for entry in entries {
             let log_id = entry.log_id;
@@ -2086,8 +2103,8 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::at_rest::SealFault;
     use crate::command::{Reason, ResourceCommand};
-    use crate::resource::ResourceKey;
     use crate::revision::{Revision, VersionMeta};
     use openraft::{CommittedLeaderId, EntryPayload, LogId};
 
@@ -3699,7 +3716,7 @@ mod tests {
                 &dir,
                 StoreOptions {
                     writes,
-                    shape: StoreShape::Records,
+                    ..StoreShape::Records.into()
                 },
             )
             .unwrap()

@@ -2445,7 +2445,11 @@ async fn open_store(
             engenho_config::StoreShape::Image => engenho_store::StoreShape::Image,
             engenho_config::StoreShape::Records => engenho_store::StoreShape::Records,
         };
-        let options = engenho_store::StoreOptions { writes, shape };
+        let options = engenho_store::StoreOptions {
+            writes,
+            shape,
+            room: boot.store_room,
+        };
         let mesh = StoreMesh::start_durable_with(node_id, listen, router, cfg, store_path, options)
             .await?
             .with_deletion_generation(deletion_generation)

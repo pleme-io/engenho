@@ -794,6 +794,7 @@ impl MetricsSource for Health {
             // zeros. `pending-metrics: store-maintained per-resource counts`.
             object_counts: Vec::new(),
             store_revision,
+            store_free_bytes: self.store.upgrade().and_then(|store| store.room().free()),
             panics_total: Some(self.panics.total()),
             reconciles,
             last_ticks,

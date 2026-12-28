@@ -222,6 +222,7 @@ async fn full_scrape() -> String {
             count: 2,
         }],
         store_revision: engenho_store::Revision(11),
+        store_free_bytes: Some(5),
         panics_total: Some(1),
         reconciles: vec![ReconcileCount {
             controller: "deployment",

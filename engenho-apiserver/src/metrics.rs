@@ -35,6 +35,7 @@
 //! | `apiserver_registered_resources` | the router's handler set |
 //! | `etcd_object_counts{resource}` | the [`MetricsSource`] |
 //! | `engenho_store_revision` | the [`MetricsSource`] |
+//! | `engenho_store_free_bytes` | the [`MetricsSource`], for a store on a disk |
 //! | `engenho_panics_total` | the [`MetricsSource`], once a panic hook counts |
 //! | `controller_runtime_reconcile_total{controller,result}` | the [`MetricsSource`] |
 //! | `engenho_controller_last_tick_timestamp_seconds{controller}` | the [`MetricsSource`] |
@@ -199,6 +200,8 @@ pub struct MetricsSnapshot {
     pub object_counts: Vec<ObjectCount>,
     /// The store's current global revision (`engenho_store_revision`).
     pub store_revision: engenho_store::Revision,
+    /// Bytes free on the store's disk (`engenho_store_free_bytes`).
+    pub store_free_bytes: Option<u64>,
     /// Panics counted since the process started (`engenho_panics_total`).
     /// `None` until a panic hook counts them: absent, not zero, because
     /// zero would claim a count nobody took.
@@ -316,6 +319,19 @@ pub fn source_families(snapshot: &MetricsSnapshot) -> Vec<MetricFamily> {
                 labels: vec![],
                 value: as_sample(snapshot.store_revision.get()),
             }],
+        },
+        MetricFamily {
+            name: "engenho_store_free_bytes".into(),
+            help: "Bytes free on the disk the store is kept on.".into(),
+            kind: MetricType::Gauge,
+            samples: snapshot
+                .store_free_bytes
+                .map(|n| Sample {
+                    labels: vec![],
+                    value: as_sample(n),
+                })
+                .into_iter()
+                .collect(),
         },
         MetricFamily {
             name: "engenho_panics_total".into(),
@@ -632,6 +648,7 @@ mod tests {
                 },
             ],
             store_revision: engenho_store::Revision(store_revision),
+            store_free_bytes: Some(5),
             panics_total: Some(3),
             reconciles: vec![
                 ReconcileCount {

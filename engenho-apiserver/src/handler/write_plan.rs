@@ -982,11 +982,7 @@ impl StoreBackedHandler {
                 reason: Reason::Operator,
             },
         };
-        let result = self
-            .store
-            .propose(command)
-            .await
-            .map_err(|e| ApiError::StorageError(e.to_string()))?;
+        let result = self.store.propose(command).await.map_err(ApiError::from)?;
         match result.op {
             ResourceOp::Created | ResourceOp::Replaced | ResourceOp::Unchanged => {
                 Ok(Committed::Stored)

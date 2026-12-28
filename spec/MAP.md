@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 54 | 144 | 15 | 0 |
+| 55 | 143 | 15 | 0 |
 
 ```mermaid
 flowchart LR
@@ -297,7 +297,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 ```mermaid
 flowchart TD
   trial["trial · 5<br/>what clients saw under faults is judged, and a rare failure can be played again"]
-  keep["keep · 8<br/>a store holds far more than its memory, and comes back from a copy"]
+  keep["keep · 7<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
@@ -353,7 +353,6 @@ flowchart TD
 - ⚪ **a copy of the store is taken while writes go on**. In pieces, so a large store does not stop to be copied.
 - ⚪ **a watch goes on after a restart**. History is on disk for a declared time, so a restart is not a storm of lists.
 - ⚪ **a large value is kept once by its hash**. The object names it, and any engenho that has it can give it.
-- ⚪ **a full store refuses new work and still lets things go**. Deleting is always possible, and a person is told before it is full.
 - ⚪ **an older store opens in a newer engenho and a step back is refused by name**. What is on disk says which shape it has.
 - ⚪ **a store comes back from its copy outside the system**. Losing every voter loses minutes, not the system.
 
@@ -789,6 +788,7 @@ Each is held by a test of the same name.
 | truth | `ValidatingAdmissionPolicy`, judged in the process; a warning reaches whoever asked. |
 | truth | A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch. |
 | truth | What the kubelet, the scheduler and the controllers write into one is put to it, under upstream's names for them. |
+| hands | With less than the declared room left on its disk, what makes or grows an object is refused by name, and a person is told before that. |
 | truth | `ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go. |
 | truth | Those that may change an object are asked first, then its schema is checked, then those that judge. |
 | truth | Callers wait in their own lines, by `FlowSchema` and `PriorityLevelConfiguration`; leases go first. |

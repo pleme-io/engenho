@@ -495,7 +495,7 @@ def rungs()
     },
     {
       name: :keep,
-      owes: 8,
+      owes: 7,
       gives: "a store holds far more than its memory, and comes back from a copy"
     },
     {
@@ -627,12 +627,6 @@ def owed()
         "a large value is kept once by its hash",
         "The object names it, and any engenho that has it can give it.",
         ["one change writes one change to disk"]
-      ],
-      [
-        :keep,
-        "a full store refuses new work and still lets things go",
-        "Deleting is always possible, and a person is told before it is full.",
-        []
       ],
       [
         :keep,

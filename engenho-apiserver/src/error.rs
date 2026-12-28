@@ -107,6 +107,9 @@ pub enum ApiError {
     Internal(String),
     #[error("storage error: {0}")]
     StorageError(String),
+    /// The store has no room for new work.
+    #[error("{0}")]
+    StoreFull(String),
     #[error("{0}")]
     ServiceUnavailable(String),
     /// An eviction a PodDisruptionBudget does not allow now — upstream's 429
@@ -145,11 +148,21 @@ pub enum ErrorKind {
     TooLargeResourceVersion,
     Internal,
     StorageError,
+    StoreFull,
     ServiceUnavailable,
     DisruptionBudget,
     TooLarge,
     TooManyRequests,
     MethodNotAllowed,
+}
+
+impl From<engenho_store::StoreError> for ApiError {
+    fn from(error: engenho_store::StoreError) -> Self {
+        match error {
+            full @ engenho_store::StoreError::Full { .. } => Self::StoreFull(full.to_string()),
+            other => Self::StorageError(other.to_string()),
+        }
+    }
 }
 
 impl ApiError {
@@ -171,6 +184,7 @@ impl ApiError {
             Self::TooLargeResourceVersion(_) => ErrorKind::TooLargeResourceVersion,
             Self::Internal(_) => ErrorKind::Internal,
             Self::StorageError(_) => ErrorKind::StorageError,
+            Self::StoreFull(_) => ErrorKind::StoreFull,
             Self::ServiceUnavailable(_) => ErrorKind::ServiceUnavailable,
             Self::DisruptionBudget(_) => ErrorKind::DisruptionBudget,
             Self::TooLarge(_) => ErrorKind::TooLarge,
@@ -204,6 +218,7 @@ impl ApiError {
             Self::Gone(_) => StatusCode::GONE,
             Self::TooLargeResourceVersion(_) => StatusCode::GATEWAY_TIMEOUT,
             Self::Internal(_) | Self::StorageError(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::StoreFull(_) => StatusCode::INSUFFICIENT_STORAGE,
             Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::DisruptionBudget(_) | Self::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
             Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
@@ -443,6 +458,7 @@ impl ApiError {
             Self::Gone(_) => "Expired",
             Self::TooLargeResourceVersion(_) => "Timeout",
             Self::Internal(_) => "InternalError",
+            Self::StoreFull(_) => "InsufficientStorage",
             Self::StorageError(_) | Self::ServiceUnavailable(_) => "ServiceUnavailable",
             Self::DisruptionBudget(_) | Self::TooManyRequests => "TooManyRequests",
             Self::TooLarge(_) => "RequestEntityTooLarge",
@@ -584,6 +600,15 @@ mod tests {
             ApiError::Internal("x".into()).status_code(),
             StatusCode::INTERNAL_SERVER_ERROR
         );
+    }
+
+    #[test]
+    fn a_full_store_is_told_from_a_broken_one() {
+        let full = ApiError::from(engenho_store::StoreError::Full { free: 7 });
+        assert_eq!(full.status_code(), StatusCode::INSUFFICIENT_STORAGE);
+        assert!(full.to_string().contains("7 bytes"), "{full}");
+        let broken = ApiError::from(engenho_store::StoreError::NoLeader);
+        assert_eq!(broken.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[test]

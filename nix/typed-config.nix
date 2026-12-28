@@ -476,6 +476,19 @@ in
         `image` and start once before going back to one.
       '';
 
+      storeKeepFreeMib = optional types.ints.unsigned ''
+        How many MiB this node's store leaves free on its disk. With less,
+        what makes an object or makes one larger is refused (507), and what
+        is there can still be changed and deleted. engenho's default is
+        `256`. `0`: nothing is refused until the disk refuses it.
+      '';
+
+      storeWarnFreeMib = optional types.ints.unsigned ''
+        With less than this many MiB free on the store's disk, engenho says so
+        in its log; `engenho_store_free_bytes` always tells. engenho's default
+        is `2048`. `0`: the log does not.
+      '';
+
       lightRoom = optional types.ints.unsigned ''
         How many version numbers each kept write leaves for light ones: writes
         told to every member and never kept in the log, such as a node's
@@ -874,6 +887,8 @@ in
         closure_local_builds = cfg.runtime.closureLocalBuilds;
         secrets_at_rest = cfg.runtime.secretsAtRest;
         store_shape = cfg.runtime.storeShape;
+        store_keep_free_mib = cfg.runtime.storeKeepFreeMib;
+        store_warn_free_mib = cfg.runtime.storeWarnFreeMib;
         light_room = cfg.runtime.lightRoom;
         kept_classes = cfg.runtime.keptClasses;
         kubelet_auth = cfg.runtime.kubeletAuth;

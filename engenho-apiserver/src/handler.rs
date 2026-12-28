@@ -1596,7 +1596,7 @@ impl ResourceHandler for StoreBackedHandler {
                 Some(engenho_types::time::now_rfc3339_utc()),
             ))
             .await
-            .map_err(|e| ApiError::StorageError(e.to_string()))?;
+            .map_err(ApiError::from)?;
         if result.op == ResourceOp::Conflict {
             return Err(self.rv_conflict(name, expected));
         }
@@ -1685,7 +1685,7 @@ impl StoreBackedHandler {
                     Reason::Operator,
                 ))
                 .await
-                .map_err(|e| ApiError::StorageError(e.to_string()))?;
+                .map_err(ApiError::from)?;
             if result.op != ResourceOp::Conflict {
                 return Ok(None);
             }
@@ -1782,7 +1782,7 @@ impl StoreBackedHandler {
                     Reason::Operator,
                 ))
                 .await
-                .map_err(|e| ApiError::StorageError(e.to_string()))?;
+                .map_err(ApiError::from)?;
             if applied.op != ResourceOp::Conflict {
                 return Ok(());
             }

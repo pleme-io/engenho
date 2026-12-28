@@ -187,7 +187,7 @@ impl StoreBackedHandler {
                     reason: Reason::Operator,
                 })
                 .await
-                .map_err(|e| ApiError::StorageError(e.to_string()))?;
+                .map_err(ApiError::from)?;
             if result.op != ResourceOp::Conflict {
                 return self.get(key.namespace.as_deref(), &key.name).await;
             }

@@ -124,6 +124,7 @@ pub mod read;
 mod records;
 pub mod resource;
 pub mod revision;
+mod room;
 pub mod ssa;
 pub mod state;
 pub mod store;
@@ -175,6 +176,7 @@ pub use read::{ReadConsistency, ReadRefused};
 pub use records::{StoreOptions, StoreShape};
 pub use resource::{ListScope, ResourceKey, ResourceValue};
 pub use revision::{Change, ChangeKind, CompactedTooOld, Revision, VersionMeta};
+pub use room::{Room, RoomKept};
 pub use ssa::{
     ApplyConflicts, ApplyRefusal, Conflict, FieldSet, OnUnmergeable, PathElement, SsaOutcome,
     apply_ssa, apply_ssa_under,

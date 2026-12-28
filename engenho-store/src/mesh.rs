@@ -31,6 +31,7 @@ use crate::pagination::PageAtRevision;
 use crate::read::{ReadConsistency, ReadRefused};
 use crate::records::StoreOptions;
 use crate::resource::{ListScope, ResourceKey, ResourceValue};
+use crate::room::Room;
 use crate::state::{Heard, News, ResourceCatalog, Road};
 use crate::store::InMemoryStore;
 use crate::type_config::{ApplyResult, RaftNodeId, TypeConfig};
@@ -66,6 +67,9 @@ pub enum StoreError {
     /// This member's [`Guard`] did not let it through.
     #[error("{0}")]
     Refused(String),
+    /// The disk has less left than this member keeps free. Deleting goes on.
+    #[error("the store is full: {free} bytes are left on its disk; delete something, or make room")]
+    Full { free: u64 },
 }
 
 /// Asked about every command this member proposes, before it is proposed.
@@ -95,6 +99,7 @@ engenho_substrate::impl_error_kind! {
         { DirectoryStillHeld { .. } } => "directory_still_held",
         { NotLinearizable { .. } } => "not_linearizable",
         (Refused(_)) => "refused",
+        { Full { .. } } => "full",
     }
 }
 
@@ -247,7 +252,14 @@ impl StoreBackend {
         }
     }
 
-    async fn write_refusal(&self, cmd: &ResourceCommand) -> Option<(String, SealFault)> {
+    fn room(&self) -> Room {
+        match self {
+            Self::Memory(_) => Room::Enough { free: None },
+            Self::Fjall(s) => s.room(),
+        }
+    }
+
+    async fn write_refusal(&self, cmd: &ResourceCommand) -> Option<StoreError> {
         match self {
             Self::Memory(_) => None,
             Self::Fjall(s) => s.write_refusal(cmd).await,
@@ -866,6 +878,12 @@ impl StoreMesh {
         Ok(())
     }
 
+    /// How this member's store stands on its disk, read now.
+    #[must_use]
+    pub fn room(&self) -> Room {
+        self.store.room()
+    }
+
     /// Put every command proposed from here on to `guard`. The first one
     /// given stays; `false` when there was one.
     ///
@@ -886,8 +904,8 @@ impl StoreMesh {
                 .await
                 .map_err(StoreError::Refused)?;
         }
-        if let Some((subject, fault)) = self.store.write_refusal(&cmd).await {
-            return Err(StoreError::SecretUnreadable { subject, fault });
+        if let Some(refused) = self.store.write_refusal(&cmd).await {
+            return Err(refused);
         }
         self.stamp_births(&mut cmd).await;
         let command =
@@ -1936,10 +1954,8 @@ async fn lead_write(
     me: RaftNodeId,
     command: LoggedCommand,
 ) -> Forwarded {
-    if let Some((subject, fault)) = store.write_refusal(command.command()).await {
-        return Err(ForwardRefused::Failed(
-            StoreError::SecretUnreadable { subject, fault }.to_string(),
-        ));
+    if let Some(refused) = store.write_refusal(command.command()).await {
+        return Err(ForwardRefused::Failed(refused.to_string()));
     }
     let command = match light.take(raft, store, me, command).await {
         Ok(command) => command,

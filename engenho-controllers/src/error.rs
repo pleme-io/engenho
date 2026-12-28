@@ -171,13 +171,16 @@ impl ControllerError {
 
 /// The sweep scope of a store error: always [`ErrorScope::Sweep`].
 ///
-/// Every variant but two is the store failing as a whole — a proposal that did
+/// Every variant but three is the store failing as a whole — a proposal that did
 /// not commit, a store built wrong, a Raft core that stopped.
-/// `SecretUnreadable` and `Refused` are about one key, so they stop one item. Spelled out per
+/// `SecretUnreadable` and `Refused` are about one key and `Full` about one
+/// write, so they stop one item. Spelled out per
 /// variant rather than as `Store(_)` so a new variant has to be placed.
 const fn store_scope(e: &StoreError) -> ErrorScope {
     match e {
-        StoreError::SecretUnreadable { .. } | StoreError::Refused(_) => ErrorScope::Item,
+        StoreError::SecretUnreadable { .. } | StoreError::Refused(_) | StoreError::Full { .. } => {
+            ErrorScope::Item
+        }
         StoreError::ClientWriteFailed(_)
         | StoreError::ConfigInvalid(_)
         | StoreError::InitializeFailed(_)
@@ -196,6 +199,7 @@ const fn store_scope(e: &StoreError) -> ErrorScope {
 ///     (no leader yet, a forward that failed, a quorum that was briefly
 ///     lost) is the store's ordinary weather; the next attempt may land.
 ///   * `Refused` — Transient. Whoever refused may let the next one through.
+///   * `Full` — Transient. The next attempt lands once there is room.
 ///   * `ConfigInvalid`, `InitializeFailed`, `Fatal` — Declarative. The
 ///     store was built wrong or the Raft core has stopped; no reconcile
 ///     retry repairs that, and hammering it only buries the one log line
@@ -212,7 +216,8 @@ const fn store_class(e: &StoreError) -> FailureKind {
         | StoreError::NoLeader
         | StoreError::LeaderUnreachable { .. }
         | StoreError::NotLinearizable { .. }
-        | StoreError::Refused(_) => FailureKind::Transient,
+        | StoreError::Refused(_)
+        | StoreError::Full { .. } => FailureKind::Transient,
         StoreError::ConfigInvalid(_)
         | StoreError::InitializeFailed(_)
         | StoreError::Fatal(_)
@@ -277,7 +282,8 @@ mod tests {
                     | StoreError::NoLeader
                     | StoreError::LeaderUnreachable { .. }
                     | StoreError::NotLinearizable { .. }
-                    | StoreError::Refused(_) => FailureKind::Transient,
+                    | StoreError::Refused(_)
+                    | StoreError::Full { .. } => FailureKind::Transient,
                     StoreError::ConfigInvalid(_)
                     | StoreError::InitializeFailed(_)
                     | StoreError::Fatal(_)
@@ -323,6 +329,7 @@ mod tests {
                 leader: Some(1),
             })),
             row(ControllerError::Store(StoreError::Refused(m()))),
+            row(ControllerError::Store(StoreError::Full { free: 1 })),
             row(ControllerError::InvalidResource(m())),
             row(ControllerError::Shape(shape_error())),
             row(ControllerError::Internal(m())),

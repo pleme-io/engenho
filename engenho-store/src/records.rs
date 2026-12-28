@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::at_rest::SealWrites;
 use crate::resource::ResourceKey;
 use crate::revision::Revision;
+use crate::room::RoomKept;
 use crate::watch_history::Numbers;
 
 /// The form a durable store keeps its applied state in.
@@ -26,13 +27,15 @@ pub struct StoreOptions {
     pub writes: SealWrites,
     /// The form the applied state is kept in.
     pub shape: StoreShape,
+    /// What the store leaves free on its disk.
+    pub room: RoomKept,
 }
 
 impl From<SealWrites> for StoreOptions {
     fn from(writes: SealWrites) -> Self {
         Self {
             writes,
-            shape: StoreShape::default(),
+            ..Self::default()
         }
     }
 }
@@ -40,8 +43,8 @@ impl From<SealWrites> for StoreOptions {
 impl From<StoreShape> for StoreOptions {
     fn from(shape: StoreShape) -> Self {
         Self {
-            writes: SealWrites::default(),
             shape,
+            ..Self::default()
         }
     }
 }

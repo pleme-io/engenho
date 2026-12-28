@@ -785,6 +785,15 @@ pub struct RuntimeConfig {
     #[allow(missing_docs)]
     #[serde(default)]
     pub store_shape: StoreShape,
+    /// How many MiB the store leaves free on its disk. With less, what makes
+    /// an object or makes one larger is refused, and what is there can still
+    /// be changed and deleted. Zero: nothing is refused until the disk is.
+    #[serde(default = "store_keep_free_mib")]
+    pub store_keep_free_mib: u64,
+    /// With less than this many MiB free on the store's disk, engenho says so
+    /// in its log. Zero: it does not.
+    #[serde(default = "store_warn_free_mib")]
+    pub store_warn_free_mib: u64,
     /// How many version numbers each kept write leaves for light ones: writes
     /// told to every member and never kept, such as a node's heartbeat. Zero,
     /// the default, keeps every write in the log. The leader's setting decides,
@@ -904,6 +913,14 @@ pub struct RuntimeConfig {
     pub tls: TlsConfig,
 }
 
+const fn store_keep_free_mib() -> u64 {
+    256
+}
+
+const fn store_warn_free_mib() -> u64 {
+    2048
+}
+
 const fn requests_at_once() -> u32 {
     600
 }
@@ -934,6 +951,8 @@ impl TieredConfig for RuntimeConfig {
             closure_local_builds: ClosureLocalBuilds::Trust,
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
+            store_keep_free_mib: store_keep_free_mib(),
+            store_warn_free_mib: store_warn_free_mib(),
             light_room: 0,
             kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
@@ -1027,6 +1046,8 @@ impl TieredConfig for RuntimeConfig {
             closure_local_builds: ClosureLocalBuilds::Trust,
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
+            store_keep_free_mib: store_keep_free_mib(),
+            store_warn_free_mib: store_warn_free_mib(),
             light_room: 0,
             kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
@@ -1118,6 +1139,8 @@ impl TieredConfig for RuntimeConfig {
             closure_local_builds: self.closure_local_builds,
             secrets_at_rest: self.secrets_at_rest,
             store_shape: self.store_shape,
+            store_keep_free_mib: self.store_keep_free_mib,
+            store_warn_free_mib: self.store_warn_free_mib,
             light_room: self.light_room,
             kept_classes: self.kept_classes.clone(),
             kubelet_auth: self.kubelet_auth,
@@ -1457,6 +1480,8 @@ mod tests {
             closure_local_builds: ClosureLocalBuilds::Trust,
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
+            store_keep_free_mib: store_keep_free_mib(),
+            store_warn_free_mib: store_warn_free_mib(),
             light_room: 0,
             kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,

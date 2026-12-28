@@ -82,7 +82,8 @@ impl FailureClass {
             | StoreError::LeaderUnreachable { .. }
             | StoreError::NotLinearizable { .. }
             | StoreError::SecretUnreadable { .. }
-            | StoreError::Refused(_) => Self::Backoff,
+            | StoreError::Refused(_)
+            | StoreError::Full { .. } => Self::Backoff,
         }
     }
 

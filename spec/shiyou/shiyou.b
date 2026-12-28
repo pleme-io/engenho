@@ -355,6 +355,11 @@ def promises()
         "What the kubelet, the scheduler and the controllers write into one is put to it, under upstream's names for them."
       ],
       [
+        :hands,
+        "a full store refuses new work and still lets things go",
+        "With less than the declared room left on its disk, what makes or grows an object is refused by name, and a person is told before that."
+      ],
+      [
         :truth,
         "a namespace given a share is refused past it",
         "`ResourceQuota` and `LimitRange`, however many write at once; the counts are corrected as things go."
