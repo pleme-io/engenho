@@ -342,6 +342,7 @@ impl ClusterCa {
     pub fn sign_leaf(&self, ask: &LeafAsk) -> Result<SignedLeaf, PkiError> {
         let mut params = CertificateParams::default();
         params.is_ca = IsCa::NoCa;
+        params.use_authority_key_identifier_extension = true;
         params.key_usages = vec![
             KeyUsagePurpose::DigitalSignature,
             KeyUsagePurpose::KeyEncipherment,
@@ -1313,6 +1314,34 @@ mod tests {
         assert!(
             !ca.is_publicly_derivable(),
             "a per-cluster-seeded CA must not be reported as public"
+        );
+    }
+
+    /// A client that checks as RFC 5280 says, as Python does since 3.13,
+    /// refuses a certificate that does not name the key it was signed with.
+    #[test]
+    fn a_certificate_names_the_key_it_was_signed_with() {
+        const SUBJECT_KEY: [u8; 3] = [0x55, 0x1d, 0x0e];
+        const AUTHORITY_KEY: [u8; 3] = [0x55, 0x1d, 0x23];
+        let after = |der: &[u8], oid: [u8; 3]| {
+            let at = der.windows(3).position(|w| w == oid);
+            at.map(|at| der[at + 3..].to_vec())
+        };
+        let der = |pem: &str| {
+            use rustls::pki_types::pem::PemObject as _;
+            rustls::pki_types::CertificateDer::from_pem_slice(pem.as_bytes())
+                .unwrap()
+                .to_vec()
+        };
+        let (_d, ca) = ca_in_tempdir();
+        let authority = after(&der(ca.cert_pem()), SUBJECT_KEY).expect("the CA has a key id");
+        let id = &authority[4..24];
+        assert_eq!(authority[..4], [0x04, 0x16, 0x04, 0x14], "twenty bytes");
+        let admin = issue_admin_client_material(&ca).unwrap();
+        let named = after(&der(&admin.cert_pem), AUTHORITY_KEY).expect("it names its signer");
+        assert!(
+            named[..32].windows(id.len()).any(|w| w == id),
+            "and it is the CA: {named:x?}"
         );
     }
 
