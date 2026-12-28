@@ -577,6 +577,10 @@ def chapters()
       "a tier for each resource; only the strong one runs"
     ],
     "docs/CONTROL-PLANE.md" => [:current, "managing the daemon itself"],
+    "docs/DEVELOPMENT.md" => [
+      :current,
+      "how a change is made, tried and landed"
+    ],
     "docs/DISTRIBUTED.md" => [
       :plan,
       "revoada: roles that move; linked by no shipped binary"

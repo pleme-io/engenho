@@ -1,5 +1,7 @@
 # engenho — CI/release pipeline architecture
 
+How a change is built and landed by hand: [`DEVELOPMENT.md`](DEVELOPMENT.md).
+
 > **Prime directive applied:** every workflow file in `.github/workflows/`
 > is a **thin shim** delegating to a substrate reusable workflow at
 > `pleme-io/substrate/.github/workflows/`. Hand-authored composite

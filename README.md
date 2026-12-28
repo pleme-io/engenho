@@ -76,16 +76,11 @@ engenho-local   Ready    control-plane,master   2m    v1.34.5+k3s1
 ## Build the binary itself
 
 ```bash
-cargo build --workspace
-# The gate, as test.yml runs it. Which tests run is set by .config/nextest.toml;
-# the measured count lives in CLAUDE.md § Test count.
-cargo nextest run --workspace --all-targets --all-features --locked
-cargo test --workspace --all-features --locked --doc   # nextest skips doctests
-
-nix build                    # hermetic release build via substrate's
-                             # rust-workspace-release-flake.nix
-./result/bin/engenho         # M0.0 placeholder — prints destination pointer
+nix build                         # the daemon, for this machine
+./tools/gate.b compile         # a pushed commit, on a builder
 ```
+
+How a change is made, tried and landed: [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 ## Architecture (target)
 

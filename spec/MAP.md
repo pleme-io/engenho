@@ -835,6 +835,7 @@ How far to believe each one.
 | [docs/CNI-CSI-PROGRAMME.md](../docs/CNI-CSI-PROGRAMME.md) | says what was measured on its day | both plugin contracts built; attaching a pod or a volume is not called |
 | [docs/CONSISTENCY-FABRIC.md](../docs/CONSISTENCY-FABRIC.md) | says what is wanted | a tier for each resource; only the strong one runs |
 | [docs/CONTROL-PLANE.md](../docs/CONTROL-PLANE.md) | says what the code does | managing the daemon itself |
+| [docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md) | says what the code does | how a change is made, tried and landed |
 | [docs/DISTRIBUTED.md](../docs/DISTRIBUTED.md) | says what is wanted | revoada: roles that move; linked by no shipped binary |
 | [docs/ENGENHO-LOCAL-FAST-BRINGUP.md](../docs/ENGENHO-LOCAL-FAST-BRINGUP.md) | says what was measured on its day | why an early local cluster was slow to start |
 | [docs/EVERY-NODE-ONE-CLUSTER.md](../docs/EVERY-NODE-ONE-CLUSTER.md) | says what is wanted | one cluster of every node; the mesh and the learner's join are built behind a feature |

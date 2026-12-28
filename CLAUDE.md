@@ -136,25 +136,22 @@ is the misreading of this section.
 A build-time tool is not a violation: `engenho-kube-codegen` and
 `engenho-cluster-config-render` never ship in the runtime path.
 
-## Build
+## Build, test, land
+
+[`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md) is the one road. Nothing is
+compiled on a laptop; a pushed commit is built on a builder:
 
 ```bash
-cargo build --workspace                    # debug build
-# THE gate command — mirrors .github/workflows/test.yml exactly. The tool is
-# substrate's pinned nextest (`nix run github:pleme-io/substrate#cargo-nextest
-# -- nextest run …` if you have none; .config/nextest.toml requires >= 0.9.114):
+./tools/gate.b compile        # after every change: all errors of all crates
+./tools/gate.b tests          # every test
+./tools/gate.b land           # every stage, then main moves
+```
+
+The `tests` stage runs `cargo test`; test.yml runs the same tests with nextest:
+
+```bash
 cargo nextest run --workspace --all-targets --all-features \
   --locked --no-fail-fast --no-tests=fail
-cargo test --workspace --all-features --locked --doc   # doctests (see below)
-cargo fmt --all -- --check                 # formatting gate
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-
-nix build                          # release build via substrate.rust.workspace
-nix flake check                    # ⚠ compiles no Rust — see § CI + gating
-
-# property tests at 4,096 cases, as deep-test.yml runs them:
-PROPTEST_CASES=4096 cargo nextest run --workspace --all-targets \
-  --all-features --locked --cargo-profile stress --no-fail-fast
 ```
 
 Every flag above is load-bearing:
@@ -255,29 +252,11 @@ where the oracle *does* exist and they are the entire point).
 
 ## CI + gating
 
-**`nix flake check` compiles no Rust, and neither does `ci.yml`.**
-`ci.yml` runs `gen confirm` (fatal: the `Cargo.lock` ↔ `Cargo.gen.lock`
-tie) and a non-fatal `nix flake check`. That builds only
-`checks.<system>.*`, and the flake declares one:
-`checks.<system>.typed-config` (since 51e702a), an eval-time test of the
-module trio's typed options that stubs `settings` instead of building
-engenho. On sibling repo `forge`, a flake with no Rust checks was probed:
-clean tree → exit 0; `compile_error!` in a test module → exit 0; literal
-non-Rust garbage in a function body → **exit 0**.
-
-The load-bearing fix — the flake exposing Rust `checks` — now exists
-upstream and engenho has **not adopted it yet**. Substrate 83bab67
-(2026-09-19) added an opt-in runner: `substrate.rust.workspace {
-tests.cargo.runs = [ … ]; }` yields `checks.<system>.tests`, which runs
-`cargo test --frozen` over a vendor directory built from this repo's
-`Cargo.lock`, and reads this repo's `[profile.*]` itself (so
-`--profile stress` means `[profile.stress]`). engenho's `flake.lock`
-pins substrate fcd3514, which predates it. Adoption is pending: bump
-the substrate input, declare `tests.cargo` in `flake.nix`, and check
-that the five private git dependencies vendor inside Nix. Only then can
-test.yml's cargo legs fold into `nix flake check`. Building an in-repo
-`checks` by hand would be a second, divergent Rust build path, which
-Operating Principle #1 forbids.
+**What holds a change is the flake's own checks**, run by `gate`
+([`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md)): `checks.x86_64-linux.tests`
+compiles and tests the workspace, and `spec`, `store`, `gen-confirm` and
+`typed-config` hold the rest. GitHub Actions are off for this repo unless
+somebody turns them on; the workflows below say the same when they run.
 
 | Workflow | Trigger | Scope | Blocking |
 |---|---|---|---|

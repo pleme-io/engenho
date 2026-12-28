@@ -434,6 +434,12 @@
         env = { ENGENHO_CRI_COMMAND = command; };
       };
 
+      gateApp = system: (bluePkgsFor system).blueApp {
+        name = "gate";
+        program = ./tools/gate.b;
+        tools = [ (pkgsFor system).git ];
+      };
+
       flakeEvalApp = system: (bluePkgsFor system).blueApp {
         name = "flake-eval";
         program = ./tools/flake_eval.b;
@@ -523,10 +529,14 @@
           program = "${specApp system name program}/bin/${name}";
         }) specPrograms // {
           flake-eval = { type = "app"; program = "${flakeEvalApp system}/bin/flake-eval"; };
+          gate = { type = "app"; program = "${gateApp system}/bin/gate"; };
         });
         checks = lib.genAttrs mcpSystems (system: {
           cri-tool = (pkgsFor system).runCommand "engenho-cri-tool-tests" { } ''
             ${(bluePkgsFor system).blue-with-bidamas}/bin/blue test ${./tools/cri.b} > $out
+          '';
+          gate-tool = (pkgsFor system).runCommand "engenho-gate-tests" { } ''
+            ${(bluePkgsFor system).blue-with-bidamas}/bin/blue test ${./tools/gate.b} > $out
           '';
           flake-eval-tool = (pkgsFor system).runCommand "engenho-flake-eval-tests" { } ''
             ${(bluePkgsFor system).blue-with-bidamas}/bin/blue test ${./tools/flake_eval.b} > $out
