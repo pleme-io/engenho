@@ -350,10 +350,22 @@ pub(crate) enum Membership {
     Shared(SharedMembership),
 }
 
+/// Whether this node holds the key of its system.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SystemKey {
+    Held {
+        ca_cert: PathBuf,
+        ca_key: PathBuf,
+    },
+    /// Another member signs for it. It was let in by the claim in this file.
+    Elsewhere {
+        claim: PathBuf,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SharedMembership {
-    pub(crate) ca_cert: PathBuf,
-    pub(crate) ca_key: PathBuf,
+    pub(crate) key: SystemKey,
     pub(crate) identity_key: PathBuf,
     pub(crate) seeds: Vec<std::net::SocketAddr>,
 }
@@ -364,15 +376,24 @@ impl Membership {
             name: _,
             ca_cert_path,
             ca_key_path,
+            claim_path,
             identity_key_path,
             seeds,
         }) = shared
         else {
             return Self::Own;
         };
+        let key = match (ca_cert_path, ca_key_path) {
+            (Some(ca_cert), Some(ca_key)) => SystemKey::Held {
+                ca_cert: ca_cert.clone(),
+                ca_key: ca_key.clone(),
+            },
+            _ => SystemKey::Elsewhere {
+                claim: claim_path.clone().unwrap_or_default(),
+            },
+        };
         Self::Shared(SharedMembership {
-            ca_cert: ca_cert_path.clone(),
-            ca_key: ca_key_path.clone(),
+            key,
             identity_key: identity_key_path.clone(),
             seeds: seeds.clone(),
         })
@@ -705,7 +726,8 @@ mod tests {
     use shikumi::TieredConfig as _;
 
     use super::{
-        ApiserverTls, BootConfig, Membership, NotRun, PkiField, SharedMembership, Unhonoured,
+        ApiserverTls, BootConfig, Membership, NotRun, PkiField, SharedMembership, SystemKey,
+        Unhonoured,
     };
 
     fn read(edit: impl FnOnce(&mut EngenhoConfig)) -> Result<BootConfig, Unhonoured> {
@@ -753,8 +775,9 @@ mod tests {
         let boot = read(|c| {
             c.cluster.shared = Some(engenho_config::SharedCluster {
                 name: "aldeia".into(),
-                ca_cert_path: "/pki/ca.crt".into(),
-                ca_key_path: "/pki/ca.key".into(),
+                ca_cert_path: Some("/pki/ca.crt".into()),
+                ca_key_path: Some("/pki/ca.key".into()),
+                claim_path: None,
                 identity_key_path: "/pki/node.key".into(),
                 seeds: Vec::new(),
             });
@@ -764,8 +787,10 @@ mod tests {
         assert_eq!(
             boot.membership,
             Membership::Shared(SharedMembership {
-                ca_cert: "/pki/ca.crt".into(),
-                ca_key: "/pki/ca.key".into(),
+                key: SystemKey::Held {
+                    ca_cert: "/pki/ca.crt".into(),
+                    ca_key: "/pki/ca.key".into(),
+                },
                 identity_key: "/pki/node.key".into(),
                 seeds: Vec::new(),
             })
@@ -859,8 +884,9 @@ mod tests {
     fn a_multi_master_formation_is_read_not_refused_only_for_a_shared_node_that_joins() {
         let shared = |seeds: Vec<std::net::SocketAddr>| engenho_config::SharedCluster {
             name: "aldeia".into(),
-            ca_cert_path: "/pki/ca.crt".into(),
-            ca_key_path: "/pki/ca.key".into(),
+            ca_cert_path: Some("/pki/ca.crt".into()),
+            ca_key_path: Some("/pki/ca.key".into()),
+            claim_path: None,
             identity_key_path: "/pki/node.key".into(),
             seeds,
         };

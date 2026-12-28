@@ -26,8 +26,9 @@ fn node(
     let mut cfg = EngenhoConfig::prescribed_default();
     cfg.cluster.shared = Some(SharedCluster {
         name: "aldeia-learner".into(),
-        ca_cert_path: ca.0.clone(),
-        ca_key_path: ca.1.clone(),
+        ca_cert_path: Some(ca.0.clone()),
+        ca_key_path: Some(ca.1.clone()),
+        claim_path: None,
         identity_key_path: data_dir.join("mesh").join("node.key"),
         seeds,
     });

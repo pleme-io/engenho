@@ -5,7 +5,7 @@
 //! passes it on. The server is told who asked in `X-Remote-*` headers and
 //! believes them because of the client certificate engenho shows: one from
 //! the front-proxy authority, which signs nothing else
-//! ([`crate::pki::issue_front_proxy`]).
+//! ([`crate::authority::front_proxy`]).
 //!
 //! What is passed on is the path that was judged, written out again. The
 //! path as it was sent could be read differently there than it was here.

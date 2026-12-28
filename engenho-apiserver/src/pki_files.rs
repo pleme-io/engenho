@@ -25,6 +25,8 @@ pub enum PkiFile {
     AdminToken,
     /// The `ServiceAccount` token signing key.
     SaKey,
+    /// The certificates another member signed for this node.
+    Signed,
 }
 
 impl PkiFile {
@@ -32,7 +34,7 @@ impl PkiFile {
     pub const DIR: &'static str = "pki";
 
     /// Every file.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::ClusterSeed,
         Self::CaCert,
         Self::CaKey,
@@ -40,6 +42,7 @@ impl PkiFile {
         Self::AdminKey,
         Self::AdminToken,
         Self::SaKey,
+        Self::Signed,
     ];
 
     /// Its file name.
@@ -53,6 +56,7 @@ impl PkiFile {
             Self::AdminKey => "admin.key",
             Self::AdminToken => "admin.token",
             Self::SaKey => "sa.key",
+            Self::Signed => "signed.json",
         }
     }
 
@@ -68,15 +72,32 @@ impl PkiFile {
         Self::dir(data_dir).join(self.name())
     }
 
+    /// Write it whole under `data_dir`: a certificate for everyone to read,
+    /// anything else for its owner.
+    ///
+    /// # Errors
+    /// The directory or the file could not be written.
+    pub fn write(self, data_dir: &Path, bytes: &[u8]) -> Result<(), crate::PkiError> {
+        let mode = match self {
+            Self::CaCert | Self::AdminCert => 0o644,
+            _ => 0o600,
+        };
+        crate::pki::create_dir_all_mode(&Self::dir(data_dir), 0o700)?;
+        crate::pki::write_bytes_mode(&self.path(data_dir), bytes, mode)
+    }
+
     /// Whether the cluster seed decides it: the CA and the admin credential
     /// are derived from the seed, so they are replaced with it. The token and
     /// the `ServiceAccount` key are random on their own.
     #[must_use]
     pub const fn seed_derived(self) -> bool {
         match self {
-            Self::ClusterSeed | Self::CaCert | Self::CaKey | Self::AdminCert | Self::AdminKey => {
-                true
-            }
+            Self::ClusterSeed
+            | Self::CaCert
+            | Self::CaKey
+            | Self::AdminCert
+            | Self::AdminKey
+            | Self::Signed => true,
             Self::AdminToken | Self::SaKey => false,
         }
     }
@@ -112,7 +133,8 @@ mod tests {
                 PkiFile::CaCert,
                 PkiFile::CaKey,
                 PkiFile::AdminCert,
-                PkiFile::AdminKey
+                PkiFile::AdminKey,
+                PkiFile::Signed
             ]
         );
     }

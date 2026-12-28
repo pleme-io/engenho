@@ -304,7 +304,8 @@ mod tests {
                 "pki/ca.crt",
                 "pki/ca.key",
                 "pki/admin.crt",
-                "pki/admin.key"
+                "pki/admin.key",
+                "pki/signed.json"
             ]
         );
         assert!(

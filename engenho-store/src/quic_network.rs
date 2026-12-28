@@ -19,7 +19,7 @@ use tokio::task::JoinSet;
 
 use crate::command::LoggedCommand;
 use crate::format::Format;
-use crate::mesh_join::{JoinAnswer, JoinGate, JoinRequest, Sealed};
+use crate::mesh_join::{Doorkeeper, JoinAnswer, JoinGate, JoinRequest, Sealed};
 use crate::network::{
     ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, ReadIndex, RpcEnvelope,
     RpcRequest, TellFailed, remote_answer,
@@ -147,6 +147,7 @@ struct Inner {
     peers: Arc<Peers>,
     table: Option<Arc<PeerTable>>,
     gate: Option<JoinGate>,
+    door: Arc<std::sync::OnceLock<Arc<dyn Doorkeeper>>>,
     connections: Mutex<HashMap<RaftNodeId, quinn::Connection>>,
     accept: Mutex<Option<OwnedTask>>,
     follow: Mutex<Option<OwnedTask>>,
@@ -213,11 +214,17 @@ impl QuicRouter {
                 peers,
                 table,
                 gate,
+                door: Arc::default(),
                 connections: Mutex::new(HashMap::new()),
                 accept: Mutex::new(None),
                 follow: Mutex::new(None),
             }),
         })
+    }
+
+    /// Who knows the open claims. The first given stays.
+    pub fn kept_by(&self, door: Arc<dyn Doorkeeper>) -> bool {
+        self.inner.door.set(door).is_ok()
     }
 
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
@@ -478,6 +485,7 @@ struct Serving {
     inbox: mpsc::Sender<RpcRequest>,
     peers: Arc<Peers>,
     gate: Option<JoinGate>,
+    door: Arc<std::sync::OnceLock<Arc<dyn Doorkeeper>>>,
     spki: Spki,
 }
 
@@ -508,6 +516,7 @@ impl MeshNetwork for QuicRouter {
             inbox: sender,
             peers: Arc::clone(&self.inner.peers),
             gate: self.inner.gate.clone(),
+            door: Arc::clone(&self.inner.door),
             spki: self.spki(),
         });
         let task = OwnedTask::spawn(accept(endpoint, serving));
@@ -557,6 +566,23 @@ impl MeshNetwork for QuicRouter {
         };
         network
             .call::<Format, ForwardRefused>(&RpcEnvelope::Reads, FORWARD_TTL)
+            .await
+            .map_err(|e| TellFailed(e.to_string()))
+    }
+
+    async fn ask(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+        question: String,
+    ) -> Result<String, TellFailed> {
+        let network = QuicNetwork {
+            target: peer,
+            addr,
+            router: self.clone(),
+        };
+        network
+            .call::<String, ForwardRefused>(&RpcEnvelope::Ask(question), FORWARD_TTL)
             .await
             .map_err(|e| TellFailed(e.to_string()))
     }
@@ -621,10 +647,21 @@ async fn answer_join(serving: &Serving, caller: Spki, sealed: &Sealed) -> std::i
         .gate
         .as_ref()
         .ok_or_else(|| std::io::Error::other("this node takes no joins"))?;
-    let request = gate
+    let door = serving.door.get().map(AsRef::as_ref);
+    let key = gate
+        .key_for(sealed, door)
+        .await
+        .ok_or_else(|| std::io::Error::other("a join under a claim nobody opened here"))?;
+    let request = key
         .open_request(sealed)
         .ok_or_else(|| std::io::Error::other("a join not sealed by this cluster"))?;
-    let verdict = match judge(gate, &request, caller) {
+    let mut judged = judge(gate, &request, caller);
+    if let (Ok(_), Some(claim), Some(door)) = (&judged, &sealed.claim, door)
+        && let Err(why) = door.take(claim, &caller).await
+    {
+        judged = Err(why);
+    }
+    let verdict = match judged {
         Ok(ask) => {
             let (tx, rx) = oneshot::channel();
             serving
@@ -641,7 +678,7 @@ async fn answer_join(serving: &Serving, caller: Spki, sealed: &Sealed) -> std::i
         seed: serving.spki,
         verdict,
     };
-    let sealed = gate.seal_answer(&answer).map_err(std::io::Error::other)?;
+    let sealed = key.seal_answer(&answer).map_err(std::io::Error::other)?;
     serde_json::to_vec(&sealed).map_err(std::io::Error::other)
 }
 
@@ -945,10 +982,7 @@ mod tests {
             ([127, 0, 0, 1], 0).into(),
             KeyMaterial::generate().unwrap(),
             Arc::new(PeerTable::open(dir.path().join(PeerTable::FILE)).unwrap()),
-            crate::mesh_join::JoinGate {
-                cluster: "c".into(),
-                key: crate::mesh_join::JoinKey::derive(b"k"),
-            },
+            crate::mesh_join::JoinGate::of_system("c", b"k"),
         )
         .unwrap();
         let (a, stranger) = (bound(), bound());

@@ -109,10 +109,18 @@ pub struct ClusterConfig {
 pub struct SharedCluster {
     /// The cluster's name, the same on every member.
     pub name: String,
-    /// The cluster CA certificate every member serves under.
-    pub ca_cert_path: PathBuf,
-    /// The cluster CA private key.
-    pub ca_key_path: PathBuf,
+    /// The cluster CA certificate every member serves under. Absent on a
+    /// machine that joins with a claim, which is told it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_cert_path: Option<PathBuf>,
+    /// The cluster CA private key. Absent on a machine that joins with a
+    /// claim, which never holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_key_path: Option<PathBuf>,
+    /// A file with one claim, `name.secret`: how a machine joins without the
+    /// CA key. It is read once, to join.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_path: Option<PathBuf>,
     /// This node's ed25519 identity key (PKCS#8 PEM), minted there when absent.
     pub identity_key_path: PathBuf,
     /// Mesh addresses of members to join through. Empty, this node forms the
@@ -131,11 +139,37 @@ impl SharedCluster {
     pub fn validate(&self) -> Result<(), ConfigError> {
         validate_name("cluster.shared.name", &self.name)?;
         for (field, path) in [
-            ("cluster.shared.ca_cert_path", &self.ca_cert_path),
-            ("cluster.shared.ca_key_path", &self.ca_key_path),
-            ("cluster.shared.identity_key_path", &self.identity_key_path),
+            ("cluster.shared.ca_cert_path", self.ca_cert_path.as_ref()),
+            ("cluster.shared.ca_key_path", self.ca_key_path.as_ref()),
+            ("cluster.shared.claim_path", self.claim_path.as_ref()),
+            (
+                "cluster.shared.identity_key_path",
+                Some(&self.identity_key_path),
+            ),
         ] {
-            absolute(field, path)?;
+            path.map_or(Ok(()), |path| absolute(field, path))?;
+        }
+        let refused = |field: &str, reason: &str| {
+            Err(ConfigError::InvalidField {
+                field: field.into(),
+                reason: reason.into(),
+            })
+        };
+        match (&self.ca_cert_path, &self.ca_key_path, &self.claim_path) {
+            (Some(_), Some(_), None) => {}
+            (None, None, Some(_)) if self.seeds.is_empty() => {
+                return refused(
+                    "cluster.shared.seeds",
+                    "a claim is shown to a member, and no member is named",
+                );
+            }
+            (None, None, Some(_)) => {}
+            _ => {
+                return refused(
+                    "cluster.shared",
+                    "a member has ca_cert_path and ca_key_path, or claim_path alone",
+                );
+            }
         }
         Ok(())
     }

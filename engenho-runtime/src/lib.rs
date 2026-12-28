@@ -172,6 +172,7 @@ mod runtime_health;
 mod state_class_census;
 #[cfg(test)]
 mod testing;
+mod vouch;
 
 pub use boot_config::{PkiField, Unhonoured};
 pub use child::{

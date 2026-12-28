@@ -112,8 +112,9 @@ fn config(
     let mut cfg = EngenhoConfig::prescribed_default();
     cfg.cluster.shared = Some(SharedCluster {
         name: "aldeia-e2e".into(),
-        ca_cert_path: ca.0.clone(),
-        ca_key_path: ca.1.clone(),
+        ca_cert_path: Some(ca.0.clone()),
+        ca_key_path: Some(ca.1.clone()),
+        claim_path: None,
         identity_key_path: data_dir.join("mesh").join("node.key"),
         seeds,
     });
@@ -260,4 +261,82 @@ async fn three_daemons_one_cluster_survive_the_leader_being_killed() {
 
     two.runtime.shutdown().await.unwrap();
     three.runtime.shutdown().await.unwrap();
+}
+
+fn claimed(data_dir: &Path, seeds: Vec<SocketAddr>) -> EngenhoConfig {
+    let nowhere = (PathBuf::from("/nowhere"), PathBuf::from("/nowhere"));
+    let mut cfg = config(data_dir, &nowhere, "node-claimed", seeds);
+    let shared = cfg.cluster.shared.as_mut().unwrap();
+    shared.ca_cert_path = None;
+    shared.ca_key_path = None;
+    shared.claim_path = Some(data_dir.join("claim"));
+    cfg.runtime.tls.enabled = true;
+    cfg
+}
+
+async fn served_under(runtime: &Runtime, ca: &str, dir: &Path) -> u16 {
+    let read = |file: engenho_apiserver::PkiFile| std::fs::read_to_string(file.path(dir)).unwrap();
+    let admin = [
+        read(engenho_apiserver::PkiFile::AdminCert),
+        read(engenho_apiserver::PkiFile::AdminKey),
+    ]
+    .join("\n");
+    reqwest::Client::builder()
+        .use_rustls_tls()
+        .add_root_certificate(reqwest::Certificate::from_pem(ca.as_bytes()).unwrap())
+        .identity(reqwest::Identity::from_pem(admin.as_bytes()).unwrap())
+        .build()
+        .unwrap()
+        .get(format!(
+            "https://127.0.0.1:{}/api/v1/namespaces",
+            runtime.local_addr().port()
+        ))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_claimed_machine_serves_under_the_systems_ca_and_starts_again_while_no_signer_is_there() {
+    let ca_dir = tempfile::tempdir().unwrap();
+    let ca = ca(ca_dir.path());
+    let authority = std::fs::read_to_string(&ca.0).unwrap();
+    let one = Node::start(&ca, "node-one", &[]).await;
+    one.runtime
+        .store()
+        .propose(ResourceCommand::put(
+            ResourceKey::namespaced("", "v1", "Secret", "kube-system", "bootstrap-token-abc123"),
+            serde_json::json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": {"name": "bootstrap-token-abc123", "namespace": "kube-system"},
+                "type": "bootstrap.kubernetes.io/token",
+                "data": {
+                    "token-id": "YWJjMTIz",
+                    "token-secret": "MDEyMzQ1Njc4OWFiY2RlZg==",
+                    "expiration": "MjA5OS0wMS0wMVQwMDowMDowMFo=",
+                    "usage-bootstrap-membership": "dHJ1ZQ==",
+                }
+            }),
+            Reason::Operator,
+        ))
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("claim"), "abc123.0123456789abcdef").unwrap();
+    let two = Runtime::start(claimed(dir.path(), vec![one.mesh()]))
+        .await
+        .unwrap();
+    assert_eq!(served_under(&two, &authority, dir.path()).await, 200);
+    assert!(!engenho_apiserver::PkiFile::CaKey.path(dir.path()).exists());
+    two.shutdown().await.unwrap();
+
+    let seed = one.mesh();
+    one.runtime.shutdown().await.unwrap();
+    let two = Runtime::start(claimed(dir.path(), vec![seed]))
+        .await
+        .expect("what was signed for it before still holds");
+    assert_ne!(served_under(&two, &authority, dir.path()).await, 0);
+    two.shutdown().await.unwrap();
 }

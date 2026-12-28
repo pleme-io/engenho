@@ -338,7 +338,24 @@ pub(crate) trait Registration: Send + Sync {
     ) -> BoxFuture<'_, Result<Heard, TellFailed>>;
 
     fn reads(&self, peer: RaftNodeId, addr: String) -> BoxFuture<'_, Result<Format, TellFailed>>;
+
+    fn ask(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+        question: String,
+    ) -> BoxFuture<'_, Result<String, TellFailed>>;
 }
+
+/// Answers what one member asks another and the store knows nothing of.
+#[async_trait]
+pub trait Answers: Send + Sync {
+    /// # Errors
+    /// Why it is not answered here.
+    async fn answer(&self, question: String) -> Result<String, String>;
+}
+
+type Answerer = Arc<std::sync::OnceLock<Arc<dyn Answers>>>;
 
 impl<N: MeshNetwork> Registration for N {
     fn deregister(&self, node: RaftNodeId) -> BoxFuture<'_, ()> {
@@ -374,12 +391,22 @@ impl<N: MeshNetwork> Registration for N {
     fn reads(&self, peer: RaftNodeId, addr: String) -> BoxFuture<'_, Result<Format, TellFailed>> {
         Box::pin(MeshNetwork::reads(self, peer, addr))
     }
+
+    fn ask(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+        question: String,
+    ) -> BoxFuture<'_, Result<String, TellFailed>> {
+        Box::pin(MeshNetwork::ask(self, peer, addr, question))
+    }
 }
 
 /// How many of the longest elections a member waits for the others before it
 /// trusts its own disk.
 const TRUST_AFTER: u32 = 10;
 const FORWARD_HOPS: usize = 3;
+const ANSWERED_WITHIN: Duration = Duration::from_secs(5);
 /// How long a reader waits only to learn how old its answer is.
 const AGE_ASKED_WITHIN: Duration = Duration::from_millis(250);
 const FORWARD_CATCH_UP: Duration = Duration::from_secs(5);
@@ -399,6 +426,7 @@ pub struct StoreMesh {
     deletion_generation: crate::command::DeletionGeneration,
     light: Arc<LightRoad>,
     readers: Arc<Readers>,
+    answers: Answerer,
     teller: Option<OwnedTask>,
     comeback: Arc<Comeback>,
     freshness: crate::freshness::Freshness,
@@ -686,6 +714,8 @@ impl StoreMesh {
         let light = Arc::new(LightRoad::under(Arc::clone(&lease), Arc::clone(&readers)));
         let light_for_rpc = Arc::clone(&light);
         let readers_for_rpc = Arc::clone(&readers);
+        let answers = Answerer::default();
+        let answers_for_rpc = Arc::clone(&answers);
         let rpc_pump = OwnedTask::spawn(async move {
             let mut admissions = tokio::task::JoinSet::new();
             while let Some(req) = rx_rpc.recv().await {
@@ -698,6 +728,16 @@ impl StoreMesh {
                         admissions.spawn(async move {
                             let _ = reply
                                 .send(admit_learner(&raft, &store, &readers, node_id, ask).await);
+                        });
+                    }
+                    RpcRequest::Ask(question, reply) => {
+                        let answers = answers_for_rpc.get().cloned();
+                        admissions.spawn(async move {
+                            let answer = match answers {
+                                Some(answers) => answers.answer(question).await,
+                                None => Err("this member answers no question yet".into()),
+                            };
+                            let _ = reply.send(answer.map_err(ForwardRefused::Failed));
                         });
                     }
                     RpcRequest::Reads(reply) => {
@@ -782,6 +822,7 @@ impl StoreMesh {
             router: registry,
             light,
             readers,
+            answers,
             teller: None,
             listening: std::sync::Mutex::new(None),
             heard: std::sync::Mutex::default(),
@@ -936,6 +977,40 @@ impl StoreMesh {
     /// The store owns it, so it must not own the store.
     pub fn guarded_by(&self, guard: Arc<dyn Guard>) -> bool {
         self.guard.set(guard).is_ok()
+    }
+
+    /// Who answers what other members ask of this one. The first given stays.
+    ///
+    /// The store owns it, so it must not own the store.
+    pub fn answered_by(&self, answers: Arc<dyn Answers>) -> bool {
+        self.answers.set(answers).is_ok()
+    }
+
+    /// The answer of the first member that has one, the leader asked first.
+    ///
+    /// # Errors
+    ///
+    /// Nobody answered; says what each said.
+    pub async fn ask_the_others(&self, question: &str) -> Result<String, String> {
+        let leader = self.leader_known().0;
+        let mut others: Vec<(RaftNodeId, String)> =
+            light_road::members_but(&self.raft, self.node_id)
+                .into_iter()
+                .collect();
+        others.sort_by_key(|(node, _)| Some(*node) != leader);
+        let mut said = Vec::new();
+        for (node, addr) in others {
+            let asked = self.router.ask(node, addr, question.to_owned());
+            match tokio::time::timeout(ANSWERED_WITHIN, asked).await {
+                Ok(Ok(answer)) => return Ok(answer),
+                Ok(Err(why)) => said.push(format!("node {node}: {why}")),
+                Err(_) => said.push(format!("node {node}: no answer")),
+            }
+        }
+        if said.is_empty() {
+            return Err("there is no other member".into());
+        }
+        Err(said.join("; "))
     }
 
     /// Replicate `cmd` and return what the state machine did with it.
@@ -1941,6 +2016,8 @@ impl StoreMesh {
             light: _,
             // Its questions end with it, and hold nothing of the store.
             readers: _,
+            // Who answers, not a task.
+            answers: _,
             teller,
             comeback: _,
             freshness: _,

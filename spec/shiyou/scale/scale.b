@@ -579,7 +579,7 @@ def rungs()
     },
     {
       name: :join,
-      owes: 14,
+      owes: 11,
       gives: "a second machine joins with the binary we ship"
     },
     {
@@ -980,21 +980,15 @@ def owed()
       ],
       [
         :join,
-        "a machine joins without holding the system key",
-        "A machine makes its own key and is admitted once, against one claim.",
-        []
-      ],
-      [
-        :join,
         "each proof of birth stops what it says it stops",
         "A token used twice, a token from another machine, and the right machine with the wrong image.",
-        ["a machine joins without holding the system key"]
+        []
       ],
       [
         :join,
         "an engenho belongs to one system or to none",
         "It is let go by one before it asks another, and what it ran is given back first.",
-        ["a machine joins without holding the system key"]
+        []
       ],
       [
         :join,
@@ -1013,27 +1007,15 @@ def owed()
       ],
       [
         :join,
-        "every member holds the history and serves the API",
-        "An elastic machine is a full member from the moment it is admitted.",
-        ["a machine joins without holding the system key"]
-      ],
-      [
-        :join,
         "a watch begun at one member goes on at another",
         "One line of numbers behind every door: this is what makes many engenhos look like one etcd.",
-        ["every member holds the history and serves the API"]
+        []
       ],
       [
         :join,
         "a member takes the history from any other and not only from the leader",
         "So the leader sends to the seats alone, and a large system costs it no more than a small one.",
-        ["every member holds the history and serves the API"]
-      ],
-      [
-        :join,
-        "a service account token is good on every node",
-        "One signing key for the system, usable through any member.",
-        ["a machine joins without holding the system key"]
+        []
       ],
       [
         :join,
@@ -1063,13 +1045,13 @@ def owed()
         :reach,
         "logs and exec work whichever node holds the pod",
         "The API finds the node, and the node knows it is the API asking.",
-        ["a machine joins without holding the system key"]
+        []
       ],
       [
         :leave,
         "a machine that leaves is drained first and forgotten after",
         "Its pods move, then its membership ends, then the machine does.",
-        ["a machine joins without holding the system key"]
+        []
       ],
       [
         :leave,
@@ -1099,10 +1081,7 @@ def owed()
         :leave,
         "any member can be elected a voter and none is named one",
         "Members are scored on what is seen of them; a short life counts against.",
-        [
-          "every member holds the history and serves the API",
-          "three voters outlive any one of them"
-        ]
+        ["three voters outlive any one of them"]
       ],
       [
         :leave,
@@ -1300,8 +1279,7 @@ def owed()
         "One more is made, never one fewer, and an upgrade that stops half way is a whole system.",
         [
           "two versions of engenho share one system while it is upgraded",
-          "a machine that leaves is drained first and forgotten after",
-          "every member holds the history and serves the API"
+          "a machine that leaves is drained first and forgotten after"
         ]
       ],
       [

@@ -375,6 +375,21 @@ def promises()
         "Affinity, spread and gates are judged by whoever places a pod, and a rule nobody can read refuses every node by name."
       ],
       [
+        :engenho,
+        "a machine joins without holding the system key",
+        "It makes its own keys and shows one claim, which one machine can use; a member that holds the system's key signs for it, and what was signed is kept."
+      ],
+      [
+        :engenho,
+        "every member holds the history and serves the API",
+        "One that was let in by a claim is a full member: what was written before it came, at it, and at another reads alike at both."
+      ],
+      [
+        :engenho,
+        "a service account token is good on every node",
+        "The key they are signed with is one for the system, and a machine is told it when it is let in."
+      ],
+      [
         :truth,
         "a new rule is written only when every member can read it",
         "Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place."
@@ -456,19 +471,12 @@ end
 @doc """
 claims: what is true of the code today and stands between engenho and more than one machine. Each is seen as a text that is there or gone, so the day the code changes the check asks for this list to be settled. `ends` names the debt that will end it.
 
-    map((c) -> c[:stands], take(1, claims)) #=> [:there]
+    map((c) -> c[:stands], take(1, claims)) #=> [:gone]
 """
 def claims()
   map(
     (c) -> {says: c[0], file: c[1], text: c[2], stands: c[3], ends: c[4]},
     [
-      [
-        "joining needs the system's own private key",
-        "engenho-runtime/src/membership.rs",
-        "JoinKey::derive(&ca_key_pem)",
-        :there,
-        "a machine joins without holding the system key"
-      ],
       [
         "a node that joined is never made a voter",
         "engenho-runtime/src",
@@ -509,7 +517,7 @@ def claims()
         "engenho-runtime/src",
         "providerID",
         :gone,
-        "a machine joins without holding the system key"
+        "each proof of birth stops what it says it stops"
       ],
       [
         "a volume is never attached to a machine",
@@ -612,6 +620,10 @@ def chapters()
       "defects by class at one commit, and the order to end them"
     ],
     "docs/K9S-CONFORMANCE.md" => [:current, "what k9s asks and what answers"],
+    "docs/JOINING.md" => [
+      :current,
+      "how a machine is let into a system, and what it is trusted with"
+    ],
     "docs/LEAN.md" => [:plan, "what engenho owns and what it composes"],
     "docs/LOCAL-BRINGUP.md" => [:current, "one node on this machine"],
     "docs/M0-ROADMAP.md" => [:record, "the kinds, generated"],

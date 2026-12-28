@@ -1,11 +1,15 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use engenho_apiserver::{ClusterCa, PkiError, load_or_generate_ca, load_shared_ca};
+use engenho_apiserver::{
+    Authority, ClusterCa, PkiError, PkiFile, load_or_generate_ca, load_shared_ca,
+};
 use engenho_control_types::pin::KeyMaterial;
-use engenho_store::RaftNodeId;
+use engenho_store::{RaftNodeId, StoreMesh};
 
-use crate::boot_config::{BootConfig, Membership};
+use crate::boot_config::{BootConfig, Membership, SystemKey};
 use crate::error::RuntimeError;
+use crate::vouch::{Holder, OpenClaims, Vouched};
 
 pub(crate) const SINGLETON: RaftNodeId = 1;
 
@@ -54,22 +58,81 @@ pub(crate) fn identity(boot: &BootConfig) -> Result<Option<NodeIdentity>, Runtim
         .transpose()
 }
 
-pub(crate) fn cluster_ca(boot: &BootConfig) -> Result<ClusterCa, PkiError> {
+/// The system's CA, where this node holds its key.
+fn held_ca(boot: &BootConfig) -> Result<Option<ClusterCa>, PkiError> {
     match &boot.membership {
-        Membership::Own => load_or_generate_ca(&boot.data_dir),
-        Membership::Shared(shared) => {
-            load_shared_ca(&shared.ca_cert, &shared.ca_key, &boot.data_dir)
-        }
+        Membership::Own => load_or_generate_ca(&boot.data_dir).map(Some),
+        Membership::Shared(shared) => match &shared.key {
+            SystemKey::Held { ca_cert, ca_key } => {
+                load_shared_ca(ca_cert, ca_key, &boot.data_dir).map(Some)
+            }
+            SystemKey::Elsewhere { .. } => Ok(None),
+        },
     }
+}
+
+/// The certificate every member serves under.
+pub(crate) fn ca_cert_pem(boot: &BootConfig) -> Result<String, PkiError> {
+    if let Some(ca) = held_ca(boot)? {
+        return Ok(ca.cert_pem().to_string());
+    }
+    let path = PkiFile::CaCert.path(&boot.data_dir);
+    std::fs::read_to_string(&path).map_err(|source| PkiError::Io { path, source })
+}
+
+/// Who signs this node's certificates.
+pub(crate) fn authority(
+    boot: &BootConfig,
+    store: &Arc<StoreMesh>,
+) -> Result<Arc<dyn Authority>, PkiError> {
+    Ok(match held_ca(boot)? {
+        Some(ca) => Arc::new(ca),
+        None => Arc::new(Vouched::load(&boot.data_dir, store)?),
+    })
+}
+
+/// Take over what every member shares, then serve it to the ones that follow.
+pub(crate) async fn settle(
+    boot: &BootConfig,
+    store: &Arc<StoreMesh>,
+    router: &engenho_store::QuicRouter,
+    joined: bool,
+) -> Result<(), RuntimeError> {
+    let pki = |e: PkiError| RuntimeError::Server(e.into());
+    let ca = held_ca(boot).map_err(pki)?;
+    let told = boot.membership.joins()
+        && (joined || crate::vouch::knows_too_little(&boot.data_dir, ca.is_none()));
+    if told {
+        crate::vouch::take_over(store, &boot.data_dir, ca.is_none(), within(boot)).await?;
+    } else {
+        engenho_apiserver::sa_token::load_or_generate_sa_key(&boot.data_dir).map_err(|e| {
+            RuntimeError::Mesh {
+                reason: format!("the key service account tokens are signed with: {e}"),
+            }
+        })?;
+    }
+    store.answered_by(Arc::new(Holder {
+        ca_cert_pem: ca_cert_pem(boot).map_err(pki)?,
+        data_dir: boot.data_dir.clone(),
+        ca,
+    }));
+    router.kept_by(Arc::new(OpenClaims(Arc::downgrade(store))));
+    Ok(())
+}
+
+fn within(boot: &BootConfig) -> std::time::Duration {
+    std::time::Duration::from_secs(u64::from(boot.leadership_timeout_seconds))
 }
 
 pub(crate) fn ca_dir(boot: &BootConfig) -> PathBuf {
     match &boot.membership {
         Membership::Own => engenho_apiserver::PkiFile::dir(&boot.data_dir),
-        Membership::Shared(shared) => shared
-            .ca_key
-            .parent()
-            .map_or_else(|| shared.ca_key.clone(), Path::to_path_buf),
+        Membership::Shared(shared) => match &shared.key {
+            SystemKey::Held { ca_key, .. } => ca_key
+                .parent()
+                .map_or_else(|| ca_key.clone(), Path::to_path_buf),
+            SystemKey::Elsewhere { .. } => PkiFile::dir(&boot.data_dir),
+        },
     }
 }
 
@@ -84,25 +147,14 @@ pub(crate) fn bind_mesh(
     bind: std::net::SocketAddr,
     identity: NodeIdentity,
 ) -> Result<BoundMesh, RuntimeError> {
-    use std::sync::Arc;
-
-    use engenho_store::{JoinGate, JoinKey, MeshAddr, PeerTable, QuicRouter};
+    use engenho_store::{MeshAddr, PeerTable, QuicRouter};
 
     let mesh = |reason: String| RuntimeError::Mesh { reason };
     let shared = boot
         .membership
         .shared()
         .ok_or(crate::Unhonoured::MeshWithoutIdentity)?;
-    let ca_key_pem = std::fs::read(&shared.ca_key).map_err(|e| {
-        mesh(format!(
-            "read the cluster CA key {}: {e}",
-            shared.ca_key.display()
-        ))
-    })?;
-    let gate = JoinGate {
-        cluster: boot.cluster_name.clone(),
-        key: JoinKey::derive(&ca_key_pem),
-    };
+    let gate = gate(boot, &shared.key).map_err(mesh)?;
     let table = PeerTable::open(shared.identity_key.with_file_name(PeerTable::FILE))
         .map_err(|e| mesh(e.to_string()))?;
     let router = QuicRouter::bind_joinable(bind, identity.into_key(), Arc::new(table), gate)
@@ -122,6 +174,32 @@ pub(crate) fn bind_mesh(
     })
 }
 
+/// What this node shows at the door, and by what it lets others in.
+fn gate(boot: &BootConfig, key: &SystemKey) -> Result<engenho_store::JoinGate, String> {
+    use engenho_store::JoinGate;
+
+    let cluster = boot.cluster_name.clone();
+    match key {
+        SystemKey::Held { ca_key, .. } => std::fs::read(ca_key)
+            .map(|pem| JoinGate::of_system(cluster, &pem))
+            .map_err(|e| format!("read the cluster CA key {}: {e}", ca_key.display())),
+        SystemKey::Elsewhere { claim } => match std::fs::read_to_string(claim) {
+            Ok(said) => said
+                .parse()
+                .map(|claim| JoinGate::of_claim(cluster, claim))
+                .map_err(|e| format!("the claim in {}: {e}", claim.display())),
+            // It was shown once. A machine that is in needs it no more.
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && PkiFile::CaCert.path(&boot.data_dir).exists() =>
+            {
+                Ok(JoinGate::of_member(cluster))
+            }
+            Err(e) => Err(format!("read the claim {}: {e}", claim.display())),
+        },
+    }
+}
+
 pub(crate) async fn join(
     boot: &BootConfig,
     store: &engenho_store::StoreMesh,
@@ -129,7 +207,7 @@ pub(crate) async fn join(
     seeds: &[std::net::SocketAddr],
     me: std::net::SocketAddr,
 ) -> Result<(), RuntimeError> {
-    let within = std::time::Duration::from_secs(u64::from(boot.leadership_timeout_seconds));
+    let within = within(boot);
     let peers = router
         .join(seeds, me, within)
         .await
@@ -190,8 +268,9 @@ mod tests {
         let pki = engenho_apiserver::PkiFile::dir(ca);
         config.cluster.shared = Some(SharedCluster {
             name: "aldeia-join".into(),
-            ca_cert_path: pki.join("ca.crt"),
-            ca_key_path: pki.join("ca.key"),
+            ca_cert_path: Some(pki.join("ca.crt")),
+            ca_key_path: Some(pki.join("ca.key")),
+            claim_path: None,
             identity_key_path: data_dir.join("mesh").join("node.key"),
             seeds,
         });
@@ -259,8 +338,9 @@ mod tests {
         let mut config = EngenhoConfig::prescribed_default();
         config.cluster.shared = Some(SharedCluster {
             name: "aldeia-join".into(),
-            ca_cert_path: "/ca.crt".into(),
-            ca_key_path: "/ca.key".into(),
+            ca_cert_path: Some("/ca.crt".into()),
+            ca_key_path: Some("/ca.key".into()),
+            claim_path: None,
             identity_key_path: "/node.key".into(),
             seeds: vec!["127.0.0.1:7946".parse().unwrap()],
         });

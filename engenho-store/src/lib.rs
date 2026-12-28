@@ -154,8 +154,8 @@ pub use drv_committal::{
 pub use fjall_store::{FjallStore, Flushed, IMAGE_GATE, ImageInconsistency, ImageTripwire};
 pub use format::Format;
 pub use freshness::HeldAge;
-pub use mesh::{Guard, MeshFlushed, Quiesced, StoreError, StoreMesh, default_config};
-pub use mesh_join::{JoinGate, JoinKey};
+pub use mesh::{Answers, Guard, MeshFlushed, Quiesced, StoreError, StoreMesh, default_config};
+pub use mesh_join::{Claim, Doorkeeper, JoinGate, JoinKey};
 #[cfg(feature = "teia-nats")]
 pub use nats_listener::NatsListener;
 #[cfg(feature = "teia-nats")]

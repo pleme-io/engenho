@@ -45,6 +45,7 @@ use rustls::pki_types::CertificateDer;
 use rustls::server::WebPkiClientVerifier;
 use rustls::server::danger::ClientCertVerifier;
 
+use crate::authority::{LeafAsk, LeafRole, SignedLeaf, Wanted};
 use crate::pki_files::PkiFile;
 use crate::pki_rotation::{Lease, LiveCert};
 
@@ -115,11 +116,11 @@ engenho_substrate::impl_error_kind! {
 /// Fixed per-role BLAKE3 derivation contexts — distinct so the CA, server,
 /// and admin-client keys are independent yet each fully deterministic.
 const CTX_CA: &str = "engenho cluster-ca v1";
-const CTX_SERVER: &str = "engenho apiserver-cert v1";
-const CTX_CLIENT: &str = "engenho admin-client-cert v1";
+pub(crate) const CTX_SERVER: &str = "engenho apiserver-cert v1";
+pub(crate) const CTX_CLIENT: &str = "engenho admin-client-cert v1";
 const CTX_FRONT_PROXY: &str = "engenho front-proxy v1";
 const CTX_FRONT_PROXY_CA: &str = "engenho front-proxy-ca v1";
-const CTX_FRONT_PROXY_CLIENT: &str = "engenho front-proxy-client v1";
+pub(crate) const CTX_FRONT_PROXY_CLIENT: &str = "engenho front-proxy-client v1";
 
 /// The name engenho's certificate carries towards an API server behind it.
 pub const FRONT_PROXY_NAME: &str = "front-proxy-client";
@@ -214,6 +215,31 @@ fn load_or_generate_cluster_seed(data_dir: &Path) -> Result<[u8; CLUSTER_SEED_LE
     Ok(seed)
 }
 
+/// What a node derives its own keys from, kept under `data_dir/pki/`.
+#[derive(Clone)]
+pub struct LeafSeed([u8; CLUSTER_SEED_LEN]);
+
+impl std::fmt::Debug for LeafSeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LeafSeed(..)")
+    }
+}
+
+impl LeafSeed {
+    /// The seed of this node, made when absent.
+    ///
+    /// # Errors
+    /// [`PkiError::Io`] when it cannot be read or written;
+    /// [`PkiError::Entropy`] when there is no randomness for a new one.
+    pub fn load_or_generate(data_dir: &Path) -> Result<Self, PkiError> {
+        load_or_generate_cluster_seed(data_dir).map(Self)
+    }
+
+    pub(crate) const fn bytes(&self) -> &[u8; CLUSTER_SEED_LEN] {
+        &self.0
+    }
+}
+
 /// The key a pre-seed engenho would have derived for `ctx`.
 ///
 /// Detection only — see [`LEGACY_PKI_BASE`]. Nothing in the issuing path calls
@@ -246,7 +272,10 @@ pub(crate) fn ca_key_is_publicly_derivable(key_pem: &str) -> bool {
 /// across restarts; unpredictable across clusters, because the seed is random
 /// and secret. Both halves matter: the first is the operator convenience, the
 /// second is the reason the admin key is not public knowledge.
-fn cluster_keypair(ctx: &str, cluster_seed: &[u8; CLUSTER_SEED_LEN]) -> Result<KeyPair, PkiError> {
+pub(crate) fn cluster_keypair(
+    ctx: &str,
+    cluster_seed: &[u8; CLUSTER_SEED_LEN],
+) -> Result<KeyPair, PkiError> {
     let seed = blake3::derive_key(ctx, cluster_seed);
     let signing = SigningKey::from_bytes(&seed);
     let der = signing.to_pkcs8_der()?;
@@ -271,7 +300,7 @@ pub struct ClusterCa {
     /// there is no signature that takes a CA and derives a key from somewhere
     /// else. That is what makes the old failure mode (every cluster sharing one
     /// publicly-derivable admin key) unconstructible rather than merely fixed.
-    cluster_seed: [u8; CLUSTER_SEED_LEN],
+    cluster_seed: LeafSeed,
 }
 
 impl ClusterCa {
@@ -298,6 +327,80 @@ impl ClusterCa {
         ca_key_is_publicly_derivable(&self.key.serialize_pem())
     }
 
+    pub(crate) const fn seed(&self) -> &LeafSeed {
+        &self.cluster_seed
+    }
+
+    /// Sign the certificate `ask` names: the one place that says what a
+    /// certificate of this system holds.
+    ///
+    /// # Errors
+    ///
+    /// [`PkiError::San`] for a name that is none, [`PkiError::Renewal`] for a
+    /// lease or a key that does not read, [`PkiError::Crypto`] when it cannot
+    /// be signed.
+    pub fn sign_leaf(&self, ask: &LeafAsk) -> Result<SignedLeaf, PkiError> {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::NoCa;
+        params.key_usages = vec![
+            KeyUsagePurpose::DigitalSignature,
+            KeyUsagePurpose::KeyEncipherment,
+        ];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        params.distinguished_name = DistinguishedName::new();
+        let mut named = |kind, value: &str| params.distinguished_name.push(kind, value);
+        match &ask.role {
+            LeafRole::Server { names } => {
+                named(DnType::CommonName, "engenho-apiserver");
+                params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+                params.subject_alt_names = sans_of(names)?;
+            }
+            LeafRole::Admin => {
+                named(DnType::CommonName, "engenho-admin");
+                named(DnType::OrganizationName, "system:masters");
+            }
+            LeafRole::FrontProxy => {
+                named(DnType::CommonName, FRONT_PROXY_NAME);
+                params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+            }
+        }
+        set_validity(&mut params, &ask.lease)?;
+        params.serial_number = Some(SerialNumber::from(ask.lease.serial));
+        let key = PublicKey::read(&ask.public_key)?;
+        let signed = |cert: &rcgen::Certificate, authority_pem: String| SignedLeaf {
+            cert_pem: cert.pem(),
+            authority_pem,
+            lease: ask.lease,
+        };
+        if ask.role == LeafRole::FrontProxy {
+            let (authority, authority_key) = self.front_proxy_authority()?;
+            let cert = params.signed_by(&key, &authority, &authority_key)?;
+            return Ok(signed(&cert, authority.pem()));
+        }
+        let cert = params.signed_by(&key, &self.issuer()?, &self.key)?;
+        Ok(signed(&cert, self.ca_cert_pem.clone()))
+    }
+
+    /// The front-proxy authority.
+    ///
+    /// It is not the cluster CA: whoever holds a certificate of this authority
+    /// may name any caller, so no other certificate may come from it. Its key
+    /// comes from the CA's, and it is written nowhere.
+    fn front_proxy_authority(&self) -> Result<(rcgen::Certificate, KeyPair), PkiError> {
+        let seed = blake3::derive_key(CTX_FRONT_PROXY, &self.key.serialize_der());
+        let mut authority = CertificateParams::default();
+        authority.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        authority.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        authority.distinguished_name = DistinguishedName::new();
+        authority
+            .distinguished_name
+            .push(DnType::CommonName, "engenho-front-proxy-ca");
+        set_validity(&mut authority, &Lease::standing(1))?;
+        authority.serial_number = Some(SerialNumber::from(1u64));
+        let key = cluster_keypair(CTX_FRONT_PROXY_CA, &seed)?;
+        Ok((authority.self_signed(&key)?, key))
+    }
+
     /// Reconstruct an issuer [`rcgen::Certificate`] from the CA params +
     /// key. `signed_by` only reads the issuer's DN / key-identifier /
     /// key-usages from this cert (never its serialized bytes) and signs
@@ -306,6 +409,29 @@ impl ClusterCa {
     /// (identical public key, identical subject DN).
     fn issuer(&self) -> Result<rcgen::Certificate, PkiError> {
         Ok(self.params.clone().self_signed(&self.key)?)
+    }
+}
+
+/// An ed25519 public key somebody else holds the private half of.
+struct PublicKey(Vec<u8>);
+
+impl PublicKey {
+    fn read(raw: &[u8]) -> Result<Self, PkiError> {
+        <[u8; 32]>::try_from(raw)
+            .ok()
+            .and_then(|raw| ed25519_dalek::VerifyingKey::from_bytes(&raw).ok())
+            .map(|_| Self(raw.to_vec()))
+            .ok_or_else(|| PkiError::Renewal("the key to sign is no ed25519 public key".into()))
+    }
+}
+
+impl rcgen::PublicKeyData for PublicKey {
+    fn der_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    fn algorithm(&self) -> &rcgen::SignatureAlgorithm {
+        &rcgen::PKCS_ED25519
     }
 }
 
@@ -500,7 +626,7 @@ pub fn load_or_generate_ca(data_dir: &Path) -> Result<ClusterCa, PkiError> {
 
     // One seed per cluster, read (or minted) before either branch, because both
     // need it: a loaded CA still issues server and admin leaves from it.
-    let cluster_seed = load_or_generate_cluster_seed(data_dir)?;
+    let cluster_seed = LeafSeed::load_or_generate(data_dir)?;
 
     if ca_cert_path.exists() && ca_key_path.exists() {
         load_ca(&ca_cert_path, &ca_key_path, cluster_seed)
@@ -522,7 +648,7 @@ pub fn load_shared_ca(
     ca_key_path: &Path,
     data_dir: &Path,
 ) -> Result<ClusterCa, PkiError> {
-    let cluster_seed = load_or_generate_cluster_seed(data_dir)?;
+    let cluster_seed = LeafSeed::load_or_generate(data_dir)?;
     load_ca(ca_cert_path, ca_key_path, cluster_seed)
 }
 
@@ -530,7 +656,7 @@ pub fn load_shared_ca(
 fn load_ca(
     ca_cert_path: &Path,
     ca_key_path: &Path,
-    cluster_seed: [u8; CLUSTER_SEED_LEN],
+    cluster_seed: LeafSeed,
 ) -> Result<ClusterCa, PkiError> {
     let ca_cert_pem = read_to_string(ca_cert_path)?;
     let ca_key_pem = read_to_string(ca_key_path)?;
@@ -549,7 +675,7 @@ fn generate_and_persist_ca(
     pki_dir: &Path,
     ca_cert_path: &Path,
     ca_key_path: &Path,
-    cluster_seed: [u8; CLUSTER_SEED_LEN],
+    cluster_seed: LeafSeed,
 ) -> Result<ClusterCa, PkiError> {
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -563,7 +689,7 @@ fn generate_and_persist_ca(
     // after the key + validity, so the CA cert is fully deterministic.
     params.serial_number = Some(SerialNumber::from(1u64));
 
-    let key = cluster_keypair(CTX_CA, &cluster_seed)?;
+    let key = cluster_keypair(CTX_CA, cluster_seed.bytes())?;
     let cert = params.clone().self_signed(&key)?;
     let ca_cert_pem = cert.pem();
     let ca_key_pem = key.serialize_pem();
@@ -609,42 +735,9 @@ pub fn issue_server_material_leased(
     san: &ServerSanInputs<'_>,
     lease: &Lease,
 ) -> Result<TlsMaterial, PkiError> {
-    let mut params = CertificateParams::default();
-    params.is_ca = IsCa::NoCa;
-    params.distinguished_name = DistinguishedName::new();
-    params
-        .distinguished_name
-        .push(DnType::CommonName, "engenho-apiserver");
-    params.key_usages = vec![
-        KeyUsagePurpose::DigitalSignature,
-        KeyUsagePurpose::KeyEncipherment,
-    ];
-    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    set_validity(&mut params, lease)?;
-    params.subject_alt_names = build_sans(san)?;
-    let sans = params.subject_alt_names.iter().map(render_san).collect();
-    params.serial_number = Some(SerialNumber::from(lease.serial));
-
-    let leaf_key = cluster_keypair(CTX_SERVER, &ca.cluster_seed)?;
-    let issuer = ca.issuer()?;
-    let leaf_cert = params.signed_by(&leaf_key, &issuer, &ca.key)?;
-
-    // rustls presents leaf-then-CA; kubectl pins the CA via
-    // certificate-authority-data so the chain verifies.
-    let mut cert_chain_pem = leaf_cert.pem();
-    cert_chain_pem.push('\n');
-    cert_chain_pem.push_str(&ca.ca_cert_pem);
-
-    Ok(TlsMaterial {
-        cert_chain_pem,
-        key_pem: leaf_key.serialize_pem(),
-        ca_cert_pem: ca.ca_cert_pem.clone(),
-        sans,
-        // No client verifier by default — the runtime attaches the OPTIONAL
-        // verifier via [`TlsMaterial::with_client_verifier`] when it wants mTLS.
-        client_verifier: None,
-        live_cert: None,
-    })
+    let wanted = Wanted::server(ca.seed(), san, lease)?;
+    let signed = ca.sign_leaf(&wanted.ask)?;
+    Ok(wanted.into_server(&signed))
 }
 
 impl TlsMaterial {
@@ -696,34 +789,9 @@ pub fn issue_admin_client_material_leased(
     ca: &ClusterCa,
     lease: &Lease,
 ) -> Result<ClientMaterial, PkiError> {
-    let mut params = CertificateParams::default();
-    params.is_ca = IsCa::NoCa;
-    params.distinguished_name = DistinguishedName::new();
-    // CN = the authenticated username; O = the K8s super-user group.
-    params
-        .distinguished_name
-        .push(DnType::CommonName, "engenho-admin");
-    params
-        .distinguished_name
-        .push(DnType::OrganizationName, "system:masters");
-    params.key_usages = vec![
-        KeyUsagePurpose::DigitalSignature,
-        KeyUsagePurpose::KeyEncipherment,
-    ];
-    // clientAuth (NOT serverAuth) — this cert authenticates a CLIENT.
-    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-    set_validity(&mut params, lease)?;
-    // No SANs: a client cert is identified by its Subject, not a SAN.
-    params.serial_number = Some(SerialNumber::from(lease.serial));
-
-    let leaf_key = cluster_keypair(CTX_CLIENT, &ca.cluster_seed)?;
-    let issuer = ca.issuer()?;
-    let leaf_cert = params.signed_by(&leaf_key, &issuer, &ca.key)?;
-
-    Ok(ClientMaterial {
-        cert_pem: leaf_cert.pem(),
-        key_pem: leaf_key.serialize_pem(),
-    })
+    let wanted = Wanted::admin(ca.seed(), lease)?;
+    let signed = ca.sign_leaf(&wanted.ask)?;
+    Ok(wanted.into_client(&signed))
 }
 
 /// How an API server behind engenho knows that it is engenho who calls.
@@ -732,50 +800,6 @@ pub struct FrontProxy {
     pub ca_cert_pem: String,
     /// The certificate engenho shows it.
     pub client: ClientMaterial,
-}
-
-/// Issue the front-proxy authority and the one certificate it signs.
-///
-/// It is not the cluster CA: whoever holds a certificate of this authority
-/// may name any caller, so no other certificate may come from it. Its key
-/// comes from the CA's, so every node that shares the CA shares it, and it is
-/// written nowhere.
-///
-/// # Errors
-///
-/// [`PkiError::Crypto`] if a certificate cannot be signed.
-pub fn issue_front_proxy(ca: &ClusterCa) -> Result<FrontProxy, PkiError> {
-    let seed = blake3::derive_key(CTX_FRONT_PROXY, &ca.key.serialize_der());
-    let mut authority = CertificateParams::default();
-    authority.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-    authority.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    authority.distinguished_name = DistinguishedName::new();
-    authority
-        .distinguished_name
-        .push(DnType::CommonName, "engenho-front-proxy-ca");
-    set_validity(&mut authority, &Lease::standing(1))?;
-    authority.serial_number = Some(SerialNumber::from(1u64));
-    let authority_key = cluster_keypair(CTX_FRONT_PROXY_CA, &seed)?;
-    let authority = authority.self_signed(&authority_key)?;
-
-    let mut leaf = CertificateParams::default();
-    leaf.is_ca = IsCa::NoCa;
-    leaf.distinguished_name = DistinguishedName::new();
-    leaf.distinguished_name
-        .push(DnType::CommonName, FRONT_PROXY_NAME);
-    leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-    set_validity(&mut leaf, &Lease::standing(2))?;
-    leaf.serial_number = Some(SerialNumber::from(2u64));
-    let leaf_key = cluster_keypair(CTX_FRONT_PROXY_CLIENT, &seed)?;
-    let leaf = leaf.signed_by(&leaf_key, &authority, &authority_key)?;
-    Ok(FrontProxy {
-        ca_cert_pem: authority.pem(),
-        client: ClientMaterial {
-            cert_pem: leaf.pem(),
-            key_pem: leaf_key.serialize_pem(),
-        },
-    })
 }
 
 /// Build the OPTIONAL client-cert verifier rooted at the cluster CA.
@@ -899,6 +923,29 @@ fn render_san(san: &SanType) -> String {
     }
 }
 
+/// The names a server certificate is asked for.
+pub(crate) fn server_names(san: &ServerSanInputs<'_>) -> Result<Vec<String>, PkiError> {
+    Ok(build_sans(san)?.iter().map(render_san).collect())
+}
+
+/// Names read back into the entries of a certificate.
+fn sans_of(names: &[String]) -> Result<Vec<SanType>, PkiError> {
+    names
+        .iter()
+        .map(|name| match name.parse::<IpAddr>() {
+            Ok(ip) => Ok(SanType::IpAddress(ip)),
+            Err(_) => name
+                .as_str()
+                .try_into()
+                .map(SanType::DnsName)
+                .map_err(|source| PkiError::San {
+                    value: name.clone(),
+                    source,
+                }),
+        })
+        .collect()
+}
+
 /// Build the server cert SAN list. DNS SANs are deduped-by-construction
 /// (we never push the node name twice even if it's `localhost`).
 fn build_sans(san: &ServerSanInputs<'_>) -> Result<Vec<SanType>, PkiError> {
@@ -1000,7 +1047,7 @@ fn read_to_string(path: &Path) -> Result<String, PkiError> {
     })
 }
 
-fn create_dir_all_mode(dir: &Path, mode: u32) -> Result<(), PkiError> {
+pub(crate) fn create_dir_all_mode(dir: &Path, mode: u32) -> Result<(), PkiError> {
     std::fs::create_dir_all(dir).map_err(|source| PkiError::Io {
         path: dir.to_path_buf(),
         source,
@@ -1014,7 +1061,7 @@ fn create_dir_all_mode(dir: &Path, mode: u32) -> Result<(), PkiError> {
 /// RAW ENTROPY, not text, and routing it through a `&str` API would invite a
 /// future caller to hexify or trim it. The bytes on disk are exactly the bytes
 /// derived from.
-fn write_bytes_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), PkiError> {
+pub(crate) fn write_bytes_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), PkiError> {
     std::fs::write(path, bytes).map_err(|source| PkiError::Io {
         path: path.to_path_buf(),
         source,

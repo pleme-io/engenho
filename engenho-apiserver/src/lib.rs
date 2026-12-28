@@ -35,6 +35,7 @@ pub mod aggregated;
 mod answer_age;
 pub mod audit;
 pub mod authn;
+pub mod authority;
 pub mod authz;
 pub mod coords;
 pub mod defaulting;
@@ -82,6 +83,7 @@ pub use authn::{
     AnonymousAuthenticator, Authenticator, AuthnError, BootstrapAdminTokenAuthenticator,
     ChainAuthenticator, RequestCreds, ServiceAccountTokenAuthenticator, X509Authenticator,
 };
+pub use authority::{Authority, LeafAsk, LeafRole, SignedLeaf};
 pub use authz::{
     AllowAllAuthorizer, Attributes, Authorizer, Decision, EffectiveRules, RbacAuthorizer,
     RbacStoreEnv, into_dyn_authorizer, store_env::StoreRbacEnv,
@@ -111,9 +113,9 @@ pub use params::{
     status_410_line, to_k8s_watch_line,
 };
 pub use pki::{
-    ClientMaterial, ClusterCa, FRONT_PROXY_NAME, FrontProxy, PkiError, SanEntry, SanParseError,
-    ServerSanInputs, TlsMaterial, VerifiedClientCert, client_verifier, client_verifier_of,
-    issue_admin_client_material, issue_admin_client_material_leased, issue_front_proxy,
+    ClientMaterial, ClusterCa, FRONT_PROXY_NAME, FrontProxy, LeafSeed, PkiError, SanEntry,
+    SanParseError, ServerSanInputs, TlsMaterial, VerifiedClientCert, client_verifier,
+    client_verifier_of, issue_admin_client_material, issue_admin_client_material_leased,
     issue_server_material, issue_server_material_leased, load_or_generate_ca, load_shared_ca,
     parse_client_cert,
 };

@@ -53,7 +53,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use engenho_apiserver::{PkiFile, load_or_generate_ca, load_shared_ca};
+use engenho_apiserver::{PkiFile, load_or_generate_ca};
 use engenho_config::{
     ConfigError, ConfigTier, EngenhoConfig, OverrideLayer, ProgressiveResolution, SocketDefaults,
     TieredConfig, render_provenance,
@@ -602,11 +602,21 @@ fn run_kubeconfig(args: impl Iterator<Item = String>) -> anyhow::Result<()> {
     // The persisted CA. `load_or_generate_ca` LOADS when the CA already
     // exists (the daemon minted it at first boot); it only generates if
     // absent — handing out the kubeconfig before the daemon's first boot.
-    let ca = match &config.cluster.shared {
-        Some(shared) => load_shared_ca(&shared.ca_cert_path, &shared.ca_key_path, &data_dir),
-        None => load_or_generate_ca(&data_dir),
-    }
-    .map_err(|e| anyhow::anyhow!("load cluster CA: {e}"))?;
+    // A member of a shared system only reads it; no key is needed for that.
+    let ca_pem = match &config.cluster.shared {
+        Some(shared) => {
+            let path = shared
+                .ca_cert_path
+                .clone()
+                .unwrap_or_else(|| PkiFile::CaCert.path(&data_dir));
+            std::fs::read_to_string(&path)
+                .map_err(|e| anyhow::anyhow!("read {}: {e}", path.display()))?
+        }
+        None => load_or_generate_ca(&data_dir)
+            .map_err(|e| anyhow::anyhow!("load cluster CA: {e}"))?
+            .cert_pem()
+            .to_string(),
+    };
 
     // Default server URL: loopback + the configured listen port. The
     // operator can override with --server for a non-loopback address.
@@ -622,14 +632,14 @@ fn run_kubeconfig(args: impl Iterator<Item = String>) -> anyhow::Result<()> {
         (Some(cert), Some(key)) => emit_kubeconfig_with_admin(
             config.cluster.effective_name(),
             &server_url,
-            ca.cert_pem().as_bytes(),
+            ca_pem.as_bytes(),
             &cert,
             &key,
         ),
         _ => emit_kubeconfig(
             config.cluster.effective_name(),
             &server_url,
-            ca.cert_pem().as_bytes(),
+            ca_pem.as_bytes(),
         ),
     }
     .map_err(|e| anyhow::anyhow!("emit kubeconfig: {e}"))?;

@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 63 | 140 | 13 | 0 |
+| 66 | 137 | 12 | 0 |
 
 ```mermaid
 flowchart LR
@@ -302,7 +302,7 @@ flowchart TD
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
-  join["join · 14<br/>a second machine joins with the binary we ship"]
+  join["join · 11<br/>a second machine joins with the binary we ship"]
   reach["reach · 4<br/>pods on two machines are one system to each other"]
   leave["leave · 11<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
@@ -316,7 +316,6 @@ flowchart TD
   keep --> bind
   inception --> bind
   inception --> join
-  join --> reach
   join --> leave
   leave --> breathe
   boot --> warm
@@ -413,15 +412,12 @@ flowchart TD
 - ⚪ **gossip stops at the edge of its system**. No engenho hears the gossip of a system it is not in, however near it is.
 - ⚪ **what is held is changed only under its newest number**. A seat, a duty, a pod, a volume and a home are one kind of thing, with one test for all: what acts looks at the number.
 - ⚪ **gossip alone takes no hold from anyone**. It may say that one is silent; the history says who holds, and only the seats write that.
-- ⚪ **a machine joins without holding the system key**. A machine makes its own key and is admitted once, against one claim.
 - ⚪ **each proof of birth stops what it says it stops**. A token used twice, a token from another machine, and the right machine with the wrong image.
 - ⚪ **an engenho belongs to one system or to none**. It is let go by one before it asks another, and what it ran is given back first.
 - ⚪ **one life of a tie is tried for engenhos and for systems**. Joining a system and becoming a neighbour are the same five states in one piece of code.
 - ⚪ **an engenho with an old history is emptied before it is let in**. A store from another system is never read as this one's.
-- ⚪ **every member holds the history and serves the API**. An elastic machine is a full member from the moment it is admitted.
 - ⚪ **a watch begun at one member goes on at another**. One line of numbers behind every door: this is what makes many engenhos look like one etcd.
 - ⚪ **a member takes the history from any other and not only from the leader**. So the leader sends to the seats alone, and a large system costs it no more than a small one.
-- ⚪ **a service account token is good on every node**. One signing key for the system, usable through any member.
 - ⚪ **two versions of engenho share one system while it is upgraded**. The history says which rules it was written under.
 
 ### reach: pods on two machines are one system to each other
@@ -533,13 +529,12 @@ Read from the code. When the code changes, the check says so.
 
 | 🔴 today | where | ended by |
 |---|---|---|
-| joining needs the system's own private key | `engenho-runtime/src/membership.rs` | a machine joins without holding the system key |
 | a node that joined is never made a voter | `engenho-runtime/src` | three voters outlive any one of them |
 | a node that left stays a member | `engenho-runtime/src` | a machine that leaves is drained first and forgotten after |
 | pods on a node that died stay bound to it | `engenho-runtime/src` | a machine that vanishes gives its pods back |
 | no node has its own range of pod addresses | `engenho-runtime/src` | a pod on one machine reaches a pod on another |
 | a native pod says its address is loopback | `engenho-kubelet/src/native_backend.rs` | a pod on one machine reaches a pod on another |
-| a node cannot say which cloud machine it is | `engenho-runtime/src` | a machine joins without holding the system key |
+| a node cannot say which cloud machine it is | `engenho-runtime/src` | each proof of birth stops what it says it stops |
 | a volume is never attached to a machine | `engenho-runtime/src` | a volume follows its pod to another machine |
 | nothing here asks a cloud for a machine | `engenho-runtime/src` | a second try at one claim buys one machine |
 | the whole state is written to disk again and again | `engenho-store/src/fjall_store.rs` | one change writes one change to disk |
@@ -788,6 +783,9 @@ Each is held by a test of the same name.
 | hands | The mesh is in it, off until a config names the system and where to bind. |
 | hands | Each writes against the version it read, so the second is refused and looks again. |
 | truth | Affinity, spread and gates are judged by whoever places a pod, and a rule nobody can read refuses every node by name. |
+| engenho | It makes its own keys and shows one claim, which one machine can use; a member that holds the system's key signs for it, and what was signed is kept. |
+| engenho | One that was let in by a claim is a full member: what was written before it came, at it, and at another reads alike at both. |
+| engenho | The key they are signed with is one for the system, and a machine is told it when it is let in. |
 | truth | Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place. |
 | truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |
@@ -843,6 +841,7 @@ How far to believe each one.
 | [docs/FLEET-DESIGN.md](../docs/FLEET-DESIGN.md) | says what is wanted | classes of state, leased roles, placement, and the node as a release |
 | [docs/IMPROVEMENT-DELTA.md](../docs/IMPROVEMENT-DELTA.md) | says what was measured on its day | what changed against the plan |
 | [docs/IMPROVEMENT-PLAN.md](../docs/IMPROVEMENT-PLAN.md) | says what was measured on its day | defects by class at one commit, and the order to end them |
+| [docs/JOINING.md](../docs/JOINING.md) | says what the code does | how a machine is let into a system, and what it is trusted with |
 | [docs/K9S-CONFORMANCE.md](../docs/K9S-CONFORMANCE.md) | says what the code does | what k9s asks and what answers |
 | [docs/LEAN.md](../docs/LEAN.md) | says what is wanted | what engenho owns and what it composes |
 | [docs/LOCAL-BRINGUP.md](../docs/LOCAL-BRINGUP.md) | says what the code does | one node on this machine |

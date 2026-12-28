@@ -74,10 +74,34 @@ fn a_shared_block_with_a_relative_path_or_a_dotted_name_is_refused() {
             SHARED.replace("name: aldeia", "name: \"\""),
             "cluster.shared.name",
         ),
+        (
+            SHARED.replace("    ca_key_path: /var/lib/engenho/cluster/ca.key\n", ""),
+            "cluster.shared",
+        ),
+        (
+            format!("{SHARED}    claim_path: /etc/engenho/claim\n"),
+            "cluster.shared",
+        ),
+        (CLAIMING.to_string(), "cluster.shared.seeds"),
     ] {
         let err = EngenhoConfig::from_yaml_with_defaults(&bad).unwrap_err();
         assert!(err.to_string().contains(field), "{bad}: {err}");
     }
+}
+
+const CLAIMING: &str = "\
+cluster:
+  shared:
+    name: aldeia
+    claim_path: /etc/engenho/claim
+    identity_key_path: /var/lib/engenho/mesh/node.key
+";
+
+#[test]
+fn a_machine_with_a_claim_names_no_key_and_whom_it_asks() {
+    let block = shared(&format!("{CLAIMING}    seeds: [\"10.0.0.1:7946\"]\n"));
+    assert_eq!(block["claim_path"], "/etc/engenho/claim");
+    assert!(block.get("ca_key_path").is_none() && block.get("ca_cert_path").is_none());
 }
 
 #[test]

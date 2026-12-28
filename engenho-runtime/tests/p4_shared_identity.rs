@@ -29,8 +29,9 @@ fn node(data_dir: &Path, shared: Option<&SharedCa>) -> EngenhoConfig {
     cfg.cluster.name = "engenho-host-name".into();
     cfg.cluster.shared = shared.map(|ca| SharedCluster {
         name: "aldeia-p4".into(),
-        ca_cert_path: ca.cert.clone(),
-        ca_key_path: ca.key.clone(),
+        ca_cert_path: Some(ca.cert.clone()),
+        ca_key_path: Some(ca.key.clone()),
+        claim_path: None,
         identity_key_path: data_dir.join("mesh").join("node.key"),
         seeds: Vec::new(),
     });

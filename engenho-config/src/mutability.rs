@@ -205,6 +205,7 @@ fn build() -> Vec<LeafSpec> {
         name => anchored(Anchor::Identity),
         ca_cert_path => anchored(Anchor::Identity),
         ca_key_path => anchored(Anchor::Identity),
+        claim_path => M::NextBoot,
         identity_key_path => anchored(Anchor::Identity),
         seeds => M::NextBoot,
     });
@@ -397,8 +398,9 @@ mod tests {
         let mut config = EngenhoConfig::prescribed_default();
         config.cluster.shared = Some(SharedCluster {
             name: "aldeia".into(),
-            ca_cert_path: PathBuf::from("/pki/ca.crt"),
-            ca_key_path: PathBuf::from("/pki/ca.key"),
+            ca_cert_path: Some(PathBuf::from("/pki/ca.crt")),
+            ca_key_path: Some(PathBuf::from("/pki/ca.key")),
+            claim_path: Some(PathBuf::from("/pki/claim")),
             identity_key_path: PathBuf::from("/pki/node.key"),
             seeds: vec!["127.0.0.1:7946".parse().unwrap()],
         });

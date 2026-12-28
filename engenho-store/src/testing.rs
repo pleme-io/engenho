@@ -212,6 +212,18 @@ impl<N: MeshNetwork> MeshNetwork for FaultRouter<N> {
             .map_err(crate::network::TellFailed)?;
         self.inner.reads(peer, addr).await
     }
+
+    async fn ask(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+        question: String,
+    ) -> Result<String, crate::network::TellFailed> {
+        self.crossed(peer, "a question")
+            .await
+            .map_err(crate::network::TellFailed)?;
+        self.inner.ask(peer, addr, question).await
+    }
 }
 
 impl<N: MeshNetwork> FaultRouter<N> {

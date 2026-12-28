@@ -14,10 +14,8 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use serde::{Deserialize, Serialize};
 
-use crate::pki::{
-    ClientMaterial, ClusterCa, PkiError, SanEntry, ServerSanInputs, TlsMaterial,
-    issue_admin_client_material_leased, issue_server_material_leased,
-};
+use crate::authority::{Authority, admin_material, server_material};
+use crate::pki::{ClientMaterial, PkiError, SanEntry, ServerSanInputs, TlsMaterial};
 
 const FILES: &[(&str, &str)] = &[("pki/pki.b", include_str!("../blue/pki/pki.b"))];
 const ENTRY: &str = "use(\"pki\")\n";
@@ -28,7 +26,7 @@ const STANDING_NOT_BEFORE: i64 = 1_577_836_800;
 const STANDING_NOT_AFTER: i64 = 4_102_444_800;
 
 /// The span of one certificate, and when it is renewed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lease {
     /// Unix seconds it is valid from.
     pub not_before: i64,
@@ -69,6 +67,12 @@ impl LeafKind {
             Self::Server => 2,
             Self::Client => 3,
         }
+    }
+
+    /// The lease of this leaf on a node with rotation off.
+    #[must_use]
+    pub const fn standing(self) -> Lease {
+        Lease::standing(self.standing_serial())
     }
 }
 
@@ -195,9 +199,9 @@ impl OwnedSans {
     }
 }
 
-/// Renews a node's two leaves from its CA.
+/// Renews a node's two leaves from its authority.
 pub struct CertRenewer {
-    ca: Arc<ClusterCa>,
+    ca: Arc<dyn Authority>,
     sans: OwnedSans,
     leases: Leases,
     live: Arc<LiveCert>,
@@ -224,7 +228,7 @@ impl CertRenewer {
     /// # Errors
     /// The leaves could not be issued at all.
     pub async fn issue_first(
-        ca: Arc<ClusterCa>,
+        ca: Arc<dyn Authority>,
         sans: OwnedSans,
         leases: Leases,
         now: i64,
@@ -233,13 +237,14 @@ impl CertRenewer {
         let lease_or_standing = async |kind: LeafKind| {
             leases.lease(kind, now).await.unwrap_or_else(|why| {
                 counts.fail(kind, &why);
-                Lease::standing(kind.standing_serial())
+                kind.standing()
             })
         };
         let server_lease = lease_or_standing(LeafKind::Server).await;
         let client_lease = lease_or_standing(LeafKind::Client).await;
-        let server = issue_server_material_leased(&ca, &sans.inputs(), &server_lease)?;
-        let client = issue_admin_client_material_leased(&ca, &client_lease)?;
+        let (server, server_lease) =
+            server_material(ca.as_ref(), &sans.inputs(), &server_lease).await?;
+        let (client, client_lease) = admin_material(ca.as_ref(), &client_lease).await?;
         let live = Arc::new(LiveCert::new(&server).map_err(PkiError::Renewal)?);
         let server = server.with_live_cert(live.clone());
         Ok(FirstLeaves {
@@ -280,8 +285,12 @@ impl CertRenewer {
         if lease.serial == self.server_serial.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let material = issue_server_material_leased(&self.ca, &self.sans.inputs(), &lease)
+        let (material, lease) = server_material(self.ca.as_ref(), &self.sans.inputs(), &lease)
+            .await
             .map_err(|e| e.to_string())?;
+        if lease.serial == self.server_serial.load(Ordering::Relaxed) {
+            return Err("nobody who can sign was reached".into());
+        }
         self.live.store(&material)?;
         self.server_serial.store(lease.serial, Ordering::Relaxed);
         self.counts.renewed.fetch_add(1, Ordering::Relaxed);
@@ -298,8 +307,12 @@ impl CertRenewer {
         if lease.serial == self.client_serial.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let material =
-            issue_admin_client_material_leased(&self.ca, &lease).map_err(|e| e.to_string())?;
+        let (material, lease) = admin_material(self.ca.as_ref(), &lease)
+            .await
+            .map_err(|e| e.to_string())?;
+        if lease.serial == self.client_serial.load(Ordering::Relaxed) {
+            return Err("nobody who can sign was reached".into());
+        }
         publish(&material)?;
         self.client_serial.store(lease.serial, Ordering::Relaxed);
         self.counts.renewed.fetch_add(1, Ordering::Relaxed);

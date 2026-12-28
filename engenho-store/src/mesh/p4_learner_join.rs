@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::command::{Reason, ResourceCommand};
 use crate::mesh::StoreMesh;
-use crate::mesh_join::{JoinGate, JoinKey};
+use crate::mesh_join::JoinGate;
 use crate::peer_table::PeerTable;
 use crate::quic_network::{MeshAddr, QuicRouter};
 use crate::resource::ResourceKey;
@@ -25,10 +25,7 @@ struct Member {
 }
 
 fn gate(ca_key: &[u8]) -> JoinGate {
-    JoinGate {
-        cluster: CLUSTER.into(),
-        key: JoinKey::derive(ca_key),
-    }
+    JoinGate::of_system(CLUSTER, ca_key)
 }
 
 impl Member {

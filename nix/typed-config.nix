@@ -80,12 +80,19 @@ in
               description = "The system's name, the same on every member.";
             };
             caCertPath = mkOption {
-              type = types.path;
-              description = "The CA certificate every member serves under.";
+              type = types.nullOr types.path;
+              default = null;
+              description = "The CA certificate every member serves under. Null with `claimPath`: the machine is told it.";
             };
             caKeyPath = mkOption {
-              type = types.path;
-              description = "That CA's private key, placed by the secrets of the node, never by the store of nix.";
+              type = types.nullOr types.path;
+              default = null;
+              description = "That CA's private key, placed by the secrets of the node, never by the store of nix. Null with `claimPath`: the machine never holds it.";
+            };
+            claimPath = mkOption {
+              type = types.nullOr types.path;
+              default = null;
+              description = "A file with one claim, `name.secret`: the machine joins with it in place of the CA key. Read to join, needed no more after.";
             };
             identityKeyPath = mkOption {
               type = types.path;
@@ -929,6 +936,7 @@ in
             inherit (cfg.cluster.shared) name seeds;
             ca_cert_path = cfg.cluster.shared.caCertPath;
             ca_key_path = cfg.cluster.shared.caKeyPath;
+            claim_path = cfg.cluster.shared.claimPath;
             identity_key_path = cfg.cluster.shared.identityKeyPath;
           };
       };

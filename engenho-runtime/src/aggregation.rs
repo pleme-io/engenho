@@ -5,14 +5,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use engenho_apiserver::aggregated::REMOTE_HEADERS;
-use engenho_apiserver::{Aggregator, FRONT_PROXY_NAME, issue_front_proxy};
+use engenho_apiserver::{Aggregator, Authority, FRONT_PROXY_NAME};
 use engenho_store::command::{Reason, ResourceCommand};
 use engenho_store::{ResourceKey, StoreMesh};
 use engenho_types::generated_v1_34::core_v1::ConfigMap;
 use engenho_types::generated_v1_34::rbac_v1::{ClusterRole, PolicyRule, Role};
 use engenho_types::meta::ObjectMeta;
 
-use crate::boot_config::BootConfig;
 use crate::error::RuntimeError;
 
 const WHERE: &str = "kube-system";
@@ -21,17 +20,18 @@ const READER: &str = "extension-apiserver-authentication-reader";
 const DELEGATOR: &str = "system:auth-delegator";
 
 /// What sends requests on, and what has to be in the cluster for it.
-pub(crate) fn prepare(
-    boot: &BootConfig,
+pub(crate) async fn prepare(
+    authority: &dyn Authority,
     store: &Arc<StoreMesh>,
 ) -> Result<(Arc<Aggregator>, Vec<(ResourceKey, serde_json::Value)>), RuntimeError> {
     let refused = |e: engenho_apiserver::PkiError| RuntimeError::Server(e.into());
-    let ca = crate::membership::cluster_ca(boot).map_err(refused)?;
-    let front = issue_front_proxy(&ca).map_err(refused)?;
+    let front = engenho_apiserver::authority::front_proxy(authority)
+        .await
+        .map_err(refused)?;
     let pem = [front.client.key_pem.as_str(), &front.client.cert_pem].concat();
     let aggregator = Aggregator::new(store.clone(), &pem)
         .map_err(|why| refused(engenho_apiserver::PkiError::ClientVerifier(why)))?;
-    let published = published(ca.cert_pem(), &front.ca_cert_pem)
+    let published = published(authority.ca_cert_pem(), &front.ca_cert_pem)
         .map_err(|e| RuntimeError::Server(crate::runtime::seed_serialize_err(PUBLISHED, &e)))?;
     Ok((Arc::new(aggregator), published))
 }

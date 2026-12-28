@@ -5,12 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use engenho_apiserver::pki_rotation::{CertRenewer, Leases, OwnedSans};
+use engenho_apiserver::pki_rotation::{CertRenewer, LeafKind, Leases, OwnedSans};
 use engenho_apiserver::{
-    ApiServer, ChainAuthenticator, ClientMaterial, PkiFile, RbacAuthorizer, RouterHandlerSink,
-    RouterState, SanEntry, ServerSanInputs, StoreRbacEnv, TlsMaterial, client_verifier,
-    handlers_from_catalog_with_admission, issue_admin_client_material, issue_server_material,
-    metrics::log_would_reject,
+    ApiServer, Authority, ChainAuthenticator, ClientMaterial, PkiFile, RbacAuthorizer,
+    RouterHandlerSink, RouterState, SanEntry, ServerSanInputs, StoreRbacEnv, TlsMaterial,
+    client_verifier_of, handlers_from_catalog_with_admission, metrics::log_would_reject,
 };
 use engenho_config::leaf::{flatten, nest};
 use engenho_config::mutability::{self, Mutability, RespawnSet};
@@ -381,13 +380,15 @@ impl Runtime {
                     source,
                 })?;
 
+        let authority = crate::membership::authority(boot, store)
+            .map_err(|e| RuntimeError::Server(e.into()))?;
         // 5a. Build the TLS material BEFORE binding (when tls.enabled).
         let IssuedPki {
             tls,
             ca_cert_pem,
             admin: admin_material,
             renewer: cert_renewer,
-        } = issue_pki(boot, listen_addr).await?;
+        } = issue_pki(boot, &authority, listen_addr).await?;
         let server_sans = tls.as_ref().map(|t| t.sans.clone());
         let door_tls = tls.clone();
 
@@ -513,7 +514,8 @@ impl Runtime {
         });
         let aggregator = match boot.aggregation {
             engenho_config::Aggregation::Served => {
-                let (aggregator, published) = crate::aggregation::prepare(boot, store)?;
+                let (aggregator, published) =
+                    crate::aggregation::prepare(authority.as_ref(), store).await?;
                 if !joins {
                     crate::aggregation::publish(store, published).await?;
                 }
@@ -1317,11 +1319,14 @@ struct IssuedPki {
 /// For authn: also issue + persist the admin CLIENT cert and build the
 /// OPTIONAL client-cert verifier (rooted at the SAME CA) the server material
 /// carries.
-async fn issue_pki(boot: &BootConfig, listen_addr: SocketAddr) -> Result<IssuedPki, RuntimeError> {
+async fn issue_pki(
+    boot: &BootConfig,
+    authority: &Arc<dyn Authority>,
+    listen_addr: SocketAddr,
+) -> Result<IssuedPki, RuntimeError> {
     let ApiserverTls::SelfIssued { extra_sans } = &boot.tls else {
         return Ok(IssuedPki::default());
     };
-    let ca = crate::membership::cluster_ca(boot).map_err(|e| RuntimeError::Server(e.into()))?;
     // ── ★ A PUBLIC CA MAY NOT SERVE A REACHABLE ADDRESS ──────────
     // See `RuntimeError::PublicCaOnReachableAddress`. The danger is not
     // the CA by itself and not the address by itself; it is the pair,
@@ -1332,7 +1337,7 @@ async fn issue_pki(boot: &BootConfig, listen_addr: SocketAddr) -> Result<IssuedP
         (Some(listen_addr), &boot.listen_addr),
         (door, &boot.etcd_listen_addr),
     ] {
-        if ca.is_publicly_derivable() && at.is_some_and(|at| !is_loopback_only(at)) {
+        if authority.is_publicly_derivable() && at.is_some_and(|at| !is_loopback_only(at)) {
             return Err(RuntimeError::PublicCaOnReachableAddress {
                 listen_addr: said.clone(),
                 pki_dir: crate::membership::ca_dir(boot).display().to_string(),
@@ -1349,14 +1354,15 @@ async fn issue_pki(boot: &BootConfig, listen_addr: SocketAddr) -> Result<IssuedP
     // OPTIONAL client-cert verifier (allow_unauthenticated): existing
     // token/anonymous kubectl keeps connecting; a presented cert is
     // verified against the CA before the handshake completes.
-    let verifier = client_verifier(&ca).map_err(|e| RuntimeError::Server(e.into()))?;
+    let verifier =
+        client_verifier_of(authority.ca_cert_pem()).map_err(|e| RuntimeError::Server(e.into()))?;
     // Issue + persist the admin client cert (for the operator's
     // kubeconfig + `kubectl auth whoami → engenho-admin`).
-    let ca_cert_pem = ca.cert_pem().to_string();
+    let ca_cert_pem = authority.ca_cert_pem().to_string();
     let (material, admin, renewer) = match boot.cert_rotation {
         CertRotation::Renew => {
             let first = CertRenewer::issue_first(
-                Arc::new(ca),
+                Arc::clone(authority),
                 OwnedSans {
                     node_name: boot.node_name.clone(),
                     listen_ip,
@@ -1370,17 +1376,23 @@ async fn issue_pki(boot: &BootConfig, listen_addr: SocketAddr) -> Result<IssuedP
             (first.server, first.client, Some(Arc::new(first.renewer)))
         }
         CertRotation::Off => {
-            let material = issue_server_material(
-                &ca,
+            let (material, _) = engenho_apiserver::authority::server_material(
+                authority.as_ref(),
                 &ServerSanInputs {
                     node_name: &boot.node_name,
                     listen_ip,
                     extra_sans: &extra_sans,
                 },
+                &LeafKind::Server.standing(),
             )
+            .await
             .map_err(|e| RuntimeError::Server(e.into()))?;
-            let admin =
-                issue_admin_client_material(&ca).map_err(|e| RuntimeError::Server(e.into()))?;
+            let (admin, _) = engenho_apiserver::authority::admin_material(
+                authority.as_ref(),
+                &LeafKind::Client.standing(),
+            )
+            .await
+            .map_err(|e| RuntimeError::Server(e.into()))?;
             (material, admin, None)
         }
     };
@@ -2429,7 +2441,13 @@ pub(crate) async fn boot_store(
                 let _ = store.terminate().await;
                 return Err(e);
             }
-            Ok((Arc::new(store), kind))
+            let store = Arc::new(store);
+            let joined = kind != BootKind::Resume;
+            if let Err(e) = crate::membership::settle(boot, &store, &mesh.router, joined).await {
+                unwind_failed_boot(store).await;
+                return Err(e);
+            }
+            Ok((store, kind))
         }
     }
 }
@@ -4703,8 +4721,7 @@ fn build_kubelet(
     let sa_key = engenho_apiserver::sa_token::load_or_generate_sa_key(&boot.data_dir)
         .map_err(|e| warn!(error = %e, "no SA signing key; pods get no ServiceAccount projection"))
         .ok();
-    let ca_pem_for_sa = crate::membership::cluster_ca(boot)
-        .map(|ca| ca.cert_pem().to_string())
+    let ca_pem_for_sa = crate::membership::ca_cert_pem(boot)
         .map_err(|e| warn!(error = %e, "no cluster CA; pods get no ServiceAccount projection"))
         .ok();
     let sa_projector: Arc<dyn engenho_kubelet::ServiceAccountProjector> =

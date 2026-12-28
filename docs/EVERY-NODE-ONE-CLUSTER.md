@@ -2,7 +2,7 @@
 
 Status: **plan** (2026-10-08, revision 3). Since then the QUIC mesh and a
 learner's join were built and are in the shipped binary (`fabric: quic`);
-§1 is the state of its day. What is owed now:
+§1 is the state of its day. How a machine joins: [JOINING.md](JOINING.md). What is owed now:
 [the spec](../spec/MAP.md). Companion docs:
 [FLEET-DESIGN.md](FLEET-DESIGN.md) (the whole-fleet design this adjusts),
 [RECOVERABLE-STATE.md](RECOVERABLE-STATE.md) (the guarantees and their seals),
