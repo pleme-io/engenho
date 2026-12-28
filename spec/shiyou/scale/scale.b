@@ -490,7 +490,7 @@ def rungs()
   [
     {
       name: :trial,
-      owes: 9,
+      owes: 8,
       gives: "what clients saw under faults is judged, and a rare failure can be played again"
     },
     {
@@ -588,12 +588,6 @@ def owed()
       ],
       [
         :trial,
-        "a member that stalls and wakes writes nothing as leader",
-        "It slept while another was chosen, and still believes that it leads.",
-        []
-      ],
-      [
-        :trial,
         "a whole system runs again from one seed",
         "Network, clock and disk are ours in the run, so a rare failure is played again until it is understood.",
         [
@@ -623,7 +617,7 @@ def owed()
         :trial,
         "light writes are on from the first start",
         "They stay off until the judge has let them pass.",
-        ["a member that stalls and wakes writes nothing as leader"]
+        []
       ],
       [
         :keep,

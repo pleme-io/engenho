@@ -235,6 +235,11 @@ def promises()
       ],
       [
         :truth,
+        "a member that stalls and wakes writes nothing as leader",
+        "It slept while another was chosen, and still believes that it leads. The judged runs make a member stand still in the middle of its work."
+      ],
+      [
+        :truth,
         "the judge names a planted fault",
         "A judge that never says no proves nothing."
       ],

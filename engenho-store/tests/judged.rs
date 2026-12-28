@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -10,6 +11,7 @@ use engenho_store::testing::judge::{
 use engenho_store::testing::{FaultNet, fast_config};
 use engenho_store::{ReadConsistency, ResourceKey, Revision, StoreMesh, WatchOpts, WatchSignal};
 use serde_json::{Value, json};
+use tokio::runtime::{Handle, Runtime};
 
 const MEMBERS: u64 = 3;
 const CLIENTS: u64 = 6;
@@ -71,11 +73,90 @@ struct Shape {
     planted: Option<Planted>,
     /// Every member keeps its state on disk, and all but one stop and start.
     restarts: bool,
+    /// A member stops in the middle of what it does, and goes on later.
+    stalls: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Trouble {
+    CutOff,
+    CutLeaderOff,
+    CutOneWay,
+    Drop,
+    Slow,
+    Campaign,
+    Restart,
+    Stall,
+}
+
+impl Shape {
+    fn troubles(self) -> Vec<Trouble> {
+        use Trouble::{Campaign, CutLeaderOff, CutOff, CutOneWay, Drop, Restart, Slow, Stall};
+        let mut all = vec![
+            CutOff,
+            CutLeaderOff,
+            CutLeaderOff,
+            CutOneWay,
+            Drop,
+            Slow,
+            Campaign,
+        ];
+        if self.restarts {
+            all.extend([Restart; 3]);
+        }
+        if self.stalls {
+            all.extend([Stall; 5]);
+        }
+        all
+    }
+}
+
+/// The one thread a member runs on, so that it can be made to stand still.
+struct Home(Option<Runtime>);
+
+impl Home {
+    fn new() -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        Self(Some(runtime))
+    }
+
+    fn handle(&self) -> Handle {
+        self.0.as_ref().unwrap().handle().clone()
+    }
+}
+
+impl std::ops::Drop for Home {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Member {
+    mesh: Arc<StoreMesh>,
+    on: Handle,
+}
+
+impl Member {
+    /// What `ask` says when it runs where the member does.
+    async fn at_home<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
+        &self,
+        ask: impl FnOnce(Arc<StoreMesh>) -> F,
+    ) -> T {
+        self.on.spawn(ask(Arc::clone(&self.mesh))).await.unwrap()
+    }
 }
 
 struct World {
     shape: Shape,
-    seats: Vec<RwLock<Option<Arc<StoreMesh>>>>,
+    seats: Vec<RwLock<Option<Member>>>,
+    homes: Vec<Home>,
     disks: Option<tempfile::TempDir>,
     /// The member that never stops, so one holds every change to the end.
     witness: usize,
@@ -91,6 +172,7 @@ impl World {
         let world = Self {
             shape,
             seats: (0..MEMBERS).map(|_| RwLock::new(None)).collect(),
+            homes: (0..MEMBERS).map(|_| Home::new()).collect(),
             disks: shape.restarts.then(|| tempfile::tempdir().unwrap()),
             witness,
             net: FaultNet::new(),
@@ -104,8 +186,8 @@ impl World {
         }
         let first = world.member(0).unwrap();
         let voters = (1..=MEMBERS).map(|id| (id, format!("m{id}"))).collect();
-        first.initialize_with_voters(voters).await.unwrap();
-        assert!(first.wait_for_leadership(SOON).await);
+        first.mesh.initialize_with_voters(voters).await.unwrap();
+        assert!(first.mesh.wait_for_leadership(SOON).await);
         Arc::new(world)
     }
 
@@ -113,19 +195,22 @@ impl World {
         let id = u64::try_from(at).unwrap() + 1;
         let (listen, router) = (format!("m{id}"), self.net.node(id));
         let config = fast_config("judged").unwrap();
-        let mesh = match &self.disks {
-            Some(disks) => {
-                let disk = disks.path().join(id.to_string());
-                StoreMesh::start_durable(id, listen, router, config, disk).await
-            }
-            None => StoreMesh::start(id, listen, router, config).await,
-        };
-        let mesh = mesh.unwrap().with_light_room(self.shape.room);
-        *self.seats[at].write().unwrap() = Some(Arc::new(mesh));
+        let disk = self.disks.as_ref().map(|d| d.path().join(id.to_string()));
+        let room = self.shape.room;
+        let on = self.homes[at].handle();
+        let started = on.spawn(async move {
+            let mesh = match disk {
+                Some(disk) => StoreMesh::start_durable(id, listen, router, config, disk).await,
+                None => StoreMesh::start(id, listen, router, config).await,
+            };
+            Arc::new(mesh.unwrap().with_light_room(room))
+        });
+        let mesh = started.await.unwrap();
+        *self.seats[at].write().unwrap() = Some(Member { mesh, on });
     }
 
     async fn stop(&self, at: usize) {
-        let mut mesh = self.seats[at].write().unwrap().take().unwrap();
+        let Member { mut mesh, on } = self.seats[at].write().unwrap().take().unwrap();
         let mesh = loop {
             match Arc::try_unwrap(mesh) {
                 Ok(alone) => break alone,
@@ -133,20 +218,29 @@ impl World {
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         };
-        mesh.terminate().await.unwrap();
+        on.spawn(mesh.terminate()).await.unwrap().unwrap();
     }
 
-    fn member(&self, at: usize) -> Option<Arc<StoreMesh>> {
+    /// Everything the member does stands still for a while.
+    fn stall(&self, at: usize, during: Duration) {
+        drop(
+            self.homes[at]
+                .handle()
+                .spawn(async move { std::thread::sleep(during) }),
+        );
+    }
+
+    fn member(&self, at: usize) -> Option<Member> {
         self.seats[at].read().unwrap().clone()
     }
 
-    fn members(&self) -> Vec<Arc<StoreMesh>> {
+    fn members(&self) -> Vec<Member> {
         (0..self.seats.len())
             .filter_map(|at| self.member(at))
             .collect()
     }
 
-    fn any(&self, dice: &mut Dice) -> Arc<StoreMesh> {
+    fn any(&self, dice: &mut Dice) -> Member {
         loop {
             let at = usize::try_from(dice.roll(MEMBERS)).unwrap();
             if let Some(member) = self.member(at) {
@@ -157,7 +251,7 @@ impl World {
 
     async fn write(
         &self,
-        at: &StoreMesh,
+        at: &Member,
         object: &str,
         register: &'static str,
         expected: Option<u64>,
@@ -187,7 +281,11 @@ impl World {
             light: register == "seen" && self.shape.room > 0,
         };
         let began = self.began.elapsed();
-        let answer = tokio::time::timeout(PATIENCE, at.propose(command)).await;
+        let answer = at
+            .at_home(async move |mesh: Arc<StoreMesh>| {
+                tokio::time::timeout(PATIENCE, mesh.propose(command)).await
+            })
+            .await;
         let did = match answer {
             Ok(Ok(done)) => match done.op {
                 ResourceOp::Conflict => Did::Refused(write),
@@ -202,21 +300,20 @@ impl World {
         self.note(began, did);
     }
 
-    async fn read(&self, at: &StoreMesh, object: &str) -> Option<u64> {
+    async fn read(&self, at: &Member, object: &str) -> Option<u64> {
         let began = self.began.elapsed();
         let key = key_of(object);
-        let found = if self.shape.planted == Some(Planted::ReadsAskNobody) {
-            at.get(&key).await
-        } else {
-            let answer = at
-                .get_consistent(&key, ReadConsistency::Latest, PATIENCE)
-                .await;
-            let took = self.began.elapsed() - began;
-            if took > Duration::from_millis(50) {
-                println!("slow read {took:?} from {began:?}: {:?}", answer.is_ok());
-            }
-            answer.ok()?
-        };
+        let nobody = self.shape.planted == Some(Planted::ReadsAskNobody);
+        let found = at
+            .at_home(async move |mesh: Arc<StoreMesh>| {
+                if nobody {
+                    return Ok(mesh.get(&key).await);
+                }
+                mesh.get_consistent(&key, ReadConsistency::Latest, PATIENCE)
+                    .await
+            })
+            .await
+            .ok()?;
         let found = found.as_ref().map(version);
         let revision = found.as_ref().map(|v| v.revision);
         self.note(
@@ -267,6 +364,7 @@ impl World {
                 tokio::time::sleep(Duration::from_millis(5)).await;
                 continue;
             };
+            let mesh = mesh.mesh;
             let from = mesh.current_revision().await;
             let watch = mesh.watch_from(WatchOpts::from_revision(from)).await;
             drop(mesh);
@@ -306,32 +404,37 @@ impl World {
             let other = 1 + (one + dice.roll(MEMBERS - 1)) % MEMBERS;
             let rest: Vec<u64> = (1..=MEMBERS).filter(|id| *id != one).collect();
             let mut leader = None;
-            for mesh in self.members() {
-                if mesh.is_leader().await {
-                    leader = Some(mesh.node_id());
+            for member in self.members() {
+                if member.mesh.is_leader().await {
+                    leader = Some(member.mesh.node_id());
                 }
             }
-            match dice.roll(if self.shape.restarts { 10 } else { 7 }) {
-                0 => self.net.partition(&[one], &rest),
-                1 | 2 => {
+            let seat = |id: u64| usize::try_from(id - 1).unwrap();
+            let leader_or_one = |dice: &mut Dice| match leader {
+                Some(leader) if dice.roll(3) > 0 => seat(leader),
+                _ => seat(one),
+            };
+            let troubles = self.shape.troubles();
+            let which = dice.roll(troubles.len() as u64);
+            match troubles[usize::try_from(which).unwrap()] {
+                Trouble::CutOff => self.net.partition(&[one], &rest),
+                Trouble::CutLeaderOff => {
                     if let Some(leader) = leader {
                         let rest: Vec<u64> = (1..=MEMBERS).filter(|id| *id != leader).collect();
                         self.net.partition(&[leader], &rest);
                     }
                 }
-                3 => self.net.cut(one, other),
-                4 => self.net.drop_next(one, other, 20),
-                5 => self
-                    .net
-                    .delay(one, other, Duration::from_millis(5 + dice.roll(60))),
-                6 => {
-                    let _ = self.members()[usize::try_from(one - 1).unwrap()]
-                        .campaign()
-                        .await;
+                Trouble::CutOneWay => self.net.cut(one, other),
+                Trouble::Drop => self.net.drop_next(one, other, 20),
+                Trouble::Slow => {
+                    let by = Duration::from_millis(5 + dice.roll(60));
+                    self.net.delay(one, other, by);
                 }
-                _ => {
-                    let who = leader.filter(|_| dice.roll(2) == 0).unwrap_or(one);
-                    let at = usize::try_from(who - 1).unwrap();
+                Trouble::Campaign => {
+                    let _ = self.members()[seat(one)].mesh.campaign().await;
+                }
+                Trouble::Restart => {
+                    let at = leader_or_one(&mut dice);
                     if at != self.witness {
                         self.stop(at).await;
                         tokio::time::sleep(Duration::from_millis(dice.roll(400))).await;
@@ -340,6 +443,11 @@ impl World {
                         }
                         self.sit(at).await;
                     }
+                }
+                Trouble::Stall => {
+                    let during = Duration::from_millis(200 + dice.roll(900));
+                    self.stall(leader_or_one(&mut dice), during);
+                    tokio::time::sleep(during).await;
                 }
             }
             tokio::time::sleep(Duration::from_millis(100 + dice.roll(500))).await;
@@ -356,7 +464,7 @@ async fn run(seed: u64, shape: Shape) -> History {
     for n in 0..2 {
         let body = json!({"spec": {"replicas": 0}, "status": {"readyReplicas": 0}});
         let born = ResourceCommand::put(key_of(&format!("d{n}")), body, Reason::Operator);
-        world.members()[0].propose(born).await.unwrap();
+        world.members()[0].mesh.propose(born).await.unwrap();
     }
     let mut dice = Dice(seed);
     let clients: Vec<_> = (0..CLIENTS)
@@ -378,8 +486,8 @@ async fn run(seed: u64, shape: Shape) -> History {
     }
 
     let last = settle(&world).await;
-    for mesh in world.members() {
-        assert!(mesh.wait_for_revision(last, SOON).await);
+    for member in world.members() {
+        assert!(member.mesh.wait_for_revision(last, SOON).await);
     }
     history.members = same(&world).await;
     history.order = order(&world).await;
@@ -391,7 +499,8 @@ async fn settle(world: &World) -> Revision {
     let end = Instant::now() + SOON;
     loop {
         let last = ResourceCommand::put(key_of("last"), json!({"data": {}}), Reason::Operator);
-        if let Ok(Ok(done)) = tokio::time::timeout(PATIENCE, world.members()[0].propose(last)).await
+        if let Ok(Ok(done)) =
+            tokio::time::timeout(PATIENCE, world.members()[0].mesh.propose(last)).await
         {
             return Revision(done.revision);
         }
@@ -404,12 +513,14 @@ async fn same(world: &World) -> Vec<BTreeMap<String, Version>> {
     let end = Instant::now() + Duration::from_secs(5);
     loop {
         let mut members = Vec::new();
-        for mesh in world.members() {
+        for member in world.members() {
             let mut held = BTreeMap::new();
-            mesh.for_each_resource(|key, value, _| {
-                held.insert(key.name.clone(), version(value));
-            })
-            .await;
+            member
+                .mesh
+                .for_each_resource(|key, value, _| {
+                    held.insert(key.name.clone(), version(value));
+                })
+                .await;
             members.push(held);
         }
         if members.windows(2).all(|pair| pair[0] == pair[1]) || Instant::now() > end {
@@ -424,6 +535,7 @@ async fn order(world: &World) -> Vec<Event> {
     world
         .member(world.witness)
         .unwrap()
+        .mesh
         .for_each_change_since(Revision(0), |change| {
             let mut version = version(&change.value);
             version.revision = change.revision.get();
@@ -564,15 +676,15 @@ async fn a_leader_that_no_quorum_answers_takes_no_light_write() {
     let key = key_of("d0");
     let body = json!({"status": {"readyReplicas": 0}});
     let born = ResourceCommand::put(key.clone(), body, Reason::Operator);
-    members[0].propose(born).await.unwrap();
+    members[0].mesh.propose(born).await.unwrap();
     let seen = |at: u64| {
         let body = json!({"status": {"readyReplicas": at}});
         ResourceCommand::patch(key.clone(), body, Reason::Controller)
     };
     let mut led = None;
-    for mesh in &members {
-        if mesh.is_leader().await {
-            led = Some(Arc::clone(mesh));
+    for member in &members {
+        if member.mesh.is_leader().await {
+            led = Some(Arc::clone(&member.mesh));
         }
     }
     let led = led.unwrap();
@@ -586,4 +698,16 @@ async fn a_leader_that_no_quorum_answers_takes_no_light_write() {
     let answer = tokio::time::timeout(PATIENCE, led.propose(seen(2))).await;
     assert!(!matches!(answer, Ok(Ok(_))), "it said yes: {answer:?}");
     assert_eq!(led.get(&key).await.unwrap()["status"]["readyReplicas"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_that_stalls_and_wakes_writes_nothing_as_leader() {
+    for room in [0, 64] {
+        judged(Shape {
+            room,
+            stalls: true,
+            ..Shape::default()
+        })
+        .await;
+    }
 }
