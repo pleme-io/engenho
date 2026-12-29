@@ -73,9 +73,9 @@ pub struct Table {
     pub api_version: &'static str,
     /// Carries the source list's `resourceVersion` so a client can watch on.
     pub metadata: Value,
-    /// The columns, in order.
+    /// The columns, in order. `None` (`null`) in a watch that has said them.
     #[serde(rename = "columnDefinitions")]
-    pub column_definitions: Vec<ColumnDefinition>,
+    pub column_definitions: Option<Vec<ColumnDefinition>>,
     /// One row per object.
     pub rows: Vec<TableRow>,
 }
@@ -177,7 +177,7 @@ pub fn to_table(value: &Value, include: IncludeObject, printer: &Printer, now: i
         kind: "Table",
         api_version: "meta.k8s.io/v1",
         metadata,
-        column_definitions: printer.columns(),
+        column_definitions: Some(printer.columns()),
         rows,
     }
 }
@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(t.kind, "Table");
         assert_eq!(t.api_version, "meta.k8s.io/v1");
         assert_eq!(t.rows.len(), 2);
-        assert_eq!(t.column_definitions.len(), 3);
+        assert_eq!(t.column_definitions.as_ref().unwrap().len(), 3);
         assert_eq!(t.rows[0].cells[0], serde_json::json!("a"));
         assert_eq!(t.rows[0].cells[2], serde_json::json!("2m"));
     }
@@ -333,7 +333,7 @@ mod tests {
         let t = table(&empty, IncludeObject::Metadata);
         assert!(t.rows.is_empty());
         assert_eq!(
-            t.column_definitions.len(),
+            t.column_definitions.as_ref().unwrap().len(),
             3,
             "an empty table still defines its columns, or the client cannot \
              render a header"

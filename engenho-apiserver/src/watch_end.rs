@@ -293,11 +293,19 @@ impl WatchEnd {
     /// decode without `apiVersion` and `kind`.
     #[must_use]
     pub fn final_line(&self, gvk: WatchGvk<'_>) -> Option<Bytes> {
+        self.final_line_with(|revision| bookmark_line(revision, gvk, false))
+    }
+
+    /// [`WatchEnd::final_line`], for a watch that shapes its own bookmarks.
+    pub(crate) fn final_line_with(
+        &self,
+        bookmark: impl FnOnce(Revision) -> Bytes,
+    ) -> Option<Bytes> {
         match self {
             Self::Compacted(compacted) => Some(status_410_line(*compacted)),
-            Self::Progressed(progressed) => progressed
-                .bookmark
-                .then(|| bookmark_line(progressed.resume, gvk, false)),
+            Self::Progressed(progressed) => {
+                progressed.bookmark.then(|| bookmark(progressed.resume))
+            }
             Self::NoProgress(no_progress) => Some(no_progress.status_line()),
             Self::Refused(refusal) => Some(refusal.status_line()),
         }

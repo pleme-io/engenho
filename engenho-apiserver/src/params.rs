@@ -1055,7 +1055,7 @@ pub fn event_line(kind: WatchEventKind, object: &serde_json::Value, gvk: WatchGv
 
 /// Add `kind` + `apiVersion` to `v` if absent, leaving an object that already
 /// declares its own TypeMeta untouched (a stored create/PUT body carries one).
-fn stamp_type_meta(v: &serde_json::Value, gvk: WatchGvk<'_>) -> serde_json::Value {
+pub(crate) fn stamp_type_meta(v: &serde_json::Value, gvk: WatchGvk<'_>) -> serde_json::Value {
     let mut out = v.clone();
     if let Some(obj) = out.as_object_mut() {
         obj.entry("kind".to_string())
@@ -1070,6 +1070,20 @@ fn stamp_type_meta(v: &serde_json::Value, gvk: WatchGvk<'_>) -> serde_json::Valu
 /// `{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"N"}}}\n`.
 #[must_use]
 pub fn bookmark_line(rev: Revision, gvk: WatchGvk<'_>, initial_events_end: bool) -> Bytes {
+    let line = K8sWatchLine {
+        kind: WatchEventKind::Bookmark,
+        object: &bookmark_object(rev, gvk, initial_events_end),
+    };
+    encode_ndjson(&line)
+}
+
+/// The object a BOOKMARK carries: its type, the revision, and the mark that
+/// ends the initial state.
+pub(crate) fn bookmark_object(
+    rev: Revision,
+    gvk: WatchGvk<'_>,
+    initial_events_end: bool,
+) -> serde_json::Value {
     let object = K8sBookmarkObject {
         kind: gvk.kind,
         api_version: gvk.api_version,
@@ -1082,11 +1096,7 @@ pub fn bookmark_line(rev: Revision, gvk: WatchGvk<'_>, initial_events_end: bool)
             }),
         },
     };
-    let line = K8sWatchLine {
-        kind: WatchEventKind::Bookmark,
-        object: &serde_json::to_value(&object).unwrap_or(serde_json::Value::Null),
-    };
-    encode_ndjson(&line)
+    serde_json::to_value(&object).unwrap_or(serde_json::Value::Null)
 }
 
 /// Encode the in-band `ERROR` line that ends a watch whose history was

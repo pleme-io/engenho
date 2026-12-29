@@ -65,12 +65,12 @@ use crate::health;
 use crate::object_body::ObjectBody;
 use crate::openapi::ApiDoc;
 use crate::params::{
-    DryRun, InitialEvents, ListWatchParams, ResumePoint, Selectors, WatchGvk, bookmark_line,
-    error_line, event_line, gvk_ns_matches,
+    DryRun, InitialEvents, ListWatchParams, ResumePoint, Selectors, error_line, gvk_ns_matches,
 };
 use crate::pod_stream::{PodStreamKind, StreamUpgrade, UpgradeRefusal};
 use crate::proto_transcode::{self, Decoded, Losses};
 use crate::watch_end::{AfterGone, WatchProgress};
+use crate::watch_shape::{ShownAs, WatchShape};
 use crate::watch_start::{WatchRefusal, WatchStart};
 
 /// The dispatch key for a registered handler: `(group, version, plural)`.
@@ -2003,47 +2003,10 @@ struct WatchStreamState {
     /// controllers, each followed by a re-LIST. Reconciliation still
     /// happened, so the failure was invisible except as log noise.
     deadline: Option<tokio::time::Instant>,
-    /// Project every emitted object to its metadata (see `watch_response`).
-    partial: bool,
+    /// What every line carries.
+    shape: WatchShape,
     /// The last line has been sent.
     over: bool,
-}
-
-impl WatchStreamState {
-    fn line_gvk<'a>(&'a self, api_version: &'a str) -> WatchGvk<'a> {
-        watch_gvk(
-            WatchGvk {
-                api_version,
-                kind: self.handler.kind(),
-            },
-            self.partial,
-        )
-    }
-}
-
-/// The object a watch line carries: the stored object, or just its metadata
-/// when the client negotiated PartialObjectMetadata.
-fn project_watch_object(object: &serde_json::Value, partial: bool) -> serde_json::Value {
-    if partial {
-        crate::table::to_partial_object_metadata(object)
-    } else {
-        object.clone()
-    }
-}
-
-/// The TypeMeta stamped on a watch line. A projected object is a
-/// `meta.k8s.io/v1 PartialObjectMetadata`, never the resource's own kind —
-/// stamping the resource kind onto a stripped object is exactly the
-/// mismatch the client refuses to decode.
-fn watch_gvk<'a>(gvk: WatchGvk<'a>, partial: bool) -> WatchGvk<'a> {
-    if partial {
-        WatchGvk {
-            api_version: "meta.k8s.io/v1",
-            kind: "PartialObjectMetadata",
-        }
-    } else {
-        gvk
-    }
 }
 
 /// Build the streaming chunked-transfer WATCH response.
@@ -2070,7 +2033,15 @@ async fn watch_response(
     // for version "v1" in scheme`, drops the watch and re-LISTs forever.
     // Measured on rio 2026-09-15 — Flux's controllers logged it every ~25s
     // while their LIST (already projected) succeeded.
-    let partial = matches!(codec, ResponseCodec::PartialMetadata);
+    let shown_as = match codec {
+        ResponseCodec::PartialMetadata => ShownAs::Metadata,
+        ResponseCodec::Table(include) => ShownAs::Table {
+            include,
+            printer: h.printer(),
+        },
+        ResponseCodec::Json | ResponseCodec::Protobuf(_) => ShownAs::Whole,
+    };
+    let mut shape = WatchShape::new(h.api_version(), h.kind(), shown_as);
     let requested: ResumePoint = p.resume_point()?;
     let initial = p.watch_initial_events()?;
     let mut from = requested;
@@ -2106,25 +2077,16 @@ async fn watch_response(
         if let Some(refusal) = WatchRefusal::ahead_of(requested, rv) {
             return refused_watch_response(&refusal);
         }
-        let api_version = h.api_version();
-        let gvk = WatchGvk {
-            api_version: &api_version,
-            kind: h.kind(),
-        };
         prelude.reserve(items.len() + 1);
         for item in &items {
-            prelude.push(event_line(
-                WatchEventKind::Added,
-                &project_watch_object(item, partial),
-                watch_gvk(gvk, partial),
-            ));
+            prelude.push(shape.event(WatchEventKind::Added, item));
         }
         // The terminator, for a client that asked for bookmarks. Without
         // this annotation a kube-rs `watcher` / client-go reflector stays in
         // its initializing state forever even though every object above was
         // delivered. A client that did not ask gets none, as upstream.
         if end_bookmark {
-            prelude.push(bookmark_line(rv, watch_gvk(gvk, partial), true));
+            prelude.push(shape.bookmark(rv, true));
         }
         from = ResumePoint::At(rv);
     }
@@ -2153,7 +2115,7 @@ async fn watch_response(
         selectors: sel,
         progress,
         deadline: p.timeout()?.map(|d| tokio::time::Instant::now() + d),
-        partial,
+        shape,
         over: false,
     };
 
@@ -2204,19 +2166,13 @@ async fn watch_response(
                     if !st.selectors.matches(&ev.object) {
                         continue;
                     }
-                    let api_version = st.handler.api_version();
-                    let line = event_line(
-                        ev.kind,
-                        &project_watch_object(&ev.object, st.partial),
-                        st.line_gvk(&api_version),
-                    );
+                    let line = st.shape.event(ev.kind, &ev.object);
                     st.progress.delivered(Revision(ev.resource_version));
                     return Some((Ok::<Bytes, Infallible>(line), st));
                 }
                 Some(Ok(WatchSignal::Bookmark(rev))) => {
                     if st.progress.forwards_bookmark(rev) {
-                        let api_version = st.handler.api_version();
-                        let line = bookmark_line(rev, st.line_gvk(&api_version), false);
+                        let line = st.shape.bookmark(rev, false);
                         st.progress.delivered(rev);
                         return Some((Ok(line), st));
                     }
@@ -2271,8 +2227,7 @@ async fn watch_response(
                             }
                         }
                     };
-                    let api_version = st.handler.api_version();
-                    let line = end.final_line(st.line_gvk(&api_version))?;
+                    let line = end.final_line_with(|at| st.shape.bookmark(at, false))?;
                     return Some((Ok(line), st));
                 }
                 None => return None, // store dropped / clean close → end.
@@ -3378,62 +3333,6 @@ async fn resource_delete(
 #[cfg(test)]
 mod tests {
 
-    /// A metadata-only WATCH must carry PartialObjectMetadata objects under
-    /// meta.k8s.io/v1. Serving the stored object instead is what made
-    /// client-go drop the stream with `no kind "ConfigMap" is registered`.
-    #[test]
-    fn watch_projects_objects_when_partial_metadata_was_negotiated() {
-        let stored = serde_json::json!({
-            "kind": "ConfigMap",
-            "apiVersion": "v1",
-            "metadata": {"name": "c", "namespace": "flux-system", "resourceVersion": "7"},
-            "data": {"k": "v"}
-        });
-        let projected = super::project_watch_object(&stored, true);
-        assert_eq!(projected.get("kind").unwrap(), "PartialObjectMetadata");
-        assert_eq!(projected.get("apiVersion").unwrap(), "meta.k8s.io/v1");
-        assert!(
-            projected.get("data").is_none(),
-            "the body must not survive the projection"
-        );
-        assert_eq!(
-            projected.pointer("/metadata/resourceVersion").unwrap(),
-            "7",
-            "the resourceVersion is what the client resumes from"
-        );
-
-        let gvk = super::watch_gvk(
-            crate::params::WatchGvk {
-                api_version: "v1",
-                kind: "ConfigMap",
-            },
-            true,
-        );
-        assert_eq!(gvk.kind, "PartialObjectMetadata");
-        assert_eq!(gvk.api_version, "meta.k8s.io/v1");
-    }
-
-    /// Negative control for the test above: an ordinary watcher keeps the
-    /// whole object and the resource's own TypeMeta.
-    #[test]
-    fn watch_leaves_objects_whole_when_partial_metadata_was_not_negotiated() {
-        let stored = serde_json::json!({
-            "kind": "ConfigMap",
-            "apiVersion": "v1",
-            "metadata": {"name": "c"},
-            "data": {"k": "v"}
-        });
-        assert_eq!(super::project_watch_object(&stored, false), stored);
-        let gvk = super::watch_gvk(
-            crate::params::WatchGvk {
-                api_version: "v1",
-                kind: "ConfigMap",
-            },
-            false,
-        );
-        assert_eq!(gvk.kind, "ConfigMap");
-        assert_eq!(gvk.api_version, "v1");
-    }
     use super::*;
 
     /// `lookup_core(p)` IS `lookup("", "v1", p)` — the fold the refactor
@@ -4015,6 +3914,39 @@ mod tests {
         line["object"]["metadata"]["resourceVersion"]
             .as_str()
             .unwrap()
+    }
+
+    /// `kubectl get -w` sends one `Accept` for its list and its watch: every
+    /// line is a Table, the bookmark that ends an overflow too.
+    #[tokio::test]
+    async fn a_table_watch_sends_every_line_as_a_one_row_table() {
+        let stream = overflowing(vec![
+            config_map_change("a", 11),
+            config_map_change("b", 12),
+            config_map_change("c", 13),
+        ]);
+        let h = FakeHandler::watching("ConfigMap", "configmaps", FakeWatch::Once(Some(stream)));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            ACCEPT,
+            "application/json;as=Table;v=v1;g=meta.k8s.io,application/json"
+                .parse()
+                .unwrap(),
+        );
+        let codec = ResponseCodec::from_headers(&headers).unwrap();
+        let lines = watch_lines_as(h, 10, true, codec).await;
+        assert_eq!(line_types(&lines), ["ADDED", "ADDED", "BOOKMARK"]);
+        for (line, (name, revision)) in lines.iter().zip([("a", "11"), ("b", "12"), ("", "12")]) {
+            let table = &line["object"];
+            assert_eq!(table["kind"], "Table", "{line}");
+            assert_eq!(line_rv(line), revision, "{line}");
+            assert_eq!(table["rows"].as_array().unwrap().len(), 1, "{line}");
+            if !name.is_empty() {
+                assert_eq!(table["rows"][0]["cells"][0], name, "{line}");
+            }
+        }
+        assert!(lines[0]["object"]["columnDefinitions"].is_array());
+        assert!(lines[1]["object"]["columnDefinitions"].is_null());
     }
 
     /// Upstream's cacher ends a watcher that fell behind with a bookmark at

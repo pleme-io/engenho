@@ -75,6 +75,7 @@ pub mod token_holders;
 pub mod typed_decode;
 pub mod validation;
 pub mod watch_end;
+pub(crate) mod watch_shape;
 pub mod watch_start;
 pub mod webhook_admission;
 
