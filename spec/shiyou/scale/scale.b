@@ -564,7 +564,7 @@ def rungs()
     },
     {
       name: :inception,
-      owes: 8,
+      owes: 7,
       gives: "a system starts from nothing, and a second is introduced to it"
     },
     {
@@ -677,33 +677,27 @@ def owed()
       ],
       [
         :inception,
-        "a system is known by an id made from its founding key and a type it declares",
-        "Nobody hands out numbers, and the list of types is open.",
-        []
-      ],
-      [
-        :inception,
         "where a system ends is declared and never guessed",
         "Two systems may share a site, and one may span several.",
-        ["a system is known by an id made from its founding key and a type it declares"]
+        []
       ],
       [
         :inception,
         "two systems are neighbours only when both say so",
         "Each names the other and knows it by its key.",
-        ["a system is known by an id made from its founding key and a type it declares"]
+        []
       ],
       [
         :inception,
         "a system changes its signing key and keeps its id",
         "The id comes from a founding key kept away, which signs the one in use.",
-        ["a system is known by an id made from its founding key and a type it declares"]
+        []
       ],
       [
         :inception,
         "a store that came back never gives a number or a uid twice",
         "It starts above every number it may have given, and a uid names the system that made it.",
-        ["a system is known by an id made from its founding key and a type it declares"]
+        []
       ],
       [
         :inception,
@@ -757,10 +751,7 @@ def owed()
         :bind,
         "engenho signs and checks news and the bus never holds the key",
         "Neighbours and their offers are kinds of ours, and what the bus wrote is not captured again.",
-        [
-          "the bus hears engenho only through its api",
-          "a system is known by an id made from its founding key and a type it declares"
-        ]
+        ["the bus hears engenho only through its api"]
       ],
       [
         :bind,

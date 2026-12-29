@@ -142,7 +142,8 @@ pub mod control;
 mod copying;
 mod etcd_door;
 pub mod etcd_facade;
-pub mod layout;
+pub mod known_as;
+mod layout;
 pub mod lifecycle;
 
 mod apply_router;

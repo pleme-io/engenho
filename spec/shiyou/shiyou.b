@@ -531,6 +531,11 @@ def promises()
       ],
       [
         :truth,
+        "a system is known by an id made from its founding key and a type it declares",
+        "The public half of the founding key is declared once in the System named this and cannot be changed; the id is made from it alone. Any word is a type."
+      ],
+      [
+        :truth,
         "what is held is changed only under its newest number",
         "A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides."
       ],

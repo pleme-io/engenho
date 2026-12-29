@@ -1084,6 +1084,7 @@ components:
         - replacing
         - pod_ranges
         - store_copy
+        - system_identity
         - pod_network
         - kubelet
         - horizontal_pod_autoscaler
@@ -1123,6 +1124,7 @@ components:
         - replacing
         - pod_ranges
         - store_copy
+        - system_identity
         - pod_network
         - kubelet
         - horizontal_pod_autoscaler

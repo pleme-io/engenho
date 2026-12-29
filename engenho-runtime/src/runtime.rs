@@ -4651,6 +4651,9 @@ impl Parts {
                 let copies = self.boot.copies.clone();
                 self.watch(driver, crate::copying::Copying::new(store.clone(), copies))
             }
+            Driver::SystemIdentity => {
+                self.watch(driver, crate::known_as::KnownAs::new(store.clone()))
+            }
             Driver::CertRenewal => self.watch(driver, self.cert_renewal.clone()),
             Driver::NodeLifecycle => self.watch(
                 driver,
@@ -5681,9 +5684,10 @@ mod tests {
         // (25 → 26, NATIVE-GITOPS.md), resource_quota (26 → 27), and
         // leaving, seats, standing and replacing (27 → 31, JOINING.md),
         // pod_ranges and pod_network (31 → 33, NETWORK.md), then
-        // volume_attach (33 → 34) and store_copy (34 → 35).
-        assert_eq!(running_drivers(&rt), 35);
-        assert_eq!(Driver::ALL.len(), 35);
+        // volume_attach (33 → 34), store_copy (34 → 35) and system_identity
+        // (35 → 36).
+        assert_eq!(running_drivers(&rt), 36);
+        assert_eq!(Driver::ALL.len(), 36);
         rt.shutdown().await.unwrap();
     }
 
@@ -6063,11 +6067,11 @@ mod tests {
     #[tokio::test]
     async fn disabling_service_routing_drops_one_driver() {
         // Gating works: turning off enable.service_routing removes exactly
-        // one spawned driver (35 → 34).
+        // one spawned driver (36 → 35).
         let mut cfg = ephemeral_test_config();
         cfg.controllers.enable.service_routing = false;
         let rt = Runtime::start(cfg).await.unwrap();
-        assert_eq!(running_drivers(&rt), 34);
+        assert_eq!(running_drivers(&rt), 35);
         assert!(
             rt.children()
                 .get(Child::Driver(Driver::ServiceRouting))
@@ -6160,6 +6164,7 @@ mod tests {
             Driver::HorizontalPodAutoscaler => vec![file!("engenho-controllers/src/hpa.rs")],
             Driver::Flux => vec![file!("engenho-runtime/src/flux.rs")],
             Driver::StoreCopy => vec![file!("engenho-runtime/src/copying.rs")],
+            Driver::SystemIdentity => vec![file!("engenho-runtime/src/known_as.rs")],
         }
     }
 

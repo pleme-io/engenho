@@ -1,5 +1,7 @@
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/api.rs"]
+mod api;
 mod support;
 
 use std::net::SocketAddr;
@@ -8,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use api::Api;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -138,61 +141,6 @@ fn futures_of(
     tokio_stream::wrappers::ReceiverStream::new(telling)
 }
 
-struct Api {
-    client: reqwest::Client,
-    at: SocketAddr,
-    token: String,
-}
-
-impl Api {
-    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        self.client
-            .request(method, ["http://", &self.at.to_string(), path].concat())
-            .bearer_auth(&self.token)
-    }
-
-    async fn send(&self, method: Method, path: &str, body: Option<&Value>) -> (StatusCode, Value) {
-        let mut request = self.request(method.clone(), path);
-        if let Some(body) = body {
-            request = if method == Method::PATCH {
-                request
-                    .header("content-type", "application/merge-patch+json")
-                    .body(body.to_string())
-            } else {
-                request.json(body)
-            };
-        }
-        let answer = request.send().await.unwrap();
-        (answer.status(), answer.json().await.unwrap_or(Value::Null))
-    }
-
-    async fn make(&self, path: &str, body: &Value) -> Value {
-        let (status, said) = self.send(Method::POST, path, Some(body)).await;
-        assert_eq!(status, StatusCode::CREATED, "{path}: {said}");
-        said
-    }
-
-    async fn read(&self, path: &str) -> Value {
-        let (status, said) = self.send(Method::GET, path, None).await;
-        assert_eq!(status, StatusCode::OK, "{path}: {said}");
-        said
-    }
-
-    /// Wait until `path` is served as `seen` wants it.
-    async fn until(&self, path: &str, seen: impl Fn(&Value) -> bool) -> Value {
-        let mut last = Value::Null;
-        for _ in 0..600 {
-            let (status, said) = self.send(Method::GET, path, None).await;
-            if status == StatusCode::OK && seen(&said) {
-                return said;
-            }
-            last = said;
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("{path} never came to what was waited for: {last}");
-    }
-}
-
 async fn boot(dir: &Path) -> (Runtime, Api) {
     let mut cfg = EngenhoConfig::prescribed_default();
     cfg.runtime.listen_addr = "127.0.0.1:0".into();
@@ -207,14 +155,7 @@ async fn boot(dir: &Path) -> (Runtime, Api) {
     let rt = Runtime::start_with_backend(cfg, Arc::new(FakeBackend::new()))
         .await
         .unwrap();
-    let api = Api {
-        client: reqwest::Client::new(),
-        at: rt.local_addr(),
-        token: std::fs::read_to_string(dir.join("pki/admin.token"))
-            .unwrap()
-            .trim()
-            .to_string(),
-    };
+    let api = Api::of(rt.local_addr(), dir);
     (rt, api)
 }
 

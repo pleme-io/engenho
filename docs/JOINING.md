@@ -300,6 +300,39 @@ writes go on, and puts it outside the system.
 Proof: `a_store_comes_back_from_its_copy_outside_the_system` in
 `engenho-runtime/tests/a_store_comes_back.rs`, and `engenho-store/tests/copies.rs`.
 
+## Say who a system is
+
+A system has no id until a person declares it. Make its founding key once, on a
+machine that is no member, and keep the private half away from all of them:
+
+```bash
+openssl genpkey -algorithm ed25519 -out founding.pem
+openssl pkey -in founding.pem -pubout
+```
+
+```yaml
+apiVersion: engenho.io/v1
+kind: System
+metadata: {name: this}
+spec:
+  foundingKey: MCowBQYDK2VwAyEA…   # the one line between the first and the last
+  type: site
+```
+
+| | |
+| --- | --- |
+| `status.id` | the first 40 signs of the SHA-256 of the public key. Nobody hands it out |
+| `foundingKey` | cannot be changed: another founding key is another system |
+| `type` | any word, such as `site`, `region`, `edge` or `lab`. It may change and the id stays |
+| `status.refused` | why there is no id |
+| Another name than `this` | is refused |
+
+⚠️ Deleting `this` takes the declaration away, and it can then be declared with
+another key. Who may do that is decided by access rules.
+
+Proof: `a_system_is_known_by_an_id_made_from_its_founding_key_and_a_type_it_declares`
+in `engenho-runtime/tests/who_a_system_is.rs`.
+
 ## Who votes
 
 Nobody is named a voter. The leader gives the seats out and moves them.

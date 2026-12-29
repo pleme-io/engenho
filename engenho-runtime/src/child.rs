@@ -136,6 +136,7 @@ engenho_controllers::closed_enum! {
         HorizontalPodAutoscaler,
         Flux,
         StoreCopy,
+        SystemIdentity,
     }
 }
 
@@ -198,6 +199,7 @@ impl Driver {
             | Self::ServedCapability
             | Self::PodRanges
             | Self::StoreCopy
+            | Self::SystemIdentity
             | Self::Flux
             | Self::HorizontalPodAutoscaler => Placement::Duty,
             Self::NodeLifecycle | Self::Leaving | Self::Seats => Placement::Leader,
@@ -256,6 +258,7 @@ impl Driver {
             Self::HorizontalPodAutoscaler => "hpa",
             Self::Flux => "flux",
             Self::StoreCopy => "store-copy",
+            Self::SystemIdentity => "system-identity",
         }
     }
 
@@ -287,6 +290,7 @@ impl Driver {
             | Self::Replacing
             | Self::PodRanges
             | Self::StoreCopy
+            | Self::SystemIdentity
             | Self::PodNetwork
             // Since when each quota was left alone; losing it costs a second.
             | Self::ResourceQuota
@@ -355,6 +359,7 @@ impl Driver {
             | Self::Replacing
             | Self::PodRanges
             | Self::StoreCopy
+            | Self::SystemIdentity
             | Self::PodNetwork
             | Self::Flux
             | Self::Kubelet => None,
@@ -704,6 +709,7 @@ impl Child {
                 | Driver::NetworkPolicy
                 | Driver::Flux
                 | Driver::StoreCopy
+                | Driver::SystemIdentity
                 | Driver::HorizontalPodAutoscaler => Respawn::Rebuild,
                 Driver::Kubelet => {
                     Respawn::RebuildWith(&[Self::NodeLease, Self::Listener(Listener::KubeletHttp)])
