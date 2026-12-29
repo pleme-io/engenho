@@ -1,8 +1,8 @@
 @moduledoc """
 shiyou/system: the autonomous system, in as few words as it takes. Three things make all of it: an object is what is true, a hold is who may change it, and a stream is how others learn of it. What has a version number is in the history, which one system keeps as if it were one etcd; what has none is gossip, and nobody may act on it alone. A tie is the life of any two that know each other. Everything else here is one of these, used.
 
-Nothing here is built; the debts are in `shiyou/scale`, and every row that acts
-names the debt that will hold it. `spec/model.b` runs the rules in every order.
+What is built is a promise in `shiyou`, what is not is a debt in `shiyou/scale`,
+and every row that acts names the one that holds it. `spec/model.b` runs the rules in every order.
 
     map((w) -> w[:word], take(3, glossary)) #=> ["engenho", "system", "object"]
 """
@@ -10,7 +10,7 @@ names the debt that will hold it. `spec/model.b` runs the rules in every order.
 @doc """
 glossary: every word this design needs, each with one meaning. `kubernetes` is what the world already calls it, `instead_of` the words that are retired for it; a debt that uses a retired word is told by the check.
 
-    length(glossary) #=> 13
+    length(glossary) #=> 14
 """
 def glossary()
   map(
@@ -64,7 +64,13 @@ def glossary()
         "tie",
         "the life of two that know each other: an engenho and its system, or two systems",
         "none",
-        %w[border peering session]
+        %w[border peering session association]
+      ],
+      [
+        "proof",
+        "the other's signed answer to a question we asked; it is worth less every second, and nothing after its time",
+        "none",
+        ["heartbeat"]
       ],
       [
         "name",
@@ -407,7 +413,7 @@ def reaches()
 end
 
 @doc """
-tie: the one life of any two that know each other. An engenho and its system have one, and so do two systems; `ties` says what each state is for them. Each side keeps its own view, so neither waits for the other to agree; what a side may do in it is in `ties`.
+tie: the one life of any two that know each other. It is proven once to begin, and proven again for as long as it lasts: `open` has an end like every other state, so without a fresh proof it wears away by itself, and nobody has to notice. An engenho and its system have one, and so do two systems; `ties` says what each state is for them. Each side keeps its own view, so neither waits for the other to agree; what a side may do in it is in `ties`.
 
     map((s) -> s[:name], tie) #=> [:apart, :proving, :open, :quiet, :closing]
 """
@@ -429,10 +435,16 @@ def tie()
         %i[open apart],
         :apart
       ],
-      [:open, "each gives what it promised", nil, %i[quiet closing], nil],
+      [
+        :open,
+        "proven, and proven again on a beat; each gives what it promised",
+        "3m since the last proof",
+        %i[quiet closing],
+        :quiet
+      ],
       [
         :quiet,
-        "nothing heard; what was given stays, marked old",
+        "no fresh proof; what was given stays, marked old",
         "5m",
         %i[open closing],
         :closing
@@ -449,12 +461,12 @@ def tie()
 end
 
 @doc """
-tie_ends: where a tie may rest.
+tie_ends: where a tie may rest. Only apart: open is kept up, never reached for good.
 
-    tie_ends #=> [:apart, :open]
+    tie_ends #=> [:apart]
 """
 def tie_ends()
-  %i[apart open]
+  [:apart]
 end
 
 @doc """
@@ -474,11 +486,137 @@ def ties()
     neighbour: {
       apart: "we may have named it, but it has not named us, or its shapes or policy do not fit",
       proving: "its id, key and shapes are compared with what we declared",
-      open: "a neighbour: each tells its offers, and uses what it was given",
+      open: "a neighbour: each asks the other anew every minute, tells its offers, and uses what it was given",
       quiet: "its offers stay, marked old",
       closing: "nothing new starts; uses run out their notice, and its offers go. A release is kept and told until it is answered, even when the tie is apart"
     }
   }
+end
+
+@doc """
+meeting: how two systems come to a tie and keep it, step by step. Each side takes every step for itself and believes nothing it did not prove. `unless` is what happens when the step fails; no failure leaves a tie standing.
+
+    map((m) -> m[:name], meeting) #=> [:name, :greet, :agree, :prove, :again, :watch, :wear, :end]
+"""
+def meeting()
+  map(
+    (m) -> {name: m[0], does: m[1], proves: m[2], unless: m[3], held: m[4]},
+    [
+      [
+        :name,
+        "each declares the other by its founding key, told by the people who run it",
+        "both want it",
+        "apart: one that is not named is not answered",
+        ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :greet,
+        "each says its id, the key it signs with, what it can read, and a question; all of it signed for this one reader",
+        "who speaks, and to whom",
+        "apart: a word that is changed, old or for another is refused",
+        [
+          "a system changes its signing key and keeps its id",
+          "two systems are neighbours only when both say so"
+        ]
+      ],
+      [
+        :agree,
+        "each works out the terms from both words by one rule, so nobody decides for the other",
+        "the two can work together",
+        "apart, and each says which term did not fit",
+        ["a hello that does not fit is refused with its reason"]
+      ],
+      [
+        :prove,
+        "each answers the other's question",
+        "it holds its key, names us, and is alive now",
+        "proving, then apart when its time is up",
+        ["two systems are neighbours only when both say so"]
+      ],
+      [
+        :again,
+        "a new question every minute, and the terms are worked out anew with every answer",
+        "all of the above is still so",
+        "the last proof grows old",
+        [
+          "two systems are neighbours only when both say so",
+          "what two systems agreed is worked out again with every proof"
+        ]
+      ],
+      [
+        :watch,
+        "each shows the state, the age of the last proof, the terms, and why",
+        "a person or a program can see it wear before it is gone",
+        "a warning while it is still open",
+        ["a tie tells how old its proof is and warns before it closes"]
+      ],
+      [
+        :wear,
+        "the state is read from the age of the last proof alone",
+        "nothing: this is what happens when nothing is proven",
+        "open, quiet, closing, apart, each when its time is up",
+        [
+          "two systems are neighbours only when both say so",
+          "a silent neighbour is withdrawn and nothing inside stops"
+        ]
+      ],
+      [
+        :end,
+        "a side takes the name away",
+        "one no is enough",
+        "the other is no longer answered, and the tie wears away there too",
+        ["two systems are neighbours only when both say so"]
+      ]
+    ]
+  )
+end
+
+@doc """
+terms: what two systems settle between them. Both sides work it out by the same rule from the same two words, so there is no vote and no one who decides. With no rule that fits, there is no tie.
+
+    map((t) -> t[:name], terms) #=> [:shape, :offers, :notice, :share, :life]
+"""
+def terms()
+  map(
+    (t) -> {name: t[0], each: t[1], agreed: t[2], otherwise: t[3], held: t[4]},
+    [
+      [
+        :shape,
+        "the shapes of news it can read",
+        "the newest that both can read",
+        "apart",
+        ["a hello that does not fit is refused with its reason"]
+      ],
+      [
+        :offers,
+        "what its policy lets out, and what it lets in",
+        "what one lets out and the other lets in",
+        "a tie with nothing in it, and it says so",
+        ["a system tells its neighbour only what its policy lets out"]
+      ],
+      [
+        :notice,
+        "how long before an offer ends it will say so",
+        "what the giver says; the user takes it or does not use the offer",
+        "the offer is not used",
+        ["an offer that is used is not ended before its notice"]
+      ],
+      [
+        :share,
+        "how much it will hear and answer",
+        "the smaller of the two",
+        "the rest waits",
+        ["one neighbour cannot drown the rest"]
+      ],
+      [
+        :life,
+        "how long a proof is good for, to itself",
+        "nothing: each side keeps its own, by its own clock",
+        "the stricter side closes first, and the other follows",
+        ["two systems are neighbours only when both say so"]
+      ]
+    ]
+  )
 end
 
 @doc """
@@ -1061,6 +1199,11 @@ test "both kinds of tie say what every state is"
     tie
   )
   assert untold == []
+end
+
+test "no state of a tie lasts by itself but apart"
+  assert filter((s) -> s[:late].nil?, tie) ==
+    [filter((s) -> s[:name] == :apart, tie)[0]]
 end
 
 test "only the sealed line may carry a secret between systems"

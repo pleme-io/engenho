@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 104 | 101 | 5 | 0 |
+| 104 | 103 | 5 | 0 |
 
 ```mermaid
 flowchart LR
@@ -41,7 +41,8 @@ Each has one meaning. An object is what is true, a hold is who may change it, a 
 | history | every write of one system in one line of numbers; it is what Kubernetes takes for etcd, and it ends at the edge | etcd | federation |
 | gossip | what engenhos of one system say of themselves and pass on; it has no number and is never an object | none | fabric |
 | news | a stream from one system to its neighbour, told by its maker and never passed on | none |  |
-| tie | the life of two that know each other: an engenho and its system, or two systems | none | border, peering, session |
+| tie | the life of two that know each other: an engenho and its system, or two systems | none | border, peering, session, association |
+| proof | the other's signed answer to a question we asked; it is worth less every second, and nothing after its time | none | heartbeat |
 | name | what one system calls another; it means nothing anywhere else | none |  |
 | edge | what a system declares about who and what may be in it | none | boundary |
 | duty | work that is held, so it is done by as many as it needs and no more | leader election | role |
@@ -159,9 +160,53 @@ stateDiagram-v2
 |---|---|---|---|---|---|
 | apart | nothing is shared; why is told, and an old number is refused | for good |  | in no system; its store is emptied once the system let it go, or a person says so, and never for silence | we may have named it, but it has not named us, or its shapes or policy do not fit |
 | proving | each shows its key, and what it can read | 30m | apart | it shows its key and one claim, is given a certificate, and takes the history; it answers nothing | its id, key and shapes are compared with what we declared |
-| open | each gives what it promised | for good |  | a member, equal to every other | a neighbour: each tells its offers, and uses what it was given |
-| quiet | nothing heard; what was given stays, marked old | 5m | closing | only the system closes this tie, and only while most seats are heard; cut off, an engenho keeps its store, seat and pods, and takes no new work | its offers stay, marked old |
+| open | proven, and proven again on a beat; each gives what it promised | 3m since the last proof | quiet | a member, equal to every other | a neighbour: each asks the other anew every minute, tells its offers, and uses what it was given |
+| quiet | no fresh proof; what was given stays, marked old | 5m | closing | only the system closes this tie, and only while most seats are heard; cut off, an engenho keeps its store, seat and pods, and takes no new work | its offers stay, marked old |
 | closing | what was given is taken back in order | 15m, or the longest notice that was given | apart | its seat and duties go to others, then its pods, then its place | nothing new starts; uses run out their notice, and its offers go. A release is kept and told until it is answered, even when the tie is apart |
+
+## How two systems meet, and stay met
+
+A tie is proven once to begin and proven again for as long as it lasts. Without a fresh proof it wears away by itself.
+
+```mermaid
+sequenceDiagram
+  participant one
+  participant two
+  Note over one,two: each has named the other by its founding key
+  one->>two: who I am, what I read, question A
+  two->>one: who I am, what I read, question B, answer to A
+  Note over one: the terms fit and A is answered: open
+  one->>two: answer to B, question C
+  Note over two: open
+  loop every minute
+    one->>two: answer, and a new question
+    two->>one: answer, and a new question
+  end
+  Note over one,two: no fresh answer: quiet, closing, apart, each side by its own clock
+```
+
+| step | does | proves | when it fails | held by |
+|---|---|---|---|---|
+| name | each declares the other by its founding key, told by the people who run it | both want it | apart: one that is not named is not answered | two systems are neighbours only when both say so |
+| greet | each says its id, the key it signs with, what it can read, and a question; all of it signed for this one reader | who speaks, and to whom | apart: a word that is changed, old or for another is refused | a system changes its signing key and keeps its id, two systems are neighbours only when both say so |
+| agree | each works out the terms from both words by one rule, so nobody decides for the other | the two can work together | apart, and each says which term did not fit | a hello that does not fit is refused with its reason |
+| prove | each answers the other's question | it holds its key, names us, and is alive now | proving, then apart when its time is up | two systems are neighbours only when both say so |
+| again | a new question every minute, and the terms are worked out anew with every answer | all of the above is still so | the last proof grows old | two systems are neighbours only when both say so, what two systems agreed is worked out again with every proof |
+| watch | each shows the state, the age of the last proof, the terms, and why | a person or a program can see it wear before it is gone | a warning while it is still open | a tie tells how old its proof is and warns before it closes |
+| wear | the state is read from the age of the last proof alone | nothing: this is what happens when nothing is proven | open, quiet, closing, apart, each when its time is up | two systems are neighbours only when both say so, a silent neighbour is withdrawn and nothing inside stops |
+| end | a side takes the name away | one no is enough | the other is no longer answered, and the tie wears away there too | two systems are neighbours only when both say so |
+
+## What they settle
+
+Both work it out by the same rule from the same two words. Nobody votes and nobody decides for the other.
+
+| term | each says | agreed | otherwise | held by |
+|---|---|---|---|---|
+| shape | the shapes of news it can read | the newest that both can read | apart | a hello that does not fit is refused with its reason |
+| offers | what its policy lets out, and what it lets in | what one lets out and the other lets in | a tie with nothing in it, and it says so | a system tells its neighbour only what its policy lets out |
+| notice | how long before an offer ends it will say so | what the giver says; the user takes it or does not use the offer | the offer is not used | an offer that is used is not ended before its notice |
+| share | how much it will hear and answer | the smaller of the two | the rest waits | one neighbour cannot drown the rest |
+| life | how long a proof is good for, to itself | nothing: each side keeps its own, by its own clock | the stricter side closes first, and the other follows | two systems are neighbours only when both say so |
 
 ## What is told
 
@@ -300,7 +345,7 @@ flowchart TD
   keep["keep · 3<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 5<br/>a system starts from nothing, and a second is introduced to it"]
-  bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
+  bind["bind · 28<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
@@ -358,6 +403,8 @@ flowchart TD
 - ⚪ **engenho signs and checks news and the bus never holds the key**. Neighbours and their offers are kinds of ours, and what the bus wrote is not captured again.
 - ⚪ **news is believed for its signature and not for its road**. Each system signs what it says, so any road will do.
 - ⚪ **a hello that does not fit is refused with its reason**. The id, the shapes each can read and the policy are compared before any news is told.
+- ⚪ **what two systems agreed is worked out again with every proof**. A side that changes what it reads or lets out is met anew without closing the tie, and one that fits no more is told why.
+- ⚪ **a tie tells how old its proof is and warns before it closes**. The state, the age of the last proof and the reason are numbers and conditions anyone can watch.
 - ⚪ **each message is held by a recorded example**. The bytes are kept, so a change of shape is seen before a neighbour sees it.
 - ⚪ **one neighbour cannot drown the rest**. Each has its own share of what may be told and what may be asked.
 - ⚪ **each system has its own bus and none is the middle of all**. Neighbours link their buses; there is nothing everyone depends on.
@@ -501,7 +548,7 @@ By the operator, newest last.
 - we grow by more engenhos, and how systems form, change their edges, join and speak is designed here, locked and tested
 - the seats of a system order what is declared there, in one line of numbers; an object has no owner of its own
 - this spec is about the engenho system; the clusters that run today are not weighed in it
-- an association between systems is negotiated and proven once, then proven again and watched for as long as it lasts; by default it wears away
+- a tie between systems is negotiated and proven once, then proven again and watched for as long as it lasts; by default it wears away
 
 ## Rings
 

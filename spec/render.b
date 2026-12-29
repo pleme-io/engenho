@@ -43,9 +43,11 @@ use(
     identity
     inception
     lives
+    meeting
     reaches
     roads
     stream
+    terms
     tie
     ties
     walk
@@ -246,6 +248,27 @@ def life_drawn(states, start)
   )
 end
 
+def meeting_drawn()
+  drawn(
+    [
+      "sequenceDiagram",
+      "  participant one",
+      "  participant two",
+      "  Note over one,two: each has named the other by its founding key",
+      "  one->>two: who I am, what I read, question A",
+      "  two->>one: who I am, what I read, question B, answer to A",
+      "  Note over one: the terms fit and A is answered: open",
+      "  one->>two: answer to B, question C",
+      "  Note over two: open",
+      "  loop every minute",
+      "    one->>two: answer, and a new question",
+      "    two->>one: answer, and a new question",
+      "  end",
+      "  Note over one,two: no fresh answer: quiet, closing, apart, each side by its own clock"
+    ]
+  )
+end
+
 def system_told()
   append(
     section(
@@ -335,6 +358,39 @@ def system_told()
           ]
         end,
         tie
+      )
+    ),
+    section(
+      "How two systems meet, and stay met",
+      "A tie is proven once to begin and proven again for as long as it lasts. Without a fresh proof it wears away by itself."
+    ),
+    meeting_drawn,
+    table(
+      ["step", "does", "proves", "when it fails", "held by"],
+      map(
+        fn(m)
+          [to_s(m[:name]), m[:does], m[:proves], m[:unless], in_words(m[:held])]
+        end,
+        meeting
+      )
+    ),
+    section(
+      "What they settle",
+      "Both work it out by the same rule from the same two words. Nobody votes and nobody decides for the other."
+    ),
+    table(
+      ["term", "each says", "agreed", "otherwise", "held by"],
+      map(
+        fn(t)
+          [
+            to_s(t[:name]),
+            t[:each],
+            t[:agreed],
+            t[:otherwise],
+            in_words(t[:held])
+          ]
+        end,
+        terms
       )
     ),
     section(

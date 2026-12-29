@@ -469,6 +469,94 @@ test "the model catches an old word that is believed twice"
 end
 
 @doc """
+begin_proof: the model of how a tie wears. `asked` is the age of the question that is out, `proven` that of the question the last proof answered, `gone` how long the other has been away, and `mail` whether an answer is under way. Five stands for any age above.
+
+    begin_proof[:proven] #=> 5
+"""
+def begin_proof()
+  {asked: 5, proven: 5, gone: 0, mail: false, open: false}
+end
+
+@doc """
+older: an age one step on; five stays five.
+
+    older(5) #=> 5
+"""
+def older(age)
+  if age >= 5
+    5
+  else
+    age + 1
+  end
+end
+
+@doc """
+proof_moves: every event between one side and the other it watches. A proof is good for two steps. In `:ours` its age is that of the question it answers; with `:arrival` it counts from when the answer came, with `:latched` an open tie stays open until somebody says otherwise, and with `:replayed` an old answer counts again.
+
+    size(proof_moves(:ours, begin_proof)) #=> 3
+"""
+def proof_moves(rule, s)
+  told = fn(x)
+    fresh = x[:proven] < 2
+    assoc(x, :open, fresh or rule == :latched and x[:open])
+  end
+  away = if s[:gone] == 0
+    0
+  else
+    older(s[:gone])
+  end
+  later = assoc(
+    assoc(assoc(s, :asked, older(s[:asked])), :proven, older(s[:proven])),
+    :gone,
+    away
+  )
+  worth = if rule == :arrival
+    0
+  else
+    s[:asked]
+  end
+  map(
+    told,
+    append(
+      [later, assoc(assoc(s, :asked, 0), :mail, false)],
+      when_true(s[:gone] == 0, () -> assoc(s, :gone, 1)),
+      when_true(
+        s[:gone] == 0 and s[:asked] < 5 and not s[:mail],
+        () -> assoc(s, :mail, true)
+      ),
+      when_true(s[:mail], () -> assoc(assoc(s, :mail, false), :proven, worth)),
+      when_true(
+        rule == :replayed and s[:proven] < 5,
+        () -> assoc(s, :proven, 0)
+      )
+    )
+  )
+end
+
+@doc """
+outlived: the states in which a tie is open to one that has been away longer than a proof is good for.
+
+    outlived(:ours) #=> []
+"""
+def outlived(rule)
+  filter(
+    (s) -> s[:open] and s[:gone] > 3,
+    every_state((s) -> proof_moves(rule, s), begin_proof)
+  )
+end
+
+test "a tie never outlives its last proof, and nobody has to notice"
+  assert outlived(:ours) == []
+end
+
+test "the model catches a tie that stays by itself, a proof dated by its arrival and an old answer that counts again"
+  assert filter(
+    (rule) -> is_empty(outlived(rule)),
+    %i[latched arrival replayed]
+  ) == []
+end
+
+@doc """
 led_to: where a name leads from one system in a wide web of systems. Each has ten below it by number, one above and one beside. It is worked out from that system's own place, because no list of them all exists. It is nil when the name is not known there.
 
     led_to(12, :up) #=> 1

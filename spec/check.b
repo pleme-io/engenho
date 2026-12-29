@@ -25,9 +25,11 @@ use(
     holds
     identity
     lives
+    meeting
     reaches
     roads
     stream
+    terms
     tie
     tie_ends
     ties
@@ -315,6 +317,8 @@ def scale_drift()
         ["part of the edge", edge],
         ["thing that lives", named(lives, :what)],
         ["way of knowing", reaches],
+        ["step of a meeting", meeting],
+        ["term", terms],
         ["road", roads]
       ],
       fn(t)
@@ -344,6 +348,8 @@ def scale_drift()
           holds,
           duties,
           tie,
+          meeting,
+          terms,
           reaches,
           stream,
           roads,

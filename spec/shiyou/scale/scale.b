@@ -569,7 +569,7 @@ def rungs()
     },
     {
       name: :bind,
-      owes: 26,
+      owes: 28,
       gives: "systems hear each other over packaged NATS, Vector and change capture"
     },
     {
@@ -752,6 +752,18 @@ def owed()
         "a hello that does not fit is refused with its reason",
         "The id, the shapes each can read and the policy are compared before any news is told.",
         ["news is believed for its signature and not for its road"]
+      ],
+      [
+        :bind,
+        "what two systems agreed is worked out again with every proof",
+        "A side that changes what it reads or lets out is met anew without closing the tie, and one that fits no more is told why.",
+        ["a hello that does not fit is refused with its reason"]
+      ],
+      [
+        :bind,
+        "a tie tells how old its proof is and warns before it closes",
+        "The state, the age of the last proof and the reason are numbers and conditions anyone can watch.",
+        []
       ],
       [
         :bind,
@@ -1295,7 +1307,7 @@ def decided()
     "we grow by more engenhos, and how systems form, change their edges, join and speak is designed here, locked and tested",
     "the seats of a system order what is declared there, in one line of numbers; an object has no owner of its own",
     "this spec is about the engenho system; the clusters that run today are not weighed in it",
-    "an association between systems is negotiated and proven once, then proven again and watched for as long as it lasts; by default it wears away"
+    "a tie between systems is negotiated and proven once, then proven again and watched for as long as it lasts; by default it wears away"
   ]
 end
 
