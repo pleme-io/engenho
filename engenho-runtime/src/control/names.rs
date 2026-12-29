@@ -84,6 +84,7 @@ driver_names!(
     Standing,
     Replacing,
     PodRanges,
+    StoreCopy,
     PodNetwork,
     Kubelet,
     HorizontalPodAutoscaler,

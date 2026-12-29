@@ -511,6 +511,16 @@ def promises()
       ],
       [
         :truth,
+        "a copy of the store is taken while writes go on",
+        "It is read from a view of the disk that no write touches, in pieces, and the file that names them comes last."
+      ],
+      [
+        :truth,
+        "a store comes back from its copy outside the system",
+        "A machine with no store goes on from the newest whole copy, and gives no number twice; what came after the copy is lost."
+      ],
+      [
+        :truth,
         "what is held is changed only under its newest number",
         "A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides."
       ],

@@ -100,6 +100,7 @@ pub mod at_rest;
 mod clock;
 mod comeback;
 pub mod command;
+pub mod copies;
 pub mod data_dir_lock;
 pub mod drv_committal;
 pub mod fjall_store;

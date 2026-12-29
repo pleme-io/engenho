@@ -75,6 +75,9 @@ const DECLARED: &[(&str, &str, Bound)] = &[
     // Who the members are, and how far the log goes.
     ("FjallStore", "alone", Bound::NotTheCatalog),
     ("FjallStore", "stand_alone", Bound::NotTheCatalog),
+    // The names and hashes of a copy's pieces, not what they hold.
+    ("StoreMesh", "copy_to", Bound::NotTheCatalog),
+    ("FjallStore", "copy_to", Bound::NotTheCatalog),
     // Hit counts per `ImageInconsistency` kind: bounded by that enum.
     ("StoreMesh", "image_tripwire", Bound::NotTheCatalog),
     ("FjallStore", "image_tripwire", Bound::NotTheCatalog),

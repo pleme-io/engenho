@@ -554,7 +554,7 @@ def rungs()
     },
     {
       name: :keep,
-      owes: 6,
+      owes: 4,
       gives: "a store holds far more than its memory, and comes back from a copy"
     },
     {
@@ -659,12 +659,6 @@ def owed()
       ],
       [
         :keep,
-        "a copy of the store is taken while writes go on",
-        "In pieces, so a large store does not stop to be copied.",
-        ["one change writes one change to disk"]
-      ],
-      [
-        :keep,
         "a watch goes on after a restart",
         "History is on disk for a declared time, so a restart is not a storm of lists.",
         ["one change writes one change to disk"]
@@ -674,12 +668,6 @@ def owed()
         "a large value is kept once by its hash",
         "The object names it, and any engenho that has it can give it.",
         ["one change writes one change to disk"]
-      ],
-      [
-        :keep,
-        "a store comes back from its copy outside the system",
-        "Losing every voter loses minutes, not the system.",
-        ["a copy of the store is taken while writes go on"]
       ],
       [
         :inception,
@@ -697,10 +685,7 @@ def owed()
         :inception,
         "a system is made again from git and one sealed key",
         "Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.",
-        [
-          "the first engenho starts with nothing else running",
-          "a store comes back from its copy outside the system"
-        ]
+        ["the first engenho starts with nothing else running"]
       ],
       [
         :inception,
@@ -730,10 +715,7 @@ def owed()
         :inception,
         "a store that came back never gives a number or a uid twice",
         "It starts above every number it may have given, and a uid names the system that made it.",
-        [
-          "a store comes back from its copy outside the system",
-          "a system is known by an id made from its founding key and a type it declares"
-        ]
+        ["a system is known by an id made from its founding key and a type it declares"]
       ],
       [
         :inception,
@@ -1155,7 +1137,6 @@ def owed()
         "Copied, stopped, caught up, handed over; watchers list again, and a volume moves with it or stops the move.",
         [
           "a request is answered by the home of what it asks for",
-          "a copy of the store is taken while writes go on",
           "what belongs to no namespace is the same at every home or the move is refused",
           "a handover goes by its own sealed line, opened by both sides"
         ]
@@ -1219,10 +1200,7 @@ def owed()
         :span,
         "a lost home is opened again elsewhere and the old one cannot come back",
         "From its last copy, by a person's word, and what was lost since is told.",
-        [
-          "every namespace has one home and any system can name it",
-          "a store comes back from its copy outside the system"
-        ]
+        ["every namespace has one home and any system can name it"]
       ],
       [
         :span,

@@ -254,6 +254,36 @@ not know.
 Proof: `an_older_store_opens_in_a_newer_engenho_and_a_step_back_is_refused_by_name`
 in `engenho-store/src/on_disk.rs`.
 
+## Come back from a copy
+
+For the day every voter is gone. The leader takes a copy of the store while
+writes go on, and puts it outside the system.
+
+| Set | |
+| --- | --- |
+| `runtime.store_copies_to` | a directory on another machine or disk. Empty: no copy. Make it yourself: engenho does not, since a disk that is not mounted looks the same |
+| `store_copy_every_seconds` (300) | what is written since the newest copy is what you lose |
+| `store_copies_kept` (48) | the oldest go |
+| `store_comes_back` (`true`) | a machine that has no store goes on from the newest copy |
+
+| Keep, besides the copies | Without it |
+| --- | --- |
+| `store.keys` | ❌ the machine does not start: a Secret is sealed in the copy too |
+| `pki` | ⚠️ it makes a new CA and new token keys: each client needs a new kubeconfig |
+
+| A machine with no store starts | |
+| --- | --- |
+| It has seeds | it joins them; no copy is read |
+| There is a copy | ✅ it goes on from it, alone, and others join it. Its version numbers start 2³² above the copy's, so no number is given twice |
+| The place is empty | it begins a new system |
+| The place is not there, or its newest copy is not whole | ❌ it waits and says so. It does not begin a new system |
+| It lost power while it came back | ✅ it begins again from the copy |
+
+⚠️ Start one machine from the copies, never two: each would be a system.
+
+Proof: `a_store_comes_back_from_its_copy_outside_the_system` in
+`engenho-runtime/tests/a_store_comes_back.rs`, and `engenho-store/tests/copies.rs`.
+
 ## Who votes
 
 Nobody is named a voter. The leader gives the seats out and moves them.

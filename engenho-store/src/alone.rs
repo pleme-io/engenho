@@ -6,16 +6,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use openraft::storage::{RaftLogReader as _, RaftLogStorage as _};
-use openraft::{BasicNode, CommittedLeaderId, Entry, EntryPayload, LogId, Membership, Vote};
+use openraft::storage::{RaftLogReader as _, RaftLogStorage as _, RaftStateMachine as _};
+use openraft::{
+    BasicNode, CommittedLeaderId, Entry, EntryPayload, LogId, Membership, SnapshotMeta,
+    StoredMembership, Vote,
+};
 
 use crate::fjall_store::FjallStore;
 use crate::mesh::StoreError;
 use crate::revision::Revision;
+use crate::state::ResourceCatalog;
 use crate::type_config::{RaftNodeId, TypeConfig};
 
 /// How far the term goes up: past any the others can reach among themselves.
-const LEAP: u64 = 1 << 20;
+pub(crate) const LEAP: u64 = 1 << 20;
 
 /// What one voter holds, and who it shares the system with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +126,35 @@ impl FjallStore {
         }])
         .map_err(failed)?;
         Ok(held)
+    }
+
+    /// Fill this empty store with `catalog`, as a system whose only member is
+    /// `me`.
+    pub(crate) async fn begin_as(
+        &self,
+        catalog: ResourceCatalog,
+        (me, addr): (RaftNodeId, String),
+    ) -> Result<(), StoreError> {
+        let term = catalog.last_applied_term;
+        let at = LogId::new(CommittedLeaderId::new(term, me), catalog.last_applied_index);
+        let only: BTreeSet<RaftNodeId> = [me].into();
+        let nodes = BTreeMap::from([(me, BasicNode { addr })]);
+        let meta = SnapshotMeta {
+            last_log_id: Some(at),
+            last_membership: StoredMembership::new(Some(at), Membership::new(vec![only], nodes)),
+            snapshot_id: format!("came-back-{at}"),
+        };
+        let bytes = serde_json::to_vec(&catalog).map_err(failed)?;
+        let mut store = self.clone();
+        store
+            .install_snapshot(&meta, Box::new(std::io::Cursor::new(bytes)))
+            .await
+            .map_err(failed)?;
+        store
+            .save_vote(&Vote::new(term, me))
+            .await
+            .map_err(failed)?;
+        store.purge(at).await.map_err(failed)
     }
 }
 

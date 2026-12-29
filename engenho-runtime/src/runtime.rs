@@ -2581,6 +2581,9 @@ async fn open_store(
         engenho_config::DeletionGeneration::Kept => engenho_store::DeletionGeneration::Kept,
     };
     if boot.durable {
+        if forms {
+            crate::copying::go_on_from_a_copy(boot, node_id, &listen).await?;
+        }
         let store_path = boot.data_dir.join(STORE_DIR);
         let options = store_options(boot);
         let mesh = StoreMesh::start_durable_with(node_id, listen, router, cfg, store_path, options)
@@ -4643,6 +4646,10 @@ impl Parts {
                     self.boot.reconcilers.flux.clone(),
                 ),
             ),
+            Driver::StoreCopy => {
+                let copies = self.boot.copies.clone();
+                self.watch(driver, crate::copying::Copying::new(store.clone(), copies))
+            }
             Driver::CertRenewal => self.watch(driver, self.cert_renewal.clone()),
             Driver::NodeLifecycle => self.watch(
                 driver,
@@ -5620,6 +5627,8 @@ mod tests {
         cfg.runtime.data_dir = std::env::temp_dir().join(unique);
         // Hermetic: never the host's `/etc/engenho/manifests.d`.
         cfg.runtime.node_manifests_dir = cfg.runtime.data_dir.join("manifests.d");
+        // Not there, so each tick says so.
+        cfg.runtime.store_copies_to = Some(cfg.runtime.data_dir.join("copies"));
         cfg.controllers.fallback_interval_seconds = 1;
         cfg.controllers.debounce_milliseconds = 20;
         cfg.controllers.enable.hpa = true;
@@ -5671,11 +5680,9 @@ mod tests {
         // (25 → 26, NATIVE-GITOPS.md), resource_quota (26 → 27), and
         // leaving, seats, standing and replacing (27 → 31, JOINING.md),
         // pod_ranges and pod_network (31 → 33, NETWORK.md), then
-        // volume_attach (33 → 34).
-        // Every driver in the catalog is on in this config, so it is also the
-        // catalog's size.
-        assert_eq!(running_drivers(&rt), 34);
-        assert_eq!(Driver::ALL.len(), 34);
+        // volume_attach (33 → 34) and store_copy (34 → 35).
+        assert_eq!(running_drivers(&rt), 35);
+        assert_eq!(Driver::ALL.len(), 35);
         rt.shutdown().await.unwrap();
     }
 
@@ -6055,11 +6062,11 @@ mod tests {
     #[tokio::test]
     async fn disabling_service_routing_drops_one_driver() {
         // Gating works: turning off enable.service_routing removes exactly
-        // one spawned driver (34 → 33).
+        // one spawned driver (35 → 34).
         let mut cfg = ephemeral_test_config();
         cfg.controllers.enable.service_routing = false;
         let rt = Runtime::start(cfg).await.unwrap();
-        assert_eq!(running_drivers(&rt), 33);
+        assert_eq!(running_drivers(&rt), 34);
         assert!(
             rt.children()
                 .get(Child::Driver(Driver::ServiceRouting))
@@ -6151,6 +6158,7 @@ mod tests {
             Driver::Kubelet => vec![file!("engenho-kubelet/src/kubelet.rs")],
             Driver::HorizontalPodAutoscaler => vec![file!("engenho-controllers/src/hpa.rs")],
             Driver::Flux => vec![file!("engenho-runtime/src/flux.rs")],
+            Driver::StoreCopy => vec![file!("engenho-runtime/src/copying.rs")],
         }
     }
 

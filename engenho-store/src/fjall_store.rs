@@ -92,6 +92,7 @@ use tokio::sync::Mutex;
 
 use crate::at_rest::{EntryRefused, SealWrites, SecretSealer, is_envelope, is_sealed_kind};
 use crate::command::ResourceCommand;
+use crate::copies::{Records, View};
 use crate::format::Format;
 use crate::image_cadence::ImageCadence;
 use crate::mesh::StoreError;
@@ -1406,6 +1407,34 @@ impl FjallStore {
                 .map_err(|e| write_logs_err(&e))?;
         }
         self.persist(write_logs_err)
+    }
+
+    /// What this member holds now, to be read while writes go on. The lock is
+    /// held for a moment, or as long as one image takes to make.
+    pub(crate) async fn view(&self) -> Result<View, StoreError> {
+        let state = self.inner.state.lock().await;
+        let records = match &self.inner.records {
+            Some(_) if state.records_behind => {
+                return Err(StoreError::Fatal(
+                    "the disk does not hold what was applied; the next write settles it".into(),
+                ));
+            }
+            Some(records) => Records::OnDisk(records.snapshot()),
+            None => Records::Image(
+                state
+                    .catalog
+                    .to_rest_bytes(&self.inner.sealer)
+                    .map_err(|e| StoreError::Fatal(e.to_string()))?,
+            ),
+        };
+        let at = state.last_applied.unwrap_or_default();
+        Ok(View {
+            term: at.leader_id.term,
+            index: at.index,
+            revision: state.catalog.revision(),
+            secrets_key: self.inner.sealer.sealing_key().map(|key| key.to_string()),
+            records,
+        })
     }
 
     /// Before the entries, in the same journal: no entry is on the disk that

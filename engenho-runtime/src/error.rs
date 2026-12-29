@@ -233,6 +233,10 @@ pub enum RuntimeError {
     )]
     BelongsElsewhere { system: String, asked: String },
 
+    /// A copy of the store that should be gone on from cannot be.
+    #[error("{0}")]
+    StoreCopy(#[from] engenho_store::copies::CopyFailed),
+
     #[error("the store mesh transport: {reason}")]
     Mesh { reason: String },
 }
@@ -260,6 +264,7 @@ engenho_substrate::impl_error_kind! {
         { NotAMember { .. } } => "not_a_member",
         { LetGo { .. } } => "let_go",
         { BelongsElsewhere { .. } } => "belongs_elsewhere",
+        (StoreCopy(_)) => "store_copy",
         { Mesh { .. } } => "mesh",
     }
 }

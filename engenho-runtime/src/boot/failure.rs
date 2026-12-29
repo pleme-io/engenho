@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use engenho_apiserver::ServerError;
 use engenho_store::StoreError;
+use engenho_store::copies::CopyFailed;
 use serde::{Deserialize, Serialize};
 
 use crate::error::RuntimeError;
@@ -64,7 +65,9 @@ impl FailureClass {
             | RuntimeError::NodeRegistration(_)
             | RuntimeError::Mesh { .. } => Self::Backoff,
 
-            RuntimeError::Store(store) => Self::of_store(store),
+            RuntimeError::Store(store)
+            | RuntimeError::StoreCopy(CopyFailed::Store(store)) => Self::of_store(store),
+            RuntimeError::StoreCopy(_) => Self::Backoff,
             RuntimeError::Server(server) => Self::of_server(server),
         }
     }

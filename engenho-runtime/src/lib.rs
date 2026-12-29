@@ -139,6 +139,7 @@ pub mod boot;
 pub mod census;
 mod cluster_dns;
 pub mod control;
+mod copying;
 mod etcd_door;
 pub mod etcd_facade;
 pub mod layout;

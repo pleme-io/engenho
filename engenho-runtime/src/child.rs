@@ -135,6 +135,7 @@ engenho_controllers::closed_enum! {
         Kubelet,
         HorizontalPodAutoscaler,
         Flux,
+        StoreCopy,
     }
 }
 
@@ -196,6 +197,7 @@ impl Driver {
             | Self::Scheduler
             | Self::ServedCapability
             | Self::PodRanges
+            | Self::StoreCopy
             | Self::Flux
             | Self::HorizontalPodAutoscaler => Placement::Duty,
             Self::NodeLifecycle | Self::Leaving | Self::Seats => Placement::Leader,
@@ -253,6 +255,7 @@ impl Driver {
             Self::Kubelet => "kubelet",
             Self::HorizontalPodAutoscaler => "hpa",
             Self::Flux => "flux",
+            Self::StoreCopy => "store-copy",
         }
     }
 
@@ -283,6 +286,7 @@ impl Driver {
             | Self::Standing
             | Self::Replacing
             | Self::PodRanges
+            | Self::StoreCopy
             | Self::PodNetwork
             // Since when each quota was left alone; losing it costs a second.
             | Self::ResourceQuota
@@ -350,6 +354,7 @@ impl Driver {
             | Self::Standing
             | Self::Replacing
             | Self::PodRanges
+            | Self::StoreCopy
             | Self::PodNetwork
             | Self::Flux
             | Self::Kubelet => None,
@@ -631,6 +636,7 @@ impl Child {
             Self::Driver(Driver::Flux) => {
                 reconciler_runs(boot.reconcilers.flux.enabled, boot.reconcilers.flux.orphan)
             }
+            Self::Driver(Driver::StoreCopy) => boot.copies.is_some(),
             Self::Driver(d) => d.enabled(&boot.enable),
             Self::Listener(l) => l.enabled(boot),
             // The lease proves the kubelet alive: with no kubelet there is
@@ -697,6 +703,7 @@ impl Child {
                 | Driver::Scheduler
                 | Driver::NetworkPolicy
                 | Driver::Flux
+                | Driver::StoreCopy
                 | Driver::HorizontalPodAutoscaler => Respawn::Rebuild,
                 Driver::Kubelet => {
                     Respawn::RebuildWith(&[Self::NodeLease, Self::Listener(Listener::KubeletHttp)])

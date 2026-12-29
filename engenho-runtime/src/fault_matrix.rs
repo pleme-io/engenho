@@ -173,6 +173,7 @@ impl World {
         let mut config = EngenhoConfig::prescribed_default();
         config.controllers.enable.hpa = true;
         config.controllers.reconcilers.flux.enabled = true;
+        config.runtime.store_copies_to = Some("/var/empty".into());
         config.runtime.kubelet_listen_addr.clone_from(&addr);
         config.runtime.etcd_listen_addr.clone_from(&addr);
         config.networking.dns = engenho_config::DnsMode::On;

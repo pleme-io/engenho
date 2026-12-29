@@ -248,6 +248,25 @@ impl SecretSealer {
         }
     }
 
+    /// Whether the store at `store_path` has the key named `wanted`.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with the key it has, or that it has none.
+    pub(crate) fn holds(store_path: &Path, wanted: &str) -> Result<(), SealFault> {
+        let wanted = KeyId::parse(wanted).ok_or(SealFault::KeyUnusable)?;
+        let own = Self::load(store_path, SealWrites::Seal, Some(wanted));
+        own.write_fault().map_or(Ok(()), Err)
+    }
+
+    /// The key sealed kinds are written under; `None` when they are not.
+    pub(crate) fn sealing_key(&self) -> Option<KeyId> {
+        match &self.key {
+            KeyState::Held { id, .. } if self.seals() => Some(*id),
+            _ => None,
+        }
+    }
+
     /// The key this store should record, when it holds one and records none.
     #[must_use]
     pub(crate) fn pin_to_record(&self) -> Option<KeyId> {

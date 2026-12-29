@@ -2389,6 +2389,26 @@ impl StoreMesh {
         self.store.flush().await
     }
 
+    /// Take a copy of what this member holds, while writes go on: see
+    /// [`FjallStore::copy_to`].
+    ///
+    /// # Errors
+    ///
+    /// As there, or this member keeps its store in memory.
+    pub async fn copy_to(
+        &self,
+        place: &dyn crate::copies::Place,
+        at_ms: u64,
+        piece_bytes: usize,
+    ) -> Result<crate::copies::StoreCopy, crate::copies::CopyFailed> {
+        match &self.store {
+            StoreBackend::Fjall(store) => store.copy_to(place, at_ms, piece_bytes).await,
+            StoreBackend::Memory(_) => Err(crate::copies::CopyFailed::Store(StoreError::Fatal(
+                "a store kept in memory is not copied".into(),
+            ))),
+        }
+    }
+
     /// The durable-image tripwire counts (T3.4) — see
     /// [`FjallStore::image_tripwire`]. `None` for the in-memory backend,
     /// which has no durable image to disagree with itself.

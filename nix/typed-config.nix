@@ -537,6 +537,27 @@ in
         `256`. `0`: nothing is refused until the disk refuses it.
       '';
 
+      storeCopiesTo = optional types.str ''
+        A directory outside this machine, or on another disk, that copies of
+        the store go to. Unset: none is taken. It must be there: engenho does
+        not make it, since a disk that is not mounted looks the same. A Secret
+        stays sealed in a copy, so keep `store.keys` too.
+      '';
+
+      storeCopyEverySeconds = optional types.ints.unsigned
+        "How often a copy of the store is taken. Unset: engenho's default (300).";
+
+      storeCopiesKept = optional types.ints.positive
+        "How many copies of the store stay. Unset: engenho's default (48).";
+
+      storeCopyPieceMib = optional types.ints.positive
+        "How large each piece of a copy is, about. Unset: engenho's default (4).";
+
+      storeComesBack = optional types.bool ''
+        Whether a machine that holds no store and would begin a new system goes
+        on from the newest copy instead. Unset: engenho's default, true.
+      '';
+
       storeWarnFreeMib = optional types.ints.unsigned ''
         With less than this many MiB free on the store's disk, engenho says so
         in its log; `engenho_store_free_bytes` always tells. engenho's default
@@ -1000,6 +1021,11 @@ in
         secrets_at_rest = cfg.runtime.secretsAtRest;
         store_shape = cfg.runtime.storeShape;
         store_keep_free_mib = cfg.runtime.storeKeepFreeMib;
+        store_copies_to = cfg.runtime.storeCopiesTo;
+        store_copy_every_seconds = cfg.runtime.storeCopyEverySeconds;
+        store_copies_kept = cfg.runtime.storeCopiesKept;
+        store_copy_piece_mib = cfg.runtime.storeCopyPieceMib;
+        store_comes_back = cfg.runtime.storeComesBack;
         store_warn_free_mib = cfg.runtime.storeWarnFreeMib;
         light_room = cfg.runtime.lightRoom;
         kept_classes = cfg.runtime.keptClasses;

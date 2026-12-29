@@ -824,6 +824,26 @@ pub struct RuntimeConfig {
     /// be changed and deleted. Zero: nothing is refused until the disk is.
     #[serde(default = "store_keep_free_mib")]
     pub store_keep_free_mib: u64,
+    /// A directory outside this machine, or on another disk, that copies of the
+    /// store go to. Unset, the default: none is taken. It must be there:
+    /// engenho does not make it, since a disk that is not mounted looks the
+    /// same. A Secret stays sealed in a copy, so keep `store.keys` too.
+    #[serde(default)]
+    pub store_copies_to: Option<PathBuf>,
+    /// How often a copy is taken: what is written between the newest one and a
+    /// loss of every voter is lost.
+    #[serde(default = "store_copy_every_seconds")]
+    pub store_copy_every_seconds: u32,
+    /// How many copies stay.
+    #[serde(default = "store_copies_kept")]
+    pub store_copies_kept: u32,
+    /// How large each piece of a copy is, about. One is in memory at a time.
+    #[serde(default = "store_copy_piece_mib")]
+    pub store_copy_piece_mib: u32,
+    /// Whether a machine that holds no store and would begin a new system goes
+    /// on from the newest copy instead.
+    #[serde(default = "store_comes_back")]
+    pub store_comes_back: bool,
     /// With less than this many MiB free on the store's disk, engenho says so
     /// in its log. Zero: it does not.
     #[serde(default = "store_warn_free_mib")]
@@ -987,6 +1007,22 @@ const fn light_room() -> u64 {
     64
 }
 
+const fn store_copy_every_seconds() -> u32 {
+    300
+}
+
+const fn store_copies_kept() -> u32 {
+    48
+}
+
+const fn store_copy_piece_mib() -> u32 {
+    4
+}
+
+const fn store_comes_back() -> bool {
+    true
+}
+
 const fn store_keep_free_mib() -> u64 {
     256
 }
@@ -1046,6 +1082,11 @@ impl TieredConfig for RuntimeConfig {
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
             store_keep_free_mib: store_keep_free_mib(),
+            store_copies_to: None,
+            store_copy_every_seconds: store_copy_every_seconds(),
+            store_copies_kept: store_copies_kept(),
+            store_copy_piece_mib: store_copy_piece_mib(),
+            store_comes_back: store_comes_back(),
             store_warn_free_mib: store_warn_free_mib(),
             light_room: light_room(),
             kept_classes: Vec::new(),
@@ -1150,6 +1191,11 @@ impl TieredConfig for RuntimeConfig {
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
             store_keep_free_mib: store_keep_free_mib(),
+            store_copies_to: None,
+            store_copy_every_seconds: store_copy_every_seconds(),
+            store_copies_kept: store_copies_kept(),
+            store_copy_piece_mib: store_copy_piece_mib(),
+            store_comes_back: store_comes_back(),
             store_warn_free_mib: store_warn_free_mib(),
             light_room: light_room(),
             kept_classes: Vec::new(),
@@ -1252,6 +1298,13 @@ impl TieredConfig for RuntimeConfig {
             secrets_at_rest: self.secrets_at_rest,
             store_shape: self.store_shape,
             store_keep_free_mib: self.store_keep_free_mib,
+            store_copies_to: self
+                .store_copies_to
+                .or_else(|| base.store_copies_to.clone()),
+            store_copy_every_seconds: self.store_copy_every_seconds,
+            store_copies_kept: self.store_copies_kept,
+            store_copy_piece_mib: self.store_copy_piece_mib,
+            store_comes_back: self.store_comes_back,
             store_warn_free_mib: self.store_warn_free_mib,
             light_room: self.light_room,
             kept_classes: self.kept_classes.clone(),
@@ -1628,6 +1681,11 @@ mod tests {
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
             store_keep_free_mib: store_keep_free_mib(),
+            store_copies_to: None,
+            store_copy_every_seconds: store_copy_every_seconds(),
+            store_copies_kept: store_copies_kept(),
+            store_copy_piece_mib: store_copy_piece_mib(),
+            store_comes_back: store_comes_back(),
             store_warn_free_mib: store_warn_free_mib(),
             light_room: light_room(),
             kept_classes: Vec::new(),
