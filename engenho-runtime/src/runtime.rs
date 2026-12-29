@@ -4055,7 +4055,8 @@ impl<C> DeclaresReads for DeclaredHere<C> {
 /// the Lease read back out of the store), the Services it resolves into a
 /// pod's environment and host aliases, and the `ConfigMaps`, Secrets,
 /// `ServiceAccounts`, claims and volumes a pod's volumes and env name, and
-/// whether a volume is attached to this machine yet.
+/// whether a volume is attached to this machine yet, and the kinds whose
+/// template can name a closure this machine must keep.
 ///
 /// The Lease and Node are also what it writes, once per renewal and on a
 /// readiness change: its own write wakes it once more, bounded, never in a
@@ -4073,6 +4074,12 @@ const KUBELET_READS: &[GroupVersionKind] = &[
     gvk("", "v1", "PersistentVolume"),
     gvk("storage.k8s.io", "v1", "VolumeAttachment"),
     gvk("storage.k8s.io", "v1", "CSIDriver"),
+    gvk("apps", "v1", "DaemonSet"),
+    gvk("apps", "v1", "Deployment"),
+    gvk("apps", "v1", "ReplicaSet"),
+    gvk("apps", "v1", "StatefulSet"),
+    gvk("batch", "v1", "CronJob"),
+    gvk("batch", "v1", "Job"),
 ];
 
 /// What the scheduler's tick reads: the Pods it binds and the Nodes it
@@ -6312,6 +6319,16 @@ mod tests {
             KUBELET_READS.iter().any(|g| g.kind == "Node"),
             "the kubelet declares the Node it reads through node_readiness"
         );
+        for holder in engenho_kubelet::TEMPLATE_KINDS {
+            assert!(
+                KUBELET_READS
+                    .iter()
+                    .any(|g| (g.group, g.version, g.kind)
+                        == (holder.group, holder.version, holder.kind)),
+                "the kubelet reads the templates of {} and does not declare it",
+                holder.kind
+            );
+        }
         let kubelet = kubelet.kinds;
         for kind in [
             "Pod",

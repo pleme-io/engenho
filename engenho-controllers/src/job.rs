@@ -877,7 +877,8 @@ fn most_recent_due(schedule: &crate::cron::CronSchedule, anchor: u64, now: u64) 
 
 /// Is this Job in a terminal state (a `Complete` or `Failed` condition is
 /// True)? Used by the concurrency policy to decide what counts as active.
-fn job_is_terminal(job: &Value) -> bool {
+#[must_use]
+pub fn job_is_terminal(job: &Value) -> bool {
     job_condition_is_true(job, "Complete") || job_condition_is_true(job, "Failed")
 }
 

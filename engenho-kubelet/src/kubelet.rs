@@ -2827,9 +2827,9 @@ impl Controller for Kubelet {
             self.forget_logs(&bound).await;
         }
 
-        // ── CLOSURE ROOTS. Level-triggered from the pods bound here, so a
-        // daemon restart neither loses a root nor leaks one.
-        self.sync_closure_roots(&bound).await;
+        // ── CLOSURE ROOTS. Level-triggered from the pods bound here and the
+        // templates, so a daemon restart neither loses a root nor leaks one.
+        self.sync_closure_roots(&bound, caught_up).await;
 
         // ── PROJECTED-TOKEN REFRESH. After cleanup so a pod on its way out
         // is not re-minted, and before the start/status work so a long-lived
@@ -3113,11 +3113,20 @@ impl Kubelet {
         }
     }
 
-    /// Reconcile the node's closure roots with the pods bound here: release
-    /// every root no non-terminal pod names, and root every named closure
-    /// that is present but not yet rooted (a pod a previous daemon started).
-    /// A missing closure is left to the pod's own start path, which fetches.
-    async fn sync_closure_roots(&self, bound: &BTreeMap<ResourceKey, Value>) {
+    /// Reconcile the node's closure roots with what names a closure: the
+    /// pods bound here that are not over, and every template that can still
+    /// make a pod. Root each named closure that is present but not yet rooted
+    /// (a pod a previous daemon started), then release every root nothing
+    /// names, so a closure that passes from a pod to a template is never
+    /// without one. A missing closure is left to the pod's own start path,
+    /// which fetches.
+    ///
+    /// A member whose copy of the store is behind releases nothing: what it
+    /// does not see yet may still be named.
+    async fn sync_closure_roots(&self, bound: &BTreeMap<ResourceKey, Value>, caught_up: bool) {
+        if !self.closures.keeps_closures() {
+            return;
+        }
         let mut desired: BTreeMap<crate::closure_store::RootName, std::path::PathBuf> =
             BTreeMap::new();
         for (key, value) in bound {
@@ -3128,6 +3137,35 @@ impl Kubelet {
                 desired.insert(Self::closure_root(key, value, &cname), path);
             }
         }
+        for holder in crate::closure_store::TEMPLATE_KINDS {
+            let scope = engenho_store::resource::ListScope::new(
+                holder.group,
+                holder.version,
+                holder.kind,
+                None,
+            );
+            let named = self
+                .store
+                .list_where(scope, |object| !holder.closures(object).is_empty())
+                .await;
+            for (key, object) in named {
+                let identity = object
+                    .pointer("/metadata/uid")
+                    .and_then(Value::as_str)
+                    .filter(|uid| !uid.is_empty())
+                    .map_or_else(|| key.label(), String::from);
+                for (container, path) in holder.closures(&object) {
+                    desired.insert(
+                        crate::closure_store::RootName::of_template(
+                            holder.kind,
+                            &identity,
+                            &container,
+                        ),
+                        path,
+                    );
+                }
+            }
+        }
         let held = match self.closures.roots() {
             Ok(held) => held,
             Err(e) => {
@@ -3135,15 +3173,6 @@ impl Kubelet {
                 return;
             }
         };
-        for root in held.keys().filter(|r| !desired.contains_key(*r)) {
-            match self.closures.release(root) {
-                Ok(()) => info!(
-                    root = root.as_str(),
-                    "released closure root: no pod here names it"
-                ),
-                Err(e) => warn!(root = root.as_str(), error = %e, "cannot release closure root"),
-            }
-        }
         for (root, path) in &desired {
             if held.get(root) == Some(path) || !self.closures.is_present(path) {
                 continue;
@@ -3154,6 +3183,25 @@ impl Kubelet {
                           "closure in use but NOT rooted; garbage collection could remove it");
                 }
                 state => debug!(root = root.as_str(), ?state, "closure root reconciled"),
+            }
+        }
+        if !caught_up {
+            return;
+        }
+        let let_go = held
+            .iter()
+            .filter(|(root, held)| match desired.get(*root) {
+                None => true,
+                Some(wanted) => wanted != *held && !self.closures.is_present(wanted),
+            })
+            .map(|(root, _)| root);
+        for root in let_go {
+            match self.closures.release(root) {
+                Ok(()) => info!(
+                    root = root.as_str(),
+                    "released closure root: no pod here and no template names it"
+                ),
+                Err(e) => warn!(root = root.as_str(), error = %e, "cannot release closure root"),
             }
         }
     }

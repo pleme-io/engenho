@@ -107,7 +107,8 @@ pub use backend::{
     PullPolicy, Readoption, TcpProbeTarget, TerminationGrace, TokioNetProber,
 };
 pub use closure_store::{
-    ClosureState, ClosureStore, NixClosureStore, RootName, UnmanagedClosures, pod_closures,
+    ClosureState, ClosureStore, NixClosureStore, RootName, TEMPLATE_KINDS, TemplateKind,
+    UnmanagedClosures, pod_closures,
 };
 pub use config_bridge::{
     BackendRefused, make_container_runtime, make_container_runtime_on_node,

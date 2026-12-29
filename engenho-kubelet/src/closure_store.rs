@@ -40,10 +40,13 @@
 //! are level-triggered from the pod list, so a restart of the daemon neither
 //! loses nor leaks one.
 //!
-//! Tier, stated plainly: a pod's closure is rooted from the first tick that
-//! sees it bound here. A closure referenced only by a TEMPLATE that has no pod
-//! on this node yet is not rooted — the node does not need it until a pod is
-//! created, and the fetch-before-spawn above realises it then.
+//! A pod's closure is rooted from the first tick that sees it bound here. A
+//! closure a TEMPLATE names is rooted on every node whose store holds it, for
+//! as long as the template names it: one that was built on the node and that
+//! no substituter has cannot be fetched again, so between two runs of a
+//! `CronJob` a collection would end every later run. A template's closure that
+//! is not on the node is never fetched for the template's sake; the fetch
+//! before spawn above realises it when a pod needs it here.
 //!
 //! The store is spoken to through `nix-store` rather than the daemon protocol:
 //! the Nix store is a fact about the world with its own daemon and its own
@@ -102,6 +105,13 @@ impl RootName {
         Self(format!("{}.{}", clean(pod_identity), clean(container)))
     }
 
+    /// The root for `container` of the template of the `kind` object
+    /// `identity`. The kind keeps it apart from a pod's.
+    #[must_use]
+    pub fn of_template(kind: &str, identity: &str, container: &str) -> Self {
+        Self::new(&[kind, "-", identity].concat(), container)
+    }
+
     /// Wrap a name read back from the root directory.
     #[must_use]
     pub fn from_file_name(name: &str) -> Self {
@@ -144,6 +154,11 @@ pub trait ClosureStore: Send + Sync {
     /// Stable identifier for telemetry.
     fn name(&self) -> &'static str;
 
+    /// Whether there is a store to keep closures in.
+    fn keeps_closures(&self) -> bool {
+        true
+    }
+
     /// Make `closure` present (fetching it when it is missing) and rooted
     /// under `root`.
     async fn ensure(&self, root: &RootName, closure: &Path) -> ClosureState;
@@ -174,6 +189,10 @@ pub struct UnmanagedClosures;
 impl ClosureStore for UnmanagedClosures {
     fn name(&self) -> &'static str {
         "unmanaged"
+    }
+
+    fn keeps_closures(&self) -> bool {
+        false
     }
 
     async fn ensure(&self, _root: &RootName, _closure: &Path) -> ClosureState {
@@ -340,13 +359,66 @@ impl NixClosureStore {
 /// The `nix:` closures a pod's containers (init and app) name, by container.
 #[must_use]
 pub fn pod_closures(pod: &serde_json::Value) -> Vec<(String, PathBuf)> {
+    pod.get("spec").map(spec_closures).unwrap_or_default()
+}
+
+/// A kind whose objects hold a pod template.
+#[derive(Debug, Clone, Copy)]
+pub struct TemplateKind {
+    /// The API group.
+    pub group: &'static str,
+    /// The version it is stored under.
+    pub version: &'static str,
+    /// The kind.
+    pub kind: &'static str,
+    /// Where the template's pod spec is.
+    pod_spec: &'static str,
+}
+
+const fn holding(group: &'static str, kind: &'static str, pod_spec: &'static str) -> TemplateKind {
+    TemplateKind {
+        group,
+        version: "v1",
+        kind,
+        pod_spec,
+    }
+}
+
+/// Every kind whose template can still make a pod.
+pub const TEMPLATE_KINDS: &[TemplateKind] = &[
+    holding("apps", "DaemonSet", "/spec/template/spec"),
+    holding("apps", "Deployment", "/spec/template/spec"),
+    holding("apps", "ReplicaSet", "/spec/template/spec"),
+    holding("apps", "StatefulSet", "/spec/template/spec"),
+    holding("batch", "CronJob", "/spec/jobTemplate/spec/template/spec"),
+    holding("batch", "Job", "/spec/template/spec"),
+];
+
+impl TemplateKind {
+    /// The closures `object`'s template names, by container. None when it will
+    /// make no more pods: a finished Job, or a `ReplicaSet` asked for none (a
+    /// revision its Deployment has left).
+    #[must_use]
+    pub fn closures(&self, object: &serde_json::Value) -> Vec<(String, PathBuf)> {
+        let over = match self.kind {
+            "Job" => engenho_controllers::job::job_is_terminal(object),
+            "ReplicaSet" => object.pointer("/spec/replicas") == Some(&serde_json::json!(0)),
+            _ => false,
+        };
+        if over {
+            return Vec::new();
+        }
+        object
+            .pointer(self.pod_spec)
+            .map(spec_closures)
+            .unwrap_or_default()
+    }
+}
+
+fn spec_closures(spec: &serde_json::Value) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
     for field in ["initContainers", "containers"] {
-        let Some(list) = pod
-            .pointer("/spec")
-            .and_then(|s| s.get(field))
-            .and_then(serde_json::Value::as_array)
-        else {
+        let Some(list) = spec.get(field).and_then(serde_json::Value::as_array) else {
             continue;
         };
         for c in list {
@@ -395,6 +467,43 @@ mod tests {
                 ("init".to_string(), PathBuf::from("/nix/store/aaa-init")),
                 ("app".to_string(), PathBuf::from("/nix/store/bbb-app")),
             ]
+        );
+    }
+
+    #[test]
+    fn a_template_names_its_closures_until_it_can_make_no_more_pods() {
+        let spec = json!({"containers": [{"name": "app", "image": "nix:/nix/store/bbb-app"}]});
+        let of = |kind: &str, object: serde_json::Value| {
+            let kind = TEMPLATE_KINDS.iter().find(|k| k.kind == kind).unwrap();
+            kind.closures(&object).len()
+        };
+        let template = json!({"template": {"spec": spec}});
+        for kind in [
+            "DaemonSet",
+            "Deployment",
+            "ReplicaSet",
+            "StatefulSet",
+            "Job",
+        ] {
+            assert_eq!(of(kind, json!({"spec": template})), 1, "{kind}");
+        }
+        assert_eq!(
+            of(
+                "CronJob",
+                json!({"spec": {"suspend": true, "jobTemplate": {"spec": template}}})
+            ),
+            1
+        );
+        for over in ["Complete", "Failed"] {
+            let status = json!({"conditions": [{"type": over, "status": "True"}]});
+            assert_eq!(of("Job", json!({"spec": template, "status": status})), 0);
+        }
+        let left = json!({"spec": {"replicas": 0, "template": {"spec": spec}}});
+        assert_eq!(of("ReplicaSet", left.clone()), 0);
+        assert_eq!(
+            of("Deployment", left),
+            1,
+            "scaled to none, and may be scaled up"
         );
     }
 

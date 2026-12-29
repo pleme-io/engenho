@@ -233,3 +233,87 @@ async fn roots_are_reconciled_from_the_pods_bound_here_not_from_starts() {
         "a terminal pod needs its closure no longer: {roots:?}"
     );
 }
+
+fn cron_job() -> ResourceKey {
+    ResourceKey::namespaced("batch", "v1", "CronJob", "default", "variables")
+}
+
+async fn put_cron_job(store: &StoreMesh, closure: &str) {
+    let template = json!({"spec": {"containers": [
+        {"name": "app", "image": format!("nix:{closure}")}
+    ]}});
+    store
+        .propose(ResourceCommand::put(
+            cron_job(),
+            json!({"kind": "CronJob", "apiVersion": "batch/v1",
+                   "metadata": {"name": "variables", "uid": "cron-uid"},
+                   "spec": {"schedule": "0 * * * *",
+                            "jobTemplate": {"spec": {"template": template}}}}),
+            Reason::Operator,
+        ))
+        .await
+        .unwrap();
+}
+
+/// Measured on a native node: a `CronJob` named a closure built on the node,
+/// a collection between two runs took it, no substituter had it, and every
+/// later run failed.
+#[tokio::test]
+async fn a_closure_only_a_template_names_stays_rooted_until_the_template_lets_it_go() {
+    let store = boot_store("closures-template").await;
+    let backend = Arc::new(FakeBackend::new());
+    let closures = Arc::new(FakeStore::default());
+    closures
+        .present
+        .lock()
+        .unwrap()
+        .push(PathBuf::from(PRESENT));
+    let k = kubelet(&store, &backend, &closures);
+    let root = RootName::of_template("CronJob", "cron-uid", "app");
+    put_cron_job(&store, PRESENT).await;
+
+    k.tick().await.unwrap();
+    k.tick().await.unwrap();
+    assert_eq!(
+        closures.roots().unwrap(),
+        BTreeMap::from([(root, PathBuf::from(PRESENT))]),
+        "no pod names it, and the next run needs it"
+    );
+
+    put_cron_job(&store, GONE).await;
+    k.tick().await.unwrap();
+    assert!(
+        closures.roots().unwrap().is_empty(),
+        "the template names another closure now"
+    );
+    assert!(
+        !closures
+            .ensures
+            .lock()
+            .unwrap()
+            .contains(&PathBuf::from(GONE)),
+        "a template alone fetches nothing"
+    );
+}
+
+/// The root of a template that moves to a closure already here follows it.
+#[tokio::test]
+async fn a_template_that_names_another_closure_here_moves_its_root() {
+    const NEXT: &str = "/nix/store/r82m9aaaaaaaaaaaaaaaaaaaaaaaaaaa-rust_engenho-0.53.120";
+    let store = boot_store("closures-template-moves").await;
+    let backend = Arc::new(FakeBackend::new());
+    let closures = Arc::new(FakeStore::default());
+    for path in [PRESENT, NEXT] {
+        closures.present.lock().unwrap().push(PathBuf::from(path));
+    }
+    let k = kubelet(&store, &backend, &closures);
+    let root = RootName::of_template("CronJob", "cron-uid", "app");
+    put_cron_job(&store, PRESENT).await;
+    k.tick().await.unwrap();
+    put_cron_job(&store, NEXT).await;
+    k.tick().await.unwrap();
+    assert_eq!(
+        closures.roots().unwrap(),
+        BTreeMap::from([(root, PathBuf::from(NEXT))])
+    );
+}
