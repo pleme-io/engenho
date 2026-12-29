@@ -155,6 +155,7 @@ mod error;
 #[cfg(test)]
 mod fault_matrix;
 mod flux;
+pub mod gossip;
 mod health;
 #[cfg(test)]
 mod impl_census;

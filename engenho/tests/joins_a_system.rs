@@ -1357,6 +1357,43 @@ fn duties(member: &Member) -> std::collections::BTreeMap<String, String> {
         .collect()
 }
 
+/// What each member of the system is called, as `member` heard it say so.
+fn heard(member: &Member) -> Vec<Option<String>> {
+    let view = ctl_json(&member.socket, &["members", "list"]);
+    let members = view["members"].as_array().expect("members").iter();
+    let mut names: Vec<_> = members
+        .map(|m| m["said"]["name"].as_str().map(str::to_owned))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn gossip_stops_at_the_edge_of_its_system() {
+    let (ours, theirs) = (tempfile::tempdir(), tempfile::tempdir());
+    let (ours, theirs) = (ours.expect("tempdir"), theirs.expect("tempdir"));
+    for root in [&ours, &theirs] {
+        engenho_apiserver::load_or_generate_ca(root.path()).expect("the system's CA");
+    }
+    let at = free_address();
+    let one = Member::start(ours.path(), "one", at, &[]);
+    let two = Member::start(ours.path(), "two", free_address(), &[at]);
+    let near = Member::start(theirs.path(), "near", free_address(), &[]);
+    let names = |of: &[&str]| -> Vec<_> { of.iter().map(|n| Some((*n).to_owned())).collect() };
+    until("each member heard every other", || {
+        [&one, &two].map(heard) == [names(&["one", "two"]), names(&["one", "two"])]
+    });
+    assert_eq!(heard(&near), names(&["near"]));
+    assert_eq!(heard(&one), names(&["one", "two"]));
+
+    let_go(&one, "two");
+    until_it_left(&two);
+    until("nobody speaks of one that left", || {
+        heard(&one) == names(&["one"])
+    });
+    assert_eq!(heard(&near), names(&["near"]));
+}
+
 #[test]
 fn every_duty_is_taken_up_by_any_engenho_and_none_is_given_by_name() {
     const DUTIES: [&str; 4] = ["scheduler", "deployment", "replicaset", "gc"];

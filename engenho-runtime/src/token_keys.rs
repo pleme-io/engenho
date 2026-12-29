@@ -255,8 +255,7 @@ impl TokenKeys {
             return Ok(false);
         }
         if due {
-            let mut seed = [0u8; 32];
-            getrandom::fill(&mut seed).map_err(|e| e.to_string())?;
+            let seed = crate::entropy::random::<32>().map_err(|e| e.to_string())?;
             let key = SigningKey::from_bytes(&seed);
             let now = Known {
                 public: public_of(&key),

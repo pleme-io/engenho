@@ -108,6 +108,23 @@ each; `kubectl get leases -n kube-system` shows who (`engenho-<duty>`).
 
 Who is a member (`leaving`, `seats`, `node-lifecycle`) stays with the leader.
 
+### How each machine is
+
+```bash
+engenho ctl members list
+```
+
+It shows every member: whether it votes, whether it leads, and what it last said
+of itself: its name, its engenho, its free memory, and how long ago that came
+here. During an upgrade it shows which machine runs which version.
+
+| Such a word | |
+| --- | --- |
+| goes | from member to member by chance, once every `runtime.gossip_seconds` (1; 0: never) |
+| is an object, or has a version number | ❌ never; the API does not show it |
+| takes a duty, a pod or a seat from a silent member | ❌ never; the history decides that |
+| reaches another system | ❌ never |
+
 ### What it can still open
 
 Whoever has the machine has every key that was on it.

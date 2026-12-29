@@ -506,6 +506,21 @@ def promises()
       ],
       [
         :truth,
+        "gossip is never an object and never has a version number",
+        "What members say of themselves goes from one to another by chance and is kept nowhere; a reader of the API never meets it."
+      ],
+      [
+        :truth,
+        "gossip alone takes no hold from anyone",
+        "A member that says nothing keeps what it holds for as long as whoever puts the writes in order hears it."
+      ],
+      [
+        :engenho,
+        "gossip stops at the edge of its system",
+        "Only a member is told a word, and only a member's word is passed on; one that left is spoken of no more."
+      ],
+      [
+        :truth,
         "a new rule is written only when every member can read it",
         "Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place."
       ],

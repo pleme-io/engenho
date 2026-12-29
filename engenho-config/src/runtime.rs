@@ -969,6 +969,10 @@ pub struct RuntimeConfig {
     /// once, and most clients read theirs again within a minute.
     #[serde(default = "token_keys_overlap_seconds")]
     pub token_keys_overlap_seconds: u32,
+    /// How often a member asks another what members last said of themselves:
+    /// their engenho, their free memory. Nothing is decided by it. 0: never.
+    #[serde(default = "gossip_seconds")]
+    pub gossip_seconds: u32,
     /// How long a member is not heard before the leader takes the duties it
     /// has, such as the scheduler's. 0: the leader has them all.
     #[serde(default = "duties_quiet_seconds")]
@@ -997,6 +1001,10 @@ const fn pods_replaced_within_seconds() -> u32 {
 
 const fn token_keys_overlap_seconds() -> u32 {
     120
+}
+
+const fn gossip_seconds() -> u32 {
+    1
 }
 
 const fn duties_quiet_seconds() -> u32 {
@@ -1067,6 +1075,7 @@ impl TieredConfig for RuntimeConfig {
             pods_serve_on_seconds: pods_serve_on_seconds(),
             pods_replaced_within_seconds: pods_replaced_within_seconds(),
             token_keys_overlap_seconds: token_keys_overlap_seconds(),
+            gossip_seconds: gossip_seconds(),
             duties_quiet_seconds: duties_quiet_seconds(),
             tls: TlsConfig::bare(),
         }
@@ -1170,6 +1179,7 @@ impl TieredConfig for RuntimeConfig {
             pods_serve_on_seconds: pods_serve_on_seconds(),
             pods_replaced_within_seconds: pods_replaced_within_seconds(),
             token_keys_overlap_seconds: token_keys_overlap_seconds(),
+            gossip_seconds: gossip_seconds(),
             duties_quiet_seconds: duties_quiet_seconds(),
             tls: TlsConfig::prescribed_default(),
         }
@@ -1289,6 +1299,7 @@ impl TieredConfig for RuntimeConfig {
             pods_serve_on_seconds: self.pods_serve_on_seconds,
             pods_replaced_within_seconds: self.pods_replaced_within_seconds,
             token_keys_overlap_seconds: self.token_keys_overlap_seconds,
+            gossip_seconds: self.gossip_seconds,
             duties_quiet_seconds: self.duties_quiet_seconds,
             tls: self.tls.extend(&base.tls),
         }
@@ -1646,6 +1657,7 @@ mod tests {
             pods_serve_on_seconds: pods_serve_on_seconds(),
             pods_replaced_within_seconds: pods_replaced_within_seconds(),
             token_keys_overlap_seconds: token_keys_overlap_seconds(),
+            gossip_seconds: gossip_seconds(),
             duties_quiet_seconds: duties_quiet_seconds(),
             tls: TlsConfig::bare(),
         };

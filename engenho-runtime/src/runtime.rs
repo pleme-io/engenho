@@ -57,6 +57,7 @@ use crate::child::{
     Listener, Placement, Respawn, RespawnError, Respawned, TickLoop, Wiring,
 };
 use crate::error::{RuntimeError, ShutdownStage, StrongCounts};
+use crate::gossip::Gossip;
 use crate::health::{Health, Row, Tallied, Tally, Windows};
 use crate::layout::Area;
 use crate::leader_only::OnLeader;
@@ -104,6 +105,10 @@ pub struct Runtime {
     /// The SANs the apiserver's certificate was issued with; `None` with
     /// TLS off. The certificate itself lives only in memory.
     server_sans: Option<Vec<String>>,
+    /// What members say of themselves.
+    gossip: Arc<Gossip>,
+    /// Says and asks, in a system of several machines.
+    talking: Option<engenho_store::OwnedTask>,
 }
 
 impl Runtime {
@@ -262,7 +267,7 @@ impl Runtime {
         //    start_or_resume; ephemeral = in-memory start +
         //    initialize_singleton (test path).
         rec.enter(BootPhase::OpenStore).map_err(|e| rec.failed(e))?;
-        let (store, boot_kind) = boot_store(&boot).await.map_err(|e| rec.failed(e))?;
+        let (store, boot_kind, gossip) = boot_store(&boot).await.map_err(|e| rec.failed(e))?;
         rec.observe(boot_kind);
 
         // 3–6. Everything else is built over the store. On failure the
@@ -289,7 +294,6 @@ impl Runtime {
                 server_sans,
             }) => Ok(Self {
                 config,
-                store,
                 apiserver,
                 children,
                 parts,
@@ -300,6 +304,15 @@ impl Runtime {
                 publish,
                 publisher,
                 server_sans,
+                talking: (boot.membership.shared().is_some() && !boot.gossip_every.is_zero()).then(
+                    || {
+                        let talk = Arc::clone(&gossip);
+                        let store = Arc::downgrade(&store);
+                        engenho_store::OwnedTask::spawn(talk.go_on(store, boot.gossip_every))
+                    },
+                ),
+                gossip,
+                store,
             }),
             Err(error) => {
                 let phase = rec.current();
@@ -1020,6 +1033,11 @@ impl Runtime {
         (revision.get(), self.store.is_leader().await)
     }
 
+    /// Every member of the system, with what it last said of itself.
+    pub async fn members(&self) -> Vec<crate::gossip::Member> {
+        self.gossip.members(&self.store).await
+    }
+
     /// Graceful shutdown, one [`ShutdownStage`] at a time: abort + await
     /// every child task, stop the apiserver (2s grace), quiesce the store's
     /// own background tasks, flush its durable image, then take sole
@@ -1064,6 +1082,7 @@ impl Runtime {
             apiserver,
             store,
             health,
+            talking,
             ..
         } = self;
         // Readiness fails first, so a load balancer stops routing here
@@ -1073,6 +1092,9 @@ impl Runtime {
         // (and the controller it owns) is actually dropped before we try
         // to unwrap the store; the parts they were built from go with them.
         children.stop().await;
+        if let Some(talking) = talking {
+            talking.stop().await;
+        }
         drop(parts);
         let drivers_awaited = Arc::strong_count(&store);
 
@@ -2483,18 +2505,19 @@ pub(crate) const STORE_DIR: &str = crate::layout::Area::Store.dir();
 /// Bring up the store spine — durable or ephemeral per config.
 pub(crate) async fn boot_store(
     boot: &BootConfig,
-) -> Result<(Arc<StoreMesh>, BootKind), RuntimeError> {
+) -> Result<(Arc<StoreMesh>, BootKind, Arc<Gossip>), RuntimeError> {
     crate::belongs::leave_the_old_one(boot)?;
     let identity = crate::membership::identity(boot)?;
     let node_id = identity.as_ref().map_or(
         crate::membership::SINGLETON,
         crate::membership::NodeIdentity::id,
     );
+    let gossip = Arc::new(Gossip::new(node_id, &boot.node_name));
     match boot.fabric {
         crate::boot_config::MeshFabric::InProcess => {
             let listen = format!("in-process://{node_id}");
             let (store, kind) = open_store(boot, node_id, listen, InProcessRouter::new()).await?;
-            Ok((Arc::new(store), kind))
+            Ok((Arc::new(store), kind, gossip))
         }
         crate::boot_config::MeshFabric::Quic { bind } => {
             let identity = identity.ok_or(crate::Unhonoured::MeshWithoutIdentity)?;
@@ -2519,11 +2542,13 @@ pub(crate) async fn boot_store(
             }
             let store = Arc::new(store);
             let joined = kind != BootKind::Resume;
-            if let Err(e) = crate::membership::settle(boot, &store, &mesh.router, joined).await {
+            if let Err(e) =
+                crate::membership::settle(boot, &store, &mesh.router, joined, &gossip).await
+            {
                 unwind_failed_boot(store).await;
                 return Err(e);
             }
-            Ok((store, kind))
+            Ok((store, kind, gossip))
         }
     }
 }
@@ -3173,7 +3198,7 @@ pub(crate) fn seed_serialize_err(
     )))
 }
 
-/// Parse `MemTotal` out of `/proc/meminfo`, in bytes.
+/// Parse one line, such as `MemTotal`, out of `/proc/meminfo`, in bytes.
 ///
 /// Pure so it is testable without a `/proc`. The line is
 /// `MemTotal:       32793532 kB` — the unit is ALWAYS kB on Linux (the
@@ -3181,9 +3206,11 @@ pub(crate) fn seed_serialize_err(
 /// than assumed, because silently reading kB as bytes understates the
 /// node by 1024× and the resulting number still looks plausible.
 #[must_use]
-fn parse_mem_total_bytes(meminfo: &str) -> Option<u64> {
-    let line = meminfo.lines().find(|l| l.starts_with("MemTotal:"))?;
-    let mut it = line.split_whitespace().skip(1);
+fn parse_mem_bytes(meminfo: &str, line: &str) -> Option<u64> {
+    let mut it = meminfo
+        .lines()
+        .find_map(|l| l.strip_prefix(line)?.strip_prefix(':'))?
+        .split_whitespace();
     let value: u64 = it.next()?.parse().ok()?;
     match it.next() {
         Some("kB" | "KB") => Some(value * 1024),
@@ -3197,15 +3224,25 @@ fn parse_mem_total_bytes(meminfo: &str) -> Option<u64> {
 
 /// Total host memory in bytes, or `None` when this target cannot say.
 fn host_memory_bytes() -> Option<u64> {
+    memory_bytes("MemTotal")
+}
+
+/// The memory a new program could have, or `None` when this target cannot say.
+pub(crate) fn free_memory_bytes() -> Option<u64> {
+    memory_bytes("MemAvailable")
+}
+
+fn memory_bytes(line: &str) -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         std::fs::read_to_string("/proc/meminfo")
             .ok()
             .as_deref()
-            .and_then(parse_mem_total_bytes)
+            .and_then(|meminfo| parse_mem_bytes(meminfo, line))
     }
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = line;
         // darwin would need `sysctlbyname`, i.e. libc — and engenho's
         // production target is `x86_64-unknown-linux-musl`, which links no
         // libc at all. Adding a C dependency to serve a dev-only host is
@@ -5415,12 +5452,12 @@ mod tests {
         // that would make the node refuse nearly every pod.
         let meminfo = "MemTotal:       32793532 kB\nMemFree:         1234 kB\n";
         assert_eq!(
-            super::parse_mem_total_bytes(meminfo),
+            super::parse_mem_bytes(meminfo, "MemTotal"),
             Some(32_793_532 * 1024)
         );
         // ~31.3 GiB, i.e. the 29G `free -g` reports once the kernel's own
         // reservations are taken out.
-        let gib = super::parse_mem_total_bytes(meminfo).unwrap() / (1024 * 1024 * 1024);
+        let gib = super::parse_mem_bytes(meminfo, "MemTotal").unwrap() / (1024 * 1024 * 1024);
         assert_eq!(gib, 31);
     }
 
@@ -5430,19 +5467,25 @@ mod tests {
         // result still looks like a real number. `None` makes the caller fall
         // back loudly instead.
         assert_eq!(
-            super::parse_mem_total_bytes("MemTotal: 100 furlongs\n"),
+            super::parse_mem_bytes("MemTotal: 100 furlongs\n", "MemTotal"),
             None
         );
         // No unit means bytes, per proc(5).
-        assert_eq!(super::parse_mem_total_bytes("MemTotal: 4096\n"), Some(4096));
+        assert_eq!(
+            super::parse_mem_bytes("MemTotal: 4096\n", "MemTotal"),
+            Some(4096)
+        );
     }
 
     #[test]
     fn a_meminfo_without_memtotal_yields_none() {
-        assert_eq!(super::parse_mem_total_bytes("MemFree: 1 kB\n"), None);
-        assert_eq!(super::parse_mem_total_bytes(""), None);
+        assert_eq!(super::parse_mem_bytes("MemFree: 1 kB\n", "MemTotal"), None);
+        assert_eq!(super::parse_mem_bytes("", "MemTotal"), None);
         // Not a prefix match on some other key that happens to contain it.
-        assert_eq!(super::parse_mem_total_bytes("SwapTotal: 8 kB\n"), None);
+        assert_eq!(
+            super::parse_mem_bytes("SwapTotal: 8 kB\n", "MemTotal"),
+            None
+        );
     }
 
     #[test]
@@ -5710,7 +5753,7 @@ mod tests {
     /// set. The store is returned so it outlives the set.
     async fn a_panicking(driver: Driver) -> (Children, Arc<StoreMesh>) {
         let boot = read(&ephemeral_test_config());
-        let (store, kind) = boot_store(&boot).await.unwrap();
+        let (store, kind, _) = boot_store(&boot).await.unwrap();
         assert_eq!(kind, BootKind::Ephemeral);
         assert!(store.wait_for_leadership(Duration::from_secs(5)).await);
         let children = Children::spawn_catalog(&boot, |child, _| {

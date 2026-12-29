@@ -1140,19 +1140,43 @@ impl StoreMesh {
         others.sort_by_key(|(node, _)| Some(*node) != leader);
         let mut said = Vec::new();
         for (node, addr) in others {
-            let asked = self
-                .router
-                .ask(node, addr, self.node_id, question.to_owned());
-            match tokio::time::timeout(ANSWERED_WITHIN, asked).await {
-                Ok(Ok(answer)) => return Ok(answer),
-                Ok(Err(why)) => said.push(format!("node {node}: {why}")),
-                Err(_) => said.push(format!("node {node}: no answer")),
+            match self.ask_at(node, addr, question).await {
+                Ok(answer) => return Ok(answer),
+                Err(why) => said.push(why),
             }
         }
         if said.is_empty() {
             return Err("there is no other member".into());
         }
         Err(said.join("; "))
+    }
+
+    /// The answer of `member`.
+    ///
+    /// # Errors
+    ///
+    /// It is no other member, it did not answer, or it says why it will not.
+    pub async fn ask(&self, member: RaftNodeId, question: &str) -> Result<String, String> {
+        let addr = light_road::members_but(&self.raft, self.node_id)
+            .remove(&member)
+            .ok_or_else(|| format!("{member} is no other member"))?;
+        self.ask_at(member, addr, question).await
+    }
+
+    async fn ask_at(
+        &self,
+        node: RaftNodeId,
+        addr: String,
+        question: &str,
+    ) -> Result<String, String> {
+        let asked = self
+            .router
+            .ask(node, addr, self.node_id, question.to_owned());
+        match tokio::time::timeout(ANSWERED_WITHIN, asked).await {
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(why)) => Err(format!("node {node}: {why}")),
+            Err(_) => Err(format!("node {node}: no answer")),
+        }
     }
 
     /// Whether the system let this member go: a list of members newer than the

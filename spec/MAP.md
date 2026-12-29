@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 89 | 116 | 7 | 0 |
+| 92 | 113 | 7 | 0 |
 
 ```mermaid
 flowchart LR
@@ -302,7 +302,7 @@ flowchart TD
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
-  join["join · 6<br/>a second machine joins with the binary we ship"]
+  join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
   leave["leave · 2<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
@@ -398,9 +398,6 @@ flowchart TD
 
 ### join: a second machine joins with the binary we ship
 
-- ⚪ **gossip is never an object and never has a version number**. What has a number is history, and what has none is gossip; a reader of the API meets only the first.
-- ⚪ **gossip stops at the edge of its system**. No engenho hears the gossip of a system it is not in, however near it is.
-- ⚪ **gossip alone takes no hold from anyone**. It may say that one is silent; the history says who holds, and only the seats write that.
 - ⚪ **each proof of birth stops what it says it stops**. A token used twice, a token from another machine, and the right machine with the wrong image.
 - ⚪ **one life of a tie is tried for engenhos and for systems**. Joining a system and becoming a neighbour are the same five states in one piece of code.
 - ⚪ **a member takes the history from any other and not only from the leader**. So the leader sends to the seats alone, and a large system costs it no more than a small one.
@@ -773,6 +770,9 @@ Each is held by a test of the same name.
 | engenho | The key that service account tokens are signed with is changed before it goes, and the old one ends; its certificates end with its membership, and so does what it still reads. |
 | truth | A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides. |
 | judgement | One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order. |
+| truth | What members say of themselves goes from one to another by chance and is kept nowhere; a reader of the API never meets it. |
+| truth | A member that says nothing keeps what it holds for as long as whoever puts the writes in order hears it. |
+| engenho | Only a member is told a word, and only a member's word is passed on; one that left is spoken of no more. |
 | truth | Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place. |
 | truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |

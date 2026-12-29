@@ -61,6 +61,8 @@ tags:
     description: Public PKI inventory.
   - name: store
     description: The raft store.
+  - name: members
+    description: The machines of the system this one is in.
   - name: kubeconfigs
     description: Published kubeconfig files.
   - name: reinit
@@ -582,6 +584,22 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/StoreView"}
+        "403": {$ref: "#/components/responses/Refused"}
+        "503": {$ref: "#/components/responses/Blind"}
+  /v1/members:
+    get:
+      operationId: listMembers
+      tags: [members]
+      summary: Every member of the system, with what it last said of itself.
+      x-engenho-authority: observe
+      x-engenho-sensitive: false
+      x-engenho-cli: {resource: members, verb: list}
+      responses:
+        "200":
+          description: Members view.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MembersView"}
         "403": {$ref: "#/components/responses/Refused"}
         "503": {$ref: "#/components/responses/Blind"}
   /v1/kubeconfigs:
@@ -1614,6 +1632,39 @@ components:
       properties:
         path: {type: string}
         facts: {$ref: "#/components/schemas/StoreFacts"}
+    MemberSaid:
+      description: What a member says of itself. It is told by gossip, and nothing is decided by it.
+      type: object
+      required: [name, engenho, seconds_ago]
+      properties:
+        name: {type: string}
+        engenho: {type: string, description: The version of the engenho it runs.}
+        memory_free_bytes: {type: integer, format: uint64, minimum: 0}
+        seconds_ago: {type: integer, format: uint64, minimum: 0, description: How long ago its newest word came here.}
+    Member:
+      type: object
+      required: [id, address, votes, leads, here]
+      properties:
+        id: {type: string, description: "Its number, as text: it can be larger than a JSON number holds."}
+        address: {type: string}
+        votes: {type: boolean, description: Whether it has a seat.}
+        leads: {type: boolean}
+        here: {type: boolean, description: Whether it is the machine that answers.}
+        said: {$ref: "#/components/schemas/MemberSaid"}
+    MembersView:
+      oneOf:
+        - type: object
+          required: [runtime, members]
+          properties:
+            runtime: {type: string, enum: [up]}
+            members:
+              type: array
+              items: {$ref: "#/components/schemas/Member"}
+        - type: object
+          required: [runtime, lifecycle]
+          properties:
+            runtime: {type: string, enum: [down]}
+            lifecycle: {$ref: "#/components/schemas/LifecycleState"}
     PublishOutcome:
       oneOf:
         - type: object

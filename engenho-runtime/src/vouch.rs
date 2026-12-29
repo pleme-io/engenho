@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cert_renewal::unix_now;
 use crate::error::RuntimeError;
+use crate::gossip::{Gossip, Known, Words};
 
 /// The secrets a claim is kept in: upstream's bootstrap tokens.
 const WHERE: &str = "kube-system";
@@ -40,6 +41,8 @@ const ASK_AGAIN: Duration = Duration::from_millis(200);
 enum Question {
     Shared,
     Sign(LeafAsk),
+    /// The words newer than these.
+    Heard(Known),
 }
 
 /// What every member holds alike.
@@ -67,6 +70,25 @@ pub(crate) async fn told(store: &StoreMesh) -> Result<Shared, String> {
     serde_json::from_str(&answer).map_err(|e| e.to_string())
 }
 
+/// The words `member` knows that are newer than the `known` ones.
+pub(crate) async fn heard_by(
+    store: &StoreMesh,
+    member: RaftNodeId,
+    known: Known,
+) -> Result<Words, String> {
+    let question = serde_json::to_string(&Question::Heard(known)).map_err(|e| e.to_string())?;
+    let answer = store.ask(member, &question).await?;
+    serde_json::from_str(&answer).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+pub(crate) fn heard_question(question: &str) -> Result<Known, String> {
+    match serde_json::from_str(question) {
+        Ok(Question::Heard(known)) => Ok(known),
+        other => Err(format!("{other:?}")),
+    }
+}
+
 /// Answers other members for as long as this one holds what they ask for.
 pub(crate) struct Holder {
     pub(crate) ca_cert_pem: String,
@@ -74,6 +96,7 @@ pub(crate) struct Holder {
     /// The system's key, where this node holds it.
     pub(crate) ca: Option<ClusterCa>,
     pub(crate) store: Weak<StoreMesh>,
+    pub(crate) gossip: Arc<Gossip>,
 }
 
 impl Holder {
@@ -110,6 +133,11 @@ impl Answers for Holder {
         match serde_json::from_str(&question).map_err(words)? {
             Question::Shared => serde_json::to_string(&self.shared(asker).await?).map_err(words),
             Question::Sign(ask) => serde_json::to_string(&self.sign(asker, ask)?).map_err(words),
+            Question::Heard(known) => {
+                let store = self.store.upgrade().ok_or("the store is closed")?;
+                let newer = self.gossip.tell(&store, asker, &known).await?;
+                serde_json::to_string(&newer).map_err(words)
+            }
         }
     }
 }

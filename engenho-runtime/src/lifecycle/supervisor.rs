@@ -406,6 +406,10 @@ pub struct RuntimeFacts {
     pub revision: u64,
     /// Whether this node leads.
     pub leader: bool,
+    /// Every member of the system, this one among them.
+    pub members: Vec<crate::gossip::Member>,
+    /// This one's number.
+    pub me: engenho_store::RaftNodeId,
     /// Every spawned child.
     pub children: Vec<ChildFact>,
     /// Where the boot's kubeconfigs went.
@@ -1223,6 +1227,8 @@ impl Supervisor {
                     boot_kind: rt.boot_kind(),
                     revision,
                     leader,
+                    members: rt.members().await,
+                    me: rt.store().node_id(),
                     children: rt
                         .children()
                         .iter()

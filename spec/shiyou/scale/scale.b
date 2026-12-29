@@ -579,7 +579,7 @@ def rungs()
     },
     {
       name: :join,
-      owes: 6,
+      owes: 3,
       gives: "a second machine joins with the binary we ship"
     },
     {
@@ -950,24 +950,6 @@ def owed()
         "a machine says how long it took from launch to first pod",
         "Every later choice of source is made from this number, so it is measured first.",
         ["one module renders the image of every cloud and architecture"]
-      ],
-      [
-        :join,
-        "gossip is never an object and never has a version number",
-        "What has a number is history, and what has none is gossip; a reader of the API meets only the first.",
-        []
-      ],
-      [
-        :join,
-        "gossip stops at the edge of its system",
-        "No engenho hears the gossip of a system it is not in, however near it is.",
-        []
-      ],
-      [
-        :join,
-        "gossip alone takes no hold from anyone",
-        "It may say that one is silent; the history says who holds, and only the seats write that.",
-        ["gossip is never an object and never has a version number"]
       ],
       [
         :join,

@@ -101,6 +101,7 @@ pub(crate) async fn settle(
     store: &Arc<StoreMesh>,
     router: &engenho_store::QuicRouter,
     joined: bool,
+    gossip: &Arc<crate::gossip::Gossip>,
 ) -> Result<(), RuntimeError> {
     let pki = |e: PkiError| RuntimeError::Server(e.into());
     let ca = held_ca(boot).map_err(pki)?;
@@ -120,6 +121,7 @@ pub(crate) async fn settle(
         data_dir: boot.data_dir.clone(),
         ca,
         store: Arc::downgrade(store),
+        gossip: Arc::clone(gossip),
     }));
     router.kept_by(Arc::new(OpenClaims(Arc::downgrade(store))));
     crate::belongs::it_is_in(boot)
@@ -323,14 +325,14 @@ mod tests {
             tempfile::tempdir().unwrap(),
         );
         engenho_apiserver::load_or_generate_ca(ca.path()).unwrap();
-        let (first, kind) = crate::runtime::boot_store(&boot(one.path(), ca.path(), Vec::new()))
+        let (first, kind, _) = crate::runtime::boot_store(&boot(one.path(), ca.path(), Vec::new()))
             .await
             .unwrap();
         assert_eq!(kind, BootKind::FirstBoot);
         assert!(first.wait_for_leadership(Duration::from_secs(10)).await);
         let seed: MeshAddr = first.listen_addr().parse().unwrap();
 
-        let (second, kind) =
+        let (second, kind, _) =
             crate::runtime::boot_store(&boot(two.path(), ca.path(), vec![seed.socket]))
                 .await
                 .unwrap();
@@ -398,7 +400,7 @@ mod tests {
             .and_then(|free| free.local_addr())
             .unwrap();
         forms.fabric = crate::boot_config::MeshFabric::Quic { bind };
-        let (first, _) = crate::runtime::boot_store(&forms).await.unwrap();
+        let (first, _, _) = crate::runtime::boot_store(&forms).await.unwrap();
         assert!(first.wait_for_leadership(Duration::from_secs(10)).await);
         end(first).await;
         copy(
@@ -406,7 +408,7 @@ mod tests {
             &two.path().join(crate::runtime::STORE_DIR),
         );
 
-        let (first, _) = crate::runtime::boot_store(&forms).await.unwrap();
+        let (first, _, _) = crate::runtime::boot_store(&forms).await.unwrap();
         assert!(first.wait_for_leadership(Duration::from_secs(10)).await);
         let seed: MeshAddr = first.listen_addr().parse().unwrap();
         let comes = boot(two.path(), ca.path(), vec![seed.socket]);
@@ -419,7 +421,7 @@ mod tests {
         );
 
         crate::belongs::it_comes_in(&comes).unwrap();
-        let (second, kind) = crate::runtime::boot_store(&comes).await.unwrap();
+        let (second, kind, _) = crate::runtime::boot_store(&comes).await.unwrap();
         assert_eq!(kind, BootKind::FirstBoot);
         assert!(second.is_member(second.node_id()).await);
         assert!(!crate::belongs::still_comes_in(&comes).unwrap());

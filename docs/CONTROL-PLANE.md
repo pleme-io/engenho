@@ -146,6 +146,8 @@ no switch to turn it off.
   section that cannot be read is named as an issue rather than failing the
   report. Exit codes: 0 healthy, 1 degraded, 2 usage, 4 unreachable;
   `--json` emits every answer plus the issues.
+* **`engenho ctl members list`** shows every machine of the system and what each
+  last said of itself (`docs/JOINING.md`, "How each machine is").
 * **A halt stays halted.** Every service unit the module trio renders for
   engenho restarts it on failure only (`daemonRestartPolicy = "on-failure"`
   in `flake.nix`, projected by substrate's `lib/hm/restart-policy.nix`):

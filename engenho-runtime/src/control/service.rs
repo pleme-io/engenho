@@ -26,10 +26,10 @@ use engenho_control_types::ops::{
     GetInitStateRequest, GetPkiRequest, GetRuntimeRequest, GetSpecRequest, GetStoreRequest,
     HelloRequest, ListAuditRequest, ListBootAttemptsRequest, ListChildrenRequest,
     ListConfigLeavesRequest, ListConfigOverridesRequest, ListEventsRequest, ListKubeconfigsRequest,
-    ListLogsRequest, PublishKubeconfigRequest, ReloadConfigRequest, ReseedPkiRequest,
-    RestartChildRequest, RestartRuntimeRequest, RetryBootRequest, RotateAdminTokenRequest,
-    RotateControlIdentityRequest, SetConfigLeafRequest, StandAloneRequest, StartRuntimeRequest,
-    StopRuntimeRequest, UnsetConfigLeafRequest, WipeStoreRequest,
+    ListLogsRequest, ListMembersRequest, PublishKubeconfigRequest, ReloadConfigRequest,
+    ReseedPkiRequest, RestartChildRequest, RestartRuntimeRequest, RetryBootRequest,
+    RotateAdminTokenRequest, RotateControlIdentityRequest, SetConfigLeafRequest, StandAloneRequest,
+    StartRuntimeRequest, StopRuntimeRequest, UnsetConfigLeafRequest, WipeStoreRequest,
 };
 use engenho_control_types::types::{self, BlindReason, RefusalReason};
 use engenho_control_types::{
@@ -169,6 +169,7 @@ impl DaemonControl {
             | O::GetChild
             | O::GetPki
             | O::GetStore
+            | O::ListMembers
             | O::ListKubeconfigs
             | O::ListEvents
             | O::ListLogs
@@ -547,6 +548,22 @@ fn refusal(err: CommandError) -> ControlError {
 
 pub(super) fn internal(err: impl std::fmt::Display) -> ControlError {
     ControlError::blind(BlindReason::Internal, err.to_string())
+}
+
+fn member_view(member: crate::gossip::Member, me: engenho_store::RaftNodeId) -> types::Member {
+    types::Member {
+        here: member.id == me,
+        id: member.id.to_string(),
+        address: member.address,
+        votes: member.votes,
+        leads: member.leads,
+        said: member.said.map(|(said, ago)| types::MemberSaid {
+            name: said.name,
+            engenho: said.engenho,
+            memory_free_bytes: said.memory_free_bytes,
+            seconds_ago: ago.as_secs(),
+        }),
+    }
 }
 
 /// Which tier gave a leaf its value. Both the declared file and the override
@@ -1062,6 +1079,26 @@ impl EngenhoControl for DaemonControl {
         Ok(types::StoreView {
             path: self.p.data_dir.join(STORE_DIR).display().to_string(),
             facts: Self::store_facts(&inspection),
+        })
+    }
+
+    async fn list_members(
+        &self,
+        _: &Principal,
+        _: ListMembersRequest,
+    ) -> Result<types::MembersView, ControlError> {
+        let snapshot = self.snapshot();
+        Ok(match self.inspect().await?.runtime {
+            Some(facts) => types::MembersView::Up {
+                members: facts
+                    .members
+                    .into_iter()
+                    .map(|member| member_view(member, facts.me))
+                    .collect(),
+            },
+            None => types::MembersView::Down {
+                lifecycle: Self::lifecycle(&snapshot)?,
+            },
         })
     }
 
