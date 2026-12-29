@@ -219,7 +219,7 @@ mod tests {
     fn every_option_is_read_and_a_word_nobody_knows_is_refused() {
         let all = asked(
             None,
-            &json!({"propagationPolicy": "Foreground",
+            &json!({"propagationPolicy": "Foreground", "gracePeriodSeconds": 7,
                 "preconditions": {"uid": "u", "resourceVersion": "7"}}),
         )
         .unwrap();
@@ -229,6 +229,7 @@ mod tests {
                 expected: Some(Revision(7)),
                 uid: Some("u".into()),
                 dependents: Some(PropagationPolicy::Foreground),
+                grace_seconds: Some(7),
             }
         );
         assert_eq!(asked(None, &json!({})).unwrap(), Removal::default());
@@ -240,6 +241,7 @@ mod tests {
             json!({"propagationPolicy": "orphan"}),
             json!({"propagationPolicy": "Orphan", "orphanDependents": true}),
             json!({"preconditions": {"resourceVersion": "x"}}),
+            json!({"gracePeriodSeconds": -1}),
         ] {
             assert!(asked(None, &bad).is_err(), "{bad}");
         }

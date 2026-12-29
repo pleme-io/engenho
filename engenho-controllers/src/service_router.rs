@@ -450,6 +450,7 @@ impl IptablesRouter {
                     let remaining = route.endpoints.len() - i;
                     let probability = 1.0 / (remaining as f64);
                     script.statistic_jump(&chain_svc, probability, &chain_ep);
+                    script.mark_from(&chain_ep, pod_ip, Self::TO_ITSELF);
                     script.dnat(&chain_ep, &proto, pod_ip, port.target_port);
                 }
             }
@@ -566,19 +567,82 @@ impl IptablesRouter {
         .to_vec()
     }
 
-    /// Have that rule, once.
+    /// The mark on what a pod sends to itself through a Service. kube-proxy
+    /// uses the same bit.
+    const TO_ITSELF: &'static str = "0x4000";
+
+    /// argv for checking (`-C`) or appending (`-A`) the rule that gives such a
+    /// request this node's address: a pod drops what comes to it from itself.
+    #[must_use]
+    pub fn to_itself_argv(verb: &str) -> Vec<String> {
+        [
+            "-t",
+            "nat",
+            verb,
+            "POSTROUTING",
+            "-m",
+            "mark",
+            "--mark",
+            "0x4000/0x4000",
+            "-m",
+            "comment",
+            "--comment",
+            "engenho pod to itself",
+            "-j",
+            "MASQUERADE",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    /// argv for checking (`-C`) or appending (`-A`) the rule that gives what
+    /// this machine itself asks of a Service the address it has where the
+    /// answer comes back. The kernel chose the first one for the way to the
+    /// Service, which is no way at all.
+    #[must_use]
+    pub fn from_here_argv(verb: &str) -> Vec<String> {
+        [
+            "-t",
+            "nat",
+            verb,
+            "POSTROUTING",
+            "-m",
+            "conntrack",
+            "--ctstate",
+            "DNAT",
+            "-m",
+            "addrtype",
+            "--src-type",
+            "LOCAL",
+            "-m",
+            "comment",
+            "--comment",
+            "engenho node to a service",
+            "-j",
+            "MASQUERADE",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    async fn have_rule(&self, argv: impl Fn(&str) -> Vec<String>) -> Result<(), RouterError> {
+        if self.control(&argv("-C")).await?.0 {
+            return Ok(());
+        }
+        match self.control(&argv("-A")).await? {
+            (true, _) => Ok(()),
+            (false, why) => Err(RouterError::Backend(why)),
+        }
+    }
+
+    /// Have the rule of [`IptablesRouter::masquerade_argv`], once.
     ///
     /// # Errors
     ///
     /// [`RouterError::Backend`] when iptables cannot be run or refuses it.
     pub async fn masquerade_leaving(&self, pods: &str) -> Result<(), RouterError> {
-        if self.control(&Self::masquerade_argv(pods, "-C")).await?.0 {
-            return Ok(());
-        }
-        match self.control(&Self::masquerade_argv(pods, "-A")).await? {
-            (true, _) => Ok(()),
-            (false, why) => Err(RouterError::Backend(why)),
-        }
+        self.have_rule(|verb| Self::masquerade_argv(pods, verb))
+            .await
     }
 
     /// Create the root chain and its two hooks if they are not already
@@ -604,7 +668,8 @@ impl IptablesRouter {
                 }
             }
         }
-        Ok(())
+        self.have_rule(Self::to_itself_argv).await?;
+        self.have_rule(Self::from_here_argv).await
     }
 
     async fn run_restore(&self, script: &str) -> Result<(), RouterError> {
@@ -685,6 +750,8 @@ impl ServiceRouter for IptablesRouter {
         Ok(self.inner.lock().await.routes.clone())
     }
 
+    /// The rules go in first: an address that is no longer sent to may end
+    /// moments later, and to look after the hooks takes several times as long.
     async fn sync(&self, desired: &BTreeMap<String, ServiceRoute>) -> Result<usize, RouterError> {
         let mut state = self.inner.lock().await;
         let changed = desired
@@ -699,10 +766,11 @@ impl ServiceRouter for IptablesRouter {
         if changed == 0 && state.synced {
             return Ok(0);
         }
-        self.ensure_root_chain().await?;
         self.run_restore(&Self::render_sync_script(desired, &state.routes))
             .await?;
         state.routes = desired.clone();
+        state.synced = false;
+        self.ensure_root_chain().await?;
         state.synced = true;
         Ok(changed)
     }
@@ -1415,12 +1483,30 @@ mod tests {
                 .collect();
             script
                 .lines()
+                .filter(|l| l.contains("-j DNAT"))
                 .filter(|l| seps.iter().any(|s| l.starts_with(&format!("-A {s} "))))
                 .filter_map(|l| l.rsplit(' ').next().map(str::to_string))
                 .collect()
         };
         assert_eq!(reaches(&http), ["10.89.0.121:8080"]);
         assert_eq!(reaches(&webhook), ["10.89.0.121:9443"]);
+    }
+
+    #[test]
+    fn what_a_pod_sends_to_itself_is_marked_before_it_is_sent_on() {
+        let one = route("ns/s", "10.96.5.1", &[(80, 8080)], &["10.42.0.1"]);
+        let script = IptablesRouter::render_script(&one);
+        let mark = script.find("-s 10.42.0.1/32 -j MARK --or-mark 0x4000");
+        let sent_on = script.find("-j DNAT --to-destination 10.42.0.1:8080");
+        assert!(mark.is_some() && mark < sent_on, "{script}");
+        assert_eq!(
+            IptablesRouter::to_itself_argv("-C")[4..],
+            IptablesRouter::to_itself_argv("-A")[4..]
+        );
+        assert_eq!(
+            IptablesRouter::from_here_argv("-C")[3..],
+            IptablesRouter::from_here_argv("-A")[3..]
+        );
     }
 
     #[test]
@@ -1516,6 +1602,14 @@ mod tests {
         // The kernel backends INSTALL the datapath (on a Linux node).
         assert_eq!(IptablesRouter::new().datapath(), DatapathInstall::Installed);
         assert_eq!(IpvsRouter::new().datapath(), DatapathInstall::Installed);
+    }
+
+    #[tokio::test]
+    async fn the_rules_go_in_before_the_hooks_are_looked_after() {
+        let r = IptablesRouter::with_binaries("/no/restore", "/no/control");
+        let web = route("default/web", "10.0.0.1", &[(80, 8080)], &["10.1.0.1"]);
+        let why = r.upsert(&web).await.expect_err("neither runs").to_string();
+        assert!(why.contains("/no/restore"), "{why}");
     }
 
     #[test]

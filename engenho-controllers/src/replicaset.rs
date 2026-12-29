@@ -39,6 +39,14 @@ use crate::status::pod_is_ready;
 use crate::sweep::{Sweep, impl_sweep_event_sink};
 use engenho_types::kind::GroupVersionKind;
 
+/// On a pod, when the machine it runs on began to leave. Its set starts
+/// another first, and ends this one once enough others are ready.
+pub const MAKES_WAY: &str = "engenho.io/makes-way-since";
+
+fn makes_way(pod: &Value) -> bool {
+    pod["metadata"]["annotations"][MAKES_WAY].is_string()
+}
+
 pub struct ReplicaSetController {
     store: Arc<StoreMesh>,
     /// Optional namespace scope. None = all namespaces.
@@ -174,12 +182,20 @@ impl OwnedChildrenReconciler for ReplicaSetController {
         // set a replica short until its finalizers clear, and evicting it
         // again would be a delete that changes nothing while a live pod the
         // count needs gone stays (I3).
-        let live: Vec<&(ResourceKey, Value)> = live_children(owned_pods).collect();
+        let (going, live): (Vec<_>, Vec<_>) =
+            live_children(owned_pods).partition(|(_, pod)| makes_way(pod));
         let observed = live.len();
+        let ready = live.iter().filter(|(_, pod)| pod_is_ready(pod)).count();
+        let spare = (ready + going.len()).saturating_sub(desired);
+        let mut commands: Vec<ResourceCommand> = going
+            .iter()
+            .take(spare)
+            .map(|(key, _)| ResourceCommand::delete(key.clone(), Reason::Controller))
+            .collect();
 
-        // Fixpoint — nothing to create or evict.
+        // Fixpoint — nothing to create, and nothing else to evict.
         if observed == desired {
-            return Ok(ReconcileDelta::none());
+            return Ok(ReconcileDelta::from_commands(commands));
         }
 
         // Lazily build the owner ref; skip (empty delta) when the parent
@@ -189,7 +205,6 @@ impl OwnedChildrenReconciler for ReplicaSetController {
             return Ok(ReconcileDelta::none());
         };
         let pod_ns = crate::owned_children::child_namespace(rs_value, self.namespace.as_deref());
-        let mut commands = Vec::new();
 
         if observed < desired {
             // Create the difference at the LOWEST FREE indices — NOT

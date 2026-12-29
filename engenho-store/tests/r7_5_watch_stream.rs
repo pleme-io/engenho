@@ -169,6 +169,7 @@ async fn delete_emits_deleted_event() {
             expected: None,
             reason: Reason::Operator,
             deletion_timestamp: None,
+            grace_seconds: None,
         })
         .await
         .unwrap();

@@ -661,6 +661,15 @@ impl MeshNetwork for QuicRouter {
         self.asked(peer, addr, &RpcEnvelope::Stand).await
     }
 
+    async fn vouch(
+        &self,
+        leader: RaftNodeId,
+        addr: String,
+        ask: LearnerAsk,
+    ) -> Result<LearnerVerdict, TellFailed> {
+        self.asked(leader, addr, &RpcEnvelope::Vouched(ask)).await
+    }
+
     async fn through(&self, peer: RaftNodeId, addr: String) -> Result<Carried, TellFailed> {
         let opened = async {
             let conn = self.connection(peer, &addr, Lane::Streams).await?;

@@ -60,6 +60,7 @@ mod env_ref;
 pub mod error;
 pub mod exec_channel;
 pub mod exec_session;
+mod farewell;
 pub mod image_source;
 pub mod kubelet;
 pub mod lifecycle;

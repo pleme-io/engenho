@@ -378,6 +378,13 @@
               allowedTCPPorts = [ 53 ];
               allowedUDPPorts = [ 53 ];
             };
+            # An answer from one pod to another on this machine passes the rules
+            # that gave the Service its address.
+            boot.kernelModules = lib.mkIf (cfg.config.networking.cniConfig != null) [ "br_netfilter" ];
+            boot.kernel.sysctl = lib.mkIf (cfg.config.networking.cniConfig != null) {
+              "net.bridge.bridge-nf-call-iptables" = 1;
+              "net.bridge.bridge-nf-call-ip6tables" = 1;
+            };
             systemd.services.engenho-daemon.after = lib.mkIf cri [ "containerd.service" "crio.service" ];
             systemd.services.engenho-daemon.serviceConfig = {
               Delegate = lib.mkIf nativeDelegated "yes";
@@ -615,6 +622,16 @@
           two-versions-of-engenho-share-one-system-while-it-is-upgraded = import ./nix/tests/two-versions-of-engenho-share-one-system-while-it-is-upgraded.nix {
             pkgs = pkgsFor system;
             before = builtins.getFlake "github:pleme-io/engenho/96f715d80f1cecefeadb2a445a09a9a706199360";
+            after = self;
+          };
+          engenhos-that-all-lost-each-other-keep-their-stores-and-their-seats = import ./nix/tests/engenhos-that-all-lost-each-other-keep-their-stores-and-their-seats.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
+          no-client-is-refused-while-a-whole-system-is-upgraded = import ./nix/tests/no-client-is-refused-while-a-whole-system-is-upgraded.nix {
+            pkgs = pkgsFor system;
+            before = self;
             after = self;
           };
           a-pod-on-one-machine-reaches-a-pod-on-another = import ./nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix {

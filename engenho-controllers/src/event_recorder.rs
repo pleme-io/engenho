@@ -75,6 +75,9 @@ pub enum Reason {
     Failed,
     /// A container was killed (delete, probe failure, restart).
     Killing,
+    /// A container's `preStop` hook failed; the container is stopped all the
+    /// same. Upstream's name for it.
+    FailedPreStopHook,
     /// A liveness/readiness/startup probe failed.
     Unhealthy,
     /// A probe could not observe the container at all: the pod has no
@@ -165,6 +168,7 @@ impl Reason {
             Self::Started => "Started",
             Self::Failed => "Failed",
             Self::Killing => "Killing",
+            Self::FailedPreStopHook => "FailedPreStopHook",
             Self::Unhealthy => "Unhealthy",
             Self::ProbeBlind => "ProbeBlind",
             Self::BackOff => "BackOff",
@@ -199,6 +203,7 @@ impl Reason {
     pub fn severity(self) -> Severity {
         match self {
             Self::Failed
+            | Self::FailedPreStopHook
             | Self::Unhealthy
             | Self::ProbeBlind
             | Self::BackOff

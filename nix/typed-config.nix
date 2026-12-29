@@ -666,6 +666,10 @@ in
         "Leadership lease timeout.";
       podsMoveAfterSeconds = optional types.ints.unsigned
         "How long a pod that does not say stays on a machine nobody hears.";
+      podsServeOnSeconds = optional types.ints.unsigned
+        "How long a pod a Service sends to still serves once it is being deleted.";
+      podsReplacedWithinSeconds = optional types.ints.unsigned
+        "How long a machine that leaves waits for a pod's replacement to be ready.";
       tls = {
         enabled = optional types.bool "Serve the apiserver over TLS.";
         autoGenerate = optional types.bool
@@ -1044,6 +1048,8 @@ in
             null;
         leadership_timeout_seconds = cfg.runtime.leadershipTimeoutSeconds;
         pods_move_after_seconds = cfg.runtime.podsMoveAfterSeconds;
+        pods_serve_on_seconds = cfg.runtime.podsServeOnSeconds;
+        pods_replaced_within_seconds = cfg.runtime.podsReplacedWithinSeconds;
         tls = {
           enabled = cfg.runtime.tls.enabled;
           auto_generate = cfg.runtime.tls.autoGenerate;

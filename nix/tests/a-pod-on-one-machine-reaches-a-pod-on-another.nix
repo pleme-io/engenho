@@ -60,6 +60,7 @@ let
     items = [
       (pod "near" "ant" [ "/bin/sh" "-c" (answers 8080) ])
       (pod "far" "bee" [ "/bin/sh" "-c" (answers 8080) ])
+      (pod "beside" "bee" [ "/bin/sh" "-c" (answers 8080) ])
       native
       service
     ];
@@ -121,7 +122,7 @@ pkgs.testers.runNixOSTest {
     assert set(ranges) == {"ant", "bee"} and not ranges["ant"].overlaps(ranges["bee"]), f"a range each: {ranges}"
 
     ant.succeed(K + "apply -f ${objects}")
-    until(ant, K + "wait --for=condition=Ready pod/near pod/far pod/native --timeout=20s")
+    until(ant, K + "wait --for=condition=Ready pod/near pod/far pod/beside pod/native --timeout=20s")
     at = {p["metadata"]["name"]: p["status"]["podIP"] for p in get("pods")["items"]}
     assert ipaddress.ip_address(at["near"]) in ranges["ant"], f"{at} {ranges}"
     assert ipaddress.ip_address(at["far"]) in ranges["bee"], f"{at} {ranges}"
@@ -137,7 +138,10 @@ pkgs.testers.runNixOSTest {
     vip = get("service/far")["spec"]["clusterIP"]
     is_seen_as_itself("near", f"http://{vip}/cgi-bin/who")
 
-    for by, name in [("near", "far"), ("far", "far.default"), ("far", "far.default.svc.cluster.local")]:
+    is_seen_as_itself("beside", f"http://{vip}/cgi-bin/who")
+    until(ant, K + f"exec far -- wget -T 5 -qO- http://{vip}/cgi-bin/who")
+
+    for by, name in [("near", "far"), ("beside", "far"), ("far", "far.default"), ("far", "far.default.svc.cluster.local")]:
         until(ant, K + f"exec {by} -- wget -T 5 -qO- http://{name}/cgi-bin/who")
 
     ant.succeed("ip route | grep -F 'proto 177' | grep -F " + HOST["bee"])

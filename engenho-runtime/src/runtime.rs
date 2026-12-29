@@ -4545,7 +4545,10 @@ impl Parts {
                 engenho_controllers::node_lifecycle::NodeLifecycleController::new(store.clone())
                     .moving_pods_after(self.boot.pods_move_after),
             ),
-            Driver::Leaving => self.watch(driver, crate::leaving::Leaving::new(store.clone())),
+            Driver::Leaving => self.watch(
+                driver,
+                crate::leaving::Leaving::new(store.clone(), self.boot.pods_replaced_within),
+            ),
             Driver::Seats => self.watch(
                 driver,
                 crate::seats::Seats::new(
@@ -4894,6 +4897,7 @@ fn build_kubelet(
     Arc::new(
         kubelet
             .with_sa_projector(sa_projector)
+            .serving_on(boot.pods_serve_on)
             .with_volume_materializer(csi_materializer)
             // Deny-all unless this node named prefixes. Load-bearing for the
             // native backend, whose only honourable volume shape is a hostPath
@@ -5508,6 +5512,8 @@ mod tests {
         // them, and the child tests below assert that they serve.
         cfg.runtime.kubelet_listen_addr = "127.0.0.1:0".into();
         cfg.runtime.etcd_listen_addr = "127.0.0.1:0".into();
+        cfg.networking.dns = engenho_config::DnsMode::On;
+        cfg.networking.dns_listen_addr = "127.0.0.1:0".into();
         cfg
     }
 

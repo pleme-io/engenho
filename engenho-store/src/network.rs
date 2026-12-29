@@ -37,6 +37,8 @@ pub enum RpcRequest {
         RpcReply<InstallSnapshotResponse<RaftNodeId>, RaftError<RaftNodeId, InstallSnapshotError>>,
     ),
     AddLearner(LearnerAsk, oneshot::Sender<LearnerVerdict>),
+    /// Another member judged whoever asks, and this one leads.
+    Vouched(LearnerAsk, oneshot::Sender<LearnerVerdict>),
     Forward(LoggedCommand, oneshot::Sender<Forwarded>),
     ReadIndex(oneshot::Sender<ReadIndex>),
     Tell(News, oneshot::Sender<Heard>),
@@ -94,7 +96,7 @@ pub enum ForwardRefused {
     Unsupported,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LearnerAsk {
     pub node_id: RaftNodeId,
     pub addr: String,
@@ -126,6 +128,8 @@ pub enum RpcEnvelope {
     Ask(String),
     Standing(RaftNodeId),
     Stand,
+    /// Let this machine follow: the member that sends this has judged it.
+    Vouched(LearnerAsk),
 }
 
 impl RpcEnvelope {
@@ -198,6 +202,14 @@ impl RpcEnvelope {
                 let (tx, rx) = oneshot::channel();
                 inbox
                     .send(RpcRequest::Standing(node, tx))
+                    .await
+                    .map_err(closed)?;
+                encoded(rx.await.map(Ok::<_, ForwardRefused>))
+            }
+            Self::Vouched(ask) => {
+                let (tx, rx) = oneshot::channel();
+                inbox
+                    .send(RpcRequest::Vouched(ask, tx))
                     .await
                     .map_err(closed)?;
                 encoded(rx.await.map(Ok::<_, ForwardRefused>))
@@ -286,6 +298,18 @@ pub trait MeshNetwork: RaftNetworkFactory<TypeConfig> + Clone + Send + Sync + 's
     ) -> impl std::future::Future<Output = Result<Standing, TellFailed>> + Send {
         let _ = (peer, addr, me);
         std::future::ready(Err(TellFailed("this mesh network does not ask".into())))
+    }
+
+    /// Tell the leader that `ask` may follow. Who asked showed it here, and the
+    /// leader may be unable to judge it: not every member holds the system's key.
+    fn vouch(
+        &self,
+        leader: RaftNodeId,
+        addr: String,
+        ask: LearnerAsk,
+    ) -> impl std::future::Future<Output = Result<LearnerVerdict, TellFailed>> + Send {
+        let _ = (leader, addr, ask);
+        std::future::ready(Err(TellFailed("this mesh network lets nobody in".into())))
     }
 
     /// Open a stream to whatever `peer` has listening for its fellow members.

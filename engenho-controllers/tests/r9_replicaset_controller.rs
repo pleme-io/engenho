@@ -224,3 +224,35 @@ async fn rs_controller_pods_inherit_template_spec_and_labels() {
 fn _unused_value() -> Value {
     Value::Null
 }
+
+#[tokio::test]
+async fn a_pod_that_makes_way_goes_once_another_is_ready() {
+    let store = boot_store().await;
+    put_replicaset(&store, "moves", 2).await;
+    let controller = ReplicaSetController::new(store.clone(), None);
+    let patch = async |name: &str, body: Value| {
+        let key = ResourceKey::namespaced("", "v1", "Pod", "default", name);
+        let command = ResourceCommand::patch(key, body, Reason::Operator);
+        store.propose(command).await.unwrap();
+    };
+    let ready = json!({ "status": { "conditions": [{ "type": "Ready", "status": "True" }] } });
+    let names = async || -> Vec<String> {
+        controller.tick().await.unwrap();
+        let pods = store.list("", "v1", "Pod", Some("default")).await;
+        pods.into_iter().map(|(key, _)| key.name).collect()
+    };
+    assert_eq!(names().await, ["moves-0", "moves-1"]);
+    let since = json!({ "engenho.io/makes-way-since": "2026-12-28T00:00:00Z" });
+    for name in ["moves-0", "moves-1"] {
+        patch(name, ready.clone()).await;
+        patch(name, json!({ "metadata": { "annotations": since } })).await;
+    }
+    let all = ["moves-0", "moves-1", "moves-2", "moves-3"];
+    assert_eq!(names().await, all, "two more, and none ends yet");
+    assert_eq!(names().await, all);
+    patch("moves-2", ready.clone()).await;
+    assert_eq!(names().await, ["moves-1", "moves-2", "moves-3"]);
+    assert_eq!(names().await, ["moves-1", "moves-2", "moves-3"]);
+    patch("moves-3", ready).await;
+    assert_eq!(names().await, ["moves-2", "moves-3"]);
+}

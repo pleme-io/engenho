@@ -43,6 +43,7 @@ async fn delete(mesh: &StoreMesh, key: ResourceKey) {
         expected: None,
         reason: Reason::Operator,
         deletion_timestamp: None,
+        grace_seconds: None,
     })
     .await
     .expect("propose delete");

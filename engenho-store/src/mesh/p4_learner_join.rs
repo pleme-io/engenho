@@ -188,6 +188,36 @@ async fn a_join_through_a_follower_reaches_the_leader_and_the_cluster_survives_l
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_can_judge_a_machine_lets_it_in_though_the_leader_cannot() {
+    let ca_key = b"the shared cluster CA key";
+    let a = Member::form(gate(ca_key)).await;
+    let b = Member::start(gate(b"it was let in by a claim and holds no key")).await;
+    let as_peer = |m: &Member| crate::peer_table::Peer {
+        node_id: m.id(),
+        address: m.addr,
+        spki: m.router.spki(),
+    };
+    a.router.learn(as_peer(&b)).unwrap();
+    b.router.learn(as_peer(&a)).unwrap();
+    let at_b = MeshAddr::pinned(b.addr, b.router.spki()).to_string();
+    a.mesh.admit(b.id(), at_b).await.unwrap();
+    let at = write(&a, "before").await;
+    assert!(reads(&b, "before", at).await);
+    a.mesh.promote_voter(b.id()).await.unwrap();
+    a.mesh.hand_over(b.id()).await.unwrap();
+    assert!(b.mesh.wait_for_leadership(BOUND).await);
+
+    let c = Member::start(gate(ca_key)).await;
+    c.join(&[&a]).await;
+    assert_eq!(b.role_of(c.id()).await, Some(false), "c follows b now");
+    let at = write(&b, "after").await;
+    assert!(reads(&c, "after", at).await);
+    for member in [c, b, a] {
+        member.mesh.terminate().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_without_the_cluster_key_or_name_is_refused_and_never_becomes_a_member() {
     let a = Member::form(gate(b"the shared cluster CA key")).await;
     let stranger = Member::start(gate(b"some other CA key")).await;
@@ -275,6 +305,86 @@ async fn a_member_that_nobody_answers_was_not_let_go() {
     a.mesh.terminate().await.unwrap();
     assert!(!b.mesh.was_let_go().await);
     b.mesh.terminate().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lead_is_handed_over_also_where_an_answer_takes_its_time() {
+    let net = crate::testing::FaultNet::new();
+    let config = Arc::new(openraft::Config {
+        heartbeat_interval: 200,
+        election_timeout_min: 600,
+        election_timeout_max: 700,
+        ..(*fast_config(CLUSTER).unwrap()).clone()
+    });
+    let mut all = Vec::new();
+    for id in 1..=3 {
+        let at = format!("m{id}");
+        all.push(
+            StoreMesh::start(id, at, net.node(id), config.clone())
+                .await
+                .unwrap(),
+        );
+    }
+    all[0].initialize_singleton().await.unwrap();
+    assert!(all[0].wait_for_leadership(BOUND).await);
+    for id in 2..=3 {
+        all[0].admit(id, format!("m{id}")).await.unwrap();
+        all[0].promote_voter(id).await.unwrap();
+    }
+    for other in [1, 3] {
+        net.delay(2, other, Duration::from_millis(160));
+    }
+    all[0].hand_over(2).await.unwrap();
+    assert!(all[1].is_leader().await, "the one it was handed to leads");
+    net.heal();
+    for one in all {
+        one.terminate().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lead_is_handed_over_while_every_member_takes_writes() {
+    let ca_key = b"the shared cluster CA key";
+    let a = Member::form(gate(ca_key)).await;
+    let b = Member::start(gate(ca_key)).await;
+    let c = Member::start(gate(ca_key)).await;
+    b.join(&[&a]).await;
+    c.join(&[&a]).await;
+    a.mesh.seat([a.id(), b.id(), c.id()].into()).await.unwrap();
+
+    let enough = std::sync::atomic::AtomicBool::new(false);
+    let writes = async |on: &Member, by: &str| {
+        let mut made = 0;
+        while !enough.load(std::sync::atomic::Ordering::Relaxed) {
+            write(on, &format!("{by}-{made}")).await;
+            made += 1;
+        }
+        made
+    };
+    let hands_over = async {
+        for (leads, heir) in [(&a, &b), (&b, &c), (&c, &a), (&a, &c), (&c, &b)] {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            leads.mesh.hand_over(heir.id()).await.unwrap();
+            assert!(heir.mesh.wait_for_leadership(BOUND).await);
+        }
+        enough.store(true, std::sync::atomic::Ordering::Relaxed);
+    };
+    let (by_a, by_b, by_c, ()) = tokio::join!(
+        writes(&a, "a"),
+        writes(&b, "b"),
+        writes(&c, "c"),
+        hands_over
+    );
+    let mut last = crate::revision::Revision(0);
+    for on in [&a, &b, &c] {
+        last = last.max(write(on, "the-last").await);
+    }
+    for (by, made) in [("a", by_a), ("b", by_b), ("c", by_c)] {
+        assert!(made > 5, "{by} was served all the while: {made}");
+        for n in 0..made {
+            assert!(reads(&c, &format!("{by}-{n}"), last).await);
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

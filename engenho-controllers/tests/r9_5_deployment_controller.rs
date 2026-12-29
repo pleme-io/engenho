@@ -241,6 +241,7 @@ async fn gc_deletes_orphan_replicaset_when_deployment_is_removed() {
             expected: None,
             reason: Reason::Operator,
             deletion_timestamp: None,
+            grace_seconds: None,
         })
         .await
         .unwrap();
@@ -290,6 +291,7 @@ async fn gc_deletes_orphan_pods_when_replicaset_is_removed() {
             expected: None,
             reason: Reason::Operator,
             deletion_timestamp: None,
+            grace_seconds: None,
         })
         .await
         .unwrap();

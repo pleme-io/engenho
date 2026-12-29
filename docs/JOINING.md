@@ -80,6 +80,9 @@ sequenceDiagram
 
 | When | |
 | --- | --- |
+| A `ReplicaSet` owns a pod that serves | ✅ another is ready elsewhere before this one ends; after `runtime.pods_replaced_within_seconds` (120) it goes all the same |
+| A Service sends to a pod that ends | ✅ it still serves for `runtime.pods_serve_on_seconds` (2), then its `preStop` hook has ended, then it stops; all inside its grace |
+| A pod is alone under its name | ⚠️ a `StatefulSet`'s pod ends first and starts elsewhere after: two of one name never run |
 | A budget holds a pod | ⏳ the Node stays, and `engenho.io/leaving-waits-for` on it says which pod |
 | It votes | ✅ another takes its seat first |
 | It alone holds the system's key | ⏳ it stays, and says so: no other could let a machine in |
@@ -144,6 +147,8 @@ Nobody is named a voter. The leader gives the seats out and moves them.
 | When | |
 | --- | --- |
 | A follower is to vote | it has caught up first |
+| Who comes first | one in a zone that has no seat (`topology.kubernetes.io/zone`), then one its cloud does not take back (`karpenter.sh/capacity-type: spot` and its like count against), then the one longest ready |
+| A better one is there | it takes one seat, once it has been ready for 10 minutes |
 | A voter is silent | the next follower takes its seat; with none, it keeps it |
 | The leader leaves | it names a voter that has caught up, which leads first. Writes wait about a second: a voter chooses nobody new while the old leader may still count on it |
 | Which ones vote now | `engenho.io/seat` on each Node: `votes` or `follows` |

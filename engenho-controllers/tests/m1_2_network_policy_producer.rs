@@ -151,6 +151,7 @@ async fn deleting_a_policy_reaps_its_rules() {
             expected: None,
             reason: CommandReason::Operator,
             deletion_timestamp: None,
+            grace_seconds: None,
         })
         .await
         .unwrap();

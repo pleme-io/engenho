@@ -455,6 +455,18 @@ impl IptablesScript {
         self
     }
 
+    /// Append the rule that marks what `pod_ip` sends to itself through
+    /// `chain_ep`.
+    pub fn mark_from(&mut self, chain_ep: &str, pod_ip: &str, mark: &str) -> &mut Self {
+        let mut line = String::new();
+        let _ = write!(
+            line,
+            "-A {chain_ep} -s {pod_ip}/32 -j MARK --or-mark {mark}"
+        );
+        self.lines.push(IptablesLine::Rule(line));
+        self
+    }
+
     /// Append a `-A <chain_ep> … -j DNAT --to-destination …` rule.
     pub fn dnat(
         &mut self,

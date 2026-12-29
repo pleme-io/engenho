@@ -77,6 +77,9 @@ pub(crate) struct LightRoad {
     room: AtomicU64,
     always_kept: std::sync::OnceLock<BTreeSet<LightClass>>,
     raising: tokio::sync::Mutex<()>,
+    /// Every write goes in under this. The lead is handed over with none on its
+    /// way: what the heir does not have yet would keep it from being chosen.
+    open: tokio::sync::RwLock<()>,
     told: watch::Sender<u64>,
 }
 
@@ -93,8 +96,19 @@ impl LightRoad {
             room: AtomicU64::new(0),
             always_kept: std::sync::OnceLock::new(),
             raising: tokio::sync::Mutex::new(()),
+            open: tokio::sync::RwLock::new(()),
             told: watch::Sender::default(),
         }
+    }
+
+    /// Wait until writes are taken, and keep them so.
+    pub(crate) async fn open(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+        self.open.read().await
+    }
+
+    /// Wait until every write on its way has ended, and take no more.
+    pub(crate) async fn closed(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.open.write().await
     }
 
     pub(crate) fn set_room(&self, room: u64) {

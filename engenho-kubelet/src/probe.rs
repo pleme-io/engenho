@@ -613,7 +613,7 @@ impl ProbeSpec {
 /// name cannot be referred to by one, and a number outside `u16` is not a
 /// port; both are left out, so a probe naming them resolves to
 /// [`UnresolvablePort`] rather than to a wrong port.
-fn container_ports(container: &Value) -> Vec<(String, u16)> {
+pub(crate) fn container_ports(container: &Value) -> Vec<(String, u16)> {
     container
         .get("ports")
         .and_then(Value::as_array)

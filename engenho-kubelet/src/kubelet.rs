@@ -55,6 +55,7 @@ use tracing::{debug, info, warn};
 
 use crate::backend::{ContainerRuntime, ContainerSpec, LogOptions, NetProber, TokioNetProber};
 use crate::error::KubeletError;
+use crate::farewell::{self, Farewell};
 use crate::lifecycle::{
     ContainerObservation, ContainerState, ContainerStatusOut, LostPod, RestartPolicy, StartedAs,
     StoredContainer, StoredRun, Termination, reconcile_pod_phase,
@@ -897,6 +898,11 @@ pub struct Kubelet {
     /// restart we re-derive by re-creating (a managed bound Pod with no
     /// live container converges back to running).
     local: Mutex<BTreeMap<ResourceKey, LocalPod>>,
+    /// The pods that were told to go and have not been stopped yet.
+    farewells: Mutex<BTreeMap<ResourceKey, Farewell>>,
+    /// How long a pod that a Service sends to still serves once it was told
+    /// to go. Zero stops it at once.
+    serves_on: Duration,
     /// The pods whose logs were last kept.
     logs_kept_for: Mutex<BTreeSet<String>>,
     /// The last cumulative usage reading per container (and the node), from
@@ -970,6 +976,8 @@ impl Kubelet {
             emptying: std::sync::atomic::AtomicBool::new(false),
             caught_up: std::sync::atomic::AtomicBool::new(false),
             local: Mutex::new(BTreeMap::new()),
+            farewells: Mutex::new(BTreeMap::new()),
+            serves_on: Duration::ZERO,
             logs_kept_for: Mutex::new(BTreeSet::new()),
             usage: crate::usage::Sampler::default(),
         }
@@ -1011,6 +1019,14 @@ impl Kubelet {
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Builder: how long a pod that a Service sends to still serves once it
+    /// was told to go, so that every machine stops sending to it first.
+    #[must_use]
+    pub const fn serving_on(mut self, serves_on: Duration) -> Self {
+        self.serves_on = serves_on;
         self
     }
 
@@ -3303,7 +3319,16 @@ impl Kubelet {
                 .map(|(key, lp)| (key.clone(), lp.clone()))
                 .collect()
         };
+        self.farewells
+            .lock()
+            .await
+            .retain(|key, _| orphaned.iter().any(|(going, _)| going == key));
         for (key, lp) in orphaned {
+            if let Some(wait) = self.still_has_to_do(&key, &lp, bound.get(&key)).await {
+                Self::accumulate_requeue(soonest_requeue, wait);
+                report.objects_skipped += 1;
+                continue;
+            }
             // MULTI-CONTAINER: stop THEN remove EVERY container of the pod.
             // All-or-nothing: only drop the local entry if every container
             // cleaned up; otherwise retain it so the next tick retries the
@@ -3343,6 +3368,101 @@ impl Kubelet {
                 }
             }
         }
+    }
+
+    /// How soon to look again at a pod that was told to go and may not be
+    /// stopped yet; `None` stops it. One whose record is gone waits for
+    /// nothing.
+    async fn still_has_to_do(
+        &self,
+        key: &ResourceKey,
+        lp: &LocalPod,
+        live: Option<&Value>,
+    ) -> Option<Duration> {
+        if self.emptying.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let pod = live.filter(|pod| lp.belongs_to(pod))?;
+        let grace = farewell::grace(pod).filter(|grace| !grace.is_zero())?;
+        let now = (self.clock)();
+        let begun = {
+            let farewells = self.farewells.lock().await;
+            farewells.get(key).is_some_and(|said| said.is_of(&lp.uid))
+        };
+        if !begun {
+            let serves_on = if self.is_sent_to(key, pod).await {
+                self.serves_on
+            } else {
+                Duration::ZERO
+            };
+            let hooks = self.hooks_before_stop(key, pod, lp, grace).await;
+            let (backend, net) = (&self.backend, &self.net_prober);
+            let begins = Farewell::begin(&lp.uid, now, grace, serves_on, hooks, backend, net);
+            self.farewells.lock().await.insert(key.clone(), begins);
+        }
+        let next = {
+            let mut farewells = self.farewells.lock().await;
+            farewells.get_mut(key)?.next(now, MIN_PROBE_REQUEUE)
+        };
+        match next {
+            farewell::Next::Wait(wait) => Some(wait),
+            farewell::Next::Stop { failed } => {
+                for why in failed {
+                    self.hook_failed(key, &why).await;
+                }
+                None
+            }
+        }
+    }
+
+    /// Whether some Service sends requests to `pod`.
+    async fn is_sent_to(&self, key: &ResourceKey, pod: &Value) -> bool {
+        if self.serves_on.is_zero() || !engenho_controllers::status::pod_is_ready(pod) {
+            return false;
+        }
+        let services = self
+            .store
+            .list("", "v1", "Service", key.namespace.as_deref());
+        services.await.iter().any(|(_, service)| {
+            service_selector(service).is_some_and(|wanted| matches_labels(pod, wanted))
+        })
+    }
+
+    async fn hooks_before_stop(
+        &self,
+        key: &ResourceKey,
+        pod: &Value,
+        lp: &LocalPod,
+        within: Duration,
+    ) -> Vec<(String, farewell::Hook)> {
+        let pod_ip = pod.pointer("/status/podIP").and_then(Value::as_str);
+        let mut hooks = Vec::new();
+        let declared = pod.pointer("/spec/containers").and_then(Value::as_array);
+        for container in declared.into_iter().flatten() {
+            let Some(name) = container.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(record) = lp.containers.get(name) else {
+                continue;
+            };
+            match farewell::Hook::of(container, &record.container_id, pod_ip, within) {
+                Ok(None) => {}
+                Ok(Some(hook)) => {
+                    let status = self.backend.status(&record.container_id).await;
+                    if matches!(status, Ok(Some(held)) if held.is_running()) {
+                        hooks.push((name.to_owned(), hook));
+                    }
+                }
+                Err(why) => self.hook_failed(key, &format!("{name}: {why}")).await,
+            }
+        }
+        hooks
+    }
+
+    async fn hook_failed(&self, key: &ResourceKey, why: &str) {
+        let reason = engenho_controllers::event_recorder::Reason::FailedPreStopHook;
+        self.emit(key, reason, format!("PreStop hook failed: {why}"))
+            .await;
     }
 
     /// Say of every pod that is being deleted and runs nothing here any more

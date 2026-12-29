@@ -587,14 +587,14 @@ def rungs()
       owes: 1,
       gives: "pods on two machines are one system to each other"
     },
-    {name: :leave, owes: 7, gives: "machines come and go and nothing is lost"},
+    {name: :leave, owes: 5, gives: "machines come and go and nothing is lost"},
     {
       name: :breathe,
       owes: 14,
       gives: "the system buys and returns its own machines"
     },
     {name: :warm, owes: 5, gives: "room is ready before it is needed"},
-    {name: :renew, owes: 5, gives: "a chart changes what machines are made of"},
+    {name: :renew, owes: 4, gives: "a chart changes what machines are made of"},
     {
       name: :span,
       owes: 21,
@@ -1019,24 +1019,9 @@ def owed()
       ],
       [
         :leave,
-        "engenhos that all lost each other keep their stores and their seats",
-        "Silence never empties a store; when they hear each other again they are the same system.",
-        []
-      ],
-      [
-        :leave,
-        "any member can be elected a voter and none is named one",
-        "Members are scored on what is seen of them; a short life counts against.",
-        []
-      ],
-      [
-        :leave,
         "every duty is taken up by any engenho and none is given by name",
         "When one goes quiet, another holds its duties within a declared time.",
-        [
-          "any member can be elected a voter and none is named one",
-          "what is held is changed only under its newest number"
-        ]
+        ["what is held is changed only under its newest number"]
       ],
       [
         :leave,
@@ -1205,12 +1190,6 @@ def owed()
           "one module renders the image of every cloud and architecture",
           "a second try at one claim buys one machine"
         ]
-      ],
-      [
-        :renew,
-        "no client is refused while a whole system is upgraded",
-        "Reads, writes, watches and requests to a service go on through every step, and the judge reads the record.",
-        ["a reclaimed machine leaves no gap in any service that can move"]
       ],
       [
         :span,

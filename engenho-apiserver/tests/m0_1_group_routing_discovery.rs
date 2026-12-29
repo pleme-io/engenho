@@ -688,7 +688,7 @@ async fn core_pod_crud_regression() {
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
 
     let resp = client
-        .delete(format!("{base}/podinfo"))
+        .delete(format!("{base}/podinfo?gracePeriodSeconds=0"))
         .send()
         .await
         .unwrap();

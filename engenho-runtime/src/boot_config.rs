@@ -125,6 +125,10 @@ pub(crate) struct BootConfig {
     pub(crate) leadership_timeout_seconds: u32,
     /// `runtime.pods_move_after_seconds`.
     pub(crate) pods_move_after: std::time::Duration,
+    /// `runtime.pods_serve_on_seconds`.
+    pub(crate) pods_serve_on: std::time::Duration,
+    /// `runtime.pods_replaced_within_seconds`.
+    pub(crate) pods_replaced_within: std::time::Duration,
     /// `runtime.tls`, as the apiserver serves it.
     pub(crate) tls: ApiserverTls,
     /// `scheduler`, whole. Its one reader is `Scheduler::from_config`.
@@ -330,6 +334,8 @@ impl BootConfig {
             node_manifests_dir,
             leadership_timeout_seconds,
             pods_move_after_seconds,
+            pods_serve_on_seconds,
+            pods_replaced_within_seconds,
             tls,
         } = runtime;
 
@@ -392,6 +398,10 @@ impl BootConfig {
             node_manifests_dir: node_manifests_dir.clone(),
             leadership_timeout_seconds: *leadership_timeout_seconds,
             pods_move_after: std::time::Duration::from_secs(u64::from(*pods_move_after_seconds)),
+            pods_serve_on: std::time::Duration::from_secs(u64::from(*pods_serve_on_seconds)),
+            pods_replaced_within: std::time::Duration::from_secs(u64::from(
+                *pods_replaced_within_seconds,
+            )),
             tls: ApiserverTls::read(tls)?,
             scheduler: scheduler.clone(),
             enable: enable.clone(),

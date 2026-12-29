@@ -74,6 +74,7 @@ async fn restart_preserves_resources_and_revision() {
                 expected: None,
                 reason: Reason::Operator,
                 deletion_timestamp: None,
+                grace_seconds: None,
             })
             .await
             .unwrap();

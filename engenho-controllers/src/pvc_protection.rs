@@ -527,7 +527,14 @@ mod tests {
         assert!(claim.has_finalizer(PVC_PROTECTION_FINALIZER));
         assert_eq!(held.sweep.unwrap().note(), Some(IN_USE));
 
-        delete(&store, pod_key("ns1", "web")).await;
+        store
+            .propose(ResourceCommand::delete_now(
+                pod_key("ns1", "web"),
+                None,
+                Reason::Operator,
+            ))
+            .await
+            .unwrap();
         c.tick().await.unwrap();
 
         assert!(

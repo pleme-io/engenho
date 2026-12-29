@@ -955,6 +955,15 @@ pub struct RuntimeConfig {
     /// Zero means "not set here"; upstream's value, 300, is prescribed.
     #[serde(default)]
     pub pods_move_after_seconds: u32,
+    /// How long a pod that a Service sends to still serves once it is being
+    /// deleted, so that every machine stops sending to it first. Zero stops it
+    /// at once, as upstream does.
+    #[serde(default = "pods_serve_on_seconds")]
+    pub pods_serve_on_seconds: u32,
+    /// How long a machine that leaves waits for a pod's replacement to be
+    /// ready elsewhere before it ends the pod. Zero does not wait.
+    #[serde(default = "pods_replaced_within_seconds")]
+    pub pods_replaced_within_seconds: u32,
     /// Apiserver TLS posture (HTTPS + self-generated cluster CA). The
     /// load-bearing half of local-kubectl compatibility — real kubectl
     /// refuses a `server: https://…` cluster over plaintext.
@@ -967,6 +976,14 @@ const fn store_keep_free_mib() -> u64 {
 
 const fn store_warn_free_mib() -> u64 {
     2048
+}
+
+const fn pods_serve_on_seconds() -> u32 {
+    2
+}
+
+const fn pods_replaced_within_seconds() -> u32 {
+    120
 }
 
 const fn requests_at_once() -> u32 {
@@ -1030,6 +1047,8 @@ impl TieredConfig for RuntimeConfig {
             node_manifests_dir: PathBuf::new(),
             leadership_timeout_seconds: 0,
             pods_move_after_seconds: 0,
+            pods_serve_on_seconds: pods_serve_on_seconds(),
+            pods_replaced_within_seconds: pods_replaced_within_seconds(),
             tls: TlsConfig::bare(),
         }
     }
@@ -1129,6 +1148,8 @@ impl TieredConfig for RuntimeConfig {
             node_manifests_dir: PathBuf::from(DEFAULT_NODE_MANIFESTS_DIR),
             leadership_timeout_seconds: 10,
             pods_move_after_seconds: 300,
+            pods_serve_on_seconds: pods_serve_on_seconds(),
+            pods_replaced_within_seconds: pods_replaced_within_seconds(),
             tls: TlsConfig::prescribed_default(),
         }
     }
@@ -1244,6 +1265,8 @@ impl TieredConfig for RuntimeConfig {
             } else {
                 self.pods_move_after_seconds
             },
+            pods_serve_on_seconds: self.pods_serve_on_seconds,
+            pods_replaced_within_seconds: self.pods_replaced_within_seconds,
             tls: self.tls.extend(&base.tls),
         }
     }
@@ -1597,6 +1620,8 @@ mod tests {
             node_manifests_dir: PathBuf::new(),
             leadership_timeout_seconds: 0,
             pods_move_after_seconds: 0,
+            pods_serve_on_seconds: pods_serve_on_seconds(),
+            pods_replaced_within_seconds: pods_replaced_within_seconds(),
             tls: TlsConfig::bare(),
         };
         let base = RuntimeConfig::prescribed_default();

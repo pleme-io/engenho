@@ -96,6 +96,7 @@ async fn put_then_patch_then_delete_full_lifecycle() {
             expected: None,
             reason: Reason::Operator,
             deletion_timestamp: None,
+            grace_seconds: None,
         })
         .await
         .unwrap();

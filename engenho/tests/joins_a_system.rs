@@ -489,11 +489,15 @@ fn a_machine_that_leaves_is_drained_first_and_forgotten_after() {
     };
     let apps = "/apis/apps/v1/namespaces/default/";
     one.make(
-        &[apps, "deployments"].concat(),
-        &workload("Deployment", "web", serde_json::json!({ "replicas": 2 })),
+        &[apps, "statefulsets"].concat(),
+        &workload(
+            "StatefulSet",
+            "web",
+            serde_json::json!({ "replicas": 2, "serviceName": "web" }),
+        ),
     );
     let pair = |kind: &str, node: &str| (kind.to_owned(), node.to_owned());
-    let on_two = pair("ReplicaSet", "two");
+    let on_two = pair("StatefulSet", "two");
     until("both pods are on two", || {
         placed(&one) == [on_two.clone(), on_two.clone()]
     });
@@ -539,7 +543,7 @@ fn a_machine_that_leaves_is_drained_first_and_forgotten_after() {
         one.ask("GET", &node, "").starts_with("HTTP/1.1 404")
     });
     until("every pod is on one", || {
-        let on_one = pair("ReplicaSet", "one");
+        let on_one = pair("StatefulSet", "one");
         placed(&one) == [daemons[0].clone(), on_one.clone(), on_one]
     });
 
@@ -746,7 +750,7 @@ fn logs_and_exec_work_whichever_node_holds_the_pod() {
         one.make(
             PODS,
             &serde_json::json!({
-                "apiVersion": "v1", "kind": "Pod", "metadata": { "name": ["on-", node].concat() },
+                "apiVersion": "v1", "kind": "Pod", "metadata": { "name": (["on-", node].concat()) },
                 "spec": {
                     "nodeName": node,
                     "containers": [{ "name": "c", "image": "nix:/nix/store/a-c" }]
@@ -1065,5 +1069,66 @@ fn whoever_deletes_a_dead_machine_frees_what_only_it_could_run() {
     until("it runs on the machine that is left", || {
         runs_off(&one, "db", "two")
     });
+    one.stop();
+}
+
+#[test]
+fn a_machine_that_leaves_is_replaced_before_its_pods_end() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (one, two, _) = one_and_a_claimed_two(root.path());
+    until_seats(&one, &[("one", true), ("two", false)]);
+    two_kinds_of_pods(&one, "two", &["one", "two"]);
+    one.make(
+        "/api/v1/namespaces/default/services",
+        &serde_json::json!({
+            "apiVersion": "v1", "kind": "Service", "metadata": { "name": "web" },
+            "spec": { "selector": { "app": "web" }, "ports": [{ "port": 80 }] }
+        }),
+    );
+    let told = "/api/v1/namespaces/default/endpoints";
+    let addresses = |endpoints: &serde_json::Value| {
+        endpoints
+            .pointer("/subsets/0/addresses")
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    let web = [told, "/web"].concat();
+    until("the service sends to it", || {
+        one.ask("GET", &web, "").starts_with("HTTP/1.1 200") && addresses(&one.sees(&web)) == 1
+    });
+    let (pods_from, told_from) = (version_of(&one.sees(PODS)), version_of(&one.sees(told)));
+
+    let_go(&one, "two");
+    until_gone(&one, "two");
+    assert!(runs_off(&one, "web", "two"));
+    let mut told_of = 0;
+    for event in events(&one, told, &told_from, 2) {
+        if event["object"]["metadata"]["name"] == "web" {
+            assert!(addresses(&event["object"]) > 0, "nobody was told: {event}");
+            told_of += 1;
+        }
+    }
+    assert!(told_of >= 1, "the service sends elsewhere now");
+
+    let mut other_ready = false;
+    let mut asked_to_go = false;
+    for event in events(&one, PODS, &pods_from, 2) {
+        let pod = &event["object"];
+        if pod["metadata"]["labels"]["app"] != "web" {
+            continue;
+        }
+        if pod["spec"]["nodeName"] == "one" {
+            other_ready |= pod["status"]["conditions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|said| said["type"] == "Ready" && said["status"] == "True");
+        } else if !pod["metadata"]["deletionTimestamp"].is_null() {
+            assert!(other_ready, "it was asked to go before another was ready");
+            asked_to_go = true;
+        }
+    }
+    assert!(asked_to_go);
+    two.stop();
     one.stop();
 }

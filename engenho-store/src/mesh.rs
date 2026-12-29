@@ -371,6 +371,13 @@ pub(crate) trait Registration: Send + Sync {
 
     fn stand(&self, peer: RaftNodeId, addr: String) -> BoxFuture<'_, Result<bool, TellFailed>>;
 
+    fn vouch(
+        &self,
+        leader: RaftNodeId,
+        addr: String,
+        ask: LearnerAsk,
+    ) -> BoxFuture<'_, Result<LearnerVerdict, TellFailed>>;
+
     fn through(&self, peer: RaftNodeId, addr: String)
     -> BoxFuture<'_, Result<Carried, TellFailed>>;
 
@@ -444,6 +451,15 @@ impl<N: MeshNetwork> Registration for N {
         Box::pin(MeshNetwork::stand(self, peer, addr))
     }
 
+    fn vouch(
+        &self,
+        leader: RaftNodeId,
+        addr: String,
+        ask: LearnerAsk,
+    ) -> BoxFuture<'_, Result<LearnerVerdict, TellFailed>> {
+        Box::pin(MeshNetwork::vouch(self, leader, addr, ask))
+    }
+
     fn through(
         &self,
         peer: RaftNodeId,
@@ -481,6 +497,8 @@ pub struct StoreMesh {
     deletion_generation: crate::command::DeletionGeneration,
     light: Arc<LightRoad>,
     lease: Arc<Lease>,
+    /// Whether this member stands for election by itself.
+    elect: bool,
     readers: Arc<Readers>,
     answers: Answerer,
     teller: Option<OwnedTask>,
@@ -766,6 +784,7 @@ impl StoreMesh {
 
         let registry: Arc<dyn Registration> = Arc::new(router.clone());
         let readers = Arc::new(Readers::new(node_id, Arc::clone(&registry)));
+        let registry_for_rpc = Arc::clone(&registry);
         let raft_for_rpc = raft.clone();
         let gate = Arc::clone(&comeback);
         let store_for_rpc = backend.clone();
@@ -782,6 +801,17 @@ impl StoreMesh {
                 while admissions.try_join_next().is_some() {}
                 match req {
                     RpcRequest::AddLearner(ask, reply) => {
+                        let raft = raft_for_rpc.clone();
+                        let store = store_for_rpc.clone();
+                        let readers = Arc::clone(&readers_for_rpc);
+                        let router = Arc::clone(&registry_for_rpc);
+                        admissions.spawn(async move {
+                            let verdict =
+                                admit_learner(&raft, &store, &readers, node_id, ask.clone()).await;
+                            let _ = reply.send(vouched(&*router, node_id, ask, verdict).await);
+                        });
+                    }
+                    RpcRequest::Vouched(ask, reply) => {
                         let raft = raft_for_rpc.clone();
                         let store = store_for_rpc.clone();
                         let readers = Arc::clone(&readers_for_rpc);
@@ -903,6 +933,7 @@ impl StoreMesh {
             router: registry,
             light,
             lease,
+            elect,
             readers,
             answers,
             teller: None,
@@ -1168,7 +1199,9 @@ impl StoreMesh {
         let command = LoggedCommand::proposed(cmd)
             .with_deletion_generation(self.deletion_generation)
             .no_newer_than(all_read.rules());
+        let open = self.light.open().await;
         if self.leader_known().0 != Some(self.node_id) {
+            drop(open);
             return self.forward(command).await;
         }
         let command = match self.take_light_road(command).await {
@@ -1224,6 +1257,10 @@ impl StoreMesh {
                 continue;
             };
             if leader == self.node_id {
+                let _open = self.light.open().await;
+                if self.leader_known().0 != Some(self.node_id) {
+                    continue;
+                }
                 let command = match self.take_light_road(command).await {
                     Ok(command) => command,
                     Err(answer) => return answer,
@@ -2125,7 +2162,8 @@ impl StoreMesh {
 
     /// Let `heir` lead in place of this member, and return once somebody else
     /// does. No voter chooses anyone while it still owes its silence to this
-    /// one, so writes wait that long and no longer.
+    /// one, so writes wait that long and no longer. The heir is given all there
+    /// is first, and this member does not stand against it.
     ///
     /// # Errors
     ///
@@ -2140,6 +2178,15 @@ impl StoreMesh {
             .into_iter()
             .find_map(|(node, addr)| (node == heir).then_some(addr))
             .ok_or_else(|| refused("it is no other member"))?;
+        let _closed = tokio::time::timeout(ANSWERED_WITHIN, self.light.closed())
+            .await
+            .map_err(|_| refused("a write on its way does not end"))?;
+        self.raft
+            .wait(Some(ANSWERED_WITHIN))
+            .metrics(|now| has_it_all(now, heir), "the heir has it all")
+            .await
+            .map_err(|_| refused("it does not hold the whole history"))?;
+        let _aside = StandsAside::of(&self.raft, self.elect);
         let tries = tokio::time::timeout(ANSWERED_WITHIN, self.router.stand(heir, addr))
             .await
             .map_err(|_| refused("it did not answer"))?
@@ -2229,6 +2276,7 @@ impl StoreMesh {
             named: _,
             guard: _,
             lease: _,
+            elect: _,
         } = self;
         if let Some(teller) = teller {
             let _ = teller.stop().await;
@@ -2367,6 +2415,7 @@ async fn lead_write(
     if let Some(refused) = store.write_refusal(command.command()).await {
         return Err(ForwardRefused::Failed(refused.to_string()));
     }
+    let _open = light.open().await;
     let command = match light.take(raft, store, me, command).await {
         Ok(command) => command,
         Err(answer) => return answer,
@@ -2383,6 +2432,33 @@ async fn lead_write(
     }
 }
 
+fn has_it_all(
+    now: &openraft::RaftMetrics<RaftNodeId, openraft::BasicNode>,
+    member: RaftNodeId,
+) -> bool {
+    let has = now.replication.as_ref().and_then(|all| all.get(&member));
+    has.is_some_and(|has| has.map(|at| at.index) >= now.last_log_index)
+}
+
+/// While it lives, this member stands for no election.
+struct StandsAside<'a> {
+    raft: &'a Raft<TypeConfig>,
+    elect: bool,
+}
+
+impl<'a> StandsAside<'a> {
+    fn of(raft: &'a Raft<TypeConfig>, elect: bool) -> Self {
+        raft.runtime_config().elect(false);
+        Self { raft, elect }
+    }
+}
+
+impl Drop for StandsAside<'_> {
+    fn drop(&mut self) {
+        self.raft.runtime_config().elect(self.elect);
+    }
+}
+
 /// For how many leases a member that was asked to lead goes on trying.
 const STANDS_FOR: u32 = 4;
 
@@ -2395,8 +2471,10 @@ fn votes_in(raft: &Raft<TypeConfig>, node: RaftNodeId) -> bool {
         .any(|voter| voter == node)
 }
 
-/// Stand again as soon as the voters may choose, until somebody leads after
-/// `term`.
+/// Stand as soon as the voters may choose, and again until somebody leads
+/// after `term`. Each time is given what any election is: one that stands again
+/// sooner takes back the question its voters are still writing down, and on
+/// slow disks no one is ever chosen.
 async fn stand_until_led(raft: &Raft<TypeConfig>, term: u64, lease: Duration) {
     let somebody_leads = async |within: Duration| {
         raft.wait(Some(within))
@@ -2408,12 +2486,35 @@ async fn stand_until_led(raft: &Raft<TypeConfig>, term: u64, lease: Duration) {
             .is_ok()
     };
     let until = tokio::time::Instant::now() + lease * STANDS_FOR;
-    let mut wait = lease;
+    let mut wait = lease + lease / 5;
     while tokio::time::Instant::now() < until && !somebody_leads(wait).await {
         if raft.trigger().elect().await.is_err() {
             return;
         }
-        wait = lease / 5;
+        wait = lease;
+    }
+}
+
+/// Whoever asked was judged here and somebody else leads: have the leader let
+/// it in. One that does not know the question is asked by the machine itself.
+async fn vouched(
+    router: &dyn Registration,
+    me: RaftNodeId,
+    ask: LearnerAsk,
+    verdict: LearnerVerdict,
+) -> LearnerVerdict {
+    let LearnerVerdict::NotLeader {
+        leader: Some((leader, addr)),
+    } = &verdict
+    else {
+        return verdict;
+    };
+    if *leader == me {
+        return verdict;
+    }
+    match router.vouch(*leader, addr.clone(), ask).await {
+        Ok(LearnerVerdict::NotLeader { .. }) | Err(_) => verdict,
+        Ok(answered) => answered,
     }
 }
 

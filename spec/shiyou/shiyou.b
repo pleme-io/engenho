@@ -455,6 +455,26 @@ def promises()
         "A delete marks the pod; its record, and with it its name, is free only when its containers have stopped. `--force` waits for no machine."
       ],
       [
+        :engenho,
+        "a machine that leaves is replaced before its pods end",
+        "Its set starts another pod first and ends this one once enough others are ready; a pod a Service sends to still serves until every machine has heard, and its preStop hook ends before it is stopped."
+      ],
+      [
+        :engenho,
+        "no client is refused while a whole system is upgraded",
+        "Every machine of three is replaced in turn; reads, writes, a watch and requests to a Service from every machine go on through all of it, and the record of each is read at the end."
+      ],
+      [
+        :engenho,
+        "engenhos that all lost each other keep their stores and their seats",
+        "Three machines hear nothing of each other for longer than any lease lasts: none writes, none takes the silence for a goodbye, and afterwards they are the same members with the same seats."
+      ],
+      [
+        :engenho,
+        "any member can be elected a voter and none is named one",
+        "The leader chooses on what is seen of each: in another place first, then no machine its cloud may take back, then the one longest ready."
+      ],
+      [
         :truth,
         "a new rule is written only when every member can read it",
         "Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place."

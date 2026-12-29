@@ -51,6 +51,7 @@ impl DeclaresReads for NodeLifecycleController {
     fn reads(&self) -> Reads {
         Reads::of(&[
             gvk("", "v1", "Node"),
+            gvk("", "v1", "Pod"),
             gvk("coordination.k8s.io", "v1", "Lease"),
         ])
     }

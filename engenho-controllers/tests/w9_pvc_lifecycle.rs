@@ -134,7 +134,14 @@ async fn a_claim_in_use_keeps_its_volume_until_its_pod_is_gone_then_both_are_rec
     assert!(env.removed_dirs().is_empty(), "{:?}", env.removed_dirs());
 
     // The pod goes: the claim goes, then its volume.
-    delete(&store, pod_key()).await;
+    store
+        .propose(ResourceCommand::delete_now(
+            pod_key(),
+            None,
+            Reason::Operator,
+        ))
+        .await
+        .unwrap();
     protection.tick().await.unwrap();
     assert!(store.get(&claim_key()).await.is_none(), "the claim is gone");
     binder.tick().await.unwrap();

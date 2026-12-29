@@ -344,6 +344,8 @@ fn build() -> Vec<LeafSpec> {
         node_manifests_dir => restart,
         leadership_timeout_seconds => M::NextBoot,
         pods_move_after_seconds => restart,
+        pods_serve_on_seconds => restart,
+        pods_replaced_within_seconds => restart,
         tls,
     });
     // The server certificate is issued in memory at every boot, so a TLS
@@ -437,6 +439,7 @@ mod tests {
         tls.cert_path = Some(PathBuf::from("/tls.crt"));
         tls.key_path = Some(PathBuf::from("/tls.key"));
         tls.extra_sans = vec!["node.example".into()];
+        config.networking.cni_config = Some(PathBuf::from("/etc/cni/net.d/10-engenho.conflist"));
         config.control.socket.path = Some(PathBuf::from("/run/engenho/control.sock"));
         config
     }

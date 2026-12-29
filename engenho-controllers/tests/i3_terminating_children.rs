@@ -80,9 +80,21 @@ async fn hold_and_delete(store: &StoreMesh, key: &ResourceKey) -> Value {
     terminating
 }
 
-/// Clear the finalizer on a Terminating object: the store removes it.
+/// Clear the finalizer on a Terminating object: the store removes it, and a
+/// pod once its machine lets it go too.
 async fn release(store: &StoreMesh, key: &ResourceKey) {
     patch(store, key, json!({"metadata": {"finalizers": []}})).await;
+    let on_a_machine = |object: Value| object.pointer("/spec/nodeName").is_some();
+    if store.get(key).await.is_some_and(on_a_machine) {
+        store
+            .propose(ResourceCommand::delete_now(
+                key.clone(),
+                None,
+                Reason::Controller,
+            ))
+            .await
+            .unwrap();
+    }
     assert!(store.get(key).await.is_none(), "{} released", key.label());
 }
 

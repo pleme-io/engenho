@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use engenho_controllers::meta::ObjectMeta;
 use engenho_controllers::placement::{DAEMONS_END, is_cordoned};
+use engenho_controllers::replicaset::MAKES_WAY;
 use engenho_controllers::silent_node::is_silent;
+use engenho_controllers::status::pod_is_ready;
 use engenho_controllers::{
     Controller, ControllerError, DeclaresReads, Effect, Reads, ReconcileOutcome, ReconcileReport,
     ReconcileResult, gvk,
@@ -31,6 +33,8 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 pub(crate) struct Leaving {
     store: Arc<StoreMesh>,
+    /// How long a pod is waited for that another may take over from.
+    replaced_within: Duration,
 }
 
 /// What a machine that leaves waits for, or that it is gone.
@@ -44,8 +48,27 @@ fn waits(what: impl Into<String>) -> Result<Seen, ControllerError> {
 }
 
 impl Leaving {
-    pub(crate) fn new(store: Arc<StoreMesh>) -> Self {
-        Self { store }
+    pub(crate) fn new(store: Arc<StoreMesh>, replaced_within: Duration) -> Self {
+        Self {
+            store,
+            replaced_within,
+        }
+    }
+
+    /// Whether `pod` still serves while its set starts another elsewhere. The
+    /// set ends it; past the bound it is evicted like any other.
+    async fn makes_way(&self, key: &ResourceKey, pod: &Value) -> Result<bool, ControllerError> {
+        let set = controlled_by(pod, "ReplicaSet");
+        if self.replaced_within.is_zero() || !set || !pod_is_ready(pod) {
+            return Ok(false);
+        }
+        if let Some(since) = said(pod, MAKES_WAY) {
+            let waited = engenho_types::time::age_since_rfc3339(since);
+            return Ok(waited.is_some_and(|waited| waited < self.replaced_within));
+        }
+        let now = engenho_types::time::now_rfc3339_utc();
+        self.annotate(key, MAKES_WAY, &now).await?;
+        Ok(true)
     }
 
     async fn see_off(&self, key: &ResourceKey, node: &Value) -> Result<Seen, ControllerError> {
@@ -53,10 +76,11 @@ impl Leaving {
             return waits("the annotation engenho.io/member, which names no member");
         };
         let members = self.store.members().await;
-        if members.len() < 2 {
+        let follows = members.iter().any(|(id, _, _)| *id == member);
+        if follows && members.len() < 2 {
             return waits("another machine: this one is the whole system");
         }
-        if said(node, SIGNS) == Some("true") && self.nobody_else_signs(key).await {
+        if follows && said(node, SIGNS) == Some("true") && self.nobody_else_signs(key).await {
             return waits("another machine that holds the system's key: no other could let one in");
         }
         if !is_cordoned(node) {
@@ -73,7 +97,11 @@ impl Leaving {
         let (daemons, movable): (Vec<_>, Vec<_>) =
             here.into_iter().partition(|(_, pod)| is_daemon(pod));
         let mut held = Vec::new();
-        for (pod, _) in movable.iter().filter(|(_, pod)| !pod.is_terminating()) {
+        for (pod, value) in movable.iter().filter(|(_, pod)| !pod.is_terminating()) {
+            if !is_silent(node) && self.makes_way(pod, value).await? {
+                held.push(format!("another pod in place of {}", pod.label()));
+                continue;
+            }
             if let Err(why) = engenho_apiserver::eviction::evict(&self.store, pod).await {
                 held.push(format!("pod {}: {why}", pod.label()));
             }
@@ -93,7 +121,7 @@ impl Leaving {
         if members.iter().any(|(id, _, votes)| *id == member && *votes) {
             return waits("somebody to take its seat");
         }
-        if members.iter().any(|(id, _, _)| *id == member) {
+        if follows {
             if let Err(why) = self.store.let_go(member).await {
                 return waits(format!("its membership to end: {why}"));
             }
@@ -179,13 +207,15 @@ pub(crate) fn runs_on(pod: &Value, node: &str) -> bool {
 }
 
 pub(crate) fn is_daemon(pod: &Value) -> bool {
+    controlled_by(pod, "DaemonSet")
+}
+
+fn controlled_by(pod: &Value, kind: &str) -> bool {
     pod.pointer("/metadata/ownerReferences")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .any(|owner| {
-            owner["kind"] == "DaemonSet" && owner["controller"].as_bool().unwrap_or_default()
-        })
+        .any(|owner| owner["kind"] == kind && owner["controller"].as_bool().unwrap_or_default())
 }
 
 impl DeclaresReads for Leaving {
@@ -239,5 +269,53 @@ impl Controller for Leaving {
                 ReconcileResult::Done
             },
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use engenho_store::InProcessRouter;
+    use engenho_store::testing::fast_config;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_machine_whose_membership_ended_is_seen_off_by_the_one_that_is_left() {
+        let store = Arc::new(
+            StoreMesh::start(
+                1,
+                "in-process://1".into(),
+                InProcessRouter::new(),
+                fast_config("leaving").unwrap(),
+            )
+            .await
+            .unwrap(),
+        );
+        store.initialize_singleton().await.unwrap();
+        assert!(store.wait_for_leadership(Duration::from_secs(3)).await);
+        let node = |name: &str| ResourceKey::cluster_scoped("", "v1", "Node", name);
+        for (name, member) in [("gone", "2"), ("left", "1")] {
+            let is = json!({
+                "apiVersion": "v1", "kind": "Node",
+                "metadata": {
+                    "name": name, "finalizers": [FINALIZER],
+                    "annotations": {MEMBER: member, SIGNS: "true"}
+                }
+            });
+            for command in [
+                ResourceCommand::put(node(name), is, Reason::Operator),
+                ResourceCommand::delete(node(name), Reason::Operator),
+            ] {
+                store.propose(command).await.unwrap();
+            }
+        }
+
+        let leaving = Leaving::new(store.clone(), Duration::ZERO);
+        for _ in 0..3 {
+            leaving.tick().await.unwrap();
+        }
+        assert!(store.get(&node("gone")).await.is_none());
+        let left = store.get(&node("left")).await.expect("the last one stays");
+        assert!(said(&left, WAITS_FOR).is_some_and(|why| why.contains("the whole system")));
     }
 }

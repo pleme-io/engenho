@@ -655,6 +655,7 @@ async fn event_kinds_through_watch_from_memory() {
         expected: None,
         reason: Reason::Operator,
         deletion_timestamp: None,
+        grace_seconds: None,
     })
     .await
     .unwrap();
