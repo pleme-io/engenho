@@ -601,7 +601,9 @@
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
           };
-        } // lib.optionalAttrs (system == "x86_64-linux") {
+        } // lib.optionalAttrs (system == "x86_64-linux") (let
+          theOneBefore = builtins.getFlake "github:pleme-io/engenho/96f715d80f1cecefeadb2a445a09a9a706199360";
+        in {
           native-cgroups-vm = import ./nix/tests/native-cgroups-vm.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
@@ -621,7 +623,12 @@
           };
           two-versions-of-engenho-share-one-system-while-it-is-upgraded = import ./nix/tests/two-versions-of-engenho-share-one-system-while-it-is-upgraded.nix {
             pkgs = pkgsFor system;
-            before = builtins.getFlake "github:pleme-io/engenho/96f715d80f1cecefeadb2a445a09a9a706199360";
+            before = theOneBefore;
+            after = self;
+          };
+          two-versions-serve-one-system-while-links-are-cut = import ./nix/tests/two-versions-serve-one-system-while-links-are-cut.nix {
+            pkgs = pkgsFor system;
+            before = theOneBefore;
             after = self;
           };
           engenhos-that-all-lost-each-other-keep-their-stores-and-their-seats = import ./nix/tests/engenhos-that-all-lost-each-other-keep-their-stores-and-their-seats.nix {
@@ -644,7 +651,7 @@
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
           };
-        });
+        }));
       }
 
       {

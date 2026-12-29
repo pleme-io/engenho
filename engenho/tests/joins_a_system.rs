@@ -20,6 +20,8 @@ struct Member {
     names: SocketAddr,
 }
 
+const LIGHT_ROOM: &str = "light_room";
+
 impl Member {
     fn start(root: &Path, name: &str, mesh: SocketAddr, seeds: &[SocketAddr]) -> Self {
         let pki = engenho_apiserver::PkiFile::dir(root);
@@ -67,11 +69,13 @@ impl Member {
             "seeds": seeds,
         });
         for (key, value) in keys.as_object().expect("the keys") {
-            shared[key] = value.clone();
+            if key != LIGHT_ROOM {
+                shared[key] = value.clone();
+            }
         }
         let (api, names) = (free_address(), free_address());
         let (data, socket) = (home.join("data"), home.join("ctl.sock"));
-        let config = serde_json::json!({
+        let mut config = serde_json::json!({
             "cluster": { "shared": shared },
             "fabric": { "quic": { "bind": mesh } },
             "networking": { "dns": "on", "dns_listen_addr": names },
@@ -92,6 +96,9 @@ impl Member {
             },
             "control": { "socket": { "path": socket } },
         });
+        if let Some(room) = keys.get(LIGHT_ROOM) {
+            config["runtime"][LIGHT_ROOM] = room.clone();
+        }
         std::fs::create_dir_all(&home).expect("a home");
         let path = home.join("engenho.yaml");
         std::fs::write(&path, config.to_string()).expect("write the config");
@@ -1164,8 +1171,15 @@ fn a_new_machine_is_ready_before_the_one_it_replaces_is_asked_to_go() {
     let root = tempfile::tempdir().expect("tempdir");
     engenho_apiserver::load_or_generate_ca(root.path()).expect("the system's CA");
     let at = free_address();
-    let one = Member::start(root.path(), "one", at, &[]);
-    let two = Member::start(root.path(), "two", free_address(), &[at]);
+    // One watch tells the whole story: with light writes it begins again when
+    // the leader goes.
+    let pki = engenho_apiserver::PkiFile::dir(root.path());
+    let kept = serde_json::json!({
+        "ca_cert_path": pki.join("ca.crt"), "ca_key_path": pki.join("ca.key"),
+        "light_room": 0,
+    });
+    let one = Member::start_with(root.path(), "one", at, &[], &kept);
+    let two = Member::start_with(root.path(), "two", free_address(), &[at], &kept);
     let began = version_of(&one.sees(NODES));
     one.make(
         NODES,
@@ -1174,10 +1188,9 @@ fn a_new_machine_is_ready_before_the_one_it_replaces_is_asked_to_go() {
             "metadata": { "name": "three" }, "spec": { "unschedulable": true }
         }),
     );
-    let pki = engenho_apiserver::PkiFile::dir(root.path());
     let keys = serde_json::json!({
         "ca_cert_path": pki.join("ca.crt"), "ca_key_path": pki.join("ca.key"),
-        "replaces": "one",
+        "replaces": "one", "light_room": 0,
     });
     let three = Member::start_with(root.path(), "three", free_address(), &[at], &keys);
     let of_three = [NODES, "/three"].concat();

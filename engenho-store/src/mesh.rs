@@ -905,6 +905,11 @@ impl StoreMesh {
                     RpcRequest::Vote(_, reply) if !gate.is_back() => {
                         drop(reply);
                     }
+                    RpcRequest::AppendEntries(rpc, reply)
+                        if !readers_for_rpc.decodes(&rpc.entries) =>
+                    {
+                        drop(reply);
+                    }
                     RpcRequest::AppendEntries(rpc, reply) => {
                         let _ = reply.send(raft_for_rpc.append_entries(rpc).await);
                     }

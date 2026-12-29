@@ -233,10 +233,12 @@ fn assert_the_next_boot_replays_nothing(data_dir: &Path, acks: &[Ack]) {
             ))
             .await
             .expect("write after the restart");
-        assert_eq!(
-            next.revision,
-            image.revision + 1,
-            "the revision is not continuous across the restart"
+        let room = config(data_dir).runtime.light_room;
+        assert!(
+            (image.revision + 1..=image.revision + 1 + room).contains(&next.revision),
+            "after {} the next write has {}, more than the numbers kept for light writes away",
+            image.revision,
+            next.revision
         );
         mesh.terminate()
             .await

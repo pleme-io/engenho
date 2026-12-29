@@ -69,6 +69,7 @@ def stages()
           native-cgroups-vm
           native-outlive-vm
           two-versions-of-engenho-share-one-system-while-it-is-upgraded
+          two-versions-serve-one-system-while-links-are-cut
           a-pod-on-one-machine-reaches-a-pod-on-another
           cri-vm
           cri-vm-crio

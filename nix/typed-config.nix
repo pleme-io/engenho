@@ -546,8 +546,8 @@ in
       lightRoom = optional types.ints.unsigned ''
         How many version numbers each kept write leaves for light ones: writes
         told to every member and never kept in the log, such as a node's
-        heartbeat. `0`, engenho's default, keeps every write. The leader's
-        setting decides. An engenho that does not know light writes refuses
+        heartbeat. engenho's default is `64`; `0` keeps every write. The
+        leader's setting decides. An engenho that does not know light writes refuses
         such a store by name: set `0` and write once before going back to one.
       '';
 

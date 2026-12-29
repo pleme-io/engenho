@@ -221,7 +221,10 @@ async fn raise_to(
     me: RaftNodeId,
     room: u64,
 ) -> Result<(), ForwardRefused> {
-    raft.client_write(LoggedCommand::proposed(ResourceCommand::Ceiling { room }))
+    // Whoever reads light entries reads this one, whatever newer rules it knows.
+    let ceiling = LoggedCommand::proposed(ResourceCommand::Ceiling { room })
+        .no_newer_than(Format::LIGHT.rules());
+    raft.client_write(ceiling)
         .await
         .map(|_| ())
         .map_err(|e| match e.forward_to_leader() {

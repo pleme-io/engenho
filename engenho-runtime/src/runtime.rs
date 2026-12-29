@@ -5770,6 +5770,34 @@ mod tests {
         (children, store)
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn light_writes_are_on_from_the_first_start() {
+        let (store, _, _) = boot_store(&read(&ephemeral_test_config())).await.unwrap();
+        assert!(store.wait_for_leadership(Duration::from_secs(5)).await);
+        let key = engenho_store::ResourceKey::namespaced(
+            "coordination.k8s.io",
+            "v1",
+            "Lease",
+            "kube-node-lease",
+            "a-node",
+        );
+        let beat = |at: u64| {
+            store.propose(engenho_store::ResourceCommand::put(
+                key.clone(),
+                serde_json::json!({"spec": {"renewTime": at}}),
+                engenho_store::Reason::Controller,
+            ))
+        };
+        beat(0).await.unwrap();
+        let before = store.last_applied_index().await;
+        for at in 1..=50 {
+            beat(at).await.unwrap();
+        }
+        let kept = store.last_applied_index().await - before;
+        assert!(kept <= 1, "{kept} of 50 heartbeats went through the log");
+        assert_eq!(store.get(&key).await.unwrap()["spec"]["renewTime"], 50);
+    }
+
     /// A Stateless driver (the catalog says so) contains its tick's panic:
     /// it keeps ticking, each panic is counted and classed as one, and its
     /// task does not end.

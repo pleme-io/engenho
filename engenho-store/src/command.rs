@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::format::Format;
 use crate::resource::{ResourceKey, ResourceValue};
 use crate::revision::{Revision, VersionMeta};
 
@@ -565,6 +566,21 @@ impl LoggedCommand {
     #[must_use]
     pub fn semantics(&self) -> ApplySemantics {
         self.semantics
+    }
+
+    /// The least a member reads that takes this entry as it was meant.
+    pub(crate) fn needs(&self) -> Format {
+        let rules = match self.semantics {
+            ApplySemantics::V0 => Format::numbered(0),
+            ApplySemantics::V1 => Format::numbered(1),
+            ApplySemantics::V2 => Format::numbered(2),
+            ApplySemantics::V3 => Format::UNSAID,
+            ApplySemantics::V4 => Format::HELD,
+        };
+        let ceiling = matches!(self.command, ResourceCommand::Ceiling { .. });
+        let light = (ceiling || self.upon.is_some()).then_some(Format::LIGHT);
+        let under = self.under.as_ref().map(|_| Format::HOLDS);
+        light.max(under).map_or(rules, |needs| rules.max(needs))
     }
 
     pub(crate) fn upon(&self) -> Option<&Upon> {

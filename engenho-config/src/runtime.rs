@@ -829,10 +829,10 @@ pub struct RuntimeConfig {
     #[serde(default = "store_warn_free_mib")]
     pub store_warn_free_mib: u64,
     /// How many version numbers each kept write leaves for light ones: writes
-    /// told to every member and never kept, such as a node's heartbeat. Zero,
-    /// the default, keeps every write in the log. The leader's setting decides,
-    /// and every member must know the setting before one turns it on.
-    #[serde(default)]
+    /// told to every member and never kept, such as a node's heartbeat. Zero
+    /// keeps every write in the log. The leader's setting decides, and it
+    /// begins once every member can read light writes.
+    #[serde(default = "light_room")]
     pub light_room: u64,
     /// The classes of write that stay in the log though `light_room` leaves
     /// numbers for them. Empty, the default, keeps none back.
@@ -983,6 +983,10 @@ pub struct RuntimeConfig {
     pub tls: TlsConfig,
 }
 
+const fn light_room() -> u64 {
+    64
+}
+
 const fn store_keep_free_mib() -> u64 {
     256
 }
@@ -1043,7 +1047,7 @@ impl TieredConfig for RuntimeConfig {
             store_shape: StoreShape::Image,
             store_keep_free_mib: store_keep_free_mib(),
             store_warn_free_mib: store_warn_free_mib(),
-            light_room: 0,
+            light_room: light_room(),
             kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
             etcd_clients: EtcdClients::Certificate,
@@ -1147,7 +1151,7 @@ impl TieredConfig for RuntimeConfig {
             store_shape: StoreShape::Image,
             store_keep_free_mib: store_keep_free_mib(),
             store_warn_free_mib: store_warn_free_mib(),
-            light_room: 0,
+            light_room: light_room(),
             kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
             etcd_clients: EtcdClients::Certificate,
@@ -1625,7 +1629,7 @@ mod tests {
             store_shape: StoreShape::Image,
             store_keep_free_mib: store_keep_free_mib(),
             store_warn_free_mib: store_warn_free_mib(),
-            light_room: 0,
+            light_room: light_room(),
             kept_classes: Vec::new(),
             kubelet_auth: KubeletAuth::Required,
             etcd_clients: EtcdClients::Certificate,

@@ -192,7 +192,7 @@ def promises()
       [
         :truth,
         "a heartbeat reaches its readers and no quorum log",
-        "A node's lease is light. A leader's lease is a decision, and is kept. Off until `runtime.light_room` leaves numbers for it."
+        "A node's lease is light. A leader's lease is a decision, and is kept."
       ],
       [
         :truth,
@@ -518,6 +518,16 @@ def promises()
         :engenho,
         "gossip stops at the edge of its system",
         "Only a member is told a word, and only a member's word is passed on; one that left is spoken of no more."
+      ],
+      [
+        :truth,
+        "light writes are on from the first start",
+        "Each kept write leaves numbers for 64 light ones, once every member reads them. A whole system that stops at once loses the light ones it was not given time to write down."
+      ],
+      [
+        :truth,
+        "two versions serve one system while links are cut",
+        "While machines are replaced, each member in turn loses one other and then all of them; every promised write is still there."
       ],
       [
         :truth,

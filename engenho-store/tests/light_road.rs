@@ -582,6 +582,31 @@ async fn a_new_rule_is_written_only_when_every_member_can_read_it() {
     until(async || renewed(&guest, "n1").await.filter(|at| *at == ROOM)).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_that_reads_light_entries_and_no_newer_rule_keeps_up() {
+    let router = InProcessRouter::new();
+    let meshes = members_of(&router, 1..=3, ROOM, &[]).await;
+    for mesh in &meshes[1..] {
+        mesh.read_only(Format::LIGHT);
+    }
+    begin(&meshes).await;
+    let led = &meshes[leader(&meshes).await];
+    assert_eq!(led.all_read().await, Format::LIGHT);
+    for at in 1..=ROOM * 2 {
+        led.propose(beat("n1", at)).await.unwrap();
+    }
+    led.propose(put(
+        namespace("kept"),
+        json!({"metadata": {"name": "kept"}}),
+    ))
+    .await
+    .unwrap();
+    for mesh in &meshes {
+        until(async || renewed(mesh, "n1").await.filter(|at| *at == ROOM * 2)).await;
+        until(async || mesh.get(&namespace("kept")).await).await;
+    }
+}
+
 #[tokio::test]
 async fn what_is_held_is_changed_only_under_its_newest_number() {
     const DUTY: &str = "places";

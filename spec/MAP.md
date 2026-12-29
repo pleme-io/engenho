@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 92 | 113 | 7 | 0 |
+| 94 | 111 | 7 | 0 |
 
 ```mermaid
 flowchart LR
@@ -296,7 +296,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 
 ```mermaid
 flowchart TD
-  trial["trial · 5<br/>what clients saw under faults is judged, and a rare failure can be played again"]
+  trial["trial · 3<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 7<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
@@ -331,10 +331,8 @@ flowchart TD
 ### trial: what clients saw under faults is judged, and a rare failure can be played again
 
 - ⚪ **a whole system runs again from one seed**. Network, clock and disk are ours in the run, so a rare failure is played again until it is understood.
-- ⚪ **two versions serve one system while links are cut**. Every release is tried beside the one before it.
 - ⚪ **each small protocol is tried in every order**. Joining, handing over and splitting have few steps, so every order of them can be walked.
 - ⚪ **the binary we ship is judged from outside**. Clients on the Kubernetes and etcd doors, faults on real machines, and a judge that we did not write.
-- ⚪ **light writes are on from the first start**. They stay off until the judge has let them pass.
 
 ### keep: a store holds far more than its memory, and comes back from a copy
 
@@ -707,7 +705,7 @@ Each is held by a test of the same name.
 | truth | The quorum commits a ceiling, numbers under it are given from memory, and a new leader starts above it. |
 | truth | A job that finished, a volume that was bound, an outside id; and a status that allows an act, such as a disruption budget. |
 | truth | The number was safe, but its memory holds what the store no longer does. |
-| truth | A node's lease is light. A leader's lease is a decision, and is kept. Off until `runtime.light_room` leaves numbers for it. |
+| truth | A node's lease is light. A leader's lease is a decision, and is kept. |
 | truth | It has not heard yet, which is not the same as silence. |
 | truth | Load, readiness and conditions are told, and told again after a loss. A kept write on the same object carries what it was made on. |
 | truth | It is light, with an hour to live. |
@@ -773,6 +771,8 @@ Each is held by a test of the same name.
 | truth | What members say of themselves goes from one to another by chance and is kept nowhere; a reader of the API never meets it. |
 | truth | A member that says nothing keeps what it holds for as long as whoever puts the writes in order hears it. |
 | engenho | Only a member is told a word, and only a member's word is passed on; one that left is spoken of no more. |
+| truth | Each kept write leaves numbers for 64 light ones, once every member reads them. A whole system that stops at once loses the light ones it was not given time to write down. |
+| truth | While machines are replaced, each member in turn loses one other and then all of them; every promised write is still there. |
 | truth | Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place. |
 | truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |

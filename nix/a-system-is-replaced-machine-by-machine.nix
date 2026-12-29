@@ -1,7 +1,8 @@
 # Every machine of a system of three is replaced, one after the other, while
 # clients write and read through all of them. With `services` they also hold a
 # watch open, and every machine asks a Service whose pods must move each time.
-{ pkgs, name, before, after, services ? false }:
+# With `cuts`, links between the members are cut while both versions serve.
+{ pkgs, name, before, after, services ? false, cuts ? false }:
 let
   inherit (pkgs) lib;
 
@@ -253,7 +254,7 @@ pkgs.testers.runNixOSTest {
     ADDRESS = json.loads('${builtins.toJSON (lib.genAttrs members (name: nodes.${name}.networking.primaryIPAddress))}')
     MACHINE = {m.name: m for m in [ant, bee, cat, dog, eel, fox]}
     K = "KUBECONFIG=/var/lib/engenho/kubeconfig timeout 20 kubectl "
-    LONGEST_WRITE = 10.0
+    LONGEST_WRITE = ${if cuts then "30.0" else "10.0"}
 
     def nodes_seen_by(machine):
         status, out = machine.execute(K + "get nodes -o json")
@@ -331,6 +332,33 @@ pkgs.testers.runNixOSTest {
     def answers_at(name):
         asked[name] = MACHINE[name].succeed("cat /var/asked/* 2>/dev/null || true").splitlines()
 
+    ${lib.optionalString cuts ''
+    cut_with_both = 0
+
+    def link(at, other, what):
+        for chain, side in [("INPUT", "-s"), ("OUTPUT", "-d")]:
+            MACHINE[at].succeed(f"${pkgs.iptables}/bin/iptables -{what} {chain} {side} {ADDRESS[other]} -j DROP")
+
+    def cut(links):
+        for at, other in links:
+            link(at, other, "I")
+        writes_go_on(20)
+        for at, other in links:
+            link(at, other, "D")
+        settled(MACHINE[links[0][0]], here, 3)
+        writes_go_on(20)
+
+    def cut_while_both_serve():
+        global cut_with_both
+        if not any(name in here for name in ${builtins.toJSON old}):
+            return
+        cut_with_both += 1
+        for name in here:
+            others = [other for other in here if other != name]
+            with subtest(f"{name} hears {others[0]} no more, then nobody"):
+                cut([(name, others[0])])
+                cut([(name, other) for other in others])
+    ''}
     for goes, comes in replaced:
         with subtest(f"{comes} comes, and {goes} goes after"):
             start(comes)
@@ -342,7 +370,11 @@ pkgs.testers.runNixOSTest {
             MACHINE[goes].shutdown()
             writes_through(here)
             writes_go_on()
+            ${lib.optionalString cuts "cut_while_both_serve()"}
 
+    ${lib.optionalString cuts ''
+    assert cut_with_both == 2, f"links were cut while both versions served: {cut_with_both}"
+    ''}
     client.succeed("touch /root/enough")
     client.wait_until_fails("systemctl is-active client.service", timeout=60)
     kept = [json.loads(line) for line in client.succeed("cat /root/kept.jsonl").splitlines()]

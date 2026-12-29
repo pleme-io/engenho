@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use openraft::{BasicNode, LogId, Raft};
+use openraft::{BasicNode, Entry, EntryPayload, LogId, Raft};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
@@ -107,6 +107,15 @@ impl Readers {
 
     pub(crate) fn own(&self) -> Format {
         Format(self.own.load(Ordering::Relaxed))
+    }
+
+    /// Whether this member can decode all of `entries`. An engenho always reads
+    /// its own forms; one that stands for an older one does not.
+    pub(crate) fn decodes(&self, entries: &[Entry<TypeConfig>]) -> bool {
+        entries.iter().all(|entry| match &entry.payload {
+            EntryPayload::Normal(command) => command.needs() <= self.own(),
+            EntryPayload::Blank | EntryPayload::Membership(_) => true,
+        })
     }
 
     pub(crate) fn read_only(&self, format: Format) {
