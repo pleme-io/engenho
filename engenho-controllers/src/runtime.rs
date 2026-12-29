@@ -49,6 +49,7 @@ impl From<&engenho_config::ControllersConfig> for RuntimeConfig {
             debounce_milliseconds: _,
             job_selector: _,
             namespace_ends: _,
+            deployment_rollouts: _,
             reconcilers: _,
             fallback_interval_seconds,
         } = top;
@@ -264,6 +265,7 @@ mod tests {
             debounce_milliseconds: 100,
             job_selector: engenho_config::JobSelector::Generated,
             namespace_ends: engenho_config::NamespaceEnds::Kept,
+            deployment_rollouts: engenho_config::DeploymentRollouts::Auto,
             reconcilers: engenho_config::ReconcilersConfig::prescribed_default(),
         };
         let runtime: RuntimeConfig = (&top).into();

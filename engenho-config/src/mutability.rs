@@ -235,6 +235,7 @@ fn build() -> Vec<LeafSpec> {
         debounce_milliseconds => restart,
         job_selector => restart,
         namespace_ends => restart,
+        deployment_rollouts => restart,
         reconcilers,
     });
     section!(

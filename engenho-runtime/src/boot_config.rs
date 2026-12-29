@@ -32,11 +32,12 @@ use std::time::Duration;
 use engenho_config::{
     ApiAudit, BatchProtobuf, CertRotation, ClosureLocalBuilds, ClusterConfig, ConsistencyConfig,
     ConsistencyTierKind, ControllerEnable, ControllersConfig, CustomResourceSchema, DatapathMode,
-    DeletionGeneration, EngenhoConfig, Fabric, HealthReasons, JobSelector, KeptClass,
-    KubeconfigVisibility, KubeletAuth, KubeletBackendKind, LegacyTeiaSection, NamespaceEnds,
-    NativeCgroups, NativeFsGroup, NativeMounts, NativeSecurity, NativeWorkloads, NetworkingConfig,
-    ReconcilersConfig, RevoadaConfig, RuntimeConfig, SchedulerConfig, SecretsAtRest, SharedCluster,
-    StoreShape, StoredCrds, TlsConfig, TopologyConfig, TopologyStrategyKind,
+    DeletionGeneration, DeploymentRollouts, EngenhoConfig, Fabric, HealthReasons, JobSelector,
+    KeptClass, KubeconfigVisibility, KubeletAuth, KubeletBackendKind, LegacyTeiaSection,
+    NamespaceEnds, NativeCgroups, NativeFsGroup, NativeMounts, NativeSecurity, NativeWorkloads,
+    NetworkingConfig, ReconcilersConfig, RevoadaConfig, RuntimeConfig, SchedulerConfig,
+    SecretsAtRest, SharedCluster, StoreShape, StoredCrds, TlsConfig, TopologyConfig,
+    TopologyStrategyKind,
 };
 
 use engenho_types::written::LightClass;
@@ -153,6 +154,8 @@ pub(crate) struct BootConfig {
     pub(crate) job_selector: JobSelector,
     /// `controllers.namespace_ends`.
     pub(crate) namespace_ends: NamespaceEnds,
+    /// `controllers.deployment_rollouts`.
+    pub(crate) deployment_rollouts: DeploymentRollouts,
     pub(crate) reconcilers: ReconcilersConfig,
     /// `networking.service_cidr`.
     pub(crate) service_cidr: String,
@@ -276,6 +279,7 @@ impl BootConfig {
             debounce_milliseconds,
             job_selector,
             namespace_ends,
+            deployment_rollouts,
             reconcilers,
         } = controllers;
 
@@ -443,6 +447,7 @@ impl BootConfig {
             debounce: Duration::from_millis(u64::from(*debounce_milliseconds)),
             job_selector: *job_selector,
             namespace_ends: *namespace_ends,
+            deployment_rollouts: *deployment_rollouts,
             reconcilers: reconcilers.clone(),
             service_cidr: service_cidr.clone(),
             datapath_mode: *datapath_mode,

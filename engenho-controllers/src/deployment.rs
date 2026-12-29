@@ -16,12 +16,12 @@
 //!   3. Pick the current one: an owned RS running an equal template
 //!      ([`current_replicaset`]). If there is none, create one, named by the
 //!      template's hash.
-//!   4. Scale the current RS to `Deployment.spec.replicas`.
-//!   5. Scale every other owned RS to 0 (revision history retained).
+//!   4. Move the current RS towards `Deployment.spec.replicas` and every
+//!      other owned RS towards 0 (revision history retained): within the
+//!      Deployment's own strategy ([`rollout`]), or all at once
+//!      ([`Rollouts`]).
 //!
-//! Skips: status updates, paused rollouts, partial-rollout
-//! strategies — those are R9.5b. The substrate's good enough to
-//! prove the controller pattern compounds.
+//! Skips: paused rollouts.
 
 use std::sync::Arc;
 
@@ -50,9 +50,90 @@ const RS_STATUS_REPLICAS: DefaultedInt = DefaultedInt::new(&["status", "replicas
 const RS_STATUS_READY: DefaultedInt = DefaultedInt::new(&["status", "readyReplicas"], 0);
 const RS_STATUS_AVAILABLE: DefaultedInt = DefaultedInt::new(&["status", "availableReplicas"], 0);
 
+/// How a changed template replaces the pods of the one before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rollouts {
+    /// As the Deployment's strategy says: new pods within `maxSurge`, old ones
+    /// taken away only while `maxUnavailable` leaves enough of them.
+    Budget,
+    /// The new count is asked for and every old one is scaled to 0 in one
+    /// step. For pods that share one machine's ports: a new one cannot be
+    /// ready while the old one holds the port.
+    AtOnce,
+}
+
+/// One `ReplicaSet` of a rollout: the count it is asked for, and how many of
+/// its pods are there and available.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Part {
+    asked: i64,
+    there: i64,
+    available: i64,
+}
+
+impl Part {
+    fn of(rs: &Value) -> Result<Self, ShapeError> {
+        let asked = REPLICAS.read(rs)?;
+        Ok(Self {
+            asked,
+            there: RS_STATUS_REPLICAS.read(rs)?,
+            // The status is written after the count: pods that are to go are
+            // not counted on.
+            available: RS_STATUS_AVAILABLE.read(rs)?.clamp(0, asked.max(0)),
+        })
+    }
+}
+
+/// The counts to ask for next: of the new `ReplicaSet`, `None` while it must
+/// not be made yet, and of each old one. Upstream's `rolloutRolling` and
+/// `rolloutRecreate`: at most `maxSurge` pods more than desired, never fewer
+/// available than `maxUnavailable` leaves, and an old pod that serves nobody
+/// goes before one that does.
+fn rollout(d: &Value, desired: i64, new: Option<Part>, old: &[Part]) -> (Option<i64>, Vec<i64>) {
+    let strategy = d.pointer("/spec/strategy");
+    if strategy.and_then(|s| s.get("type")) == Some(&json!("Recreate")) {
+        let gone = old.iter().all(|part| part.asked == 0 && part.there == 0);
+        let next = if gone {
+            Some(desired)
+        } else {
+            new.map(|part| part.asked)
+        };
+        return (next, vec![0; old.len()]);
+    }
+    let surge = strategy.and_then(|s| s.pointer("/rollingUpdate/maxSurge"));
+    let most = desired.saturating_add(scaled(surge, desired, true, 25));
+    let new = new.unwrap_or_default();
+    let of_old: i64 = old.iter().map(|part| part.asked).sum();
+    let room = (most - new.asked - of_old).max(0);
+    let next = if new.asked >= desired {
+        desired
+    } else {
+        desired.min(new.asked.saturating_add(room))
+    };
+
+    let least = desired - max_unavailable(d, desired);
+    let new_available = new.available.min(next);
+    let mut may_go = (of_old + new_available - least).max(0);
+    let mut counts: Vec<i64> = old.iter().map(|part| part.asked).collect();
+    for (count, part) in counts.iter_mut().zip(old) {
+        let idle = (part.asked - part.available).min(may_go);
+        *count -= idle;
+        may_go -= idle;
+    }
+    let available: i64 = old.iter().map(|part| part.available).sum();
+    let mut spare = (available + new_available - least).clamp(0, may_go);
+    for (count, part) in counts.iter_mut().zip(old) {
+        let gone = part.available.min(*count).min(spare);
+        *count -= gone;
+        spare -= gone;
+    }
+    (Some(next), counts)
+}
+
 pub struct DeploymentController {
     store: Arc<StoreMesh>,
     namespace: Option<String>,
+    rollouts: Rollouts,
     /// Per-Deployment isolation (`ReplicaSetCreateError` on an Item
     /// failure). The `ReplicaSet` body is built fresh, so the owner-reference
     /// write cannot meet a wrong shape today; the failure path is the
@@ -69,8 +150,16 @@ impl DeploymentController {
         Self {
             store,
             namespace,
+            rollouts: Rollouts::AtOnce,
             sweep: Sweep::new("deployment-controller", EventReason::ReplicaSetCreateError),
         }
+    }
+
+    /// Choose how a changed template replaces the pods of the one before.
+    #[must_use]
+    pub const fn with_rollouts(mut self, rollouts: Rollouts) -> Self {
+        self.rollouts = rollouts;
+        self
     }
 
     /// Build a `ReplicaSet` object from a Deployment + chosen
@@ -185,8 +274,9 @@ impl OwnedChildrenReconciler for DeploymentController {
         let current = current_replicaset(&template, owned_rs);
         let current_key = current.map(|(k, _)| k);
 
-        // Scale every owned RS but the current one to 0 (revision history
-        // retained at replicas=0) — including a second RS running an equal
+        let mut old = Vec::new();
+        // Every owned RS but the current one is on its way to 0 (revision
+        // history retained at replicas=0) — including a second RS running an equal
         // template, whose pods would otherwise run on top of the current
         // one's. An RS's absent count is the API's 1 — the count its own
         // controller runs — so an absent one is still scaled down. An RS
@@ -196,17 +286,31 @@ impl OwnedChildrenReconciler for DeploymentController {
             if current_key == Some(rs_key) {
                 continue;
             }
-            let current_replicas = match REPLICAS.read(rs_value) {
-                Ok(n) => n,
-                Err(e) => {
-                    warn_unreadable("deployment", &rs_key.label(), &e);
-                    continue;
-                }
-            };
-            if current_replicas != 0 {
+            match Part::of(rs_value) {
+                Ok(part) => old.push((rs_key, part)),
+                Err(e) => warn_unreadable("deployment", &rs_key.label(), &e),
+            }
+        }
+        let new = current.map(|(rs_key, rs)| (rs_key, Part::of(rs)));
+        let parts: Vec<Part> = old.iter().map(|(_, part)| *part).collect();
+        let (next, counts) = match (self.rollouts, &new) {
+            (Rollouts::AtOnce, _) => (Some(desired_replicas), vec![0; old.len()]),
+            // How many new pods there are is unknown, so none of the old may go.
+            (Rollouts::Budget, Some((_, Err(_)))) => {
+                (None, parts.iter().map(|part| part.asked).collect())
+            }
+            (Rollouts::Budget, _) => {
+                let new = new
+                    .as_ref()
+                    .and_then(|(_, part)| part.as_ref().ok().copied());
+                rollout(d_value, desired_replicas, new, &parts)
+            }
+        };
+        for ((rs_key, part), count) in old.iter().zip(counts) {
+            if part.asked != count {
                 commands.push(ResourceCommand::patch(
-                    rs_key.clone(),
-                    json!({"spec": {"replicas": 0}}),
+                    (*rs_key).clone(),
+                    json!({"spec": {"replicas": count}}),
                     Reason::Controller,
                 ));
             }
@@ -214,13 +318,14 @@ impl OwnedChildrenReconciler for DeploymentController {
 
         // Ensure the current-template RS exists + has the right replica
         // count.
-        match current {
-            Some((rs_key, rs_value)) => match REPLICAS.read(rs_value) {
-                Ok(current_replicas) => {
-                    if current_replicas != desired_replicas {
+        match new {
+            Some((rs_key, part)) => match part {
+                Ok(part) => {
+                    let next = next.unwrap_or(part.asked);
+                    if part.asked != next {
                         commands.push(ResourceCommand::patch(
                             rs_key.clone(),
-                            json!({"spec": {"replicas": desired_replicas}}),
+                            json!({"spec": {"replicas": next}}),
                             Reason::Controller,
                         ));
                     }
@@ -230,9 +335,10 @@ impl OwnedChildrenReconciler for DeploymentController {
             None => {
                 // The hash only NAMES the new RS. `None` is a template that
                 // cannot be serialized, which a `Value` never is.
-                if let Some((rs_name, mut rs_value)) = template
-                    .naming_hash()
-                    .and_then(|hash| Self::build_replicaset_from(d_value, hash, desired_replicas))
+                if let Some(next) = next
+                    && let Some((rs_name, mut rs_value)) = template
+                        .naming_hash()
+                        .and_then(|hash| Self::build_replicaset_from(d_value, hash, next))
                 {
                     set_owner_reference(&mut rs_value, owner_ref.clone())?;
                     // Key the RS under the PARENT Deployment's namespace —
@@ -260,32 +366,33 @@ impl OwnedChildrenReconciler for DeploymentController {
         owned_rs_after: &[(ResourceKey, Value)],
         observed_generation: i64,
     ) -> Option<Value> {
-        // Aggregate over CURRENT-template owned RS(es) — read the status
-        // the RS controller wrote. `replicas`/`ready`/`available` SUM
-        // across every current-template owned RS; `updatedReplicas` ==
-        // current-template RS replica count (single template at M0.1, so
-        // it equals `replicas`). Source of truth = the live RS status. A
-        // count that cannot be read writes no status this pass: a sum
-        // with a guessed term would be reported as observed.
+        // Read the status the RS controller wrote. `replicas`, `ready` and
+        // `available` sum across every owned RS, so a client that waits for a
+        // rollout sees the old pods still there; `updatedReplicas` counts
+        // those of the current template. A count of the current one that
+        // cannot be read writes no status this pass: a sum with a guessed
+        // term would be reported as observed.
         let template = NormalizedTemplate::of_spec_template(d_value)?;
-        let (mut replicas, mut ready, mut available) = (0_i64, 0_i64, 0_i64);
-        for (rs_key, rs) in owned_rs_after
-            .iter()
-            .filter(|(_, r)| runs_template(r, &template))
-        {
+        let (mut replicas, mut ready, mut available, mut updated) = (0_i64, 0_i64, 0_i64, 0_i64);
+        for (rs_key, rs) in owned_rs_after {
+            let is_current = runs_template(rs, &template);
             match Self::rs_status_counts(rs) {
                 Ok((r, rd, av)) => {
                     replicas = replicas.saturating_add(r);
                     ready = ready.saturating_add(rd);
                     available = available.saturating_add(av);
+                    if is_current {
+                        updated = updated.saturating_add(r);
+                    }
                 }
                 Err(e) => {
                     warn_unreadable("deployment", &rs_key.label(), &e);
-                    return None;
+                    if is_current {
+                        return None;
+                    }
                 }
             }
         }
-        let updated = replicas;
         let desired = REPLICAS.read(d_value).ok()?;
         let current_rs =
             current_replicaset(&template, owned_rs_after).and_then(|(_, rs)| rs.name());
@@ -574,6 +681,85 @@ mod tests {
         ];
         let t = NormalizedTemplate::of(&web("web:1"));
         assert_eq!(name_of(current_replicaset(&t, &owned)), Some("web-bbbb"));
+    }
+
+    /// Plays a rollout to its end: whatever was asked for is there on the next
+    /// step, and `ready` of the new pods at most are ever available.
+    fn plays(d: &Value, desired: i64, ready: i64) -> (Vec<(i64, i64)>, i64) {
+        let mut new: Option<Part> = None;
+        let mut old = Part {
+            asked: desired,
+            there: desired,
+            available: desired,
+        };
+        let mut seen = Vec::new();
+        for _ in 0..50 {
+            let (next, counts) = rollout(d, desired, new, &[old]);
+            let before = (new, old);
+            old = Part {
+                asked: counts[0],
+                there: counts[0],
+                available: counts[0],
+            };
+            if let Some(next) = next {
+                new = Some(Part {
+                    asked: next,
+                    there: next,
+                    available: new.map_or(0, |part| part.asked).min(next).min(ready),
+                });
+            }
+            let new = new.unwrap_or_default();
+            seen.push((new.asked + old.asked, new.available + old.available));
+            if before == (Some(new), old) {
+                break;
+            }
+        }
+        (seen, new.unwrap_or_default().available)
+    }
+
+    #[test]
+    fn a_rollout_never_leaves_fewer_or_makes_more_than_its_strategy_says() {
+        for desired in 0..12_i64 {
+            for surge in 0..4_i64 {
+                for unavailable in 0..4_i64 {
+                    let d = json!({"spec": {"strategy": {"rollingUpdate":
+                        {"maxSurge": surge, "maxUnavailable": unavailable}}}});
+                    let least = desired - max_unavailable(&d, desired);
+                    let (seen, end) = plays(&d, desired, i64::MAX);
+                    for (there, available) in &seen {
+                        assert!(*there <= desired + surge, "{d} {desired}: {seen:?}");
+                        assert!(*available >= least, "{d} {desired}: {seen:?}");
+                    }
+                    assert_eq!(seen.last(), Some(&(desired, desired)), "{d}: {seen:?}");
+                    assert_eq!(end, desired, "{d}: {seen:?}");
+                    let (stuck, _) = plays(&d, desired, 0);
+                    for (_, available) in &stuck {
+                        assert!(*available >= least, "none is ready: {d}: {stuck:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn old_pods_that_serve_nobody_go_first_and_recreate_waits_for_all_to_go() {
+        let part = |asked, available| Part {
+            asked,
+            there: asked,
+            available,
+        };
+        let d = json!({"spec": {}});
+        let (_, counts) = rollout(&d, 4, Some(part(1, 0)), &[part(2, 2), part(2, 0)]);
+        assert_eq!(counts, [2, 1], "one may go, and it is one that is idle");
+        let d = json!({"spec": {"strategy": {"type": "Recreate"}}});
+        assert_eq!(rollout(&d, 3, None, &[part(3, 3)]), (None, vec![0]));
+        let going = Part {
+            asked: 0,
+            there: 1,
+            available: 0,
+        };
+        assert_eq!(rollout(&d, 3, None, &[going]), (None, vec![0]));
+        assert_eq!(rollout(&d, 3, None, &[part(0, 0)]), (Some(3), vec![0]));
     }
 
     #[test]

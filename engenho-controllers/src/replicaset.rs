@@ -237,12 +237,13 @@ impl OwnedChildrenReconciler for ReplicaSetController {
                 });
             }
         } else {
-            // observed > desired — evict the excess live pods by name order
-            // (highest names first) for deterministic eviction.
+            // observed > desired — evict the excess live pods: first those that
+            // serve nobody, then by name, highest first, so that the same pods
+            // give the same answer.
             let to_delete = observed - desired;
             let mut live_sorted = live;
-            live_sorted.sort_by(|a, b| a.0.name.cmp(&b.0.name));
-            for (pod_key, _) in live_sorted.iter().rev().take(to_delete) {
+            live_sorted.sort_by_key(|(key, pod)| (pod_is_ready(pod), std::cmp::Reverse(&key.name)));
+            for (pod_key, _) in live_sorted.iter().take(to_delete) {
                 commands.push(ResourceCommand::delete(
                     (*pod_key).clone(),
                     Reason::Controller,

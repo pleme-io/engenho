@@ -525,13 +525,10 @@ async fn a_failed_statefulset_pod_is_recreated_from_the_current_template() {
 
 /// Upstream's Deployment `RollingUpdate` (default `maxSurge: 25%`,
 /// `maxUnavailable: 25%`) keeps three of four old pods while the first new
-/// one comes up. engenho scales every old `ReplicaSet` to zero at once, so a
-/// template change takes the whole Deployment down together. Not the
-/// stuck-forever defect (old pods ARE replaced), but not upstream either.
+/// one comes up.
 #[tokio::test]
-#[ignore = "gap: docs/QUALIFICATION.md row 9 (Deployment ignores maxSurge/maxUnavailable)"]
-async fn gap_a_deployment_rollout_keeps_old_pods_within_max_unavailable() {
-    use engenho_controllers::DeploymentController;
+async fn a_deployment_rollout_keeps_old_pods_within_max_unavailable() {
+    use engenho_controllers::{DeploymentController, Rollouts};
     let store = boot("r16-deploy-gap").await;
     let key = ResourceKey::namespaced("apps", "v1", "Deployment", "default", "web");
     let deploy = |image: &str| {
@@ -542,7 +539,7 @@ async fn gap_a_deployment_rollout_keeps_old_pods_within_max_unavailable() {
                                      "spec": {"containers": [{"name": "c", "image": image}]}}}})
     };
     put(&store, &key, deploy(OLD)).await;
-    let c = DeploymentController::new(store.clone(), None);
+    let c = DeploymentController::new(store.clone(), None).with_rollouts(Rollouts::Budget);
     pass(&store, &c).await;
     put(&store, &key, deploy(NEW)).await;
     pass(&store, &c).await;
@@ -558,6 +555,31 @@ async fn gap_a_deployment_rollout_keeps_old_pods_within_max_unavailable() {
         old_replicas, 3,
         "25% of 4 may be unavailable: three old replicas stay"
     );
+}
+
+/// A set that shrinks takes the pods that serve nobody first, whatever their
+/// names: taking a Ready one would leave a rollout below its budget.
+#[tokio::test]
+async fn a_replicaset_that_shrinks_keeps_its_ready_pods() {
+    use engenho_controllers::ReplicaSetController;
+    let store = boot("r16-rs-shrinks").await;
+    let key = ResourceKey::namespaced("apps", "v1", "ReplicaSet", "default", "web");
+    let set = |replicas: i64| {
+        json!({"kind": "ReplicaSet", "apiVersion": "apps/v1",
+               "metadata": {"name": "web", "namespace": "default"},
+               "spec": {"replicas": replicas, "template": {"metadata": {"labels": {"app": "web"}},
+                        "spec": {"containers": [{"name": "c", "image": OLD}]}}}})
+    };
+    put(&store, &key, set(3)).await;
+    let c = ReplicaSetController::new(store.clone(), None);
+    pass(&store, &c).await;
+    let ready = json!({"status": {"conditions": [{"type": "Ready", "status": "True"}]}});
+    patch(&store, &pod_key("web-2"), ready).await;
+    patch(&store, &key, json!({"spec": {"replicas": 1}})).await;
+    pass(&store, &c).await;
+    let left = store.list("", "v1", "Pod", Some("default")).await;
+    let left: Vec<&str> = left.iter().map(|(key, _)| key.name.as_str()).collect();
+    assert_eq!(left, ["web-2"]);
 }
 
 /// Upstream's `ReplicaSet` counts only ACTIVE pods (`FilterActivePods`

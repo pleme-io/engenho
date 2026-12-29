@@ -14,8 +14,8 @@ use engenho_apiserver::{
 use engenho_config::leaf::{flatten, nest};
 use engenho_config::mutability::{self, Mutability, RespawnSet};
 use engenho_config::{
-    CertRotation, EngenhoConfig, KubeconfigVisibility, KubeletBackendKind as CfgBackendKind,
-    ResolvedDatapath,
+    CertRotation, DeploymentRollouts as CfgRollouts, EngenhoConfig, KubeconfigVisibility,
+    KubeletBackendKind as CfgBackendKind, ResolvedDatapath,
 };
 use engenho_controllers::{
     Controller, ControllerError, ControllerType, CrdController, CronJobController,
@@ -23,7 +23,7 @@ use engenho_controllers::{
     EndpointsController, FakeRouter, GcController, Heartbeat, HorizontalPodAutoscalerController,
     IptablesRouter, IpvsRouter, JobController, NamespaceController, PANGEA_LEAF_PENDING_WORK,
     PodDisruptionBudgetController, PvBinderController, PvcProtectionController, Reads,
-    ReconcileOutcome, ReplicaSetController, ServiceRouter, ServiceRoutingController,
+    ReconcileOutcome, ReplicaSetController, Rollouts, ServiceRouter, ServiceRoutingController,
     StatefulSetController, StatusMetricsProvider, WallClock, WatchDriver, WatchDriverConfig,
     admission::{AdmissionChain, AdmissionMode, AdmissionWebhook},
     cluster_ip::{ClusterIpDefaultingWebhook, StoreServiceIpSource},
@@ -2236,6 +2236,14 @@ impl engenho_kubelet::ServiceAccountProjector for RuntimeSaProjector {
     }
 }
 
+/// How this engenho replaces a Deployment's pods (`DeploymentRollouts`).
+const fn rollouts_of(boot: &BootConfig) -> Rollouts {
+    match (boot.deployment_rollouts, boot.kubelet_backend) {
+        (CfgRollouts::AtOnce, _) | (CfgRollouts::Auto, CfgBackendKind::Native) => Rollouts::AtOnce,
+        (CfgRollouts::Budget | CfgRollouts::Auto, _) => Rollouts::Budget,
+    }
+}
+
 /// Where a POD can actually reach this engenho's apiserver.
 ///
 /// ── ★ AN UNREACHABLE ADDRESS IS WORSE THAN NO ADDRESS ─────────────────────
@@ -4386,6 +4394,7 @@ impl Parts {
             Driver::Deployment => self.watch(
                 driver,
                 DeploymentController::new(store.clone(), ns())
+                    .with_rollouts(rollouts_of(&self.boot))
                     .with_event_sink(events())
                     .with_admission(admission()),
             ),
@@ -5306,6 +5315,21 @@ mod tests {
             }
             (other, socket) => panic!("socket {socket:?}: unexpected preflight {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_rollout_keeps_its_budget_unless_pods_share_the_ports_or_it_is_turned_off() {
+        let of = |backend, asked| {
+            let mut cfg = EngenhoConfig::default();
+            cfg.runtime.kubelet_backend = backend;
+            cfg.controllers.deployment_rollouts = asked;
+            super::rollouts_of(&read(&cfg))
+        };
+        use super::{CfgBackendKind as Backend, CfgRollouts as Asked, Rollouts};
+        assert_eq!(of(Backend::Podman, Asked::default()), Rollouts::Budget);
+        assert_eq!(of(Backend::Native, Asked::default()), Rollouts::AtOnce);
+        assert_eq!(of(Backend::Native, Asked::Budget), Rollouts::Budget);
+        assert_eq!(of(Backend::Podman, Asked::AtOnce), Rollouts::AtOnce);
     }
 
     /// ★ The invariant this exists for: pods are never told an address that

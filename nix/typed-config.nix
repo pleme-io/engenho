@@ -776,6 +776,13 @@ in
         annotation has passed. `kept` (engenho's default) deletes the
         namespace; `ignored` never reads the annotation.
       '';
+      deploymentRollouts = optional (types.enum [ "auto" "budget" "at_once" ]) ''
+        How a Deployment's changed template replaces the pods of the one
+        before. `budget` keeps `maxSurge` and `maxUnavailable`, as upstream
+        does; `at_once` takes every old pod away in one step. `auto`
+        (engenho's default) is `budget`, except on the `native` backend, whose
+        pods share one machine's ports.
+      '';
       reconcilers = {
         nix = {
           enabled = optional types.bool ''
@@ -1115,6 +1122,7 @@ in
         debounce_milliseconds = cfg.controllers.debounceMilliseconds;
         job_selector = cfg.controllers.jobSelector;
         namespace_ends = cfg.controllers.namespaceEnds;
+        deployment_rollouts = cfg.controllers.deploymentRollouts;
         reconcilers = {
           nix = { inherit (cfg.controllers.reconcilers.nix) enabled orphan; };
           flux = {

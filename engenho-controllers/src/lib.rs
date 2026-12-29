@@ -145,7 +145,7 @@ pub use create_stamp::{
     CreateClock, creation_timestamp_is_unset, stamp_create_timestamp, wall_clock,
 };
 pub use daemonset::DaemonSetController;
-pub use deployment::{DeploymentController, current_replicaset};
+pub use deployment::{DeploymentController, Rollouts, current_replicaset};
 pub use dns::{
     DEFAULT_CLUSTER_DOMAIN, DnsBackend, DnsController, DnsError, DnsEvent, DnsRecord,
     InMemoryDnsZone, SrvRecord, srv_fqdn,

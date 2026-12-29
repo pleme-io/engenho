@@ -27,8 +27,29 @@ pub struct ControllersConfig {
     /// Whether a namespace whose `engenho.io/ends` has passed is deleted.
     #[serde(default)]
     pub namespace_ends: NamespaceEnds,
+    /// How a Deployment's changed template replaces the pods of the one before.
+    #[serde(default)]
+    pub deployment_rollouts: DeploymentRollouts,
     #[serde(default)]
     pub reconcilers: ReconcilersConfig,
+}
+
+/// How a Deployment's changed template replaces the pods of the one before.
+///
+/// `Budget` is upstream's behaviour: `strategy`, `maxSurge` and
+/// `maxUnavailable` are kept, so enough pods serve all the while. `AtOnce`
+/// takes every old pod away as the new ones are asked for. `Auto` is `Budget`
+/// except on the `native` backend, whose pods share one machine's ports: the
+/// new pod cannot be ready while the old one holds the port, so waiting for it
+/// would never end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum DeploymentRollouts {
+    #[default]
+    Auto,
+    Budget,
+    AtOnce,
 }
 
 /// What follows when the time in a namespace's `engenho.io/ends` annotation
@@ -179,6 +200,7 @@ impl TieredConfig for ControllersConfig {
             debounce_milliseconds: 0,
             job_selector: JobSelector::Generated,
             namespace_ends: NamespaceEnds::Kept,
+            deployment_rollouts: DeploymentRollouts::Auto,
             reconcilers: ReconcilersConfig::bare(),
         }
     }
@@ -207,6 +229,7 @@ impl TieredConfig for ControllersConfig {
             debounce_milliseconds: 50,
             job_selector: JobSelector::Generated,
             namespace_ends: NamespaceEnds::Kept,
+            deployment_rollouts: DeploymentRollouts::Auto,
             reconcilers: ReconcilersConfig::prescribed_default(),
         }
     }
@@ -231,6 +254,7 @@ impl TieredConfig for ControllersConfig {
             },
             job_selector: self.job_selector,
             namespace_ends: self.namespace_ends,
+            deployment_rollouts: self.deployment_rollouts,
             reconcilers: self.reconcilers,
         }
     }
