@@ -35,8 +35,10 @@ use crate::owned_children::{
 };
 use crate::owner::{OwnerReference, owner_ref_for};
 use crate::reads::gvk;
+use crate::rollout::{FailedPodBackoff, pod_is_failed};
 use crate::status::pod_is_ready;
 use crate::sweep::{Sweep, impl_sweep_event_sink};
+use engenho_substrate::Clock;
 use engenho_types::kind::GroupVersionKind;
 
 /// On a pod, when the machine it runs on began to leave. Its set starts
@@ -54,6 +56,10 @@ pub struct ReplicaSetController {
     /// Per-`ReplicaSet` isolation: a `ReplicaSet` whose template has the wrong
     /// shape gets a `FailedCreate` Event and the others still converge.
     sweep: Sweep,
+    /// The clock the failed-pod backoff reads.
+    clock: Arc<dyn Clock>,
+    /// How soon the failed pods of one set may be replaced again.
+    failed_backoff: FailedPodBackoff,
 }
 
 impl_sweep_event_sink!(ReplicaSetController);
@@ -66,7 +72,16 @@ impl ReplicaSetController {
             store,
             namespace,
             sweep: Sweep::new("replicaset-controller", EventReason::FailedCreate),
+            clock: Arc::new(engenho_substrate::WallClock),
+            failed_backoff: FailedPodBackoff::default(),
         }
+    }
+
+    /// Builder: the clock the failed-pod backoff reads (tests pin one).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Construct a Pod object from a `ReplicaSet`'s `spec.template`,
@@ -182,8 +197,12 @@ impl OwnedChildrenReconciler for ReplicaSetController {
         // set a replica short until its finalizers clear, and evicting it
         // again would be a delete that changes nothing while a live pod the
         // count needs gone stays (I3).
+        // A Failed pod never runs again. It is replaced, and holds its place
+        // while its set waits to try again.
+        let (failed, active): (Vec<_>, Vec<_>) =
+            live_children(owned_pods).partition(|(_, pod)| pod_is_failed(pod));
         let (going, live): (Vec<_>, Vec<_>) =
-            live_children(owned_pods).partition(|(_, pod)| makes_way(pod));
+            active.into_iter().partition(|(_, pod)| makes_way(pod));
         let observed = live.len();
         let ready = live.iter().filter(|(_, pod)| pod_is_ready(pod)).count();
         let spare = (ready + going.len()).saturating_sub(desired);
@@ -192,9 +211,24 @@ impl OwnedChildrenReconciler for ReplicaSetController {
             .take(spare)
             .map(|(key, _)| ResourceCommand::delete(key.clone(), Reason::Controller))
             .collect();
+        let uid = rs_value.uid().unwrap_or_default();
+        let mut held = failed.len();
+        if failed.is_empty() {
+            if ready >= desired {
+                self.failed_backoff.clear(uid, "");
+            }
+        } else if self.failed_backoff.admit(uid, "", self.clock.unix_ms()) {
+            held = 0;
+            commands.extend(
+                failed
+                    .iter()
+                    .map(|(key, _)| ResourceCommand::delete(key.clone(), Reason::Controller)),
+            );
+        }
+        let missing = desired.saturating_sub(observed + held);
 
         // Fixpoint — nothing to create, and nothing else to evict.
-        if observed == desired {
+        if missing == 0 && observed <= desired {
             return Ok(ReconcileDelta::from_commands(commands));
         }
 
@@ -206,7 +240,7 @@ impl OwnedChildrenReconciler for ReplicaSetController {
         };
         let pod_ns = crate::owned_children::child_namespace(rs_value, self.namespace.as_deref());
 
-        if observed < desired {
+        if missing > 0 {
             // Create the difference at the LOWEST FREE indices — NOT
             // `observed + i`. The old `observed + i` basis CLOBBERED a
             // surviving pod when a MIDDLE pod was deleted: deleting `<rs>-0`
@@ -221,7 +255,7 @@ impl OwnedChildrenReconciler for ReplicaSetController {
             // Every owned pod, Terminating ones included: a Terminating pod
             // still holds its name until its finalizers clear.
             let used = used_indices(rs_value.name(), owned_pods);
-            let free = free_indices(&used, desired - observed);
+            let free = free_indices(&used, missing);
             for idx in free {
                 let Some((pod_name, pod)) =
                     Self::build_pod_from_template(rs_value, idx, owner_ref.clone())?
@@ -262,11 +296,13 @@ impl OwnedChildrenReconciler for ReplicaSetController {
     ) -> Option<Value> {
         // Status computed from the owned pods AFTER the reconcile delta,
         // counting only the live ones (upstream `calculateStatus` over
-        // `FilterActivePods`): a Terminating pod is not a replica.
+        // `FilterActivePods`): a Terminating or Failed pod is not a replica.
         // readyReplicas counts Ready=True pods; availableReplicas ==
         // readyReplicas at M0.1 (no minReadySeconds); fullyLabeledReplicas
         // == replicas.
-        let live: Vec<&(ResourceKey, Value)> = live_children(owned_now).collect();
+        let live: Vec<&(ResourceKey, Value)> = live_children(owned_now)
+            .filter(|(_, pod)| !pod_is_failed(pod))
+            .collect();
         let replicas = i64::try_from(live.len()).unwrap_or(i64::MAX);
         let ready =
             i64::try_from(live.iter().filter(|(_, p)| pod_is_ready(p)).count()).unwrap_or(i64::MAX);

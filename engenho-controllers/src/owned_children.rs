@@ -100,7 +100,7 @@
 //! live pods (see [`live_children`]).
 
 use async_trait::async_trait;
-use engenho_store::{StoreMesh, command::ResourceCommand, resource::ResourceKey};
+use engenho_store::{ListScope, StoreMesh, command::ResourceCommand, resource::ResourceKey};
 use engenho_types::kind::GroupVersionKind;
 use serde_json::Value;
 
@@ -409,12 +409,12 @@ async fn gather_owned(
 ) -> Vec<(ResourceKey, Value)> {
     let mut owned = Vec::new();
     for ck in child_kinds {
-        let all = store.list(ck.group, ck.version, ck.kind, ns).await;
-        for (k, v) in all {
-            if is_owned_by(&v, parent_uid) {
-                owned.push((k, v));
-            }
-        }
+        let scope = ListScope::new(ck.group, ck.version, ck.kind, ns);
+        owned.extend(
+            store
+                .list_where(scope, |child| is_owned_by(child, parent_uid))
+                .await,
+        );
     }
     owned
 }

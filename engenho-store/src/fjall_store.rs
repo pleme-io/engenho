@@ -88,7 +88,7 @@ use openraft::{
     Entry, EntryPayload, LogId, OptionalSend, RaftLogReader, RaftSnapshotBuilder, SnapshotMeta,
     StorageError, StorageIOError, StoredMembership, Vote,
 };
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 use crate::at_rest::{EntryRefused, SealWrites, SecretSealer, is_envelope, is_sealed_kind};
 use crate::command::ResourceCommand;
@@ -408,16 +408,16 @@ struct FjallInner {
     news_gate: crate::light_road::NewsGate,
     /// In-RAM mirror of the state machine — hydrated on open,
     /// kept in lockstep with the disk partitions under one lock.
-    state: Mutex<MaterializedState>,
+    state: RwLock<MaterializedState>,
 }
 
-/// The ticker drives bookmarks under the SAME `Mutex<MaterializedState>`
+/// The ticker drives bookmarks under the SAME `RwLock<MaterializedState>`
 /// the apply path holds — so a bookmark + a concurrent apply can't
 /// interleave on the registry. The trait is local, so this impl on the
-/// foreign `tokio::sync::Mutex` is allowed by the orphan rule.
+/// foreign `tokio::sync::RwLock` is allowed by the orphan rule.
 impl BookmarkTickable for FjallInner {
     async fn tick_once(&self) {
-        let mut state = self.state.lock().await;
+        let mut state = self.state.write().await;
         let rev = state.catalog.revision();
         let now = tokio::time::Instant::now();
         state.watchers.tick_bookmarks(rev, now);
@@ -1108,10 +1108,10 @@ impl FjallStore {
             sealer,
             forms: std::sync::Mutex::new(forms),
             news_gate: crate::light_road::NewsGate::default(),
-            state: Mutex::new(MaterializedState::default()),
+            state: RwLock::new(MaterializedState::default()),
         };
         inner.settle(&mut state, found, &stale_seals)?;
-        inner.state = Mutex::new(state);
+        inner.state = RwLock::new(state);
         let inner = Arc::new(inner);
         // The ticker holds a Weak<FjallInner> so it never keeps the
         // store alive; it exits when the last store clone drops.
@@ -1135,14 +1135,14 @@ impl FjallStore {
     /// A leader that stopped starts as a follower. Raft would go on leading
     /// with whatever the disk still held.
     pub(crate) async fn no_longer_leads(&self) {
-        if let Some(vote) = &mut self.inner.state.lock().await.vote {
+        if let Some(vote) = &mut self.inner.state.write().await.vote {
             vote.committed = false;
         }
     }
 
     /// The newest list of members that was committed and applied here.
     pub(crate) async fn membership(&self) -> RMembership {
-        self.inner.state.lock().await.last_membership.clone()
+        self.inner.state.read().await.last_membership.clone()
     }
 
     /// From now on no write reaches this store's disk.
@@ -1154,11 +1154,11 @@ impl FjallStore {
     }
 
     pub(crate) async fn last_applied(&self) -> Option<LogId<RNodeId>> {
-        self.inner.state.lock().await.last_applied
+        self.inner.state.read().await.last_applied
     }
 
     pub async fn is_initialized(&self) -> bool {
-        let s = self.inner.state.lock().await;
+        let s = self.inner.state.read().await;
         s.vote.is_some() || s.last_applied.is_some()
     }
 
@@ -1168,7 +1168,7 @@ impl FjallStore {
         term: u64,
         always_kept: &std::collections::BTreeSet<engenho_types::written::LightClass>,
     ) -> Road<ApplyResult> {
-        let mut guard = self.inner.state.lock().await;
+        let mut guard = self.inner.state.write().await;
         let guard = &mut *guard;
         guard
             .catalog
@@ -1182,7 +1182,7 @@ impl FjallStore {
     }
 
     pub(crate) async fn hear(&self, news: crate::state::News) -> crate::state::Heard {
-        let mut guard = self.inner.state.lock().await;
+        let mut guard = self.inner.state.write().await;
         let hearing = guard.catalog.hear(news);
         let floor = guard.catalog.light_floor();
         guard.watchers.fan_told(&hearing.told, floor);
@@ -1212,7 +1212,7 @@ impl FjallStore {
             return Some(unreadable(key, fault));
         }
         let room = self.room();
-        let state = self.inner.state.lock().await;
+        let state = self.inner.state.read().await;
         if let Some((key, fault)) = state.catalog.unreadable_touched_by(cmd) {
             return Some(unreadable(key, fault));
         }
@@ -1228,14 +1228,14 @@ impl FjallStore {
     /// opened — at `open`, and by `apply` skipping entries the image already
     /// held. Zero in total means the image agreed with itself.
     pub async fn image_tripwire(&self) -> ImageTripwire {
-        self.inner.state.lock().await.tripwire.clone()
+        self.inner.state.read().await.tripwire.clone()
     }
 
     /// Run `read` over the materialized catalog under ONE guard. Durable
     /// sibling of [`crate::store::InMemoryStore::read_catalog`], whose
     /// header says why it is `pub(crate)` and what `read` should do.
     pub(crate) async fn read_catalog<R>(&self, read: impl FnOnce(&ResourceCatalog) -> R) -> R {
-        read(&self.inner.state.lock().await.catalog)
+        read(&self.inner.state.read().await.catalog)
     }
 
     /// Stop this store's bookmark ticker and wait until it has ended, so it
@@ -1258,7 +1258,7 @@ impl FjallStore {
     /// whole catalog and its 8192-entry replay ring, which is what made
     /// establishing a watch stall every concurrent write.
     pub async fn current_revision(&self) -> crate::revision::Revision {
-        self.inner.state.lock().await.catalog.revision()
+        self.inner.state.read().await.catalog.revision()
     }
 
     /// List + revision from ONE locked look, cloning only the MATCHED items.
@@ -1280,7 +1280,7 @@ impl FjallStore {
     ) {
         self.inner
             .state
-            .lock()
+            .read()
             .await
             .catalog
             .list_at_revision(crate::resource::ListScope::new(
@@ -1299,7 +1299,7 @@ impl FjallStore {
     ) -> crate::pagination::PageAtRevision {
         self.inner
             .state
-            .lock()
+            .read()
             .await
             .catalog
             .list_page_at_revision(scope, after, limit)
@@ -1308,7 +1308,7 @@ impl FjallStore {
     /// Direct catalog read by typed key (skips Raft — the local
     /// replica has the data once apply has caught up).
     pub async fn get_resource(&self, key: &ResourceKey) -> Option<crate::resource::ResourceValue> {
-        self.inner.state.lock().await.catalog.get(key).cloned()
+        self.inner.state.read().await.catalog.get(key).cloned()
     }
 
     /// Open a resumable, gap-free watch from `opts.from`. Same contract
@@ -1332,7 +1332,7 @@ impl FjallStore {
         // handle is reachable by `fan_change` — all under THIS lock, so
         // the replay→live handoff is atomic AND structurally ordered (no
         // feeder task, no second producer racing apply).
-        let mut guard = self.inner.state.lock().await;
+        let mut guard = self.inner.state.write().await;
         let state = &mut *guard;
         state.watchers.register(&state.catalog, &opts)
     }
@@ -1352,7 +1352,7 @@ impl FjallStore {
     /// Never: the live tail starts at the current revision. The `Result`
     /// matches `watch_from`.
     pub async fn watch_subscribe(&self) -> Result<WatchStream, WatchGone> {
-        let mut guard = self.inner.state.lock().await;
+        let mut guard = self.inner.state.write().await;
         let state = &mut *guard;
         Ok(state
             .watchers
@@ -1361,7 +1361,7 @@ impl FjallStore {
 
     /// Active watch subscriber count (live registry size).
     pub async fn watch_subscriber_count(&self) -> usize {
-        self.inner.state.lock().await.watchers.len()
+        self.inner.state.read().await.watchers.len()
     }
 
     /// Persist (fsync) the keyspace. Helper centralizing the verb so
@@ -1431,7 +1431,7 @@ impl FjallStore {
     /// What this member holds now, to be read while writes go on. The lock is
     /// held for a moment, or as long as one image takes to make.
     pub(crate) async fn view(&self) -> Result<View, StoreError> {
-        let state = self.inner.state.lock().await;
+        let state = self.inner.state.read().await;
         let records = match &self.inner.records {
             Some(_) if state.records_behind => {
                 return Err(StoreError::Fatal(
@@ -1500,7 +1500,7 @@ impl FjallStore {
     /// fsynced. The in-RAM copy stays marked unwritten, so a retry writes
     /// again, and the log still holds every applied entry.
     pub async fn flush(&self) -> Result<Flushed, StorageError<RNodeId>> {
-        let mut state = self.inner.state.lock().await;
+        let mut state = self.inner.state.write().await;
         if self.inner.records.is_some() {
             self.persist(write_sm_err)?;
         }
@@ -1676,7 +1676,7 @@ impl RaftLogStorage<TypeConfig> for FjallStore {
     type LogReader = Self;
 
     async fn get_log_state(&mut self) -> Result<LogState<TypeConfig>, StorageError<RNodeId>> {
-        let last_purged_log_id = { self.inner.state.lock().await.last_purged };
+        let last_purged_log_id = { self.inner.state.read().await.last_purged };
         // Last log id = the entry under the highest key in the log
         // partition, or last_purged if the log is empty.
         let last_in_log = self
@@ -1716,12 +1716,12 @@ impl RaftLogStorage<TypeConfig> for FjallStore {
             write_vote_err(&io_to_anyerror_dyn(e))
         })?;
         self.persist(write_vote_err)?;
-        self.inner.state.lock().await.vote = Some(*vote);
+        self.inner.state.write().await.vote = Some(*vote);
         Ok(())
     }
 
     async fn read_vote(&mut self) -> Result<Option<Vote<RNodeId>>, StorageError<RNodeId>> {
-        Ok(self.inner.state.lock().await.vote)
+        Ok(self.inner.state.read().await.vote)
     }
 
     async fn save_committed(
@@ -1732,12 +1732,12 @@ impl RaftLogStorage<TypeConfig> for FjallStore {
             write_sm_err(&io_to_anyerror_dyn(e))
         })?;
         self.persist(write_sm_err)?;
-        self.inner.state.lock().await.committed = committed;
+        self.inner.state.write().await.committed = committed;
         Ok(())
     }
 
     async fn read_committed(&mut self) -> Result<Option<LogId<RNodeId>>, StorageError<RNodeId>> {
-        Ok(self.inner.state.lock().await.committed)
+        Ok(self.inner.state.read().await.committed)
     }
 
     async fn append<I>(
@@ -1767,7 +1767,7 @@ impl RaftLogStorage<TypeConfig> for FjallStore {
     }
 
     async fn purge(&mut self, log_id: LogId<RNodeId>) -> Result<(), StorageError<RNodeId>> {
-        let last_purged = self.inner.state.lock().await.last_purged;
+        let last_purged = self.inner.state.read().await.last_purged;
         let span = self.purge_span(last_purged, log_id.index)?;
         let mut batch = self
             .inner
@@ -1783,7 +1783,7 @@ impl RaftLogStorage<TypeConfig> for FjallStore {
             serde_json::to_vec(&Some(log_id)).map_err(|e| write_logs_err(&e))?,
         );
         batch.commit().map_err(|e| write_logs_err(&e))?;
-        self.inner.state.lock().await.last_purged = Some(log_id);
+        self.inner.state.write().await.last_purged = Some(log_id);
         Ok(())
     }
 }
@@ -1847,7 +1847,7 @@ impl RaftSnapshotBuilder<TypeConfig> for FjallSnapshotBuilder {
     async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<RNodeId>> {
         // Held across the write: the snapshot is exactly the applied state,
         // and no apply or flush lands between reading it and writing it.
-        let mut state = self.store.inner.state.lock().await;
+        let mut state = self.store.inner.state.write().await;
         if self.store.inner.records.is_some() {
             return Ok(Snapshot {
                 meta: snapshot_of_records(&state),
@@ -1902,7 +1902,7 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
     async fn applied_state(
         &mut self,
     ) -> Result<(Option<LogId<RNodeId>>, RMembership), StorageError<RNodeId>> {
-        let state = self.inner.state.lock().await;
+        let state = self.inner.state.read().await;
         Ok((state.last_applied, state.last_membership.clone()))
     }
 
@@ -1915,7 +1915,7 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         if let Some(last) = entries.last() {
             self.inner.news_gate.before(last.log_id.index).await;
         }
-        let mut state = self.inner.state.lock().await;
+        let mut state = self.inner.state.write().await;
         let mut results = Vec::new();
         // Buffer the committed changes; we fan them to watchers AFTER
         // the fsync (durable-before-observable) but BEFORE dropping the
@@ -2104,7 +2104,7 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
             return Err(write_snapshot_err(Some(meta.signature()), &fault));
         }
         if let Some(records) = &self.inner.records {
-            let mut state = self.inner.state.lock().await;
+            let mut state = self.inner.state.write().await;
             self.inner
                 .write_records(records, &catalog, meta.last_log_id, &meta.last_membership)
                 .map_err(|e| {
@@ -2128,7 +2128,7 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         // A flush that took the lock between a lock-free write and the in-RAM
         // update would see the old state as unwritten and land it over the
         // snapshot: an image older than the snapshot beside it.
-        let mut state = self.inner.state.lock().await;
+        let mut state = self.inner.state.write().await;
         // T3.4: the snapshot keys and the image they are — the received bytes,
         // sealed under this node's key when they hold a sealed kind, as the
         // blob, `last_applied` and `last_membership` from the meta — in one
@@ -2153,7 +2153,7 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         &mut self,
     ) -> Result<Option<Snapshot<TypeConfig>>, StorageError<RNodeId>> {
         if self.inner.records.is_some() {
-            let state = self.inner.state.lock().await;
+            let state = self.inner.state.read().await;
             if state.last_applied.is_none() {
                 return Ok(None);
             }
@@ -2571,7 +2571,7 @@ mod tests {
         }
         let s2 = FjallStore::open(&dir).unwrap();
         let cat = s2.read_catalog(ResourceCatalog::clone).await;
-        let persisted_applied = s2.inner.state.lock().await.last_applied;
+        let persisted_applied = s2.inner.state.write().await.last_applied;
 
         assert_eq!(
             cat.last_applied_index,
@@ -2674,20 +2674,20 @@ mod tests {
         let dir = temp_dir("dear-image");
         let mut s = FjallStore::open(&dir).unwrap();
         s.apply([put_entry(1, "first")]).await.unwrap();
-        assert!(s.inner.state.lock().await.last_image_cost > std::time::Duration::ZERO);
+        assert!(s.inner.state.write().await.last_image_cost > std::time::Duration::ZERO);
 
-        s.inner.state.lock().await.last_image_cost = std::time::Duration::from_secs(3600);
+        s.inner.state.write().await.last_image_cost = std::time::Duration::from_secs(3600);
         for idx in 2..=201 {
             s.apply([put_entry(idx, "again")]).await.unwrap();
         }
         assert_eq!(
-            s.inner.state.lock().await.applies_since_catalog_persist,
+            s.inner.state.write().await.applies_since_catalog_persist,
             200
         );
 
-        s.inner.state.lock().await.last_image_cost = std::time::Duration::ZERO;
+        s.inner.state.write().await.last_image_cost = std::time::Duration::ZERO;
         s.apply([put_entry(202, "again")]).await.unwrap();
-        assert_eq!(s.inner.state.lock().await.applies_since_catalog_persist, 0);
+        assert_eq!(s.inner.state.write().await.applies_since_catalog_persist, 0);
     }
 
     #[tokio::test]
@@ -2772,6 +2772,23 @@ mod tests {
         );
     }
 
+    /// A read waits for a write, and never for another read.
+    #[tokio::test]
+    async fn reads_do_not_wait_for_each_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = FjallStore::open(tmp.path().join("s")).unwrap();
+        let _slow = store.inner.state.read().await;
+        let key = ResourceKey::namespaced("", "v1", "Pod", "default", "p");
+        let read = async {
+            store.get_resource(&key).await;
+            store.list_at_revision("", "v1", "Pod", None).await;
+            store.current_revision().await;
+            store.read_catalog(ResourceCatalog::len).await
+        };
+        let read = tokio::time::timeout(std::time::Duration::from_secs(5), read).await;
+        assert_eq!(read.ok(), Some(0));
+    }
+
     /// T3.9a: the live tail reads its start under the guard its registration
     /// holds. A rewind (a snapshot install) queued on the state lock right
     /// behind the subscriber lands after the whole subscription, never
@@ -2791,7 +2808,7 @@ mod tests {
         let mut store = FjallStore::open(tmp.path().join("dst")).unwrap();
         log_and_apply(&mut store, 5).await;
 
-        let held = store.inner.state.lock().await;
+        let held = store.inner.state.write().await;
         let for_tail = store.clone();
         let mut for_rewind = store.clone();
         let (tail, install) = crate::watch_backend::run_queued_behind(
@@ -2936,7 +2953,7 @@ mod tests {
         let path = dir.path().join("store");
         let store = FjallStore::open(&path).unwrap();
 
-        let apply_in_progress = store.inner.state.lock().await;
+        let apply_in_progress = store.inner.state.write().await;
         assert!(
             crate::watch_backend::await_strong_count(&store.inner, 2).await,
             "precondition: the ticker upgraded its Weak and is parked on the state lock"
@@ -3014,7 +3031,7 @@ mod tests {
     /// The snapshot write a release before T3.4 made: the snapshot's data,
     /// meta and counter, and NOT the catalog blob or `last_applied`.
     async fn build_snapshot_as_before_t3_4(s: &FjallStore) -> RSnapshotMeta {
-        let mut state = s.inner.state.lock().await;
+        let mut state = s.inner.state.write().await;
         let bytes = serde_json::to_vec(&state.catalog).unwrap();
         state.snapshot_index += 1;
         let meta = SnapshotMeta {
@@ -3115,7 +3132,7 @@ mod tests {
         // An apply is running: both the flush and the install queue behind
         // it, the flush first. Current-thread runtime, so each spawned task
         // runs to its first wait before the test task resumes.
-        let apply_in_progress = dst.inner.state.lock().await;
+        let apply_in_progress = dst.inner.state.write().await;
         let flusher = tokio::spawn({
             let d = dst.clone();
             async move { d.flush().await }
@@ -3451,7 +3468,10 @@ mod tests {
 
         let reopened = FjallStore::open(&dir).expect("open must not refuse the boot");
         assert_eq!(reopened.current_revision().await, blob_at);
-        assert_eq!(reopened.inner.state.lock().await.last_applied, blob_applied);
+        assert_eq!(
+            reopened.inner.state.write().await.last_applied,
+            blob_applied
+        );
         assert_eq!(
             reopened
                 .image_tripwire()
@@ -3666,7 +3686,7 @@ mod tests {
         let grown_by_one_write = async |shape: StoreShape| {
             let mut s = open_as(&tmp.path().join(format!("{shape:?}")), shape);
             log_and_apply(&mut s, HELD).await;
-            s.inner.state.lock().await.last_image_cost = std::time::Duration::ZERO;
+            s.inner.state.write().await.last_image_cost = std::time::Duration::ZERO;
             let before = s.inner.keyspace.write_buffer_size();
             for idx in 1..=64 {
                 s.apply(vec![put_entry(u64::try_from(HELD).unwrap() + idx, "again")])
@@ -3784,7 +3804,7 @@ mod tests {
         let mut s = open_as(&dir, StoreShape::Records);
         s.apply(vec![put_entry(1, "kept")]).await.unwrap();
         {
-            let mut state = s.inner.state.lock().await;
+            let mut state = s.inner.state.write().await;
             let EntryPayload::Normal(logged) = put_entry(2, "unlanded").payload else {
                 unreachable!()
             };

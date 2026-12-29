@@ -234,6 +234,46 @@ pub fn pod_is_failed(pod: &Value) -> bool {
     pod.pointer("/status/phase").and_then(Value::as_str) == Some("Failed")
 }
 
+/// Backoff before the failed pods of one place are replaced again: upstream's
+/// `failedPodsBackoff` (1 s doubling to 15 min), keyed by the set's uid and the
+/// place in it (a `DaemonSet`'s node; `""` for the whole of a `ReplicaSet`).
+/// The first failure is replaced at once; a place that is Ready is forgiven.
+#[derive(Debug, Default)]
+pub(crate) struct FailedPodBackoff {
+    entries: std::sync::Mutex<std::collections::BTreeMap<(String, String), (u32, u64)>>,
+}
+
+impl FailedPodBackoff {
+    const INITIAL_MS: u64 = 1_000;
+    const MAX_MS: u64 = 15 * 60 * 1_000;
+
+    /// Whether a failed pod at `place` may be deleted at `now_ms`; records the
+    /// deletion when it may.
+    pub(crate) fn admit(&self, set: &str, place: &str, now_ms: u64) -> bool {
+        let Ok(mut entries) = self.entries.lock() else {
+            return true;
+        };
+        let key = (set.to_string(), place.to_string());
+        let admit = entries.get(&key).is_none_or(|&(n, last)| {
+            let wait = Self::INITIAL_MS
+                .saturating_mul(1u64 << (n.saturating_sub(1)).min(20))
+                .min(Self::MAX_MS);
+            now_ms.saturating_sub(last) >= wait
+        });
+        if admit {
+            let n = entries.get(&key).map_or(0, |&(n, _)| n);
+            entries.insert(key, (n.saturating_add(1), now_ms));
+        }
+        admit
+    }
+
+    pub(crate) fn clear(&self, set: &str, place: &str) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.remove(&(set.to_string(), place.to_string()));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

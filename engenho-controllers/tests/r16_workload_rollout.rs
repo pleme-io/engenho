@@ -582,14 +582,11 @@ async fn a_replicaset_that_shrinks_keeps_its_ready_pods() {
     assert_eq!(left, ["web-2"]);
 }
 
-/// Upstream's `ReplicaSet` counts only ACTIVE pods (`FilterActivePods`
-/// excludes `Failed` and `Succeeded`), so a failed replica is replaced.
-/// engenho counts a `Failed` pod as a replica and never replaces it. Left
-/// unfixed on purpose until a terminated-pod GC exists: replacing without
-/// one would accumulate a failed pod per retry.
+/// Upstream's `ReplicaSet` counts only ACTIVE pods (`FilterActivePods` leaves
+/// out `Failed`), so a failed replica is replaced: at once the first time, and
+/// later each time after that, so a pod that always fails makes no storm.
 #[tokio::test]
-#[ignore = "gap: docs/QUALIFICATION.md row 10 (ReplicaSet counts Failed pods as replicas)"]
-async fn gap_a_replicaset_replaces_a_failed_replica() {
+async fn a_replicaset_replaces_a_failed_replica() {
     use engenho_controllers::ReplicaSetController;
     let store = boot("r16-rs-gap").await;
     let key = ResourceKey::namespaced("apps", "v1", "ReplicaSet", "default", "web");
@@ -602,7 +599,8 @@ async fn gap_a_replicaset_replaces_a_failed_replica() {
                         "spec": {"containers": [{"name": "c", "image": OLD}]}}}}),
     )
     .await;
-    let c = ReplicaSetController::new(store.clone(), None);
+    let clock = std::sync::Arc::new(engenho_substrate::FrozenClock::at(1_000));
+    let c = ReplicaSetController::new(store.clone(), None).with_clock(clock.clone());
     pass(&store, &c).await;
     let pods = store.list("", "v1", "Pod", Some("default")).await;
     assert_eq!(pods.len(), 1, "premise");
@@ -615,4 +613,20 @@ async fn gap_a_replicaset_replaces_a_failed_replica() {
         .filter(|(_, p)| p.pointer("/status/phase") != Some(&json!("Failed")))
         .count();
     assert_eq!(active, 1, "a failed replica is replaced");
+
+    let pods = store.list("", "v1", "Pod", Some("default")).await;
+    let [(second, _)] = pods.as_slice() else {
+        panic!("the failed pod is gone: {pods:?}");
+    };
+    let second = second.clone();
+    patch(&store, &second, json!({"status": {"phase": "Failed"}})).await;
+    pass(&store, &c).await;
+    let pods = store.list("", "v1", "Pod", Some("default")).await;
+    assert_eq!(pods.len(), 1, "it waits before it tries again");
+    assert_eq!(pods[0].0, second);
+    clock.advance(1_000);
+    pass(&store, &c).await;
+    let pods = store.list("", "v1", "Pod", Some("default")).await;
+    assert_eq!(pods.len(), 1);
+    assert_ne!(pods[0].0, second, "and then it does");
 }

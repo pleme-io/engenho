@@ -475,7 +475,8 @@ pub trait ResourceHandler: Send + Sync + 'static {
     /// DELETE a resource. Returns the response BODY as the K8s wire
     /// contract requires — the deleted object when one existed (so kubectl
     /// can decode + discard it), or a `metav1.Status{status:"Success"}`
-    /// when the name was already absent (idempotent no-op). NEVER `()`:
+    /// when it cannot be shown. A name that is not there is
+    /// [`ApiError::NotFound`], as upstream answers. NEVER `()`:
     /// an empty body crashes kubectl's `json.Unmarshal([]byte{})`.
     /// `user_info` is the authenticated identity threaded into admission.
     async fn delete(
@@ -491,8 +492,7 @@ pub trait ResourceHandler: Send + Sync + 'static {
     /// what becomes of what the object made. [`Removal::default`] is
     /// [`Self::delete`].
     ///
-    /// Returns the response BODY (deleted object, or Status-Success when
-    /// the name was absent) — same contract as [`Self::delete`].
+    /// Returns the response BODY — same contract as [`Self::delete`].
     /// `user_info` is the authenticated identity threaded into admission.
     async fn delete_with_precondition(
         &self,
@@ -526,8 +526,14 @@ pub trait ResourceHandler: Send + Sync + 'static {
         let (items, rv) = self.list_at(namespace, sel).await?;
         for item in &items {
             if let Some(name) = item.pointer("/metadata/name").and_then(Value::as_str) {
-                self.delete_with_precondition(namespace, name, how, user_info, dry_run)
-                    .await?;
+                match self
+                    .delete_with_precondition(namespace, name, how, user_info, dry_run)
+                    .await
+                {
+                    // Someone else deleted it since it was listed.
+                    Ok(_) | Err(ApiError::NotFound(_)) => {}
+                    Err(e) => return Err(e),
+                }
             }
         }
         Ok(self.list_response(items, rv, None, None))
@@ -1587,6 +1593,11 @@ impl ResourceHandler for StoreBackedHandler {
         dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         let key = self.key(namespace, name)?;
+        // A value this node cannot open is there and can be deleted: only one
+        // that is not there at all is not found.
+        if self.store.get(&key).await.is_none() && self.store.secret_fault(&key).await.is_none() {
+            return Err(ApiError::NotFound(format!("{}/{}", self.kind, name)));
+        }
         // Admission runs at the API boundary BEFORE the store proposal so
         // a policy can block deletes. The Delete body is None; any Mutate
         // value is ignored (delete has no body to rewrite). The authenticated
@@ -1655,8 +1666,8 @@ impl ResourceHandler for StoreBackedHandler {
         //   * object existed + removed → the removed object exactly as it
         //     was, through the SAME `inject_type_meta` path GET uses
         //     (renders cleanly as json OR protobuf — its GVK is in the pool).
-        //   * object absent (idempotent no-op) → a typed
-        //     `metav1.Status{status:"Success"}`. Never an empty body.
+        //   * object there but not readable, or gone since it was looked for →
+        //     a typed `metav1.Status{status:"Success"}`. Never an empty body.
         if result.op == ResourceOp::DeletionPending {
             // The store kept the object Terminating; surface the live
             // (stamped) object so kubectl shows the deletionTimestamp.

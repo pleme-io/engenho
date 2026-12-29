@@ -1858,6 +1858,20 @@ impl ResourceCatalog {
         (items, self.revision())
     }
 
+    /// The items of `scope` that `keep` says yes to. Only those are cloned.
+    #[must_use]
+    pub fn list_where(
+        &self,
+        scope: ListScope<'_>,
+        keep: impl Fn(&ResourceValue) -> bool,
+    ) -> Vec<(ResourceKey, ResourceValue)> {
+        scope
+            .range(&self.resources, None)
+            .filter(|(_, (v, _))| keep(v))
+            .map(|(k, (v, _))| (k.clone(), v.clone()))
+            .collect()
+    }
+
     /// One page of resources matching (group, version, kind), optionally
     /// namespace-scoped, in total [`ResourceKey`] order — the
     /// range-pagination primitive (etcd consistent-list semantics).

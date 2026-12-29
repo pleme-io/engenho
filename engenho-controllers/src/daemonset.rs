@@ -70,7 +70,7 @@ use crate::owned_children::{
 use crate::owner::{OwnerReference, owner_ref_for};
 use crate::placement::{DaemonPlace, daemon_place, daemon_tolerations};
 use crate::reads::gvk;
-use crate::rollout::{TemplateRevision, UpdateStrategy, pod_is_failed};
+use crate::rollout::{FailedPodBackoff, TemplateRevision, UpdateStrategy, pod_is_failed};
 use crate::status::pod_is_ready;
 use crate::sweep::{Sweep, impl_sweep_event_sink};
 use engenho_substrate::Clock;
@@ -472,46 +472,6 @@ fn rolling_deletions<'o>(
     let room = budget.saturating_sub(unavailable + replace_now.len());
     replace_now.extend(candidates.into_iter().take(room));
     replace_now
-}
-
-/// Per-node backoff before a failed daemon pod is deleted again: upstream's
-/// `failedPodsBackoff` (1 s doubling to 15 min), keyed by `DaemonSet` uid and
-/// node. The first failure on a node is replaced at once; a node whose pod
-/// comes up Ready is forgiven.
-#[derive(Debug, Default)]
-struct FailedPodBackoff {
-    entries: std::sync::Mutex<std::collections::BTreeMap<(String, String), (u32, u64)>>,
-}
-
-impl FailedPodBackoff {
-    const INITIAL_MS: u64 = 1_000;
-    const MAX_MS: u64 = 15 * 60 * 1_000;
-
-    /// Whether a failed pod on `node` may be deleted at `now_ms`; records the
-    /// deletion when it may.
-    fn admit(&self, ds_uid: &str, node: &str, now_ms: u64) -> bool {
-        let Ok(mut entries) = self.entries.lock() else {
-            return true;
-        };
-        let key = (ds_uid.to_string(), node.to_string());
-        let admit = entries.get(&key).is_none_or(|&(n, last)| {
-            let wait = Self::INITIAL_MS
-                .saturating_mul(1u64 << (n.saturating_sub(1)).min(20))
-                .min(Self::MAX_MS);
-            now_ms.saturating_sub(last) >= wait
-        });
-        if admit {
-            let n = entries.get(&key).map_or(0, |&(n, _)| n);
-            entries.insert(key, (n.saturating_add(1), now_ms));
-        }
-        admit
-    }
-
-    fn clear(&self, ds_uid: &str, node: &str) {
-        if let Ok(mut entries) = self.entries.lock() {
-            entries.remove(&(ds_uid.to_string(), node.to_string()));
-        }
-    }
 }
 
 #[cfg(test)]

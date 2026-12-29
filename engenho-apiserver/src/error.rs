@@ -291,7 +291,7 @@ struct RetryAfterDetails {
 
 /// A typed K8s `Status` SUCCESS object — the `metav1.Status{status:"Success"}`
 /// shape kube-apiserver returns from a DELETE that had no object to hand
-/// back (an idempotent delete of an already-absent name). DISTINCT from
+/// back (one this node cannot read). DISTINCT from
 /// [`K8sStatus`] (the failure shape): no `code`, no `reason`/`message`,
 /// `status:"Success"`, and a `details{name,kind}` block naming the target.
 /// Built with serde, never `format!()` of JSON (TYPED EMISSION).
@@ -342,8 +342,7 @@ struct TooLargeCause {
 }
 
 /// Build the typed `metav1.Status{status:"Success"}` value DELETE returns
-/// when there was no object to hand back (idempotent delete of an absent
-/// name). kubectl's delete codepath decodes this body and treats it as a
+/// when there was no object to hand back (one this node cannot read). kubectl's delete codepath decodes this body and treats it as a
 /// clean success — it is NEVER the empty body that crashes
 /// `json.Unmarshal([]byte{})`.
 ///

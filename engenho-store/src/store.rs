@@ -18,7 +18,7 @@ use openraft::{
     Entry, EntryPayload, LogId, OptionalSend, RaftLogReader, RaftSnapshotBuilder, SnapshotMeta,
     StorageError, StorageIOError, StoredMembership, Vote,
 };
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 use crate::owned_task::TaskStop;
 use crate::state::{ResourceCatalog, Road};
@@ -33,7 +33,7 @@ const WATCH_CHANNEL_CAPACITY: usize = crate::watch_backend::WATCH_CHANNEL_CAPACI
 
 #[derive(Clone)]
 pub struct InMemoryStore {
-    inner: Arc<Mutex<Inner>>,
+    inner: Arc<RwLock<Inner>>,
     /// Store-level bookmark ticker — one per store, driving the
     /// per-watcher bookmark cadence under the catalog lock. `Arc` so
     /// every clone of the store shares (and keeps alive) the single
@@ -45,8 +45,8 @@ pub struct InMemoryStore {
 
 impl Default for InMemoryStore {
     fn default() -> Self {
-        let inner = Arc::new(Mutex::new(Inner::default()));
-        // The ticker holds a Weak<Mutex<Inner>> so it never keeps the
+        let inner = Arc::new(RwLock::new(Inner::default()));
+        // The ticker holds a Weak<RwLock<Inner>> so it never keeps the
         // store alive; it exits when the last store clone drops.
         let ticker = BookmarkTicker::spawn(Arc::downgrade(&inner));
         Self {
@@ -74,13 +74,13 @@ struct Inner {
     watchers: WatcherRegistry,
 }
 
-/// The ticker drives bookmarks under the SAME `Mutex<Inner>` the apply
+/// The ticker drives bookmarks under the SAME `RwLock<Inner>` the apply
 /// path holds — so a bookmark + a concurrent apply can't interleave on
 /// the registry. The trait is local, so this impl on the foreign
-/// `tokio::sync::Mutex` is allowed by the orphan rule.
-impl BookmarkTickable for Mutex<Inner> {
+/// `tokio::sync::RwLock` is allowed by the orphan rule.
+impl BookmarkTickable for RwLock<Inner> {
     async fn tick_once(&self) {
-        let mut guard = self.lock().await;
+        let mut guard = self.write().await;
         let rev = guard.catalog.revision();
         let now = tokio::time::Instant::now();
         guard.watchers.tick_bookmarks(rev, now);
@@ -98,7 +98,7 @@ impl InMemoryStore {
         term: u64,
         always_kept: &std::collections::BTreeSet<engenho_types::written::LightClass>,
     ) -> Road<ApplyResult> {
-        let mut guard = self.inner.lock().await;
+        let mut guard = self.inner.write().await;
         let guard = &mut *guard;
         guard
             .catalog
@@ -112,7 +112,7 @@ impl InMemoryStore {
     }
 
     pub(crate) async fn hear(&self, news: crate::state::News) -> crate::state::Heard {
-        let mut guard = self.inner.lock().await;
+        let mut guard = self.inner.write().await;
         let hearing = guard.catalog.hear(news);
         let floor = guard.catalog.light_floor();
         guard.watchers.fan_told(&hearing.told, floor);
@@ -149,7 +149,7 @@ impl InMemoryStore {
     ///   catalog's compaction watermark.
     pub async fn watch_from(&self, opts: WatchOpts) -> Result<WatchStream, WatchGone> {
         // ── under the catalog lock ─────────────────────────────────
-        let mut guard = self.inner.lock().await;
+        let mut guard = self.inner.write().await;
         // Reborrow the guard once so the catalog (shared) and the registry
         // (mutable) split as two fields of one `&mut Inner`. `register`
         // reads replay + boundary from the catalog, then enqueues the entire
@@ -172,7 +172,7 @@ impl InMemoryStore {
     /// takes, so it should filter and clone, and leave rendering to the
     /// caller after the guard drops.
     pub(crate) async fn read_catalog<R>(&self, read: impl FnOnce(&ResourceCatalog) -> R) -> R {
-        read(&self.inner.lock().await.catalog)
+        read(&self.inner.read().await.catalog)
     }
 
     /// The current MVCC revision, read under the lock WITHOUT cloning.
@@ -186,12 +186,12 @@ impl InMemoryStore {
     /// under the same lock `apply` needs, it stalled writes for tens of
     /// seconds while burning ~2 cores. Flux opens dozens of watches.
     pub async fn current_revision(&self) -> crate::revision::Revision {
-        self.inner.lock().await.catalog.revision()
+        self.inner.read().await.catalog.revision()
     }
 
     /// The newest list of members that was committed and applied here.
     pub(crate) async fn membership(&self) -> StoredMembership<RaftNodeId, openraft::BasicNode> {
-        self.inner.lock().await.last_membership.clone()
+        self.inner.read().await.last_membership.clone()
     }
 
     /// List + revision from ONE locked look at the catalog, cloning only the
@@ -226,7 +226,7 @@ impl InMemoryStore {
         crate::revision::Revision,
     ) {
         self.inner
-            .lock()
+            .read()
             .await
             .catalog
             .list_at_revision(crate::resource::ListScope::new(
@@ -245,7 +245,7 @@ impl InMemoryStore {
         limit: usize,
     ) -> crate::pagination::PageAtRevision {
         self.inner
-            .lock()
+            .read()
             .await
             .catalog
             .list_page_at_revision(scope, after, limit)
@@ -257,7 +257,7 @@ impl InMemoryStore {
         &self,
         key: &crate::resource::ResourceKey,
     ) -> Option<crate::resource::ResourceValue> {
-        self.inner.lock().await.catalog.get(key).cloned()
+        self.inner.read().await.catalog.get(key).cloned()
     }
 
     /// Subscribe to the LIVE-TAIL watch stream (the compatibility shim
@@ -279,7 +279,7 @@ impl InMemoryStore {
     /// ahead of the catalog nor below its compaction watermark. The
     /// `Result` matches `watch_from`'s signature.
     pub async fn watch_subscribe(&self) -> Result<WatchStream, WatchGone> {
-        let mut guard = self.inner.lock().await;
+        let mut guard = self.inner.write().await;
         let inner = &mut *guard;
         Ok(inner
             .watchers
@@ -289,7 +289,7 @@ impl InMemoryStore {
     /// Active watch subscriber count (live registry size). Useful for
     /// telemetry + test instrumentation.
     pub async fn watch_subscriber_count(&self) -> usize {
-        self.inner.lock().await.watchers.len()
+        self.inner.read().await.watchers.len()
     }
 }
 
@@ -302,7 +302,7 @@ impl RaftLogReader<TypeConfig> for InMemoryStore {
         &mut self,
         range: RB,
     ) -> Result<Vec<Entry<TypeConfig>>, StorageError<RaftNodeId>> {
-        let guard = self.inner.lock().await;
+        let guard = self.inner.read().await;
         let entries: Vec<Entry<TypeConfig>> =
             guard.log.range(range).map(|(_, e)| e.clone()).collect();
         Ok(entries)
@@ -317,7 +317,7 @@ impl RaftLogStorage<TypeConfig> for InMemoryStore {
     type LogReader = Self;
 
     async fn get_log_state(&mut self) -> Result<LogState<TypeConfig>, StorageError<RaftNodeId>> {
-        let guard = self.inner.lock().await;
+        let guard = self.inner.read().await;
         let last_purged_log_id = guard.last_purged;
         let last_log_id = guard
             .log
@@ -336,26 +336,26 @@ impl RaftLogStorage<TypeConfig> for InMemoryStore {
     }
 
     async fn save_vote(&mut self, vote: &Vote<RaftNodeId>) -> Result<(), StorageError<RaftNodeId>> {
-        self.inner.lock().await.vote = Some(*vote);
+        self.inner.write().await.vote = Some(*vote);
         Ok(())
     }
 
     async fn read_vote(&mut self) -> Result<Option<Vote<RaftNodeId>>, StorageError<RaftNodeId>> {
-        Ok(self.inner.lock().await.vote)
+        Ok(self.inner.read().await.vote)
     }
 
     async fn save_committed(
         &mut self,
         committed: Option<LogId<RaftNodeId>>,
     ) -> Result<(), StorageError<RaftNodeId>> {
-        self.inner.lock().await.committed = committed;
+        self.inner.write().await.committed = committed;
         Ok(())
     }
 
     async fn read_committed(
         &mut self,
     ) -> Result<Option<LogId<RaftNodeId>>, StorageError<RaftNodeId>> {
-        Ok(self.inner.lock().await.committed)
+        Ok(self.inner.read().await.committed)
     }
 
     async fn append<I>(
@@ -367,7 +367,7 @@ impl RaftLogStorage<TypeConfig> for InMemoryStore {
         I: IntoIterator<Item = Entry<TypeConfig>> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
-        let mut guard = self.inner.lock().await;
+        let mut guard = self.inner.write().await;
         for e in entries {
             let idx = e.log_id.index;
             guard.log.insert(idx, e);
@@ -381,13 +381,13 @@ impl RaftLogStorage<TypeConfig> for InMemoryStore {
         &mut self,
         log_id: LogId<RaftNodeId>,
     ) -> Result<(), StorageError<RaftNodeId>> {
-        let mut guard = self.inner.lock().await;
+        let mut guard = self.inner.write().await;
         guard.log.retain(|&idx, _| idx < log_id.index);
         Ok(())
     }
 
     async fn purge(&mut self, log_id: LogId<RaftNodeId>) -> Result<(), StorageError<RaftNodeId>> {
-        let mut guard = self.inner.lock().await;
+        let mut guard = self.inner.write().await;
         guard.last_purged = Some(log_id);
         guard.log.retain(|&idx, _| idx > log_id.index);
         Ok(())
@@ -405,7 +405,7 @@ pub struct InMemorySnapshotBuilder {
 
 impl RaftSnapshotBuilder<TypeConfig> for InMemorySnapshotBuilder {
     async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<RaftNodeId>> {
-        let mut guard = self.store.inner.lock().await;
+        let mut guard = self.store.inner.write().await;
         let last_applied = guard.last_applied;
         let last_membership = guard.last_membership.clone();
         let catalog_bytes = serde_json::to_vec(&guard.catalog).map_err(|e| StorageError::IO {
@@ -450,7 +450,7 @@ impl RaftStateMachine<TypeConfig> for InMemoryStore {
         ),
         StorageError<RaftNodeId>,
     > {
-        let guard = self.inner.lock().await;
+        let guard = self.inner.read().await;
         Ok((guard.last_applied, guard.last_membership.clone()))
     }
 
@@ -463,7 +463,7 @@ impl RaftStateMachine<TypeConfig> for InMemoryStore {
         if let Some(last) = entries.last() {
             self.news_gate.before(last.log_id.index).await;
         }
-        let mut guard = self.inner.lock().await;
+        let mut guard = self.inner.write().await;
         let mut results = Vec::new();
         for entry in entries {
             let log_id = entry.log_id;
@@ -534,7 +534,7 @@ impl RaftStateMachine<TypeConfig> for InMemoryStore {
             serde_json::from_slice(&bytes).map_err(|e| StorageError::IO {
                 source: StorageIOError::read_snapshot(Some(meta.signature()), &e),
             })?;
-        let mut guard = self.inner.lock().await;
+        let mut guard = self.inner.write().await;
         guard.catalog = catalog;
         guard.last_applied = meta.last_log_id;
         guard.last_membership = meta.last_membership.clone();
@@ -544,7 +544,7 @@ impl RaftStateMachine<TypeConfig> for InMemoryStore {
     async fn get_current_snapshot(
         &mut self,
     ) -> Result<Option<Snapshot<TypeConfig>>, StorageError<RaftNodeId>> {
-        let guard = self.inner.lock().await;
+        let guard = self.inner.read().await;
         Ok(guard.snapshot.as_ref().map(clone_snapshot))
     }
 }
@@ -622,6 +622,22 @@ mod tests {
         }
     }
 
+    /// A read waits for a write, and never for another read.
+    #[tokio::test]
+    async fn reads_do_not_wait_for_each_other() {
+        let store = InMemoryStore::new();
+        let _slow = store.inner.read().await;
+        let key = ResourceKey::namespaced("", "v1", "Pod", "default", "p");
+        let read = async {
+            store.get_resource(&key).await;
+            store.list_at_revision("", "v1", "Pod", None).await;
+            store.current_revision().await;
+            store.read_catalog(ResourceCatalog::len).await
+        };
+        let read = tokio::time::timeout(std::time::Duration::from_secs(5), read).await;
+        assert_eq!(read.ok(), Some(0));
+    }
+
     /// T3.9a: the live tail reads its start under the guard its registration
     /// holds. A rewind (a snapshot install) queued on the catalog lock right
     /// behind the subscriber lands after the whole subscription, never
@@ -640,7 +656,7 @@ mod tests {
             .await
             .unwrap();
 
-        let held = store.inner.lock().await;
+        let held = store.inner.write().await;
         let for_tail = store.clone();
         let mut for_rewind = store.clone();
         let (tail, install) = crate::watch_backend::run_queued_behind(
@@ -668,7 +684,7 @@ mod tests {
     #[tokio::test]
     async fn quiesce_bookmarks_releases_a_ticker_parked_on_the_catalog_lock() {
         let store = InMemoryStore::new();
-        let apply_in_progress = store.inner.lock().await;
+        let apply_in_progress = store.inner.write().await;
         assert!(
             crate::watch_backend::await_strong_count(&store.inner, 2).await,
             "precondition: the ticker upgraded its Weak and is parked on the lock"

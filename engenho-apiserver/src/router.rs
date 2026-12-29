@@ -1869,8 +1869,8 @@ async fn do_delete(
     dry_run: DryRun,
 ) -> Result<Response, ApiError> {
     // The K8s DELETE wire returns a NON-empty typed body (the deleted
-    // object, or a `metav1.Status{status:"Success"}` when the name was
-    // absent). An empty 200 crashes kubectl's `json.Unmarshal([]byte{})`
+    // object, or a `metav1.Status{status:"Success"}` when it cannot be
+    // shown). An empty 200 crashes kubectl's `json.Unmarshal([]byte{})`
     // ("unexpected end of JSON input"). This is the SAME content-negotiated
     // emission chokepoint create/get use — zero new serialization code.
     let obj = h

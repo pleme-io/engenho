@@ -1459,6 +1459,17 @@ impl StoreMesh {
             .0
     }
 
+    /// The items of `scope` that `keep` says yes to. Whoever wants a few of
+    /// many asks here: the store is held for as long as what it clones takes,
+    /// and this clones only what is kept.
+    pub async fn list_where(
+        &self,
+        scope: ListScope<'_>,
+        keep: impl Fn(&ResourceValue) -> bool,
+    ) -> Vec<(ResourceKey, ResourceValue)> {
+        self.store.read(|c| c.list_where(scope, keep)).await
+    }
+
     /// List resources matching (group, version, kind), optionally
     /// namespace-scoped, AND the snapshot [`Revision`] read under the
     /// SAME backend guard — atomically.

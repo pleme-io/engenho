@@ -342,43 +342,45 @@ async fn delete_returns_object_protobuf() {
     server.shutdown().await.unwrap();
 }
 
-/// DELETE of a never-created name returns HTTP 200 with a non-empty body
-/// that parses to a `metav1.Status{status:"Success"}` (idempotent no-op,
-/// matching the store's NoOp semantics). Proves the no-object branch is
-/// typed and non-empty, not an empty 200 that crashes kubectl.
+/// A name that is not there is not found, as upstream answers, so a mistyped
+/// `kubectl delete` does not say `deleted`; the dry run says the same.
 #[tokio::test]
-async fn delete_absent_returns_status_success_json() {
+async fn deleting_what_is_not_there_is_not_found() {
     let (_store, server) = boot_store_and_server().await;
     let addr = server.local_addr();
     let client = reqwest::Client::new();
+    for query in ["", "?dryRun=All"] {
+        let resp = client
+            .delete(format!(
+                "http://{addr}/api/v1/namespaces/default/configmaps/ghost{query}"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND, "{query}");
+        let said: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(said["kind"], "Status");
+        assert_eq!(said["reason"], "NotFound");
+    }
+    server.shutdown().await.unwrap();
+}
 
-    let resp = client
-        .delete(format!(
-            "http://{addr}/api/v1/namespaces/default/configmaps/ghost"
-        ))
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let raw = resp.bytes().await.unwrap();
-    assert!(
-        !raw.is_empty(),
-        "absent-DELETE body must not be empty (empty crashes kubectl)"
-    );
-    let obj: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-    assert_eq!(obj.get("kind").unwrap(), "Status");
-    assert_eq!(obj.get("status").unwrap(), "Success");
-    assert_eq!(
-        obj.get("details").unwrap().get("name").unwrap(),
-        "ghost",
-        "Status-Success names the target"
-    );
-    assert_eq!(
-        obj.get("details").unwrap().get("kind").unwrap(),
-        "ConfigMap"
-    );
-
+/// Two that delete one collection at once both succeed: what the other took
+/// first is gone, and that is what was asked for.
+#[tokio::test]
+async fn two_deletes_of_one_collection_both_succeed() {
+    let (_store, server) = boot_store_and_server().await;
+    let addr = server.local_addr();
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}/api/v1/namespaces/default/configmaps");
+    for n in 0..40 {
+        let body = serde_json::json!({"metadata": {"name": format!("c{n}")}});
+        let made = client.post(&base).json(&body).send().await.unwrap();
+        assert_eq!(made.status(), reqwest::StatusCode::CREATED);
+    }
+    let (one, other) = tokio::join!(client.delete(&base).send(), client.delete(&base).send());
+    assert_eq!(one.unwrap().status(), reqwest::StatusCode::OK);
+    assert_eq!(other.unwrap().status(), reqwest::StatusCode::OK);
     server.shutdown().await.unwrap();
 }
 
