@@ -181,6 +181,9 @@ macro_rules! made {
     ($($name:ident $resource:literal $scope:ident),+ $(,)?) => {
         $(kind!($name "" $resource $scope);)+
 
+        /// Every kind a maker makes, which is every kind it looks for.
+        pub const MADE: &[&str] = &[$(stringify!($name)),+];
+
         /// All that carries the mark `uid`, of every kind a maker makes.
         pub(crate) async fn look<C: KubeClient>(
             client: &C,

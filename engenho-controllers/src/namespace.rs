@@ -50,8 +50,10 @@
 //! both are cleared.
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use async_trait::async_trait;
+use engenho_config::NamespaceEnds;
 use engenho_store::{
     StoreMesh,
     command::{Reason, ResourceCommand},
@@ -68,11 +70,21 @@ use crate::error::ControllerError;
 use crate::gc::{ServedKind, ServedKinds};
 use crate::meta::ObjectMeta;
 use crate::reads::{DeclaresReads, Reads};
-use crate::status::write_status_cas;
+use crate::status::{resource_version_of, write_status_cas};
 
 /// The Kubernetes namespace finalizer — gates a Namespace's removal until
 /// its contents are gone. Stamped at create (apiserver) + cleared here.
 const KUBERNETES_FINALIZER: &str = "kubernetes";
+
+/// When a namespace ends, as a time. One whose time can not be read has none.
+pub const ENDS: &str = "engenho.io/ends";
+
+fn is_over(ns: &Value, now: SystemTime) -> bool {
+    ns["metadata"]["annotations"][ENDS]
+        .as_str()
+        .and_then(engenho_types::time::parse_rfc3339_system_time)
+        .is_some_and(|ends| ends <= now)
+}
 
 /// The account a pod runs under when it names none.
 const DEFAULT_ACCOUNT: &str = "default";
@@ -93,12 +105,46 @@ pub struct NamespaceController {
     /// (it sweeps the Terminating namespace's own contents).
     #[allow(dead_code)]
     namespace: Option<String>,
+    ends: NamespaceEnds,
 }
 
 impl NamespaceController {
     #[must_use]
     pub fn new(store: Arc<StoreMesh>, namespace: Option<String>) -> Self {
-        Self { store, namespace }
+        Self {
+            store,
+            namespace,
+            ends: NamespaceEnds::Kept,
+        }
+    }
+
+    /// What follows when the time on a namespace has passed.
+    #[must_use]
+    pub const fn with_ends(mut self, ends: NamespaceEnds) -> Self {
+        self.ends = ends;
+        self
+    }
+
+    /// Delete a namespace whose time is up, as it was when it was read: one
+    /// that was given more time since is looked at again.
+    async fn end(
+        &self,
+        key: ResourceKey,
+        ns: &Value,
+        report: &mut ReconcileReport,
+    ) -> Result<(), ControllerError> {
+        info!(namespace = %key.name, "its time is up; deleting it");
+        let out = self
+            .store
+            .propose(ResourceCommand::delete_at(
+                key,
+                resource_version_of(ns),
+                Reason::Controller,
+                Some(engenho_types::time::now_rfc3339_utc()),
+            ))
+            .await?;
+        report.record(Effect::of(out.op));
+        Ok(())
     }
 
     /// The finalizer list at `section.finalizers` (`spec` or `metadata`)
@@ -317,6 +363,10 @@ impl Controller for NamespaceController {
 
         for (key, ns_obj) in namespaces {
             if !ns_obj.is_terminating() {
+                if self.ends == NamespaceEnds::Kept && is_over(&ns_obj, SystemTime::now()) {
+                    self.end(key, &ns_obj, &mut report).await?;
+                    continue;
+                }
                 self.keep_default_account(&key.name, &mut report).await?;
                 continue;
             }
@@ -362,6 +412,46 @@ mod tests {
             .propose(ResourceCommand::put(key, value, Reason::Operator))
             .await
             .expect("put");
+    }
+
+    #[tokio::test]
+    async fn a_namespace_ends_at_the_time_written_on_it_and_no_other_does() {
+        let store = test_store().await;
+        for (name, ends) in [
+            ("past", Some("2026-01-01T00:00:00Z")),
+            ("later", Some("2999-01-01T00:00:00Z")),
+            ("unread", Some("soon")),
+            ("open", None),
+        ] {
+            let mut ns = json!({
+                "kind": "Namespace", "apiVersion": "v1",
+                "metadata": { "name": name },
+                "spec": { "finalizers": [KUBERNETES_FINALIZER] }
+            });
+            if let Some(ends) = ends {
+                ns["metadata"]["annotations"] = json!({ ENDS: ends });
+            }
+            let key = ResourceKey::cluster_scoped("", "v1", "Namespace", name);
+            put(&store, key, ns).await;
+        }
+        let left = || async {
+            let all = store.list("", "v1", "Namespace", None).await;
+            let mut names: Vec<String> = all.into_iter().map(|(key, _)| key.name).collect();
+            names.sort_unstable();
+            names
+        };
+
+        let ignores =
+            NamespaceController::new(store.clone(), None).with_ends(NamespaceEnds::Ignored);
+        ignores.tick().await.unwrap();
+        ignores.tick().await.unwrap();
+        assert_eq!(left().await, ["later", "open", "past", "unread"]);
+
+        let keeps = NamespaceController::new(store.clone(), None);
+        for _ in 0..4 {
+            keeps.tick().await.unwrap();
+        }
+        assert_eq!(left().await, ["later", "open", "unread"]);
     }
 
     #[test]

@@ -24,8 +24,26 @@ pub struct ControllersConfig {
     /// YAML written before this key existed still parses (generated).
     #[serde(default)]
     pub job_selector: JobSelector,
+    /// Whether a namespace whose `engenho.io/ends` has passed is deleted.
+    #[serde(default)]
+    pub namespace_ends: NamespaceEnds,
     #[serde(default)]
     pub reconcilers: ReconcilersConfig,
+}
+
+/// What follows when the time in a namespace's `engenho.io/ends` annotation
+/// has passed.
+///
+/// `Kept` deletes the namespace, so what was made for a time is gone then
+/// even when whoever made it is not there. Whoever may write a namespace's
+/// annotations can end it this way; `Ignored` never reads the annotation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum NamespaceEnds {
+    #[default]
+    Kept,
+    Ignored,
 }
 
 /// Whether a Job without `spec.manualSelector: true` gets upstream's
@@ -160,6 +178,7 @@ impl TieredConfig for ControllersConfig {
             fallback_interval_seconds: 0,
             debounce_milliseconds: 0,
             job_selector: JobSelector::Generated,
+            namespace_ends: NamespaceEnds::Kept,
             reconcilers: ReconcilersConfig::bare(),
         }
     }
@@ -187,6 +206,7 @@ impl TieredConfig for ControllersConfig {
             fallback_interval_seconds: 30,
             debounce_milliseconds: 50,
             job_selector: JobSelector::Generated,
+            namespace_ends: NamespaceEnds::Kept,
             reconcilers: ReconcilersConfig::prescribed_default(),
         }
     }
@@ -210,6 +230,7 @@ impl TieredConfig for ControllersConfig {
                 self.debounce_milliseconds
             },
             job_selector: self.job_selector,
+            namespace_ends: self.namespace_ends,
             reconcilers: self.reconcilers,
         }
     }
@@ -251,6 +272,16 @@ mod tests {
         assert!(cfg.enable.namespace);
         assert!(cfg.enable.pv_binder);
         cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn the_end_of_a_namespace_is_kept_unless_turned_off() {
+        let base = "enable: {replicaset: true, deployment: true, endpoints: true, gc: true}\nnamespace: ''\nfallback_interval_seconds: 30\ndebounce_milliseconds: 50\n";
+        let absent: ControllersConfig = serde_norway::from_str(base).unwrap();
+        assert_eq!(absent.namespace_ends, NamespaceEnds::Kept);
+        let off: ControllersConfig =
+            serde_norway::from_str(&format!("{base}namespace_ends: ignored\n")).unwrap();
+        assert_eq!(off.namespace_ends, NamespaceEnds::Ignored);
     }
 
     #[test]

@@ -185,7 +185,7 @@ pub use meta::{
     Container, DefaultedInt, FieldPath, JsonKind, ObjectMeta, REPLICAS, ShapeError, array_mut,
     int_at, object_mut,
 };
-pub use namespace::{NamespaceController, namespaced_kinds};
+pub use namespace::{ENDS, NamespaceController, namespaced_kinds};
 pub use network_policy::{
     CiliumNetworkPolicyAdapter, Direction, FakeNetworkPolicyEnforcer, FakeNpEvent,
     NetworkPolicyEnforcer, NetworkPolicyError, NetworkPolicyRule, PeerSelector, PortSpec,

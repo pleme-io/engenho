@@ -33,8 +33,8 @@ use engenho_config::{
     ApiAudit, BatchProtobuf, CertRotation, ClosureLocalBuilds, ClusterConfig, ConsistencyConfig,
     ConsistencyTierKind, ControllerEnable, ControllersConfig, CustomResourceSchema, DatapathMode,
     DeletionGeneration, EngenhoConfig, Fabric, HealthReasons, JobSelector, KeptClass,
-    KubeconfigVisibility, KubeletAuth, KubeletBackendKind, LegacyTeiaSection, NativeCgroups,
-    NativeFsGroup, NativeMounts, NativeSecurity, NativeWorkloads, NetworkingConfig,
+    KubeconfigVisibility, KubeletAuth, KubeletBackendKind, LegacyTeiaSection, NamespaceEnds,
+    NativeCgroups, NativeFsGroup, NativeMounts, NativeSecurity, NativeWorkloads, NetworkingConfig,
     ReconcilersConfig, RevoadaConfig, RuntimeConfig, SchedulerConfig, SecretsAtRest, SharedCluster,
     StoreShape, StoredCrds, TlsConfig, TopologyConfig, TopologyStrategyKind,
 };
@@ -151,6 +151,8 @@ pub(crate) struct BootConfig {
     debounce: Duration,
     /// `controllers.job_selector`.
     pub(crate) job_selector: JobSelector,
+    /// `controllers.namespace_ends`.
+    pub(crate) namespace_ends: NamespaceEnds,
     pub(crate) reconcilers: ReconcilersConfig,
     /// `networking.service_cidr`.
     pub(crate) service_cidr: String,
@@ -273,6 +275,7 @@ impl BootConfig {
             fallback_interval_seconds,
             debounce_milliseconds,
             job_selector,
+            namespace_ends,
             reconcilers,
         } = controllers;
 
@@ -439,6 +442,7 @@ impl BootConfig {
             fallback: Duration::from_secs(u64::from(*fallback_interval_seconds)),
             debounce: Duration::from_millis(u64::from(*debounce_milliseconds)),
             job_selector: *job_selector,
+            namespace_ends: *namespace_ends,
             reconcilers: reconcilers.clone(),
             service_cidr: service_cidr.clone(),
             datapath_mode: *datapath_mode,

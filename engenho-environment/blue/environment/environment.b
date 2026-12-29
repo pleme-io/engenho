@@ -114,7 +114,9 @@ def most(environment)
     "kind" => "ResourceQuota",
     "metadata" => inside(environment, "most"),
     "spec" => {
-      "hard" => {"requests.memory" => "#{field(asked, "memoryMiB", 1024)}Mi"}
+      "hard" => {
+        "requests.memory" => "#{field(asked, "memoryMiB", limits[0][1])}Mi"
+      }
     }
   }
 end
@@ -163,6 +165,81 @@ def unmet(environment)
   elsif field(holds, "engenho", false)
     "a system of its own needs a machine, not a namespace"
   end
+end
+
+@doc """
+needs: What an environment uses, added up from its declaration alone: memory for all it starts, machines of its own, and the hours it may stand. One in a namespace has no machine of its own.
+
+    needs({"spec" => {"ends" => "90m"}})["hours"] #=> 2
+"""
+def needs(environment)
+  spec = spec_of(environment)
+  own = if field(spec, "place", "namespace") == "namespace"
+    0
+  else
+    1
+  end
+  {
+    "memoryMiB" => reduce(
+      (a, b) -> a + b,
+      0,
+      map(
+        (closure) -> field(closure, "memoryMiB", 128),
+        closures_of(environment)
+      )
+    ),
+    "machines" => own,
+    "hours" => hours_of(field(spec, "ends", "2h"))
+  }
+end
+
+@doc """
+hours_of: A length of time in whole hours, and a part of one is one.
+
+    hours_of("61m") #=> 2
+    hours_of("2h") #=> 2
+    hours_of("3d") #=> 72
+"""
+def hours_of(lasts)
+  if ends_with?(lasts, "d")
+    24 * counted(lasts, "d")
+  elsif ends_with?(lasts, "h")
+    counted(lasts, "h")
+  else
+    floor((counted(lasts, "m") + 59) / 60)
+  end
+end
+
+def counted(lasts, unit)
+  json_read(split(lasts, unit)[0])
+end
+
+@doc """
+passes: Which limit the declaration would pass, or nil. A limit that is not said is the one the kind gives.
+
+    passes({"spec" => {"ends" => "2h", "most" => {"hours" => 1}}}) #=> "it needs 2 hours, and its most is 1"
+    passes({"spec" => {"ends" => "2h"}}) #=> nil
+"""
+def passes(environment)
+  needed = needs(environment)
+  most = field(spec_of(environment), "most", {})
+  over_it = filter(
+    (limit) -> get(needed, limit[0]) > field(most, limit[0], limit[1]),
+    limits
+  )
+  if length(over_it) != 0
+    named = over_it[0][0]
+    "it needs #{get(needed, named)} #{named}, and its most is #{field(most, named, over_it[0][1])}"
+  end
+end
+
+@doc """
+limits: What an environment may use when nothing is said.
+
+    limits[0] #=> ["memoryMiB", 1024]
+"""
+def limits()
+  [["memoryMiB", 1024], ["machines", 1], ["hours", 24]]
 end
 
 @doc """
@@ -264,6 +341,8 @@ def over(facts)
     "its time is up"
   elsif unmet(environment) != nil
     unmet(environment)
+  elsif passes(environment) != nil
+    passes(environment)
   else
     late(facts)
   end
@@ -398,6 +477,10 @@ def closure_schema()
   )
 end
 
+def most_of(says)
+  {"type" => "integer", "minimum" => 0, "description" => says}
+end
+
 @doc """
 asked: All a person may write. What is left out is filled in by the server, so the shortest declaration is a name and what it holds.
 
@@ -443,13 +526,11 @@ def asked()
       "most" => {
         "type" => "object",
         "default" => {},
-        "description" => "How much it may use.",
+        "description" => "How much it may use. A declaration that adds up to more is refused before anything is made.",
         "properties" => {
-          "memoryMiB" => {
-            "type" => "integer",
-            "minimum" => 1,
-            "default" => 1024
-          }
+          "memoryMiB" => most_of("For all it starts, together."),
+          "machines" => most_of("Machines of its own."),
+          "hours" => most_of("How long it may stand.")
         }
       },
       "reaches" => list_of(
@@ -491,6 +572,18 @@ def shown()
         ),
         256,
         "What was found of it, by its mark."
+      ),
+      "looked" => record_of(
+        %w[mark kinds left],
+        {
+          "mark" => text("The label it looked for, with its value."),
+          "kinds" => list_of(
+            text("A kind."),
+            64,
+            "Where it looked: every kind it can make, in every namespace."
+          ),
+          "left" => {"type" => "integer", "description" => "How many it found."}
+        }
       )
     }
   )

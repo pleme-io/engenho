@@ -138,3 +138,45 @@ async fn a_state_that_takes_too_long_ends_and_a_ready_one_does_not() {
         assert_eq!(next.state == "removing", ends, "{state}: {next:?}");
     }
 }
+
+#[tokio::test]
+async fn an_environment_that_would_pass_its_most_is_refused_before_it_starts() {
+    let rules = Rules::load().unwrap();
+    let web = |memory: u64| json!({ "name": "web", "path": "/nix/store/x", "memoryMiB": memory });
+    let two = json!({ "closures": [web(200), web(200)] });
+    let cases = [
+        (json!({ "memoryMiB": 400 }), "2h", None),
+        (
+            json!({ "memoryMiB": 399 }),
+            "2h",
+            Some("it needs 400 memoryMiB, and its most is 399"),
+        ),
+        (json!({ "hours": 2 }), "120m", None),
+        (
+            json!({ "hours": 2 }),
+            "121m",
+            Some("it needs 3 hours, and its most is 2"),
+        ),
+        (
+            json!({}),
+            "2d",
+            Some("it needs 48 hours, and its most is 24"),
+        ),
+    ];
+    for (most, ends, refused) in cases {
+        let mut environment = declared(&two);
+        environment["spec"]["most"] = most.clone();
+        environment["spec"]["ends"] = json!(ends);
+        let mut facts = at_first(environment);
+        let next = ask(&rules, &facts).await;
+        let Some(why) = refused else {
+            assert_eq!(next.state, "making", "{most} {ends}: {next:?}");
+            continue;
+        };
+        assert_eq!((next.step.as_str(), next.hands.len()), (why, 0));
+        done(&mut facts, &next);
+        let next = ask(&rules, &facts).await;
+        assert_eq!((next.state.as_str(), next.step.as_str()), ("gone", why));
+        assert!(next.hands.is_empty());
+    }
+}

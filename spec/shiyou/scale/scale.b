@@ -599,7 +599,7 @@ def rungs()
     },
     {
       name: :environment,
-      owes: 16,
+      owes: 11,
       gives: "one declaration raises a whole environment, closed if it asks, and leaves nothing behind"
     },
     {name: :leave, owes: 0, gives: "machines come and go and nothing is lost"},
@@ -910,36 +910,6 @@ def owed()
       ],
       [
         :environment,
-        "the maker of environments is a pod and engenho runs without it",
-        "It is installed as any chart is, and its kind comes with it. No environment code enters the binary.",
-        []
-      ],
-      [
-        :environment,
-        "a maker stopped at any step goes on where it was and makes nothing twice",
-        "It is stopped after every step in turn, and the end is the same.",
-        ["the maker of environments is a pod and engenho runs without it"]
-      ],
-      [
-        :environment,
-        "an environment that would pass its most is refused before it starts",
-        "Machines, memory, time and money are added up from the declaration, before anything is made.",
-        []
-      ],
-      [
-        :environment,
-        "an environment ends at its time though its maker is gone",
-        "The end is written on what was made, and the host it stands on keeps it.",
-        []
-      ],
-      [
-        :environment,
-        "an environment that was removed left nothing and says what it looked for",
-        "It looks for its mark in every place it could have made something.",
-        []
-      ],
-      [
-        :environment,
         "a second environment on one host meets nothing of the first",
         "Not its pods, not its names, not its store.",
         ["what a network policy forbids does not pass"]
@@ -948,17 +918,13 @@ def owed()
         :environment,
         "a whole system stands in a machine of its own and proves itself",
         "A bare engenho starts from the image, says who it is, runs a pod, and is taken down.",
-        [
-          "one module renders the image of every cloud and architecture",
-          "the maker of environments is a pod and engenho runs without it"
-        ]
+        ["one module renders the image of every cloud and architecture"]
       ],
       [
         :environment,
         "an airgap is off until it is asked for and then closed before anything starts",
         "Turned on by the declaration alone; the road out is never made, so there is nothing to shut.",
         [
-          "the maker of environments is a pod and engenho runs without it",
           "what a network policy forbids does not pass",
           "a pod with no way out cannot ask for a name outside either",
           "a pod that asks to be closed does not start where it cannot be"
@@ -1103,10 +1069,7 @@ def owed()
         :abroad,
         "an environment in a cloud stands on ground its maker declared",
         "Its network, its limit and its rules are declared, and applied by the infrastructure operator beside the maker. No key enters it.",
-        [
-          "both clouds answer the same tests",
-          "the maker of environments is a pod and engenho runs without it"
-        ]
+        ["both clouds answer the same tests"]
       ],
       [
         :abroad,
@@ -1127,18 +1090,14 @@ def owed()
         [
           "a maker in a cloud can touch only what carries its own mark",
           "a machine in a cloud ends at its time though everything that made it is gone",
-          "a disturbed airgap is told and what was tried in it stops counting",
-          "an environment that was removed left nothing and says what it looked for"
+          "a disturbed airgap is told and what was tried in it stops counting"
         ]
       ],
       [
         :abroad,
         "no real machine starts without a person's word for that run",
         "The real cloud is off. Turning it on names one run, its most and its end, and is used up by it.",
-        [
-          "an environment that would pass its most is refused before it starts",
-          "one declaration is walked to an empty cloud on the simulated cloud"
-        ]
+        ["one declaration is walked to an empty cloud on the simulated cloud"]
       ],
       [
         :abroad,

@@ -25,13 +25,7 @@ def waves()
         "one engenho",
         "the maker is killed at every step, and at the end nothing is left",
         [],
-        [
-          "the maker of environments is a pod and engenho runs without it",
-          "a maker stopped at any step goes on where it was and makes nothing twice",
-          "an environment that would pass its most is refused before it starts",
-          "an environment ends at its time though its maker is gone",
-          "an environment that was removed left nothing and says what it looked for"
-        ]
+        []
       ],
       [
         :close,

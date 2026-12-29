@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 114 | 122 | 6 | 2 |
+| 119 | 117 | 6 | 2 |
 
 ```mermaid
 flowchart LR
@@ -32,7 +32,7 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 
 |  | wave | owes | gives | tried on | what you see at the end |
 |---|---|---|---|---|---|
-| ⚪ | raise | 5 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
+| ⚪ | raise | 0 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
 | ⚪ | close | 5 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
 | ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
 | ⚪ | airgap | 9 | an environment is closed, proven closed, and told when it is not | the same builder | the gap is opened on purpose in every way we know, and each one is told |
@@ -465,6 +465,7 @@ Seen, never asked.
 | trouble | what the last hand could not do, or absent |
 | until | when it ends, as a time and not as a length |
 | made | each thing that was made for it: its kind, its name there, and whether it was seen since |
+| looked | once it is being removed: the mark it looked for, in which kinds, and how many are left |
 | enter | how to reach it, by reference; never a key |
 | gap | off, or the last good try, the number of the rules then, and the roads tried |
 | disturbed | the first road that was open, from which side, and when |
@@ -587,7 +588,7 @@ flowchart TD
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
   close["close · 4<br/>a pod reaches what it declared and nothing else"]
-  environment["environment · 16<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
+  environment["environment · 11<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
   leave["leave · 0<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   abroad["abroad · 6<br/>an engenho that runs raises another in a cloud, and takes it down"]
@@ -683,11 +684,6 @@ flowchart TD
 
 ### environment: one declaration raises a whole environment, closed if it asks, and leaves nothing behind
 
-- ⚪ **the maker of environments is a pod and engenho runs without it**. It is installed as any chart is, and its kind comes with it. No environment code enters the binary.
-- ⚪ **a maker stopped at any step goes on where it was and makes nothing twice**. It is stopped after every step in turn, and the end is the same.
-- ⚪ **an environment that would pass its most is refused before it starts**. Machines, memory, time and money are added up from the declaration, before anything is made.
-- ⚪ **an environment ends at its time though its maker is gone**. The end is written on what was made, and the host it stands on keeps it.
-- ⚪ **an environment that was removed left nothing and says what it looked for**. It looks for its mark in every place it could have made something.
 - ⚪ **a second environment on one host meets nothing of the first**. Not its pods, not its names, not its store.
 - ⚪ **a whole system stands in a machine of its own and proves itself**. A bare engenho starts from the image, says who it is, runs a pod, and is taken down.
 - ⚪ **an airgap is off until it is asked for and then closed before anything starts**. Turned on by the declaration alone; the road out is never made, so there is nothing to shut.
@@ -1125,6 +1121,11 @@ Each is held by a test of the same name.
 | whole | What ships is known by name, and drafts stay out of it. |
 | makers | One declaration raises a namespace with its limits and its programs. Each carries the mark of the environment and is owned by it, and what stood there under the same name is not touched. When the one object goes, all of it goes. |
 | makers | What was declared and what was seen go in as text, and the next steps come out; the program is loaded with nothing it may reach. The same facts give the same steps through a whole life. |
+| makers | It is installed as any chart is, and its kind comes with it. When it is taken away engenho starts again, the environment still answers, and deleting the one object still takes all of it along. No environment code is in the daemon. |
+| makers | It is stopped after every write in turn, the answer lost each time. Another goes on, and the states, the things made and the end are the same. |
+| makers | Memory, machines and hours are added up from the declaration. One that needs more is told which limit it would pass, and nothing is made. What it costs waits for a place that has a price. |
+| makers | The time is written on its namespace, and engenho deletes a namespace whose time has passed. `controllers.namespace_ends` turns that off. |
+| makers | It is gone when its mark was found nowhere, twice. It says which kinds it looked for and how many are left, and the whole API is read to check that. |
 
 ## Layers
 

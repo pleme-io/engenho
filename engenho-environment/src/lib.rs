@@ -242,6 +242,14 @@ impl<C: KubeClient> Maker<C> {
             .map(|thing| json!({"kind": thing.kind, "namespace": thing.namespace, "name": thing.name}))
             .map(without_nulls)
             .collect();
+        let ending = ["removing", "gone"].contains(&next.state.as_str());
+        let looked = ending.then(|| {
+            json!({
+                "mark": ([MARK, "=", environment.text("/metadata/uid")].concat()),
+                "kinds": kinds::MADE,
+                "left": made.len(),
+            })
+        });
         let status = json!({
             "state": next.state,
             "since": since,
@@ -249,6 +257,7 @@ impl<C: KubeClient> Maker<C> {
             "trouble": trouble,
             "until": facts.until_text,
             "made": made,
+            "looked": looked,
         });
         let held = &environment.value()["status"];
         let news = status

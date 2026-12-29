@@ -4475,7 +4475,10 @@ impl Parts {
             // contents + finalizer clear. It reads every namespaced kind, so
             // each child's deletion wakes it; the fallback tick covers the
             // rest of the drain.
-            Driver::Namespace => self.watch(driver, NamespaceController::new(store.clone(), ns())),
+            Driver::Namespace => self.watch(
+                driver,
+                NamespaceController::new(store.clone(), ns()).with_ends(self.boot.namespace_ends),
+            ),
             // A claim in use by a pod carries kubernetes.io/pvc-protection and is
             // not removed while in use; a Bound PV whose claim is gone goes
             // Released and is reclaimed per its policy (W9).

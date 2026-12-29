@@ -709,6 +709,31 @@ def promises()
         :makers,
         "what an environment needs next is decided in blue and touches nothing",
         "What was declared and what was seen go in as text, and the next steps come out; the program is loaded with nothing it may reach. The same facts give the same steps through a whole life."
+      ],
+      [
+        :makers,
+        "the maker of environments is a pod and engenho runs without it",
+        "It is installed as any chart is, and its kind comes with it. When it is taken away engenho starts again, the environment still answers, and deleting the one object still takes all of it along. No environment code is in the daemon."
+      ],
+      [
+        :makers,
+        "a maker stopped at any step goes on where it was and makes nothing twice",
+        "It is stopped after every write in turn, the answer lost each time. Another goes on, and the states, the things made and the end are the same."
+      ],
+      [
+        :makers,
+        "an environment that would pass its most is refused before it starts",
+        "Memory, machines and hours are added up from the declaration. One that needs more is told which limit it would pass, and nothing is made. What it costs waits for a place that has a price."
+      ],
+      [
+        :makers,
+        "an environment ends at its time though its maker is gone",
+        "The time is written on its namespace, and engenho deletes a namespace whose time has passed. `controllers.namespace_ends` turns that off."
+      ],
+      [
+        :makers,
+        "an environment that was removed left nothing and says what it looked for",
+        "It is gone when its mark was found nowhere, twice. It says which kinds it looked for and how many are left, and the whole API is read to check that."
       ]
     ]
   )

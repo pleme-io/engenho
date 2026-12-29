@@ -234,6 +234,7 @@ fn build() -> Vec<LeafSpec> {
         fallback_interval_seconds => restart,
         debounce_milliseconds => restart,
         job_selector => restart,
+        namespace_ends => restart,
         reconcilers,
     });
     section!(

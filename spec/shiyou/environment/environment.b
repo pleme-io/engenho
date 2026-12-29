@@ -3,7 +3,7 @@ shiyou/environment: whole environments, brought up from one declaration by an en
 
 An environment may be airgapped. Then it is closed by the way it is made, proven closed before anything starts in it, and tried for as long as it lives; a gap that is disturbed is told.
 
-Nothing here is built. Each row names the debt in `shiyou/scale` that will hold it.
+A namespace is raised and taken down today; a machine, a cloud and the airgap are not built. Each row names the promise that holds it, or the debt in `shiyou/scale` that will.
 
     map((p) -> p[:name], places) #=> [:namespace, :machine, :cloud]
 """
@@ -297,6 +297,10 @@ def shows()
       [
         :made,
         "each thing that was made for it: its kind, its name there, and whether it was seen since"
+      ],
+      [
+        :looked,
+        "once it is being removed: the mark it looked for, in which kinds, and how many are left"
       ],
       [:enter, "how to reach it, by reference; never a key"],
       [

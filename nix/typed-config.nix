@@ -771,6 +771,11 @@ in
         `batch.kubernetes.io/` labels. `generated` (engenho's default) is
         upstream's behaviour; `off` leaves them with their template's labels.
       '';
+      namespaceEnds = optional (types.enum [ "kept" "ignored" ]) ''
+        What follows when the time in a namespace's `engenho.io/ends`
+        annotation has passed. `kept` (engenho's default) deletes the
+        namespace; `ignored` never reads the annotation.
+      '';
       reconcilers = {
         nix = {
           enabled = optional types.bool ''
@@ -1109,6 +1114,7 @@ in
         fallback_interval_seconds = cfg.controllers.fallbackIntervalSeconds;
         debounce_milliseconds = cfg.controllers.debounceMilliseconds;
         job_selector = cfg.controllers.jobSelector;
+        namespace_ends = cfg.controllers.namespaceEnds;
         reconcilers = {
           nix = { inherit (cfg.controllers.reconcilers.nix) enabled orphan; };
           flux = {
