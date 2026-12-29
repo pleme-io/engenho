@@ -296,6 +296,8 @@ impl Doorkeeper for OpenClaims {
         if open_secret(&token, name, SystemTime::now()).is_none() {
             return Err("the claim ended".into());
         }
+        let system = store.get(&crate::known_as::place()).await;
+        crate::edge::admits(system.as_ref(), &token, &by)?;
         token["metadata"]["annotations"][TAKEN] = by.into();
         let written = store
             .propose(ResourceCommand::Put {

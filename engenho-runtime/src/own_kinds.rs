@@ -34,7 +34,7 @@ impl OwnKind {
         )
     }
 
-    fn definition(&self) -> Value {
+    pub(crate) fn definition(&self) -> Value {
         let column =
             |(name, path): &(&str, &str)| json!({"name": name, "type": "string", "jsonPath": path});
         let mut columns: Vec<Value> = self.columns.iter().map(column).collect();

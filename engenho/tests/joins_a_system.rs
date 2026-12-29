@@ -1381,6 +1381,108 @@ fn heard(member: &Member) -> Vec<Option<String>> {
     names
 }
 
+const SYSTEMS: &str = "/apis/engenho.io/v1/systems";
+
+/// The founding key of RFC 8410, section 10.1.
+fn declares_its_edge(member: &Member, admits: &serde_json::Value) {
+    let system = |version: Option<&serde_json::Value>| {
+        serde_json::json!({
+            "apiVersion": "engenho.io/v1", "kind": "System",
+            "metadata": { "name": "this", "resourceVersion": version },
+            "spec": {
+                "foundingKey": "MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=",
+                "type": "site",
+                "edge": { "admits": admits }
+            }
+        })
+        .to_string()
+    };
+    let this = [SYSTEMS, "/this"].concat();
+    until("the edge is declared", || {
+        let held = member.ask("GET", &this, "");
+        let answer = if held.starts_with("HTTP/1.1 200") {
+            let version = &body_of(&held)["metadata"]["resourceVersion"];
+            member.ask("PUT", &this, &system(Some(version)))
+        } else {
+            member.ask("POST", SYSTEMS, &system(None))
+        };
+        answer.starts_with("HTTP/1.1 20")
+    });
+}
+
+/// It asks once with the claim it has, and is told no. What it is told.
+fn is_refused(root: &Path, name: &str, mesh: SocketAddr, at: SocketAddr) -> String {
+    let keys = serde_json::json!({ "claim_path": root.join(name).join("claim") });
+    let asks = Member::spawn(root, name, mesh, &[at], &keys);
+    let shown = ctl_until(&asks.socket, &["runtime", "show"], PATIENCE, |shown| {
+        shown["lifecycle"]["state"] == "failed"
+    });
+    asks.stop();
+    shown.to_string()
+}
+
+#[test]
+fn where_a_system_ends_is_declared_and_never_guessed() {
+    let (ours, theirs) = (tempfile::tempdir(), tempfile::tempdir());
+    let (ours, theirs) = (ours.expect("tempdir"), theirs.expect("tempdir"));
+    for root in [&ours, &theirs] {
+        engenho_apiserver::load_or_generate_ca(root.path()).expect("the system's CA");
+    }
+    let root = ours.path();
+    let at = free_address();
+    let one = Member::start(root, "one", at, &[]);
+    let near = Member::start(theirs.path(), "near", free_address(), &[]);
+    let nodes = |member: &Member| {
+        member.sees(NODES)["items"]
+            .as_array()
+            .map_or(0, std::vec::Vec::len)
+    };
+
+    declares_its_edge(&one, &serde_json::json!([]));
+    claim(&one, root, "two");
+    claim(&one, root, "three");
+    let (two_at, three_at) = (free_address(), free_address());
+    let told = is_refused(root, "two", two_at, at);
+    assert!(told.contains("does not admit this machine"), "{told}");
+    let key = told.split_once("whose key is ").expect("its key").1;
+    let key: String = key.chars().take("sha256:".len() + 64).collect();
+    let held = one.sees("/api/v1/namespaces/kube-system/secrets/bootstrap-token-twoxxx");
+    assert!(
+        held["metadata"]["annotations"]["engenho.io/taken-by"].is_null(),
+        "a claim that let nobody in is not used up: {held}"
+    );
+
+    let by_name = serde_json::json!([{ "key": key }]);
+    declares_its_edge(&one, &by_name);
+    let told = is_refused(root, "three", three_at, at);
+    assert!(told.contains("does not admit this machine"), "{told}");
+    let keys = |name: &str| serde_json::json!({ "claim_path": root.join(name).join("claim") });
+    let two = Member::start_with(root, "two", two_at, &[at], &keys("two"));
+    until("two is a member", || nodes(&one) == 2);
+
+    declares_its_edge(
+        &one,
+        &serde_json::json!([{ "claimLabels": { "rack": "a" } }]),
+    );
+    let told = is_refused(root, "three", three_at, at);
+    assert!(told.contains("does not admit this machine"), "{told}");
+    let path = "/api/v1/namespaces/kube-system/secrets/bootstrap-token-threex";
+    let mut labelled = one.sees(path);
+    labelled["metadata"]["labels"] = serde_json::json!({ "rack": "a" });
+    let answer = one.ask("PUT", path, &labelled.to_string());
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let three = Member::start_with(root, "three", three_at, &[at], &keys("three"));
+    until("three is a member", || nodes(&one) == 3);
+    two.make(MAPS, &config_map("two-stays-though-the-edge-moved"));
+    three.sees(&[MAPS, "/two-stays-though-the-edge-moved"].concat());
+
+    assert_eq!(nodes(&near), 1, "it shares the site and nothing else");
+    assert_eq!(heard(&near), [Some("near".to_owned())]);
+    for member in [three, two, one, near] {
+        member.stop();
+    }
+}
+
 #[test]
 fn gossip_stops_at_the_edge_of_its_system() {
     let (ours, theirs) = (tempfile::tempdir(), tempfile::tempdir());

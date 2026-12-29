@@ -25,7 +25,7 @@ const KIND: &str = "System";
 /// The one `System` that is the system it is stored in.
 const THIS: &str = "this";
 
-const SHAPE_HERE: u32 = 2;
+const SHAPE_HERE: u32 = 3;
 
 /// The one line between the first and the last of
 /// `openssl pkey -in founding.pem -pubout`, for an ed25519 key. The last sign
@@ -77,6 +77,7 @@ fn kind() -> OwnKind {
                 "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
                 "description": "What kind of system it is, such as site, region, tenant, edge or lab. The list is open."
             },
+            "edge": (crate::edge::schema()),
             "signer": {
                 "type": "object",
                 "description": "The key this system signs with, granted by the founding key. Another may be declared at any time and the id stays.",
@@ -275,6 +276,29 @@ impl Controller for KnownAs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A store that has a kind takes only a newer shape of it, so a change
+    /// without a new number would reach new stores alone. Change both here.
+    #[test]
+    fn a_kind_that_changed_says_a_newer_shape() {
+        let told: Vec<(String, u32, String)> = neighbours::kinds()
+            .into_iter()
+            .chain([kind()])
+            .map(|kind| {
+                let mut whole = kind.definition();
+                whole.sort_all_objects();
+                let digest = blake3::hash(whole.to_string().as_bytes()).to_hex();
+                (kind.kind.to_owned(), kind.shape, digest[..16].to_owned())
+            })
+            .collect();
+        let known = [
+            ("Neighbour", 2, "80ade81c246d9ff8"),
+            ("Hello", 2, "8061e3ddef85670f"),
+            ("System", 3, "b5c423598cfcb76b"),
+        ];
+        let known = known.map(|(kind, shape, digest)| (kind.to_owned(), shape, digest.to_owned()));
+        assert_eq!(told, known);
+    }
 
     /// RFC 8410, section 10.1.
     const PUBLIC: &str = "MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=";

@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 107 | 100 | 5 | 0 |
+| 108 | 99 | 5 | 0 |
 
 ```mermaid
 flowchart LR
@@ -344,7 +344,7 @@ flowchart TD
   trial["trial · 3<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 3<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
-  inception["inception · 5<br/>a system starts from nothing, and a second is introduced to it"]
+  inception["inception · 4<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 25<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
@@ -363,7 +363,6 @@ flowchart TD
   boot --> renew
   bind --> span
   inception --> span
-  inception --> reshape
   span --> reshape
   bind --> reshape
 ```
@@ -387,7 +386,6 @@ flowchart TD
 
 - ⚪ **what binds systems is carried and needs no network to start**. The bus comes by hash, its charts already rendered, since engenho has no Helm engine of its own yet.
 - ⚪ **a system is made again from git and one sealed key**. Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.
-- ⚪ **where a system ends is declared and never guessed**. Two systems may share a site, and one may span several.
 - ⚪ **a store that came back never gives a number or a uid twice**. It starts above every number it may have given, and a uid names the system that made it.
 - ⚪ **a system taken out leaves nothing behind in the others**. Its offers, its key and its place are withdrawn.
 
@@ -802,6 +800,7 @@ Each is held by a test of the same name.
 | truth | What was kept stays on the disk for a declared time, in a store of records. A kind with light writes lists again: what was told and never kept is gone. |
 | truth | A machine with no network and one daemon serves the API and answers from its first pod, whose closure it carries. |
 | truth | The public half of the founding key is declared once in the System named this and cannot be changed; the id is made from it alone. Any word is a type. |
+| truth | Its edge says which machines may come in, by their key or by a label of their claim. What is only near is told nothing, and one that is refused is told why. |
 | truth | The founding key signs which key speaks for the system and until when. engenho makes that key and says only its public half. |
 | truth | Each names the other by its founding key and answers its questions, signed. The tie lasts as long as the answers come; without them it wears away. |
 | truth | A late proof is a condition and a number while the tie is still open, with the time it will close. |

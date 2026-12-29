@@ -156,6 +156,7 @@ mod boot_config;
 mod cert_renewal;
 mod child;
 mod dormant;
+mod edge;
 mod entropy;
 mod error;
 #[cfg(test)]

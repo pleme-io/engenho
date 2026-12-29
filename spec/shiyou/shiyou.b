@@ -536,6 +536,11 @@ def promises()
       ],
       [
         :truth,
+        "where a system ends is declared and never guessed",
+        "Its edge says which machines may come in, by their key or by a label of their claim. What is only near is told nothing, and one that is refused is told why."
+      ],
+      [
+        :truth,
         "a system changes its signing key and keeps its id",
         "The founding key signs which key speaks for the system and until when. engenho makes that key and says only its public half."
       ],

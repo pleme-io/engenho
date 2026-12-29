@@ -284,7 +284,7 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
         OwnKind {
             kind: NEIGHBOUR,
             plural: "neighbours",
-            shape: 1,
+            shape: 2,
             columns: &[
                 ("State", ".status.tie.state"),
                 ("Id", ".status.id"),
@@ -413,7 +413,7 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
         OwnKind {
             kind: HELLO,
             plural: "hellos",
-            shape: 1,
+            shape: 2,
             columns: &[("To", ".spec.to")],
             spec: hello_schema(),
             status: json!({"type": "object"}),

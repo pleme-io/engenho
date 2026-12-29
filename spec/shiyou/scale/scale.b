@@ -564,7 +564,7 @@ def rungs()
     },
     {
       name: :inception,
-      owes: 5,
+      owes: 4,
       gives: "a system starts from nothing, and a second is introduced to it"
     },
     {
@@ -673,12 +673,6 @@ def owed()
         :inception,
         "a system is made again from git and one sealed key",
         "Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.",
-        []
-      ],
-      [
-        :inception,
-        "where a system ends is declared and never guessed",
-        "Two systems may share a site, and one may span several.",
         []
       ],
       [
@@ -1185,7 +1179,7 @@ def owed()
         :reshape,
         "an edge that is redrawn says what will move before it moves",
         "The engenhos and namespaces it reaches are listed, then it acts.",
-        ["where a system ends is declared and never guessed"]
+        []
       ],
       [
         :reshape,

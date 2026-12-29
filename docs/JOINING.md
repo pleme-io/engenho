@@ -59,6 +59,35 @@ sequenceDiagram
 | The claim ended, or has no end | ❌ |
 | The file is gone after the machine is in | ✅ it is not needed |
 
+### Say who may come in
+
+A claim is always needed. The edge says which claims, and which machines, are
+enough. A machine that is only near is told nothing and asked nothing: two
+systems may share a site, and one may span several.
+
+```yaml
+apiVersion: engenho.io/v1
+kind: System
+metadata: {name: this}
+spec:
+  edge:
+    admits:                       # one entry that a machine meets is enough
+      - key: sha256:3f1c…         # this machine
+      - claimLabels: {rack: a}    # any machine, with a claim that has this label
+```
+
+| `admits` | Who comes in |
+| --- | --- |
+| is not there | any machine with an open claim |
+| `[]` | ❌ nobody |
+| has entries | whoever meets all of one entry |
+
+| | |
+| --- | --- |
+| A machine is refused | ❌ `the edge of this system does not admit this machine, whose key is sha256:…`; its claim is not used up |
+| The edge moves | ✅ who is a member stays one |
+| A machine holds the system's CA key | ⚠️ the edge does not stop it: it could let itself in |
+
 ## Let one go
 
 `kubectl delete node <name>`. The Node stays until the machine is out.
