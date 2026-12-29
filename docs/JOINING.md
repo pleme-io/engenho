@@ -238,6 +238,22 @@ sequenceDiagram
 | The new one dies on the way | ✅ the old one was not asked: the system is whole |
 | The old one went | `engenho.io/replaced` on the new Node. A later machine of that name stays |
 
+## Go back a version
+
+Start the older engenho on the same store.
+
+| What the store holds | |
+| --- | --- |
+| Nothing newer than it reads | ✅ it opens |
+| A log entry it cannot read | ❌ it says which engenho wrote it, changes nothing and waits for that one |
+| Such entries, all purged since | ✅ it opens |
+
+⚠️ An engenho from before this rule does not look. It leaves out what it does
+not know.
+
+Proof: `an_older_store_opens_in_a_newer_engenho_and_a_step_back_is_refused_by_name`
+in `engenho-store/src/on_disk.rs`.
+
 ## Who votes
 
 Nobody is named a voter. The leader gives the seats out and moves them.

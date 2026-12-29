@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 96 | 109 | 6 | 0 |
+| 97 | 108 | 6 | 0 |
 
 ```mermaid
 flowchart LR
@@ -297,7 +297,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 ```mermaid
 flowchart TD
   trial["trial · 3<br/>what clients saw under faults is judged, and a rare failure can be played again"]
-  keep["keep · 7<br/>a store holds far more than its memory, and comes back from a copy"]
+  keep["keep · 6<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
@@ -341,7 +341,6 @@ flowchart TD
 - ⚪ **a copy of the store is taken while writes go on**. In pieces, so a large store does not stop to be copied.
 - ⚪ **a watch goes on after a restart**. History is on disk for a declared time, so a restart is not a storm of lists.
 - ⚪ **a large value is kept once by its hash**. The object names it, and any engenho that has it can give it.
-- ⚪ **an older store opens in a newer engenho and a step back is refused by name**. What is on disk says which shape it has.
 - ⚪ **a store comes back from its copy outside the system**. Losing every voter loses minutes, not the system.
 
 ### face: a program written for Kubernetes finds what it was promised
@@ -765,6 +764,7 @@ Each is held by a test of the same name.
 | engenho | The key that service account tokens are signed with is changed before it goes, and the old one ends; its certificates end with its membership, and so does what it still reads. |
 | engenho | Attach and detach are called. A disk that one machine may hold is given to the next only after the last says that nothing there mounts it, or is said to be off. |
 | truth | Before each change outside the store a majority says that the number of the duty is still the newest, and the call carries it. Our own drivers refuse an older number; a driver we did not write cannot be made to. |
+| truth | The disk says what its log needs of a reader. An engenho that reads less says which one wrote it, touches nothing and waits; it opens again once those entries are purged. |
 | truth | A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides. |
 | judgement | One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order. |
 | truth | What members say of themselves goes from one to another by chance and is kept nowhere; a reader of the API never meets it. |

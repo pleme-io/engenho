@@ -506,6 +506,11 @@ def promises()
       ],
       [
         :truth,
+        "an older store opens in a newer engenho and a step back is refused by name",
+        "The disk says what its log needs of a reader. An engenho that reads less says which one wrote it, touches nothing and waits; it opens again once those entries are purged."
+      ],
+      [
+        :truth,
         "what is held is changed only under its newest number",
         "A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides."
       ],

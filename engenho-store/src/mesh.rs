@@ -76,6 +76,9 @@ pub enum StoreError {
     /// The disk has less left than this member keeps free. Deleting goes on.
     #[error("the store is full: {free} bytes are left on its disk; delete something, or make room")]
     Full { free: u64 },
+    /// The disk holds what this engenho cannot read. Nothing was changed.
+    #[error("the store was written by {by} and holds {holds}; start that engenho on it again")]
+    Newer { by: String, holds: String },
 }
 
 /// Asked about every command this member proposes, before it is proposed.
@@ -107,6 +110,7 @@ engenho_substrate::impl_error_kind! {
         (Refused(_)) => "refused",
         (Unheld(_)) => "unheld",
         { Full { .. } } => "full",
+        { Newer { .. } } => "newer",
     }
 }
 
@@ -494,7 +498,7 @@ const FORWARD_ELECTION_PAUSE: Duration = Duration::from_millis(500);
 /// was started on.
 pub struct StoreMesh {
     raft: Raft<TypeConfig>,
-    store: StoreBackend,
+    pub(crate) store: StoreBackend,
     node_id: RaftNodeId,
     listen_addr: String,
     router: Arc<dyn Registration>,

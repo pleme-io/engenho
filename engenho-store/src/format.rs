@@ -63,6 +63,12 @@ impl Format {
     }
 }
 
+impl std::fmt::Display for Format {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "format {}", self.0)
+    }
+}
+
 impl Default for Format {
     fn default() -> Self {
         Self::UNSAID

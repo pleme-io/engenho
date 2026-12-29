@@ -190,6 +190,7 @@ const fn store_scope(e: &StoreError) -> ErrorScope {
         | StoreError::NoLeader
         | StoreError::LeaderUnreachable { .. }
         | StoreError::NotLinearizable { .. }
+        | StoreError::Newer { .. }
         | StoreError::DirectoryStillHeld { .. } => ErrorScope::Sweep,
     }
 }
@@ -203,6 +204,7 @@ const fn store_scope(e: &StoreError) -> ErrorScope {
 ///     sees that and stands by.
 ///   * `Refused` — Transient. Whoever refused may let the next one through.
 ///   * `Full` — Transient. The next attempt lands once there is room.
+///   * `Newer` — Declarative. It waits for another engenho.
 ///   * `ConfigInvalid`, `InitializeFailed`, `Fatal` — Declarative. The
 ///     store was built wrong or the Raft core has stopped; no reconcile
 ///     retry repairs that, and hammering it only buries the one log line
@@ -226,6 +228,7 @@ const fn store_class(e: &StoreError) -> FailureKind {
         | StoreError::InitializeFailed(_)
         | StoreError::Fatal(_)
         | StoreError::SecretUnreadable { .. }
+        | StoreError::Newer { .. }
         | StoreError::DirectoryStillHeld { .. } => FailureKind::Declarative,
     }
 }
@@ -293,6 +296,7 @@ mod tests {
                     | StoreError::InitializeFailed(_)
                     | StoreError::Fatal(_)
                     | StoreError::SecretUnreadable { .. }
+                    | StoreError::Newer { .. }
                     | StoreError::DirectoryStillHeld { .. } => FailureKind::Declarative,
                 },
                 ControllerError::InvalidResource(_)
@@ -338,6 +342,10 @@ mod tests {
                 engenho_store::hold::Under::Order(1),
             ))),
             row(ControllerError::Store(StoreError::Full { free: 1 })),
+            row(ControllerError::Store(StoreError::Newer {
+                by: m(),
+                holds: m(),
+            })),
             row(ControllerError::InvalidResource(m())),
             row(ControllerError::Shape(shape_error())),
             row(ControllerError::Internal(m())),
@@ -377,6 +385,7 @@ mod tests {
                     | StoreError::NoLeader
                     | StoreError::LeaderUnreachable { .. }
                     | StoreError::NotLinearizable { .. }
+                    | StoreError::Newer { .. }
                     | StoreError::DirectoryStillHeld { .. } => ErrorScope::Sweep,
                 },
                 ControllerError::InvalidResource(_)
@@ -395,7 +404,7 @@ mod tests {
     #[test]
     fn store_errors_and_panics_stop_a_sweep_and_nothing_else_does() {
         let rows = every_scope();
-        assert_eq!(rows.len(), 22, "one row per variant");
+        assert_eq!(rows.len(), 23, "one row per variant");
         for (e, want) in rows {
             assert_eq!(e.scope(), want, "{e:?}");
         }
@@ -404,7 +413,7 @@ mod tests {
     #[test]
     fn every_error_variant_maps_to_its_retry_class() {
         let rows = every_variant();
-        assert_eq!(rows.len(), 22, "one row per variant");
+        assert_eq!(rows.len(), 23, "one row per variant");
         for (e, want) in rows {
             assert_eq!(e.classify(), want, "{e:?}");
         }

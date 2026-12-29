@@ -26,7 +26,7 @@
 //!   * `meta` partition — fixed string keys → serde_json bytes:
 //!     `vote`, `committed`, `last_purged`, `last_applied`,
 //!     `last_membership`, `snapshot_meta`, `snapshot_data`,
-//!     `snapshot_index`, `secrets_key_id`.
+//!     `snapshot_index`, `secrets_key_id`, `forms` ([`crate::on_disk`]).
 //!   * `catalog` partition — the materialized state machine WITH
 //!     revision state, single key `catalog` → `serde_json::to_vec(
 //!     &ResourceCatalog)`, with values of a sealed kind as
@@ -92,10 +92,12 @@ use tokio::sync::Mutex;
 
 use crate::at_rest::{EntryRefused, SealWrites, SecretSealer, is_envelope, is_sealed_kind};
 use crate::command::ResourceCommand;
+use crate::format::Format;
 use crate::image_cadence::ImageCadence;
 use crate::mesh::StoreError;
+use crate::on_disk::FormsUsed;
 use crate::owned_task::TaskStop;
-use crate::records::{RecordsHead, StoreOptions, StoreShape, record_key};
+use crate::records::{HeadRefused, RecordsHead, StoreOptions, StoreShape, record_key};
 use crate::resource::ResourceKey;
 use crate::room::{Disk, Room, asks_for_room};
 use crate::state::{ResourceCatalog, RestRecord, Road};
@@ -123,6 +125,7 @@ const META_SNAPSHOT_META: &[u8] = b"snapshot_meta";
 const META_SNAPSHOT_DATA: &[u8] = b"snapshot_data";
 const META_SNAPSHOT_INDEX: &[u8] = b"snapshot_index";
 const META_SECRETS_KEY: &[u8] = b"secrets_key_id";
+const META_FORMS: &[u8] = b"forms";
 
 /// `catalog` partition single key.
 const CATALOG_KEY: &[u8] = b"catalog";
@@ -398,6 +401,7 @@ struct FjallInner {
     /// `Some` when this store keeps one record for each object.
     records: Option<fjall::PartitionHandle>,
     sealer: SecretSealer,
+    forms: std::sync::Mutex<FormsUsed>,
     news_gate: crate::light_road::NewsGate,
     /// In-RAM mirror of the state machine — hydrated on open,
     /// kept in lockstep with the disk partitions under one lock.
@@ -996,6 +1000,17 @@ impl FjallStore {
         let catalog = keyspace
             .open_partition(CATALOG_PARTITION, fjall::PartitionCreateOptions::default())
             .map_err(|e| StoreError::Fatal(format!("open partition {CATALOG_PARTITION}: {e}")))?;
+        let forms: FormsUsed = meta_get_json(&meta, META_FORMS)?.unwrap_or_default();
+        let purged = meta_get_json::<LogId<RNodeId>>(&meta, META_LAST_PURGED)?;
+        if let Some(form) = forms.beyond(Format::NEWEST, purged.map(|at| at.index)) {
+            return Err(StoreError::Newer {
+                by: forms.by(),
+                holds: format!(
+                    "{form} in its log, and this one reads up to {}",
+                    Format::NEWEST
+                ),
+            });
+        }
         let sealer = load_sealer(&path, writes, &keyspace, &meta)?;
 
         // ── hydrate the in-RAM working copy from disk ──────────────
@@ -1006,9 +1021,13 @@ impl FjallStore {
             .get(CATALOG_KEY)
             .map_err(|e| StoreError::Fatal(format!("read catalog: {e}")))?
         {
-            if let Some(head) =
-                RecordsHead::read(&bytes).map_err(|e| StoreError::Fatal(e.to_string()))?
-            {
+            if let Some(head) = RecordsHead::read(&bytes).map_err(|e| match e {
+                HeadRefused::Unknown(shape) => StoreError::Newer {
+                    by: forms.by(),
+                    holds: format!("the shape {shape:?}, which this one does not know"),
+                },
+                HeadRefused::Decode(_) => StoreError::Fatal(e.to_string()),
+            })? {
                 found = Some(StoreShape::Records);
                 let stored = read_records(&open_records(&keyspace)?)?;
                 stale_seals = stored
@@ -1067,6 +1086,7 @@ impl FjallStore {
             catalog,
             records,
             sealer,
+            forms: std::sync::Mutex::new(forms),
             news_gate: crate::light_road::NewsGate::default(),
             state: Mutex::new(MaterializedState::default()),
         };
@@ -1371,6 +1391,8 @@ impl FjallStore {
                 std::io::ErrorKind::StorageFull,
             )));
         }
+        let entries: Vec<_> = entries.into_iter().collect();
+        self.say_forms(&entries)?;
         for e in entries {
             let idx = e.log_id.index;
             let bytes = self
@@ -1384,6 +1406,24 @@ impl FjallStore {
                 .map_err(|e| write_logs_err(&e))?;
         }
         self.persist(write_logs_err)
+    }
+
+    /// Before the entries, in the same journal: no entry is on the disk that
+    /// the disk does not name.
+    fn say_forms(&self, entries: &[Entry<TypeConfig>]) -> Result<(), StorageError<RNodeId>> {
+        let mut forms = self
+            .inner
+            .forms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if forms.add(entries) {
+            let bytes = serde_json::to_vec(&*forms).map_err(|e| write_logs_err(&e))?;
+            self.inner
+                .meta
+                .insert(META_FORMS, bytes)
+                .map_err(|e| write_logs_err(&e))?;
+        }
+        Ok(())
     }
 
     /// Bring the durable image up to the applied state, so the next boot
