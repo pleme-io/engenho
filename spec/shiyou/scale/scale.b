@@ -1245,13 +1245,14 @@ end
 @doc """
 decided: what the operator has settled, newest last.
 
-    length(decided) #=> 14
+    length(decided) #=> 15
 """
 def decided()
   [
     "a machine is an equal member of its system; gossip stays inside one system, and systems speak where they meet",
     "engenho may ask any cloud for what it needs, directly",
     "spot alone is the default; an auction in the background comes later, as its own system",
+    "nothing real starts in a cloud until all that can be proven without one is proven, and a person says so again before the first machine",
     "Karpenter's kinds are the face, and we add to them where we want more",
     "a system may own the network around it, or live in one that others own",
     "the rules of growing are blue inside engenho, set in memory by what git declares",
