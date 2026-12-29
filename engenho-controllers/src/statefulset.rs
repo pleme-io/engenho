@@ -523,7 +523,10 @@ impl OwnedChildrenReconciler for StatefulSetController {
         if let Some(rev) = revision {
             status["updateRevision"] = Value::from(rev.as_str());
         }
-        Some(status)
+        Some(crate::status::omit_zeros(
+            status,
+            &["readyReplicas", "updatedReplicas", "currentReplicas"],
+        ))
     }
 }
 

@@ -381,6 +381,8 @@ struct NativeContainer {
     verdict: Verdict,
     /// Its declared environment; a command run in it gets this, not the daemon's.
     env: std::collections::BTreeMap<String, String>,
+    /// Where it runs, and a command run in it.
+    working_dir: Option<String>,
     /// Whether it runs in a mount namespace of its own, which a command run in
     /// it joins.
     private_mounts: bool,
@@ -615,6 +617,28 @@ fn workload_command<'a>(
     cmd
 }
 
+/// Start the child in `dir`. Call it last: `std` would look `dir` up before the
+/// pod's own mounts are there, and a hook runs after the hooks set before it.
+fn start_in(cmd: &mut tokio::process::Command, dir: Option<&str>) -> std::io::Result<()> {
+    let Some(dir) = dir else {
+        return Ok(());
+    };
+    let dir = std::ffi::CString::new(dir)?;
+    #[allow(unsafe_code)]
+    unsafe {
+        cmd.pre_exec(move || Ok(rustix::process::chdir(dir.as_c_str())?));
+    }
+    Ok(())
+}
+
+/// Why a workload did not start, with the directory it was to start in.
+fn said_in(dir: Option<&str>, why: &std::io::Error) -> String {
+    match dir {
+        Some(dir) => [&why.to_string(), " (workingDir ", dir, ")"].concat(),
+        None => why.to_string(),
+    }
+}
+
 /// Route a started workload's stdio: every output byte to the container log
 /// FIRST and then to whoever is attached, stdin kept for attachers when the
 /// spec declares one, the terminal's master when it declares `tty`.
@@ -726,6 +750,7 @@ fn claim(
     if let Some(record) = previous.unclaimed.take() {
         if record.runs(spec) && record.verdict.encloses_as(verdict) {
             previous.env.clone_from(env);
+            previous.working_dir.clone_from(&spec.working_dir);
             tracing::info!(container = %id, pid = record.pid, "a running native workload is claimed by its pod");
             return Ok(Some(ContainerStatus {
                 container_id: id.to_string(),
@@ -1278,6 +1303,7 @@ impl NativeBackend {
             grace,
             verdict: record.verdict.clone(),
             env: std::collections::BTreeMap::new(),
+            working_dir: None,
             process: Process::Terminating(Termination::adopted(handle, grace)),
             leaf,
             stdio: detached_stdio(),
@@ -1319,6 +1345,7 @@ impl NativeBackend {
             grace,
             verdict: record.verdict.clone(),
             env: std::collections::BTreeMap::new(),
+            working_dir: None,
             process: Process::Adopted(handle),
             leaf,
             stdio: wired.point,
@@ -1795,6 +1822,11 @@ impl ContainerRuntime for NativeBackend {
                 detail: e.to_string(),
             },
         )?;
+        let working_dir = spec.working_dir.as_deref();
+        start_in(&mut cmd, working_dir).map_err(|e| NativeError::Spawn {
+            program: program.clone(),
+            detail: said_in(working_dir, &e),
+        })?;
         let spawned = cmd.spawn();
         drop(cmd);
         let child = match spawned {
@@ -1805,7 +1837,7 @@ impl ContainerRuntime for NativeBackend {
                 }
                 return Err(NativeError::Spawn {
                     program,
-                    detail: e.to_string(),
+                    detail: said_in(working_dir, &e),
                 }
                 .into());
             }
@@ -1864,6 +1896,7 @@ impl ContainerRuntime for NativeBackend {
                 grace: spec.termination_grace.duration(),
                 verdict,
                 env,
+                working_dir: spec.working_dir.clone(),
                 private_mounts,
                 process: Process::Live(child),
                 leaf,
@@ -2090,7 +2123,7 @@ impl NativeBackend {
         argv: &[String],
     ) -> Result<(tokio::process::Command, PathBuf), NativeError> {
         let target = self.exec_target(container_id, argv)?;
-        let (verdict, pid, env, private_mounts) = {
+        let (verdict, pid, env, working_dir, private_mounts) = {
             let guard = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
             let container =
                 guard
@@ -2102,6 +2135,7 @@ impl NativeBackend {
                 container.verdict.clone(),
                 container.process.live_pid(),
                 container.env.clone(),
+                container.working_dir.clone(),
                 container.private_mounts,
             )
         };
@@ -2122,6 +2156,7 @@ impl NativeBackend {
         };
         let mut cmd = workload_command(&target, argv.iter().skip(1), &env, true);
         crate::kakoi::join_on_exec(&mut cmd, &verdict, pid, private).map_err(spawn_error)?;
+        start_in(&mut cmd, working_dir.as_deref()).map_err(spawn_error)?;
         Ok((cmd, target))
     }
 
@@ -2720,6 +2755,7 @@ mod tests {
                 grace: Duration::from_secs(1),
                 verdict: Verdict::default(),
                 env: std::collections::BTreeMap::new(),
+                working_dir: None,
                 process: Process::Live(child),
                 leaf: None,
                 stdio: detached_stdio(),

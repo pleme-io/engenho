@@ -63,6 +63,8 @@ pub(crate) struct Projection {
     confinement: Confinement,
     resources: Resources,
     stdio: ContainerStdio,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    working_dir: Option<String>,
 }
 
 impl Projection {
@@ -75,6 +77,7 @@ impl Projection {
             confinement: spec.confinement.clone(),
             resources: spec.resources.clone(),
             stdio: spec.stdio,
+            working_dir: spec.working_dir.clone(),
         }
     }
 

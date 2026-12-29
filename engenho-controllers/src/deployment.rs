@@ -300,14 +300,22 @@ impl OwnedChildrenReconciler for DeploymentController {
             current_rs,
             &engenho_types::time::now_rfc3339_utc(),
         );
-        Some(json!({
-            "replicas": replicas,
-            "readyReplicas": ready,
-            "availableReplicas": available,
-            "updatedReplicas": updated,
-            "observedGeneration": observed_generation,
-            "conditions": conditions,
-        }))
+        Some(crate::status::omit_zeros(
+            json!({
+                "replicas": replicas,
+                "readyReplicas": ready,
+                "availableReplicas": available,
+                "updatedReplicas": updated,
+                "observedGeneration": observed_generation,
+                "conditions": conditions,
+            }),
+            &[
+                "replicas",
+                "readyReplicas",
+                "availableReplicas",
+                "updatedReplicas",
+            ],
+        ))
     }
 }
 

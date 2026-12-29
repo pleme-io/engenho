@@ -2438,6 +2438,10 @@ impl PodmanBackend {
             argv.push("-e".to_string());
             argv.push(format!("{k}={v}"));
         }
+        if let Some(dir) = &spec.working_dir {
+            argv.push("--workdir".to_string());
+            argv.push(dir.clone());
+        }
         if let Some(ep) = &spec.entrypoint {
             argv.push("--entrypoint".to_string());
             argv.push(serde_json::to_string(ep).unwrap_or_default());
@@ -3880,6 +3884,25 @@ mod tests {
                 "300",
             ]
         );
+    }
+
+    #[test]
+    fn both_podman_backends_start_a_container_in_its_working_dir() {
+        let mut s = spec("c", "img", &[], &["pwd"]);
+        let bare = crate::podman_api::create_request(&s, None);
+        let bare = serde_json::to_value(&bare).unwrap();
+        assert!(bare.get("work_dir").is_none(), "{bare}");
+        s.working_dir = Some("/srv".to_string());
+        let argv = PodmanBackend::new().run_argv(&s);
+        let at = argv.iter().position(|a| a == "--workdir");
+        let at = at.expect("the directory is asked for");
+        assert_eq!(argv[at + 1], "/srv");
+        assert!(
+            at < argv.iter().position(|a| a == "img").unwrap(),
+            "{argv:?}"
+        );
+        let sent = crate::podman_api::create_request(&s, None);
+        assert_eq!(serde_json::to_value(&sent).unwrap()["work_dir"], "/srv");
     }
 
     #[test]

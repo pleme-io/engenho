@@ -400,15 +400,22 @@ impl OwnedChildrenReconciler for DaemonSetController {
             i64::try_from(owned_now.iter().filter(|(_, p)| rev.is_current(p)).count())
                 .unwrap_or(i64::MAX)
         });
-        Some(json!({
-            "desiredNumberScheduled": scheduled,
-            "currentNumberScheduled": scheduled,
-            "numberReady": ready,
-            "numberAvailable": ready,
-            "numberUnavailable": scheduled - ready,
-            "updatedNumberScheduled": updated,
-            "observedGeneration": observed_generation,
-        }))
+        Some(crate::status::omit_zeros(
+            json!({
+                "desiredNumberScheduled": scheduled,
+                "currentNumberScheduled": scheduled,
+                "numberReady": ready,
+                "numberAvailable": ready,
+                "numberUnavailable": scheduled - ready,
+                "updatedNumberScheduled": updated,
+                "observedGeneration": observed_generation,
+            }),
+            &[
+                "numberAvailable",
+                "numberUnavailable",
+                "updatedNumberScheduled",
+            ],
+        ))
     }
 }
 

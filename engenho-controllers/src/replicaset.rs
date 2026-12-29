@@ -269,13 +269,16 @@ impl OwnedChildrenReconciler for ReplicaSetController {
         let replicas = i64::try_from(live.len()).unwrap_or(i64::MAX);
         let ready =
             i64::try_from(live.iter().filter(|(_, p)| pod_is_ready(p)).count()).unwrap_or(i64::MAX);
-        Some(json!({
-            "replicas": replicas,
-            "readyReplicas": ready,
-            "availableReplicas": ready,
-            "fullyLabeledReplicas": replicas,
-            "observedGeneration": observed_generation,
-        }))
+        Some(crate::status::omit_zeros(
+            json!({
+                "replicas": replicas,
+                "readyReplicas": ready,
+                "availableReplicas": ready,
+                "fullyLabeledReplicas": replicas,
+                "observedGeneration": observed_generation,
+            }),
+            &["readyReplicas", "availableReplicas", "fullyLabeledReplicas"],
+        ))
     }
 }
 

@@ -141,6 +141,31 @@ fn live_status(value: &Value) -> Value {
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()))
 }
 
+/// `status` with each count in `omitted` taken away where it is zero, as the
+/// `omitempty` fields of upstream's types are: a client that waits for the
+/// field to be there waits for the first one. What is taken away is `null`, so
+/// that a merge patch takes away a number written before.
+#[must_use]
+pub(crate) fn omit_zeros(mut status: Value, omitted: &[&str]) -> Value {
+    for name in omitted {
+        if let Some(count) = status.get_mut(*name)
+            && *count == Value::from(0)
+        {
+            *count = Value::Null;
+        }
+    }
+    status
+}
+
+/// Whether merging `desired` into `live` would leave exactly what `live` is.
+fn is_current(live: &Value, desired: &Value) -> bool {
+    let (Some(live), Some(desired)) = (live.as_object(), desired.as_object()) else {
+        return live == desired;
+    };
+    let written = desired.iter().filter(|(_, value)| !value.is_null());
+    written.clone().count() == live.len() && written.clone().all(|(k, v)| live.get(k) == Some(v))
+}
+
 /// Write a controller-computed `.status` onto `parent` via an
 /// optimistic-concurrency `Patch`, skipping the write entirely when the
 /// status is already current.
@@ -169,7 +194,7 @@ pub async fn write_status_cas(
     // is nothing to write. Because desired_status embeds
     // observedGeneration == generation, equality here also implies the
     // generation has been observed — one comparison covers both.
-    if &live_status(parent) == desired_status {
+    if is_current(&live_status(parent), desired_status) {
         return Ok(StatusWriteOutcome::NoChange);
     }
 
@@ -485,6 +510,23 @@ pub fn pod_is_ready(pod: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zero_upstream_leaves_out_is_taken_away_and_not_only_left_unsaid() {
+        let said = omit_zeros(
+            serde_json::json!({"replicas": 0, "readyReplicas": 0, "updatedReplicas": 2}),
+            &["readyReplicas", "updatedReplicas", "neverThere"],
+        );
+        assert_eq!(
+            said,
+            serde_json::json!({"replicas": 0, "readyReplicas": null, "updatedReplicas": 2})
+        );
+        let had_one = serde_json::json!({"replicas": 0, "readyReplicas": 1, "updatedReplicas": 2});
+        assert!(!is_current(&had_one, &said), "the old number must go");
+        let now = serde_json::json!({"replicas": 0, "updatedReplicas": 2});
+        assert!(is_current(&now, &said), "nothing is left to write");
+        assert!(!is_current(&serde_json::json!({}), &said));
+    }
     use serde_json::json;
 
     #[test]

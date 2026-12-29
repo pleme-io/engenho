@@ -185,6 +185,9 @@ pub struct CreateRequest {
     pub entrypoint: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
+    /// Where the process starts; absent, the image's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_dir: Option<String>,
     /// Environment, as a map (the CLI's repeated `-e k=v`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
@@ -542,6 +545,7 @@ pub fn create_request(spec: &ContainerSpec, network: Option<&str>) -> CreateRequ
         image: spec.image.clone(),
         entrypoint: spec.entrypoint.clone(),
         command: spec.command.clone(),
+        work_dir: spec.working_dir.clone(),
         env: spec.env.clone(),
         networks,
         mounts: spec.mounts.iter().map(to_libpod_mount).collect(),
