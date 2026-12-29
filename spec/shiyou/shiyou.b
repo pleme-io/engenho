@@ -480,6 +480,16 @@ def promises()
         "The person names every other voter as gone for good, and one that answers makes it no. The others are shut out first, what may be lost is told, and one that comes back is told it was let go."
       ],
       [
+        :engenho,
+        "an engenho belongs to one system or to none",
+        "A machine told to be in another system is refused while the first still has it. That one lets it go, its pods end, and only a claim it has not used yet lets it in again."
+      ],
+      [
+        :engenho,
+        "an engenho with an old history is emptied before it is let in",
+        "Its store, its pods, its key and what its old system signed are set aside and kept, so nothing of one system is ever read as another's."
+      ],
+      [
         :truth,
         "a new rule is written only when every member can read it",
         "Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place."

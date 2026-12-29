@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 84 | 121 | 7 | 0 |
+| 86 | 119 | 7 | 0 |
 
 ```mermaid
 flowchart LR
@@ -302,7 +302,7 @@ flowchart TD
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
-  join["join · 9<br/>a second machine joins with the binary we ship"]
+  join["join · 7<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
   leave["leave · 4<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
@@ -326,7 +326,6 @@ flowchart TD
   join --> span
   keep --> span
   inception --> reshape
-  join --> reshape
   span --> reshape
   bind --> reshape
 ```
@@ -406,9 +405,7 @@ flowchart TD
 - ⚪ **what is held is changed only under its newest number**. A seat, a duty, a pod, a volume and a home are one kind of thing, with one test for all: what acts looks at the number.
 - ⚪ **gossip alone takes no hold from anyone**. It may say that one is silent; the history says who holds, and only the seats write that.
 - ⚪ **each proof of birth stops what it says it stops**. A token used twice, a token from another machine, and the right machine with the wrong image.
-- ⚪ **an engenho belongs to one system or to none**. It is let go by one before it asks another, and what it ran is given back first.
 - ⚪ **one life of a tie is tried for engenhos and for systems**. Joining a system and becoming a neighbour are the same five states in one piece of code.
-- ⚪ **an engenho with an old history is emptied before it is let in**. A store from another system is never read as this one's.
 - ⚪ **a member takes the history from any other and not only from the leader**. So the leader sends to the seats alone, and a large system costs it no more than a small one.
 
 ### reach: pods on two machines are one system to each other
@@ -776,6 +773,8 @@ Each is held by a test of the same name.
 | engenho | Three machines hear nothing of each other for longer than any lease lasts: none writes, none takes the silence for a goodbye, and afterwards they are the same members with the same seats. |
 | engenho | The leader chooses on what is seen of each: in another place first, then no machine its cloud may take back, then the one longest ready. |
 | engenho | The person names every other voter as gone for good, and one that answers makes it no. The others are shut out first, what may be lost is told, and one that comes back is told it was let go. |
+| engenho | A machine told to be in another system is refused while the first still has it. That one lets it go, its pods end, and only a claim it has not used yet lets it in again. |
+| engenho | Its store, its pods, its key and what its old system signed are set aside and kept, so nothing of one system is ever read as another's. |
 | truth | Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place. |
 | truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |

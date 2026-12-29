@@ -55,10 +55,7 @@ pub(crate) fn identity(boot: &BootConfig) -> Result<Option<NodeIdentity>, Runtim
     boot.membership
         .shared()
         .map(|shared| {
-            let mark = crate::standing::mark_beside(&shared.identity_key);
-            if mark.exists() {
-                return Err(RuntimeError::LetGo { mark });
-            }
+            crate::belongs::may_take_part(boot, shared)?;
             NodeIdentity::load_or_mint(&shared.identity_key)
         })
         .transpose()
@@ -123,7 +120,7 @@ pub(crate) async fn settle(
         ca,
     }));
     router.kept_by(Arc::new(OpenClaims(Arc::downgrade(store))));
-    Ok(())
+    crate::belongs::it_is_in(boot)
 }
 
 fn within(boot: &BootConfig) -> std::time::Duration {

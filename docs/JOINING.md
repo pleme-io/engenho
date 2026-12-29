@@ -89,7 +89,23 @@ sequenceDiagram
 | It is the whole system | ⏳ nothing is moved; it stays, and says so |
 | It was off meanwhile | ✅ it asks when it is back, stops its pods and ends |
 | It cannot reach anybody | ✅ it stays as it is: silence does not mean it was let go |
-| It starts again | ❌ `this machine was let go by the system`; an empty `data_dir`, a new key and a new claim let it in |
+| It starts again | ❌ `this machine was let go by the system`; a claim it has not used yet lets it in as a new machine |
+
+## Move one to another system
+
+A machine is in one system or in none.
+
+| Step | |
+| --- | --- |
+| Tell it another system while the first still has it | ❌ `this machine belongs to the system "<first>"`; it starts nothing |
+| `kubectl delete node <name>` in the first | ✅ seen off, as above |
+| Give it the other's `name`, `seeds` and a claim, then start it | ✅ it is emptied, makes a new key and joins |
+| What it held of the first | ✅ kept in `control/attic/left-a-system-<time>/`: store, pods' volumes, key, certificates |
+| It lost power while it was emptied | ✅ the next start goes on with it |
+
+Proof: `an_engenho_belongs_to_one_system_or_to_none` and
+`an_engenho_with_an_old_history_is_emptied_before_it_is_let_in` in
+`engenho/tests/joins_a_system.rs`.
 
 ## Lose one
 

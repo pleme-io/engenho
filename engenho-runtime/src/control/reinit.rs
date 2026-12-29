@@ -199,41 +199,62 @@ pub fn move_aside(
     at: Timestamp,
 ) -> Result<MovedAside, MoveError> {
     let attic = attic_dir(data_dir, operation.op().name(), at);
-    create_private_dir(&attic).map_err(|source| MoveError::Attic {
-        path: attic.clone(),
+    let what = operation.replaces();
+    move_paths(data_dir, &attic, what.iter().map(|rel| data_dir.join(rel)))
+}
+
+/// Move each of `paths` into `attic`: one under the data directory keeps its
+/// place there, another goes under its own name.
+///
+/// # Errors
+///
+/// As [`move_aside`].
+pub(crate) fn move_paths(
+    data_dir: &Path,
+    attic: &Path,
+    paths: impl IntoIterator<Item = PathBuf>,
+) -> Result<MovedAside, MoveError> {
+    create_private_dir(attic).map_err(|source| MoveError::Attic {
+        path: attic.to_path_buf(),
         source,
     })?;
-    let mut moved = Vec::new();
-    for rel in operation.replaces() {
-        let from = data_dir.join(&rel);
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for from in paths {
         if std::fs::symlink_metadata(&from).is_err() {
             continue;
         }
-        let to = attic.join(&rel);
+        let place = from.strip_prefix(data_dir).map_or_else(
+            |_| from.file_name().map(PathBuf::from).unwrap_or_default(),
+            Path::to_path_buf,
+        );
+        let to = attic.join(&place);
         let renamed = to
             .parent()
             .map_or(Ok(()), create_private_dir)
             .and_then(|()| std::fs::rename(&from, &to));
         if let Err(source) = renamed {
-            let restored = put_back(data_dir, &attic, &moved);
+            let restored = put_back(attic, &moved);
             return Err(MoveError::Move {
                 from,
                 source,
                 restored,
             });
         }
-        moved.push(rel);
+        moved.push((from, place));
     }
-    Ok(MovedAside { attic, moved })
+    Ok(MovedAside {
+        attic: attic.to_path_buf(),
+        moved: moved.into_iter().map(|(_, place)| place).collect(),
+    })
 }
 
 /// Rename each of `moved` back out of `attic` — every one, even after one
 /// fails. Whether every one went back.
-fn put_back(data_dir: &Path, attic: &Path, moved: &[PathBuf]) -> bool {
+fn put_back(attic: &Path, moved: &[(PathBuf, PathBuf)]) -> bool {
     let failed = moved
         .iter()
         .rev()
-        .map(|rel| std::fs::rename(attic.join(rel), data_dir.join(rel)))
+        .map(|(from, place)| std::fs::rename(attic.join(place), from))
         .filter(Result::is_err)
         .count();
     failed == 0

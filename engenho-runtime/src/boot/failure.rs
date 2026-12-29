@@ -50,6 +50,7 @@ impl FailureClass {
             | RuntimeError::Identity { .. }
             | RuntimeError::NotAMember { .. }
             | RuntimeError::LetGo { .. }
+            | RuntimeError::BelongsElsewhere { .. }
             // A boot someone stopped is not retried on a timer.
             | RuntimeError::BootCancelled { .. }
             // Never produced by a boot (a stop's error); retrying cannot

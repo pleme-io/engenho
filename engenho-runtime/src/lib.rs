@@ -145,6 +145,7 @@ pub mod layout;
 pub mod lifecycle;
 
 mod apply_router;
+mod belongs;
 mod boot_config;
 mod cert_renewal;
 mod child;

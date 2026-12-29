@@ -2447,6 +2447,7 @@ pub(crate) const STORE_DIR: &str = crate::layout::Area::Store.dir();
 pub(crate) async fn boot_store(
     boot: &BootConfig,
 ) -> Result<(Arc<StoreMesh>, BootKind), RuntimeError> {
+    crate::belongs::leave_the_old_one(boot)?;
     let identity = crate::membership::identity(boot)?;
     let node_id = identity.as_ref().map_or(
         crate::membership::SINGLETON,

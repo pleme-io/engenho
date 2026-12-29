@@ -579,7 +579,7 @@ def rungs()
     },
     {
       name: :join,
-      owes: 9,
+      owes: 7,
       gives: "a second machine joins with the binary we ship"
     },
     {
@@ -986,24 +986,9 @@ def owed()
       ],
       [
         :join,
-        "an engenho belongs to one system or to none",
-        "It is let go by one before it asks another, and what it ran is given back first.",
-        []
-      ],
-      [
-        :join,
         "one life of a tie is tried for engenhos and for systems",
         "Joining a system and becoming a neighbour are the same five states in one piece of code.",
-        [
-          "an engenho belongs to one system or to none",
-          "two systems are neighbours only when both say so"
-        ]
-      ],
-      [
-        :join,
-        "an engenho with an old history is emptied before it is let in",
-        "A store from another system is never read as this one's.",
-        ["an engenho belongs to one system or to none"]
+        ["two systems are neighbours only when both say so"]
       ],
       [
         :join,
@@ -1353,7 +1338,7 @@ def owed()
         :reshape,
         "an engenho moves to another system and brings no history",
         "Released here, emptied, admitted there: three steps that each stand alone.",
-        ["an engenho belongs to one system or to none"]
+        []
       ],
       [
         :reshape,

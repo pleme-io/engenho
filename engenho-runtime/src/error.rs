@@ -222,10 +222,16 @@ pub enum RuntimeError {
     NotAMember { node_id: engenho_store::RaftNodeId },
 
     #[error(
-        "this machine was let go by the system, and its key joins nothing again; to join, start \
-         with an empty data_dir and a new identity key ({mark} says so)"
+        "this machine was let go by the system, and its key joins nothing again; a new claim \
+         lets it in as a new machine ({mark} says so)"
     )]
     LetGo { mark: std::path::PathBuf },
+
+    #[error(
+        "this machine belongs to the system {system:?} and is told to be in {asked:?}; have \
+         {system:?} let it go first (delete its Node there), while it runs"
+    )]
+    BelongsElsewhere { system: String, asked: String },
 
     #[error("the store mesh transport: {reason}")]
     Mesh { reason: String },
@@ -253,6 +259,7 @@ engenho_substrate::impl_error_kind! {
         { Identity { .. } } => "identity",
         { NotAMember { .. } } => "not_a_member",
         { LetGo { .. } } => "let_go",
+        { BelongsElsewhere { .. } } => "belongs_elsewhere",
         { Mesh { .. } } => "mesh",
     }
 }

@@ -569,6 +569,94 @@ fn until_it_left(member: &Member) {
     );
 }
 
+/// Another system, and a claim to it that lies where machine two reads its own.
+fn another_system(root: &Path, two_reads: &Path) -> (Member, SocketAddr, serde_json::Value) {
+    engenho_apiserver::load_or_generate_ca(root).expect("its CA");
+    let pki = engenho_apiserver::PkiFile::dir(root);
+    let at = free_address();
+    let keys = serde_json::json!({
+        "name": "the-other",
+        "ca_cert_path": pki.join("ca.crt"),
+        "ca_key_path": pki.join("ca.key"),
+    });
+    let other = Member::start_with(root, "other", at, &[], &keys);
+    other.make(MAPS, &config_map("of-the-other"));
+    let keys = serde_json::json!({
+        "name": "the-other",
+        "claim_path": claim(&other, two_reads, "two"),
+    });
+    (other, at, keys)
+}
+
+#[test]
+fn an_engenho_belongs_to_one_system_or_to_none() {
+    let (root, elsewhere) = (
+        tempfile::tempdir().expect("tempdir"),
+        tempfile::tempdir().expect("tempdir"),
+    );
+    let (one, two, at) = one_and_a_claimed_two(root.path());
+    let mesh = two.mesh;
+    two.stop();
+    let (other, at_other, keys) = another_system(elsewhere.path(), root.path());
+
+    let asks = Member::spawn(root.path(), "two", mesh, &[at_other], &keys);
+    let shown = ctl_until(&asks.socket, &["runtime", "show"], PATIENCE, |shown| {
+        shown["lifecycle"]["state"] == "failed"
+    });
+    assert!(
+        shown
+            .to_string()
+            .contains("belongs to the system \\\"two-of-the-shipped\\\""),
+        "{shown}"
+    );
+    asks.stop();
+    let nodes = other.sees(NODES);
+    assert_eq!(nodes["items"].as_array().map(Vec::len), Some(1), "{nodes}");
+
+    let keys = serde_json::json!({ "claim_path": root.path().join("two").join("claim") });
+    let two = Member::start_with(root.path(), "two", mesh, &[at], &keys);
+    two.make(MAPS, &config_map("two-is-still-of-the-first"));
+    one.sees(&[MAPS, "/two-is-still-of-the-first"].concat());
+    two.stop();
+    one.stop();
+    other.stop();
+}
+
+#[test]
+fn an_engenho_with_an_old_history_is_emptied_before_it_is_let_in() {
+    let (root, elsewhere) = (
+        tempfile::tempdir().expect("tempdir"),
+        tempfile::tempdir().expect("tempdir"),
+    );
+    let (one, two, _) = one_and_a_claimed_two(root.path());
+    two.sees(&[MAPS, "/before-two"].concat());
+    let_go(&one, "two");
+    until_gone(&one, "two");
+    until_it_left(&two);
+    let mesh = two.mesh;
+    let key = root.path().join("two").join("mesh").join("node.key");
+    let old = std::fs::read(&key).expect("its key in the first system");
+    two.stop();
+
+    let (other, at_other, keys) = another_system(elsewhere.path(), root.path());
+    let two = Member::start_with(root.path(), "two", mesh, &[at_other], &keys);
+    two.sees(&[MAPS, "/of-the-other"].concat());
+    other.sees(&[NODES, "/two"].concat());
+    let answer = two.ask("GET", &[MAPS, "/before-two"].concat(), "");
+    assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
+    assert_ne!(std::fs::read(&key).expect("its key now"), old);
+    let kept = files_under(&two.data).into_iter().any(|file| {
+        file.to_string_lossy().contains("left-a-system-") && file.ends_with("node.key")
+    });
+    assert!(
+        kept,
+        "what it held of the first system is set aside, not lost"
+    );
+    two.stop();
+    one.stop();
+    other.stop();
+}
+
 /// Which machines vote, as `member` reads it off their Nodes. One that nothing
 /// is said of yet is not in it.
 fn seats(member: &Member) -> std::collections::BTreeMap<String, bool> {
