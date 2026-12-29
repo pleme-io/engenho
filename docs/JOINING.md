@@ -441,6 +441,22 @@ flowchart LR
 | `/metrics` | `engenho_tie_state`, and when each tie was proven, warns and closes: alert on `time() > engenho_tie_warns_timestamp_seconds` |
 | `spec.life` | how long each part lasts |
 
+`lets` may also be said once for every system of a type. A neighbour with its
+own `lets` keeps them.
+
+```yaml
+kind: System
+metadata: {name: this}
+spec:
+  lets:
+    - type: lab                     # a neighbour that says it is a lab
+      out: [services, nodes]
+    - out: [services]               # every other type, also one nobody here knows
+```
+
+⚠️ A system says its own type and anyone may say any. Give a type no more than
+any neighbour may have.
+
 | `Fits` | Reason | |
 | --- | --- | --- |
 | ✅ | `Agreed` | what is given and taken |
@@ -449,6 +465,10 @@ flowchart LR
 | ❌ | `Refused` | its word does not fit: the id, the key, the proof or the shapes. It is told why |
 | ❌ | `RefusedThere` | it says that our word does not fit, and why |
 | ➖ | `NotHeard` | there is no word to go by |
+
+Delete the `Neighbour` and nothing of it stays: its hello, its key and its numbers
+go with it. The word of a system nobody here named is kept for 30 minutes. One
+founding key has one name here; a second is refused.
 
 When a neighbour falls silent, what was agreed with it is withdrawn once the tie
 closes. Writes, pods and the other ties go on: no vote is ever held between two

@@ -5,6 +5,7 @@ use engenho_store::{Reason, ResourceCommand, ResourceKey, StoreMesh};
 use serde_json::{Value, json};
 
 pub(crate) const OWN_GROUP: &str = "engenho.io";
+pub(crate) const OWN_API: &str = "engenho.io/v1";
 pub(crate) const VERSION: &str = "v1";
 
 /// On the definition, how new its shape is. While a system is upgraded an

@@ -389,14 +389,17 @@ impl Played {
 
     async fn named(name: &str, site: &Site, seed: u8, lets: &Value) -> Self {
         let founding = SigningKey::from_bytes(&[seed; 32]);
-        let neighbour = json!({
+        let mut neighbour = json!({
             "apiVersion": "engenho.io/v1", "kind": "Neighbour",
             "metadata": {"name": name},
             "spec": {
-                "foundingKey": line(&founding), "lets": lets,
+                "foundingKey": line(&founding),
                 "life": {"proveEvery": 1, "open": 6, "quiet": 2, "closing": 2, "proving": 600}
             },
         });
+        if !lets.is_null() {
+            neighbour["spec"]["lets"] = lets.clone();
+        }
         site.api.make(NEIGHBOURS, &neighbour).await;
         let at = [NEIGHBOURS, "/", name].concat();
         let named = site
@@ -669,5 +672,148 @@ async fn a_silent_neighbour_is_withdrawn_and_nothing_inside_stops() {
     falls_silent
         .says_until(&here, &brings, |held| fits(held).0 == "Agreed")
         .await;
+    here.rt.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_may_name_a_type_and_a_type_nobody_knows_gets_the_default() {
+    let here = Site::start(34).await;
+    let by_type = json!({"spec": {"lets": [
+        {"type": "lab", "out": ["nodes", "services"], "in": ["events"]},
+        {"out": ["services"]},
+    ]}});
+    let (status, said) = here.api.send(Method::PATCH, THIS, Some(&by_type)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+
+    let hears = json!({"in": ["nodes", "services"], "out": ["events"]});
+    let own = json!({"out": ["nodes"]});
+    for (seed, kind, lets, gives, takes) in [
+        (
+            36,
+            json!("lab"),
+            &Value::Null,
+            json!(["nodes", "services"]),
+            json!(["events"]),
+        ),
+        (
+            38,
+            json!("never-heard-of"),
+            &Value::Null,
+            json!(["services"]),
+            json!([]),
+        ),
+        (
+            40,
+            Value::Null,
+            &Value::Null,
+            json!(["services"]),
+            json!([]),
+        ),
+        (42, json!("lab"), &own, json!(["nodes"]), json!([])),
+    ] {
+        let name = ["other-", &seed.to_string()].concat();
+        let other = Played::named(&name, &here, seed, lets).await;
+        let mut says = hears.clone();
+        if !kind.is_null() {
+            says["type"] = kind.clone();
+        }
+        let held = other
+            .says_until(&here, &says, |held| held["status"]["terms"].is_object())
+            .await;
+        assert_eq!(held["status"]["terms"]["gives"], gives, "{kind}: {held}");
+        assert_eq!(held["status"]["terms"]["takes"], takes, "{kind}: {held}");
+        assert_eq!(held["status"]["tie"]["brought"]["type"], kind);
+        let held = other
+            .says_until(&here, &says, |held| {
+                heard(held)["out"]
+                    == *match lets {
+                        Value::Null if kind == "lab" => &by_type["spec"]["lets"][0]["out"],
+                        Value::Null => &by_type["spec"]["lets"][1]["out"],
+                        own => &own["out"],
+                    }
+            })
+            .await;
+        assert_eq!(heard(&held)["type"], "site", "it says its own type");
+    }
+
+    let (status, said) = here
+        .api
+        .send(Method::PATCH, THIS, Some(&json!({"spec": {"lets": null}})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let nothing = |held: &Value| held["status"]["terms"]["gives"] == json!([]);
+    let lab = [NEIGHBOURS, "/other-36"].concat();
+    here.api.until(&lab, nothing).await;
+    here.rt.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_system_taken_out_leaves_nothing_behind_in_the_others() {
+    let here = Site::start(44).await;
+    let lets = json!({"out": ["nodes"], "in": ["events"]});
+    let brings = json!({"in": ["nodes"], "out": ["events"]});
+    let agreed = |held: &Value| fits(held).0 == "Agreed";
+    let goes = Played::named("goes", &here, 46, &lets).await;
+    let stays = Played::named("stays", &here, 48, &lets).await;
+    goes.says_until(&here, &brings, agreed).await;
+    stays.says_until(&here, &brings, agreed).await;
+    let old = here.api.read(&[HELLOS, "/", &goes.id].concat()).await;
+
+    let twice = json!({
+        "apiVersion": "engenho.io/v1", "kind": "Neighbour",
+        "metadata": {"name": "goes-again"},
+        "spec": {"foundingKey": line(&goes.founding)},
+    });
+    here.api.make(NEIGHBOURS, &twice).await;
+    let second = [NEIGHBOURS, "/goes-again"].concat();
+    let refused = here
+        .api
+        .until(&second, |held| held["status"]["refused"].is_string())
+        .await;
+    assert!(refused["status"]["hello"].is_null(), "{refused}");
+    let (status, said) = here.api.send(Method::DELETE, &second, None).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    stays.says(&here, &brings).await;
+    let kept = goes.says_until(&here, &brings, agreed).await;
+    assert_eq!(kept["status"]["tie"]["state"], "open", "{kept}");
+
+    let (status, said) = here.api.send(Method::DELETE, &goes.at, None).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let traces = [goes.id.clone(), line(&goes.founding), line(&goes.signs)];
+    let left = async || {
+        let mut left = Vec::new();
+        for kind in [NEIGHBOURS, HELLOS, SYSTEMS, "/api/v1/secrets", "/metrics"] {
+            let (status, all) = here.api.text(kind).await;
+            assert_eq!(status, StatusCode::OK, "{kind}: {all}");
+            let named = all.contains("neighbour=\"goes\"");
+            if named || traces.iter().any(|trace| all.contains(trace)) {
+                left.push(kind);
+            }
+        }
+        left
+    };
+    for _ in 0..100 {
+        stays.says(&here, &brings).await;
+        if left().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(left().await, Vec::<&str>::new(), "what is left of it");
+    let kept = here.api.read(&stays.at).await;
+    assert_eq!(kept["status"]["tie"]["state"], "open", "{kept}");
+
+    let back = Played::named("under-another-name", &here, 46, &lets).await;
+    assert_eq!(back.id, goes.id, "the same system");
+    let mut again = old.clone();
+    again["metadata"] = json!({"name": back.id});
+    here.api.make(HELLOS, &again).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let held = here.api.read(&back.at).await;
+    assert_ne!(
+        held["status"]["tie"]["state"], "open",
+        "an old word: {held}"
+    );
+    back.says_until(&here, &brings, agreed).await;
     here.rt.shutdown().await.unwrap();
 }

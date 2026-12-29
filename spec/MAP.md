@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 109 | 98 | 5 | 0 |
+| 111 | 96 | 5 | 0 |
 
 ```mermaid
 flowchart LR
@@ -344,8 +344,8 @@ flowchart TD
   trial["trial · 3<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 3<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
-  inception["inception · 4<br/>a system starts from nothing, and a second is introduced to it"]
-  bind["bind · 24<br/>systems hear each other over packaged NATS, Vector and change capture"]
+  inception["inception · 3<br/>a system starts from nothing, and a second is introduced to it"]
+  bind["bind · 23<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
@@ -387,7 +387,6 @@ flowchart TD
 - ⚪ **what binds systems is carried and needs no network to start**. The bus comes by hash, its charts already rendered, since engenho has no Helm engine of its own yet.
 - ⚪ **a system is made again from git and one sealed key**. Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.
 - ⚪ **a store that came back never gives a number or a uid twice**. It starts above every number it may have given, and a uid names the system that made it.
-- ⚪ **a system taken out leaves nothing behind in the others**. Its offers, its key and its place are withdrawn.
 
 ### bind: systems hear each other over packaged NATS, Vector and change capture
 
@@ -408,7 +407,6 @@ flowchart TD
 - ⚪ **an offer from a neighbour is shown as its own kind and never as ours**. It says whose it is and how old, so nobody takes a neighbour's word for our history.
 - ⚪ **an offer that is used is not ended before its notice**. This is what two systems may lean on in each other, and nothing more.
 - ⚪ **a secret never leaves by the bus**. The class of a thing decides it, before any policy is asked.
-- ⚪ **a policy may name a type and a type nobody knows gets the default**. A new kind of system can join old ones that have never heard of it.
 - ⚪ **news is told by its maker alone and never passed on**. So nothing can go round, and nothing held grows with systems that are far away.
 - ⚪ **what a neighbour costs does not grow with how many systems there are**. A system holds its own neighbours and what they offer, never a list of every system, so there may be any number.
 - ⚪ **a thousand systems cost each one no more than ten do**. Measured on the bench: what each holds, says and waits for.
@@ -805,6 +803,8 @@ Each is held by a test of the same name.
 | truth | A late proof is a condition and a number while the tie is still open, with the time it will close. |
 | truth | The id, the key, the proof and the shapes are looked at first, and the one refused is told why. Policies that share nothing make a tie with nothing in it, and it says so. |
 | truth | Each side says what it reads, lets out and lets in, and both find the same terms by one rule. An old word changes nothing, and what is no longer let out ends at once. |
+| truth | A system says its type in its hello. What a neighbour may be told is what is declared for it, else for its type, else for every type that is not named. |
+| truth | Its hello, its key, its terms and its numbers go with its name. Named again it begins anew, and nothing it said before counts. |
 | truth | What was agreed with it ends when its tie closes. Writes, pods and the other ties go on, since no vote is ever held between two systems. |
 | truth | A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides. |
 | judgement | One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order. |

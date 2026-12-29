@@ -92,6 +92,9 @@ pub(crate) struct Lets {
 /// What a side brings to the terms.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Brings {
+    /// What kind of system it says it is.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// The shapes it can read.
     pub reads: BTreeSet<u32>,
     #[serde(flatten)]
@@ -336,6 +339,7 @@ mod tests {
     fn brings(reads: &[u32], out: &[&str], into: &[&str]) -> Brings {
         let words = |given: &[&str]| given.iter().map(|&word| word.to_owned()).collect();
         Brings {
+            kind: None,
             reads: reads.iter().copied().collect(),
             lets: Lets {
                 out: words(out),
@@ -456,6 +460,7 @@ mod tests {
             words(),
         )
             .prop_map(|(reads, out, into)| Brings {
+                kind: None,
                 reads,
                 lets: Lets { out, into },
             })

@@ -564,12 +564,12 @@ def rungs()
     },
     {
       name: :inception,
-      owes: 4,
+      owes: 3,
       gives: "a system starts from nothing, and a second is introduced to it"
     },
     {
       name: :bind,
-      owes: 24,
+      owes: 23,
       gives: "systems hear each other over packaged NATS, Vector and change capture"
     },
     {
@@ -682,12 +682,6 @@ def owed()
         []
       ],
       [
-        :inception,
-        "a system taken out leaves nothing behind in the others",
-        "Its offers, its key and its place are withdrawn.",
-        []
-      ],
-      [
         :bind,
         "the bus hears engenho only through its api",
         "A packaged pod watches and writes as any client does, with its own account. No bus code enters the binary.",
@@ -787,12 +781,6 @@ def owed()
         :bind,
         "a secret never leaves by the bus",
         "The class of a thing decides it, before any policy is asked.",
-        ["a system tells its neighbour only what its policy lets out"]
-      ],
-      [
-        :bind,
-        "a policy may name a type and a type nobody knows gets the default",
-        "A new kind of system can join old ones that have never heard of it.",
         ["a system tells its neighbour only what its policy lets out"]
       ],
       [

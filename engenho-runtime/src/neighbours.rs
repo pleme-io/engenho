@@ -15,15 +15,16 @@ use chrono::{DateTime, TimeDelta, Utc};
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use engenho_apiserver::{ProofSeen, TieSeen};
 use engenho_controllers::{
-    ConditionStatus, ConditionUpsert, ControllerError, DesiredCondition, ReconcileReport,
-    upsert_condition,
+    ConditionStatus, ConditionUpsert, ControllerError, DesiredCondition, Effect, ReconcileReport,
+    owner_ref_for, upsert_condition,
 };
+use engenho_store::command::{Reason, ResourceCommand};
 use engenho_store::{ResourceKey, StoreMesh};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::known_as::{KEY_LINE, founded_by};
-use crate::own_kinds::{OWN_GROUP, OwnKind, VERSION, say};
+use crate::own_kinds::{OWN_API, OWN_GROUP, OwnKind, VERSION, say};
 use crate::signing_key::{Grant, read_line, stands};
 use crate::tie::{Brings, Lets, Life, Said, State, Terms, Tie};
 
@@ -38,6 +39,8 @@ pub(crate) struct Us {
     pub id: String,
     pub grant: Grant,
     pub key: SigningKey,
+    /// What kind of system it is.
+    pub kind: String,
     pub reads: BTreeSet<u32>,
 }
 
@@ -135,11 +138,48 @@ fn list<T: ToString>(of: &BTreeSet<T>) -> String {
     }
 }
 
+/// What systems of one type may be told and may tell. Without a type it is
+/// for all that no other names.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct ForType {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(flatten)]
+    lets: Lets,
+}
+
+/// What may be told, as we declared it.
+#[derive(Clone, Debug, Default)]
+struct Policy {
+    /// For this neighbour alone. It goes before every type.
+    own: Option<Lets>,
+    types: Vec<ForType>,
+}
+
+impl Policy {
+    fn of(system: &Value, neighbour: &Value) -> Self {
+        Self {
+            own: serde_json::from_value(neighbour["spec"]["lets"].clone()).unwrap_or_default(),
+            types: read(&system["spec"]["lets"]),
+        }
+    }
+
+    fn with(&self, kind: Option<&str>) -> Lets {
+        let said = |one: &&ForType| one.kind.is_some() && one.kind.as_deref() == kind;
+        let default = || self.types.iter().find(|one| one.kind.is_none());
+        let by_type = || self.types.iter().find(said).or_else(default);
+        let own = self.own.as_ref();
+        own.or_else(|| by_type().map(|one| &one.lets))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
 /// What we declared of one neighbour.
 #[derive(Clone, Debug)]
 struct Declared {
     founded: (VerifyingKey, String),
-    lets: Lets,
+    lets: Policy,
     life: Life,
 }
 
@@ -216,11 +256,18 @@ fn look(
         (_, why) => Err(why.unwrap_or_default().to_owned()),
     };
     let tie = before.at(said, declared.life, now, question);
-    let ours = us.ok().map(|us| Brings {
-        reads: us.reads.clone(),
-        lets: declared.lets.clone(),
-    });
-    let says = match (us, &ours, &tie.asked) {
+    let ours = |theirs: Option<&Brings>| {
+        us.ok().map(|us| Brings {
+            kind: Some(us.kind.clone()),
+            reads: us.reads.clone(),
+            lets: declared
+                .lets
+                .with(theirs.and_then(|theirs| theirs.kind.as_deref())),
+        })
+    };
+    let proven = tie.brought.as_ref();
+    let now = word.as_ref().map(|word| &word.brings).or(proven);
+    let says = match (us, ours(now), &tie.asked) {
         (Ok(us), Some(brings), Some(asked)) => Some(Hello::say(
             &us.key,
             &Word {
@@ -230,13 +277,13 @@ fn look(
                 question: asked.question.clone(),
                 answers: word.map(|word| word.question).unwrap_or_default(),
                 refuses,
-                brings: brings.clone(),
+                brings,
             },
         )?),
         _ => None,
     };
     Ok(Look {
-        terms: ours.and_then(|ours| tie.terms(&ours)),
+        terms: ours(proven).and_then(|ours| tie.terms(&ours)),
         tie,
         fits,
         says,
@@ -272,6 +319,32 @@ fn names(says: &str) -> Value {
     })
 }
 
+fn lets_schema(says: &str, more: Value) -> Value {
+    let mut parts = json!({
+        "out": (names("What this system may tell, each by its name as in services or deployments.apps.")),
+        "in": (names("What this system will hear."))
+    });
+    for (name, part) in more.as_object().into_iter().flatten() {
+        parts[name] = part.clone();
+    }
+    json!({"type": "object", "description": says, "properties": parts})
+}
+
+/// What a system lets systems of each type.
+pub(crate) fn types_schema() -> Value {
+    json!({
+        "type": "array",
+        "maxItems": 64,
+        "description": "What may be told to a neighbour that has no lets of its own, by the type it says it is. The first entry that names the type counts; the one without a type is for every type that no entry names, also one nobody here ever heard of. Anyone may say any type, so let a type have no more than any neighbour may.",
+        "items": (lets_schema("What systems of one type may be told and may tell.", json!({
+            "type": {
+                "type": "string", "maxLength": 63,
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+            }
+        })))
+    })
+}
+
 pub(crate) fn kinds() -> [OwnKind; 2] {
     let life = Life::default();
     let seconds = |given: u32, says: &str| {
@@ -284,10 +357,11 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
         OwnKind {
             kind: NEIGHBOUR,
             plural: "neighbours",
-            shape: 2,
+            shape: 3,
             columns: &[
                 ("State", ".status.tie.state"),
                 ("Id", ".status.id"),
+                ("Type", ".status.tie.brought.type"),
                 ("Proven", ".status.tie.provenAt"),
                 ("Wears", ".status.conditions[?(@.type=='Wears')].status"),
                 ("Fits", ".status.conditions[?(@.type=='Fits')].reason"),
@@ -306,15 +380,7 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
                             "message": "a system with another founding key is another system"
                         }]
                     },
-                    "lets": {
-                        "type": "object",
-                        "default": {},
-                        "description": "What may be told, each by its name as in services or deployments.apps. Only what one side lets out and the other lets in is told.",
-                        "properties": {
-                            "out": (names("What this system may tell it.")),
-                            "in": (names("What this system will hear from it."))
-                        }
-                    },
+                    "lets": (lets_schema("What may be told. Without it, what the System says for the type of this neighbour. Only what one side lets out and the other lets in is told.", json!({}))),
                     "life": {
                         "type": "object",
                         "default": {},
@@ -387,6 +453,7 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
                                 "type": "object",
                                 "description": "What it said with its last proof.",
                                 "properties": {
+                                    "type": {"type": "string"},
                                     "reads": {"type": "array", "items": {"type": "integer", "format": "int64"}},
                                     "out": {"type": "array", "items": {"type": "string"}},
                                     "in": {"type": "array", "items": {"type": "string"}}
@@ -541,19 +608,78 @@ pub(crate) async fn seen(store: &StoreMesh) -> Vec<TieSeen> {
     held.into_iter().map(one).collect()
 }
 
+/// How long the word of a system that nobody here named is kept, in seconds.
+const UNNAMED: i64 = 1800;
+
+/// Take away the words of systems that nobody here names. Says when to look
+/// again.
+async fn forget(
+    store: &StoreMesh,
+    named: &BTreeSet<String>,
+    report: &mut ReconcileReport,
+) -> Result<Option<TimeDelta>, ControllerError> {
+    let mut soonest = None;
+    for (key, hello) in store.list(OWN_GROUP, VERSION, HELLO, None).await {
+        if named.contains(&key.name) {
+            continue;
+        }
+        let left = keeps(&hello, Utc::now());
+        if left > TimeDelta::zero() {
+            soonest = Some(soonest.map_or(left, |soonest: TimeDelta| soonest.min(left)));
+            continue;
+        }
+        let command = ResourceCommand::delete_now(key, None, Reason::Controller);
+        report.record(Effect::of(store.propose(command).await?.op));
+    }
+    Ok(soonest)
+}
+
+/// How long the word of a system without a name here still stays. One that
+/// had a name goes with it.
+fn keeps(hello: &Value, now: DateTime<Utc>) -> TimeDelta {
+    let meta = &hello["metadata"];
+    let owned = meta["ownerReferences"]
+        .as_array()
+        .is_some_and(|owners| !owners.is_empty());
+    let made = meta["creationTimestamp"]
+        .as_str()
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+    match made {
+        Some(made) if !owned => made.to_utc() + TimeDelta::seconds(UNNAMED) - now,
+        _ => TimeDelta::zero(),
+    }
+}
+
 /// Look at every neighbour once. Says when to look again.
 pub(crate) async fn tend(
     store: &StoreMesh,
     us: Option<&Us>,
     report: &mut ReconcileReport,
 ) -> Result<Option<TimeDelta>, ControllerError> {
+    let system = store.get(&crate::known_as::place()).await;
+    let system = system.unwrap_or_default();
+    let mut named = BTreeSet::new();
     let mut soonest = None;
-    for (key, neighbour) in store.list(OWN_GROUP, VERSION, NEIGHBOUR, None).await {
+    let mut held = store.list(OWN_GROUP, VERSION, NEIGHBOUR, None).await;
+    let made = |of: &Value| {
+        of["metadata"]["creationTimestamp"]
+            .as_str()
+            .map(String::from)
+    };
+    held.sort_by_cached_key(|(key, neighbour)| (made(neighbour), key.name.clone()));
+    for (key, neighbour) in held {
         report.objects_examined += 1;
         let declared = neighbour["spec"]["foundingKey"]
             .as_str()
             .unwrap_or_default();
-        let founded = match founded_by(declared) {
+        let founded = founded_by(declared).and_then(|founded| {
+            if named.insert(founded.1.clone()) {
+                Ok(founded)
+            } else {
+                Err("another neighbour here has this founding key already".into())
+            }
+        });
+        let founded = match founded {
             Ok(founded) => founded,
             Err(why) => {
                 let status = json!({"id": null, "refused": why, "hello": null, "tie": null, "terms": null, "conditions": null});
@@ -563,16 +689,18 @@ pub(crate) async fn tend(
         };
         let declared = Declared {
             founded,
-            lets: read(&neighbour["spec"]["lets"]),
+            lets: Policy::of(&system, &neighbour),
             life: read(&neighbour["spec"]["life"]),
         };
         let (id, life) = (&declared.founded.1, declared.life);
         let before: Tie = read(&neighbour["status"]["tie"]);
         let told = ResourceKey::cluster_scoped(OWN_GROUP, VERSION, HELLO, id);
-        let heard: Option<Hello> = store
-            .get(&told)
-            .await
-            .and_then(|hello| serde_json::from_value(hello["spec"].clone()).ok());
+        let hello = store.get(&told).await;
+        if let Some(hello) = &hello {
+            belongs_to(store, told, hello, &neighbour, report).await?;
+        }
+        let heard: Option<Hello> =
+            hello.and_then(|hello| serde_json::from_value(hello["spec"].clone()).ok());
         let question =
             crate::entropy::random::<16>().map_err(|e| ControllerError::Internal(e.to_string()))?;
         let now = Utc::now();
@@ -598,7 +726,28 @@ pub(crate) async fn tend(
         let status = json!({"id": id, "refused": null, "hello": says, "tie": tie, "terms": terms, "conditions": conditions});
         say(store, key, &neighbour, &status, report).await?;
     }
-    Ok(soonest)
+    let forgets = forget(store, &named, report).await?;
+    Ok(soonest.into_iter().chain(forgets).min())
+}
+
+/// What a system said goes when its name here goes.
+async fn belongs_to(
+    store: &StoreMesh,
+    at: ResourceKey,
+    hello: &Value,
+    neighbour: &Value,
+    report: &mut ReconcileReport,
+) -> Result<(), ControllerError> {
+    let Some(owner) = owner_ref_for(neighbour, OWN_API, NEIGHBOUR) else {
+        return Ok(());
+    };
+    let owners = json!([owner.to_value()]);
+    if hello["metadata"]["ownerReferences"] != owners {
+        let patch = json!({"metadata": {"ownerReferences": owners}});
+        let command = ResourceCommand::patch(at, patch, Reason::Controller);
+        report.record(Effect::of(store.propose(command).await?.op));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -649,6 +798,7 @@ mod tests {
                     id,
                     grant,
                     key,
+                    kind: "site".into(),
                     reads: READS.into(),
                 },
                 founding,
@@ -664,7 +814,7 @@ mod tests {
         fn name(&mut self, other: &Self) {
             self.names = Some(Declared {
                 founded: founded_by(&line(&other.founding)).unwrap(),
-                lets: Lets::default(),
+                lets: Policy::default(),
                 life: LIFE,
             });
         }
@@ -681,10 +831,10 @@ mod tests {
 
         fn lets(&mut self, out: &[&str], into: &[&str]) {
             let words = |given: &[&str]| given.iter().map(|&word| word.to_owned()).collect();
-            self.names.as_mut().unwrap().lets = Lets {
+            self.names.as_mut().unwrap().lets.own = Some(Lets {
                 out: words(out),
                 into: words(into),
-            };
+            });
         }
     }
 
@@ -823,11 +973,38 @@ mod tests {
     }
 
     #[test]
+    fn a_type_nobody_knows_gets_the_default_and_a_name_goes_before_its_type() {
+        let system = json!({"spec": {"lets": [
+            {"out": ["services"]}, {"type": "lab", "out": ["nodes"]}
+        ]}});
+        let gives = |neighbour: Value, kind: Option<&str>| {
+            list(&Policy::of(&system, &neighbour).with(kind).out)
+        };
+        assert_eq!(gives(json!({}), Some("lab")), "nodes");
+        assert_eq!(gives(json!({}), Some("never-heard-of")), "services");
+        assert_eq!(gives(json!({}), None), "services");
+        let own = json!({"spec": {"lets": {"out": []}}});
+        assert_eq!(gives(own, Some("lab")), "nothing");
+        let nothing = Policy::of(&Value::Null, &json!({}));
+        assert_eq!(nothing.with(Some("lab")), Lets::default());
+    }
+
+    #[test]
+    fn a_word_nobody_named_stays_a_while_and_one_that_lost_its_name_goes() {
+        let made = at(0).to_rfc3339();
+        let hello = json!({"metadata": {"creationTimestamp": made}});
+        assert_eq!(keeps(&hello, at(0)), TimeDelta::seconds(UNNAMED));
+        assert!(keeps(&hello, at(UNNAMED)) <= TimeDelta::zero());
+        let named = json!({"metadata": {"creationTimestamp": made, "ownerReferences": [{}]}});
+        assert_eq!(keeps(&named, at(0)), TimeDelta::zero());
+    }
+
+    #[test]
     fn a_system_is_no_neighbour_of_itself() {
         let mut a = Side::new(1);
         a.names = Some(Declared {
             founded: founded_by(&line(&a.founding)).unwrap(),
-            lets: Lets::default(),
+            lets: Policy::default(),
             life: LIFE,
         });
         for second in 0..5 {

@@ -566,6 +566,16 @@ def promises()
       ],
       [
         :truth,
+        "a policy may name a type and a type nobody knows gets the default",
+        "A system says its type in its hello. What a neighbour may be told is what is declared for it, else for its type, else for every type that is not named."
+      ],
+      [
+        :truth,
+        "a system taken out leaves nothing behind in the others",
+        "Its hello, its key, its terms and its numbers go with its name. Named again it begins anew, and nothing it said before counts."
+      ],
+      [
+        :truth,
         "a silent neighbour is withdrawn and nothing inside stops",
         "What was agreed with it ends when its tie closes. Writes, pods and the other ties go on, since no vote is ever held between two systems."
       ],
