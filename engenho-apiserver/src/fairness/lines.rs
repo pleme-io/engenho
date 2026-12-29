@@ -426,7 +426,7 @@ mod tests {
         assert!(futures::poll!(&mut stays).is_ready());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_line_that_had_the_least_goes_next() {
         let lines = lines(1, &[level("a", 1, waits(2, 1, 99))]);
         let busy = 0;
