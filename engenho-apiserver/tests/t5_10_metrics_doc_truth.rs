@@ -25,7 +25,9 @@ use std::sync::Arc;
 
 use engenho_apiserver::metrics::{FixedMetrics, render_state};
 use engenho_apiserver::router::RouterState;
-use engenho_apiserver::{LastTick, MetricsSnapshot, ObjectCount, ReconcileCount, ReconcileResult};
+use engenho_apiserver::{
+    LastTick, MetricsSnapshot, ObjectCount, ProofSeen, ReconcileCount, ReconcileResult, TieSeen,
+};
 use engenho_substrate::rollout::{Gate, RejectReason, Rollout};
 
 /// The source the header lives in, read at compile time so an edit to the
@@ -232,6 +234,15 @@ async fn full_scrape() -> String {
         last_ticks: vec![LastTick {
             controller: "deployment",
             at: engenho_substrate::Instant::from_ms(1_758_000_000_000),
+        }],
+        ties: vec![TieSeen {
+            neighbour: "the-old-house".into(),
+            state: "open",
+            proof: Some(ProofSeen {
+                at: 1_758_000_000,
+                warns: 1_758_000_120,
+                closes: 1_758_000_180,
+            }),
         }],
     };
     let audit_dir = tempfile::tempdir().expect("tempdir");

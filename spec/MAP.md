@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 104 | 103 | 5 | 0 |
+| 105 | 102 | 5 | 0 |
 
 ```mermaid
 flowchart LR
@@ -345,7 +345,7 @@ flowchart TD
   keep["keep · 3<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 5<br/>a system starts from nothing, and a second is introduced to it"]
-  bind["bind · 28<br/>systems hear each other over packaged NATS, Vector and change capture"]
+  bind["bind · 27<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
@@ -404,7 +404,6 @@ flowchart TD
 - ⚪ **news is believed for its signature and not for its road**. Each system signs what it says, so any road will do.
 - ⚪ **a hello that does not fit is refused with its reason**. The id, the shapes each can read and the policy are compared before any news is told.
 - ⚪ **what two systems agreed is worked out again with every proof**. A side that changes what it reads or lets out is met anew without closing the tie, and one that fits no more is told why.
-- ⚪ **a tie tells how old its proof is and warns before it closes**. The state, the age of the last proof and the reason are numbers and conditions anyone can watch.
 - ⚪ **each message is held by a recorded example**. The bytes are kept, so a change of shape is seen before a neighbour sees it.
 - ⚪ **one neighbour cannot drown the rest**. Each has its own share of what may be told and what may be asked.
 - ⚪ **each system has its own bus and none is the middle of all**. Neighbours link their buses; there is nothing everyone depends on.
@@ -807,6 +806,7 @@ Each is held by a test of the same name.
 | truth | The public half of the founding key is declared once in the System named this and cannot be changed; the id is made from it alone. Any word is a type. |
 | truth | The founding key signs which key speaks for the system and until when. engenho makes that key and says only its public half. |
 | truth | Each names the other by its founding key and answers its questions, signed. The tie lasts as long as the answers come; without them it wears away. |
+| truth | A late proof is a condition and a number while the tie is still open, with the time it will close. |
 | truth | A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides. |
 | judgement | One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order. |
 | truth | What members say of themselves goes from one to another by chance and is kept nowhere; a reader of the API never meets it. |

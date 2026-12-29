@@ -569,7 +569,7 @@ def rungs()
     },
     {
       name: :bind,
-      owes: 28,
+      owes: 27,
       gives: "systems hear each other over packaged NATS, Vector and change capture"
     },
     {
@@ -758,12 +758,6 @@ def owed()
         "what two systems agreed is worked out again with every proof",
         "A side that changes what it reads or lets out is met anew without closing the tie, and one that fits no more is told why.",
         ["a hello that does not fit is refused with its reason"]
-      ],
-      [
-        :bind,
-        "a tie tells how old its proof is and warns before it closes",
-        "The state, the age of the last proof and the reason are numbers and conditions anyone can watch.",
-        []
       ],
       [
         :bind,

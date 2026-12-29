@@ -546,6 +546,11 @@ def promises()
       ],
       [
         :truth,
+        "a tie tells how old its proof is and warns before it closes",
+        "A late proof is a condition and a number while the tie is still open, with the time it will close."
+      ],
+      [
+        :truth,
         "what is held is changed only under its newest number",
         "A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides."
       ],

@@ -50,6 +50,11 @@ impl Api {
         (answer.status(), answer.json().await.unwrap_or(Value::Null))
     }
 
+    pub async fn text(&self, path: &str) -> (StatusCode, String) {
+        let answer = self.request(Method::GET, path).send().await.unwrap();
+        (answer.status(), answer.text().await.unwrap())
+    }
+
     pub async fn make(&self, path: &str, body: &Value) -> Value {
         let (status, said) = self.send(Method::POST, path, Some(body)).await;
         assert_eq!(status, StatusCode::CREATED, "{path}: {said}");

@@ -39,6 +39,10 @@
 //! | `engenho_panics_total` | the [`MetricsSource`], once a panic hook counts |
 //! | `controller_runtime_reconcile_total{controller,result}` | the [`MetricsSource`] |
 //! | `engenho_controller_last_tick_timestamp_seconds{controller}` | the [`MetricsSource`] |
+//! | `engenho_tie_state{neighbour,state}` | the [`MetricsSource`], 1 for the state each tie is in |
+//! | `engenho_tie_proven_timestamp_seconds{neighbour}` | the [`MetricsSource`], once a tie is proven |
+//! | `engenho_tie_warns_timestamp_seconds{neighbour}` | the [`MetricsSource`], once a tie is proven |
+//! | `engenho_tie_closes_timestamp_seconds{neighbour}` | the [`MetricsSource`], once a tie is proven |
 //! | `engenho_would_reject_total{gate,reason}` | the rollout-gate ledger |
 //! | `engenho_audit_events_total{result}` | the [`crate::audit::AuditLog`], when one is on |
 //! | `engenho_cert_renewals_total{result}` | the [`crate::pki_rotation::CertRenewer`], when one is on |
@@ -210,6 +214,28 @@ pub struct MetricsSnapshot {
     pub reconciles: Vec<ReconcileCount>,
     /// `engenho_controller_last_tick_timestamp_seconds{controller}`.
     pub last_ticks: Vec<LastTick>,
+    /// The ties to other systems.
+    pub ties: Vec<TieSeen>,
+}
+
+/// One tie to another system, as it is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TieSeen {
+    /// What we call the other.
+    pub neighbour: String,
+    /// `apart`, `proving`, `open`, `quiet` or `closing`.
+    pub state: &'static str,
+    pub proof: Option<ProofSeen>,
+}
+
+/// The last proof of a tie, in Unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProofSeen {
+    pub at: i64,
+    /// With no newer proof, when it is said to wear.
+    pub warns: i64,
+    /// With no newer proof, when it begins to close.
+    pub closes: i64,
 }
 
 /// How one reconcile ended, in controller-runtime's `result` vocabulary.
@@ -298,7 +324,7 @@ pub fn source_families(snapshot: &MetricsSnapshot) -> Vec<MetricFamily> {
     reconciles.sort_by_key(|r| (r.controller, r.result));
     let mut last_ticks = snapshot.last_ticks.clone();
     last_ticks.sort_by_key(|t| t.controller);
-    vec![
+    let mut families = vec![
         MetricFamily {
             name: "etcd_object_counts".into(),
             help: "Number of stored objects, by resource.".into(),
@@ -373,6 +399,55 @@ pub fn source_families(snapshot: &MetricsSnapshot) -> Vec<MetricFamily> {
                 })
                 .collect(),
         },
+    ];
+    families.extend(tie_families(&snapshot.ties));
+    families
+}
+
+fn tie_families(ties: &[TieSeen]) -> Vec<MetricFamily> {
+    let named = |tie: &TieSeen| ("neighbour".to_owned(), tie.neighbour.clone());
+    let when = |name: &str, help: &str, of: fn(ProofSeen) -> i64| MetricFamily {
+        name: name.into(),
+        help: help.into(),
+        kind: MetricType::Gauge,
+        samples: ties
+            .iter()
+            .filter_map(|tie| {
+                Some(Sample {
+                    labels: vec![named(tie)],
+                    value: as_sample(u64::try_from(of(tie.proof?)).ok()?),
+                })
+            })
+            .collect(),
+    };
+    vec![
+        MetricFamily {
+            name: "engenho_tie_state".into(),
+            help: "The state of the tie to each neighbour.".into(),
+            kind: MetricType::Gauge,
+            samples: ties
+                .iter()
+                .map(|tie| Sample {
+                    labels: vec![named(tie), ("state".into(), tie.state.into())],
+                    value: 1.0,
+                })
+                .collect(),
+        },
+        when(
+            "engenho_tie_proven_timestamp_seconds",
+            "Unix time the last question that a neighbour answered was asked.",
+            |proof| proof.at,
+        ),
+        when(
+            "engenho_tie_warns_timestamp_seconds",
+            "Unix time a tie is said to wear, if it is not proven again.",
+            |proof| proof.warns,
+        ),
+        when(
+            "engenho_tie_closes_timestamp_seconds",
+            "Unix time a tie begins to close, if it is not proven again.",
+            |proof| proof.closes,
+        ),
     ]
 }
 
@@ -667,6 +742,7 @@ mod tests {
                     count: 1,
                 },
             ],
+            ties: vec![],
             last_ticks: vec![
                 LastTick {
                     controller: "replicaset",

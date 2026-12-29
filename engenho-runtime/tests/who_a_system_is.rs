@@ -312,3 +312,58 @@ async fn two_systems_are_neighbours_only_when_both_say_so() {
     here.rt.shutdown().await.unwrap();
     there.rt.shutdown().await.unwrap();
 }
+
+fn condition<'a>(neighbour: &'a Value, kind: &str) -> &'a Value {
+    let held = neighbour["status"]["conditions"].as_array();
+    let one = held.into_iter().flatten().find(|one| one["type"] == kind);
+    one.unwrap_or(&Value::Null)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tie_tells_how_old_its_proof_is_and_warns_before_it_closes() {
+    let (here, there) = tokio::join!(Site::start(23), Site::start(24));
+    here.name("the-other", &there).await;
+    there.name("the-other", &here).await;
+    let at = [NEIGHBOURS, "/the-other"].concat();
+    let life = json!({"spec": {"life": {"proveEvery": 1, "warn": 3, "open": 6, "quiet": 60}}});
+    let (status, said) = here.api.send(Method::PATCH, &at, Some(&life)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let carrying = async {
+        loop {
+            here.carry_to(&there).await;
+            there.carry_to(&here).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let proven = tokio::select! {
+        () = carrying => unreachable!(),
+        held = here.comes_to("the-other", "open") => held,
+    };
+    assert_eq!(condition(&proven, "Open")["status"], "True", "{proven}");
+    assert_eq!(condition(&proven, "Wears")["status"], "False", "{proven}");
+
+    let worn = here
+        .api
+        .until(&at, |held| condition(held, "Wears")["status"] == "True")
+        .await;
+    assert_eq!(worn["status"]["tie"]["state"], "open", "too late: {worn}");
+    let says = condition(&worn, "Wears")["message"].as_str().unwrap();
+    assert!(says.contains("without another it closes at"), "{says}");
+
+    let (status, counted) = here.api.text("/metrics").await;
+    assert_eq!(status, StatusCode::OK);
+    let number = |family: &str| -> f64 {
+        let starts = [family, "{neighbour=\"the-other\"} "].concat();
+        let line = counted.lines().find_map(|line| line.strip_prefix(&starts));
+        line.unwrap_or_else(|| panic!("no {family} in {counted}"))
+            .parse()
+            .unwrap()
+    };
+    let last = number("engenho_tie_proven_timestamp_seconds");
+    let warns = number("engenho_tie_warns_timestamp_seconds");
+    let closes = number("engenho_tie_closes_timestamp_seconds");
+    assert!((warns - last - 3.0).abs() < 0.5 && (closes - last - 66.0).abs() < 0.5);
+    assert!(counted.contains("engenho_tie_state{neighbour=\"the-other\",state=\"open\"} 1"));
+    here.rt.shutdown().await.unwrap();
+    there.rt.shutdown().await.unwrap();
+}

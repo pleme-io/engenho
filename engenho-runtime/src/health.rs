@@ -788,7 +788,12 @@ impl MetricsSource for Health {
                 });
             }
         }
+        let ties = match self.store.upgrade() {
+            Some(store) => crate::neighbours::seen(&store).await,
+            None => Vec::new(),
+        };
         MetricsSnapshot {
+            ties,
             // Counting objects per resource is a keyspace walk; a scrape
             // must not be one. Empty omits the family rather than charting
             // zeros. `pending-metrics: store-maintained per-resource counts`.

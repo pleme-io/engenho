@@ -397,6 +397,8 @@ spec:
 | Which clock counts | ours, from when we asked. No two clocks have to agree |
 | `status.tie.shape` | the newest shape that both can read. With none, the two stay apart |
 | `status.tie.why` | why it is not open |
+| Condition `Wears` | `True` once a proof is late, while the tie is still open: `kubectl wait --for=condition=Wears neighbour/the-old-house` |
+| `/metrics` | `engenho_tie_state`, and when each tie was proven, warns and closes: alert on `time() > engenho_tie_warns_timestamp_seconds` |
 | `spec.life` | how long each part lasts |
 
 ⚠️ Nothing is told over a tie yet, and engenho carries no hello by itself.

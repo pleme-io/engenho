@@ -11,7 +11,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use chrono::{DateTime, TimeDelta, Utc};
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
-use engenho_controllers::{ControllerError, ReconcileReport};
+use engenho_apiserver::{ProofSeen, TieSeen};
+use engenho_controllers::{
+    ConditionStatus, ConditionUpsert, ControllerError, DesiredCondition, ReconcileReport,
+    upsert_condition,
+};
 use engenho_store::{ResourceKey, StoreMesh};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,7 +23,7 @@ use serde_json::{Value, json};
 use crate::known_as::{KEY_LINE, founded_by};
 use crate::own_kinds::{OWN_GROUP, OwnKind, VERSION, say};
 use crate::signing_key::{Grant, read_line, stands};
-use crate::tie::{Life, Said, Tie};
+use crate::tie::{Life, Said, State, Tie};
 
 const NEIGHBOUR: &str = "Neighbour";
 const HELLO: &str = "Hello";
@@ -178,6 +182,7 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
                 ("State", ".status.tie.state"),
                 ("Id", ".status.id"),
                 ("Proven", ".status.tie.provenAt"),
+                ("Wears", ".status.conditions[?(@.type=='Wears')].status"),
                 ("Why", ".status.tie.why"),
             ],
             spec: json!({
@@ -199,6 +204,10 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
                         "description": "How long a proof counts, in seconds. A tie that is not proven again wears away.",
                         "properties": {
                             "proveEvery": (seconds(life.prove_every, "A new question is asked this long after the last one.")),
+                            "warn": {
+                                "type": "integer", "format": "int64", "minimum": 1, "maximum": 31_536_000,
+                                "description": "A proof this old is told as worn. Without it, half way between proveEvery and open."
+                            },
                             "open": (seconds(life.open, "One proof keeps the tie open for this long.")),
                             "quiet": (seconds(life.quiet, "Then it is quiet for this long: what was given stays, marked old.")),
                             "closing": (seconds(life.closing, "Then it closes for this long: what was given is taken back.")),
@@ -207,6 +216,9 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
                         "x-kubernetes-validations": [{
                             "rule": "self.open >= 2 * self.proveEvery",
                             "message": "open must be at least twice proveEvery, or one late answer closes the tie"
+                        }, {
+                            "rule": "!has(self.warn) || (self.warn > self.proveEvery && self.warn < self.open)",
+                            "message": "warn must be between proveEvery and open, or it is told always or too late"
                         }]
                     }
                 }
@@ -217,6 +229,22 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
                     "id": {"type": "string", "description": "Made from its founding key."},
                     "refused": {"type": "string", "description": "Why there is no id."},
                     "hello": (hello_schema()),
+                    "conditions": {
+                        "type": "array",
+                        "x-kubernetes-list-type": "map",
+                        "x-kubernetes-list-map-keys": ["type"],
+                        "items": {
+                            "type": "object",
+                            "required": ["type", "status"],
+                            "properties": {
+                                "type": {"type": "string"},
+                                "status": {"type": "string", "enum": ["True", "False", "Unknown"]},
+                                "reason": {"type": "string"},
+                                "message": {"type": "string"},
+                                "lastTransitionTime": {"type": "string", "format": "date-time"}
+                            }
+                        }
+                    },
                     "tie": {
                         "type": "object",
                         "properties": {
@@ -263,6 +291,86 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
     ]
 }
 
+/// The two things anyone may wait for: that it is `Open`, and that it `Wears`.
+fn conditions(
+    neighbour: &Value,
+    tie: &Tie,
+    life: Life,
+    now: DateTime<Utc>,
+) -> Result<Value, ControllerError> {
+    let wears = tie.wears(life, now);
+    let open = tie.state == State::Open;
+    let is = |yes: bool| [ConditionStatus::False, ConditionStatus::True][usize::from(yes)];
+    let why = tie.why.clone().unwrap_or_default();
+    let told = [
+        DesiredCondition {
+            condition_type: "Open",
+            status: is(open),
+            reason: match tie.state {
+                State::Apart => "Apart",
+                State::Proving => "Proving",
+                State::Open => "Proven",
+                State::Quiet => "Quiet",
+                State::Closing => "Closing",
+            },
+            message: why,
+        },
+        DesiredCondition {
+            condition_type: "Wears",
+            status: is(wears),
+            reason: match (wears, tie.proven_at) {
+                (true, _) => "NoFreshProof",
+                (false, Some(_)) => "ProvenInTime",
+                (false, None) => "NothingProven",
+            },
+            message: match tie.proven_at.filter(|_| wears) {
+                Some(at) => [
+                    "the last proof is of ",
+                    &at.to_rfc3339(),
+                    ", and without another it closes at ",
+                    &(at + life.closes_after()).to_rfc3339(),
+                ]
+                .concat(),
+                None => String::new(),
+            },
+        },
+    ];
+    let mut seen = json!({"status": {
+        "conditions": neighbour["status"].get("conditions").cloned().unwrap_or(json!([]))
+    }});
+    for condition in told {
+        let set = upsert_condition(&seen, &condition, &now.to_rfc3339())
+            .map_err(|e| ControllerError::Internal(e.to_string()))?;
+        if let ConditionUpsert::Changed(conditions) = set {
+            seen["status"]["conditions"] = conditions.into();
+        }
+    }
+    Ok(seen["status"]["conditions"].take())
+}
+
+fn read<T: serde::de::DeserializeOwned + Default>(at: &Value) -> T {
+    serde_json::from_value(at.clone()).unwrap_or_default()
+}
+
+/// Every tie as it is held, for whoever counts.
+pub(crate) async fn seen(store: &StoreMesh) -> Vec<TieSeen> {
+    let held = store.list(OWN_GROUP, VERSION, NEIGHBOUR, None).await;
+    let one = |(key, neighbour): (ResourceKey, Value)| {
+        let tie: Tie = read(&neighbour["status"]["tie"]);
+        let life: Life = read(&neighbour["spec"]["life"]);
+        TieSeen {
+            neighbour: key.name,
+            state: tie.state.name(),
+            proof: tie.proven_at.map(|at| ProofSeen {
+                at: at.timestamp(),
+                warns: (at + life.warns_after()).timestamp(),
+                closes: (at + life.closes_after()).timestamp(),
+            }),
+        }
+    };
+    held.into_iter().map(one).collect()
+}
+
 /// Look at every neighbour once. Says when to look again.
 pub(crate) async fn tend(
     store: &StoreMesh,
@@ -278,14 +386,13 @@ pub(crate) async fn tend(
         let founded = match founded_by(declared) {
             Ok(founded) => founded,
             Err(why) => {
-                let status = json!({"id": null, "refused": why, "hello": null, "tie": null});
+                let status = json!({"id": null, "refused": why, "hello": null, "tie": null, "conditions": null});
                 say(store, key, &neighbour, &status, report).await?;
                 continue;
             }
         };
-        let read = |at: &Value| serde_json::from_value(at.clone()).ok();
-        let life: Life = read(&neighbour["spec"]["life"]).unwrap_or_default();
-        let before: Tie = read(&neighbour["status"]["tie"]).unwrap_or_default();
+        let life: Life = read(&neighbour["spec"]["life"]);
+        let before: Tie = read(&neighbour["status"]["tie"]);
         let told = ResourceKey::cluster_scoped(OWN_GROUP, VERSION, HELLO, &founded.1);
         let heard: Option<Hello> = store
             .get(&told)
@@ -309,9 +416,13 @@ pub(crate) async fn tend(
                 why = tie.why.as_deref().unwrap_or_default(), "a tie to another system"
             );
         }
+        if tie.state == State::Open && tie.wears(life, now) {
+            tracing::warn!(neighbour = %key.name, id = %founded.1, "a tie wears: no fresh proof");
+        }
+        let conditions = conditions(&neighbour, &tie, life, now)?;
         let next = tie.next_look(life, now);
         soonest = Some(soonest.map_or(next, |soonest: TimeDelta| soonest.min(next)));
-        let status = json!({"id": founded.1, "refused": null, "hello": hello, "tie": tie});
+        let status = json!({"id": founded.1, "refused": null, "hello": hello, "tie": tie, "conditions": conditions});
         say(store, key, &neighbour, &status, report).await?;
     }
     Ok(soonest)
@@ -324,6 +435,7 @@ mod tests {
 
     const LIFE: Life = Life {
         prove_every: 10,
+        warn: None,
         open: 30,
         quiet: 20,
         closing: 40,

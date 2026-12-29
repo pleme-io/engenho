@@ -33,6 +33,10 @@ pub(crate) enum State {
 pub(crate) struct Life {
     /// A new question is asked this long after the last one.
     pub prove_every: u32,
+    /// A proof this old is told as worn. Without it, half way between a
+    /// beat and the end of `open`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warn: Option<u32>,
     /// A proof keeps the tie open for this long.
     pub open: u32,
     pub quiet: u32,
@@ -41,10 +45,27 @@ pub(crate) struct Life {
     pub proving: u32,
 }
 
+impl Life {
+    /// A tie is said to wear once its proof is this old: a proof that comes
+    /// on the beat is never so old, and there is still time to act.
+    pub(crate) fn warns_after(&self) -> TimeDelta {
+        let between = u64::from(self.prove_every).midpoint(self.open.into());
+        self.warn.map_or_else(
+            || TimeDelta::seconds(i64::try_from(between).unwrap_or(i64::MAX)),
+            long,
+        )
+    }
+
+    pub(crate) fn closes_after(&self) -> TimeDelta {
+        long(self.open) + long(self.quiet)
+    }
+}
+
 impl Default for Life {
     fn default() -> Self {
         Self {
             prove_every: 60,
+            warn: None,
             open: 180,
             quiet: 300,
             closing: 900,
@@ -90,10 +111,28 @@ pub(crate) struct Tie {
     pub proving_since: Option<Instant>,
 }
 
+impl State {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Apart => "apart",
+            Self::Proving => "proving",
+            Self::Open => "open",
+            Self::Quiet => "quiet",
+            Self::Closing => "closing",
+        }
+    }
+}
+
 impl Tie {
+    /// Whether it was proven and is not proven in time any more.
+    pub(crate) fn wears(&self, life: Life, now: Instant) -> bool {
+        self.proven_at
+            .is_some_and(|at| now >= at + life.warns_after())
+    }
+
     fn by_age(&self, life: Life, now: Instant) -> Option<State> {
         let age = now - self.proven_at?;
-        let (quiet, closing) = (long(life.open), long(life.open) + long(life.quiet));
+        let (quiet, closing) = (long(life.open), life.closes_after());
         Some(if age < quiet {
             State::Open
         } else if age < closing {
@@ -197,6 +236,7 @@ impl Tie {
         );
         spent
             .filter_map(|spent| Some(self.proven_at? + spent))
+            .chain(self.proven_at.map(|at| at + life.warns_after()))
             .chain(asked.map(|at| at + long(life.prove_every)))
             .chain(asked.map(|at| at + long(life.open)))
             .chain(self.proving_since.map(|at| at + long(life.proving)))
@@ -228,6 +268,7 @@ mod tests {
 
     const LIFE: Life = Life {
         prove_every: 10,
+        warn: None,
         open: 30,
         quiet: 20,
         closing: 40,
@@ -279,6 +320,26 @@ mod tests {
             look(&mut tie, second, true);
         }
         assert_eq!(seen, [Proving, Open, Quiet, Closing, Apart, Proving, Open]);
+    }
+
+    #[test]
+    fn a_tie_that_wears_is_told_while_it_is_open_and_one_on_the_beat_never() {
+        let mut tie = Tie::default();
+        for second in 0..100 {
+            let answer = tie.asked.as_ref().map(|asked| asked.question.clone());
+            let said = says(&answer.unwrap_or_default());
+            tie = tie.at(said, LIFE, at(second), || second.to_string());
+            assert!(!tie.wears(LIFE, at(second)), "{second}");
+        }
+        let proven = tie.proven_at.unwrap();
+        let mut told_open = 0;
+        for second in 100..150 {
+            tie = tie.at(says(""), LIFE, at(second), || second.to_string());
+            let wears = tie.wears(LIFE, at(second));
+            assert_eq!(wears, at(second) >= proven + TimeDelta::seconds(20));
+            told_open += i32::from(wears && tie.state == State::Open);
+        }
+        assert_eq!(told_open, 10);
     }
 
     #[test]
