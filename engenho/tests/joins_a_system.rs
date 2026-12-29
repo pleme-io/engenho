@@ -78,6 +78,7 @@ impl Member {
             "runtime": {
                 "listen_addr": api,
                 "pods_move_after_seconds": 2,
+                "token_keys_overlap_seconds": 2,
                 "kubelet_listen_addr": "127.0.0.1:0",
                 "etcd_listen_addr": "127.0.0.1:0",
                 "data_dir": data,
@@ -157,22 +158,7 @@ impl Member {
     }
 
     fn ask_as(&self, token: &str, method: &str, path: &str, body: &str) -> String {
-        let mut stream = TcpStream::connect(self.api).expect("the API answers");
-        let head = [
-            [method, " ", path, " HTTP/1.1"].concat(),
-            "host: engenho".to_string(),
-            "connection: close".to_string(),
-            "content-type: application/json".to_string(),
-            ["authorization: Bearer ", token.trim()].concat(),
-            ["content-length: ", &body.len().to_string()].concat(),
-        ]
-        .join("\r\n");
-        stream
-            .write_all([&head, "\r\n\r\n", body].concat().as_bytes())
-            .expect("send");
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).expect("read");
-        answer
+        ask_at(self.api, token, method, path, body)
     }
 
     fn stop(mut self) {
@@ -183,6 +169,25 @@ impl Member {
             .unwrap_or_else(|| panic!("it did not exit:\n{}", self.daemon.output()));
         assert!(status.success(), "{status}:\n{}", self.daemon.output());
     }
+}
+
+fn ask_at(api: SocketAddr, token: &str, method: &str, path: &str, body: &str) -> String {
+    let mut stream = TcpStream::connect(api).expect("the API answers");
+    let head = [
+        [method, " ", path, " HTTP/1.1"].concat(),
+        "host: engenho".to_string(),
+        "connection: close".to_string(),
+        "content-type: application/json".to_string(),
+        ["authorization: Bearer ", token.trim()].concat(),
+        ["content-length: ", &body.len().to_string()].concat(),
+    ]
+    .join("\r\n");
+    stream
+        .write_all([&head, "\r\n\r\n", body].concat().as_bytes())
+        .expect("send");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).expect("read");
+    answer
 }
 
 fn body_of(answer: &str) -> serde_json::Value {
@@ -326,6 +331,107 @@ fn a_machine_joins_without_holding_the_system_key() {
     two.make(MAPS, &config_map("after-a-restart"));
     one.sees(&[MAPS, "/after-a-restart"].concat());
     two.stop();
+    one.stop();
+}
+
+#[test]
+fn a_machine_that_left_can_open_no_new_secret() {
+    const SECRETS: &str = "/api/v1/namespaces/default/secrets";
+    const ROBOT: &str = "/api/v1/namespaces/default/serviceaccounts/robot";
+    const ISSUER: &str = "https://kubernetes.default.svc";
+    let root = tempfile::tempdir().expect("tempdir");
+    let (one, two, _) = one_and_a_claimed_two(root.path());
+    one.make(
+        "/api/v1/namespaces/default/serviceaccounts",
+        &serde_json::json!({
+            "apiVersion": "v1", "kind": "ServiceAccount", "metadata": { "name": "robot" }
+        }),
+    );
+    one.make(
+        "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings",
+        &serde_json::json!({
+            "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
+            "metadata": { "name": "robot" },
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole",
+                "name": "cluster-admin"
+            },
+            "subjects": [{ "kind": "ServiceAccount", "name": "robot", "namespace": "default" }]
+        }),
+    );
+    let of = |member: &Member| {
+        let asks = serde_json::json!({
+            "apiVersion": "authentication.k8s.io/v1", "kind": "TokenRequest", "spec": {}
+        });
+        let minted = member.make(&[ROBOT, "/token"].concat(), &asks);
+        minted["status"]["token"]
+            .as_str()
+            .expect("a token")
+            .to_owned()
+    };
+    two.sees(ROBOT);
+    let taken = root.path().join("taken");
+    let key = |data: &Path| engenho_apiserver::PkiFile::SaKey.path(data);
+    std::fs::create_dir_all(engenho_apiserver::PkiFile::dir(&taken)).expect("a place");
+    std::fs::copy(key(&two.data), key(&taken)).expect("whoever has the machine has its key");
+    let taken = engenho_apiserver::sa_token::load_or_generate_sa_key(&taken).expect("the key");
+    let uid = one.sees(ROBOT)["metadata"]["uid"]
+        .as_str()
+        .expect("a uid")
+        .to_owned();
+    let forged = || {
+        let now = std::time::UNIX_EPOCH.elapsed().expect("a clock").as_secs();
+        engenho_apiserver::sa_token::issue(
+            &taken.signing,
+            ISSUER,
+            "default",
+            "robot",
+            &uid,
+            &[ISSUER.to_owned()],
+            None,
+            i64::try_from(now).expect("it fits"),
+            3600,
+        )
+        .expect("a token")
+    };
+    let reads = |token: &str| one.ask_as(token, "GET", SECRETS, "");
+    let old = of(&two);
+    for token in [&old, &forged()] {
+        let answer = reads(token);
+        assert!(
+            answer.starts_with("HTTP/1.1 200"),
+            "it is a member: {answer}"
+        );
+    }
+
+    std::thread::scope(|scope| {
+        let watch = [SECRETS, "?watch=true&timeoutSeconds=300"].concat();
+        let (old, api) = (&old, one.api);
+        let watches = scope.spawn(move || ask_at(api, old, "GET", &watch, ""));
+        let_go(&one, "two");
+        until_it_left(&two);
+        until_gone(&one, "two");
+        until("what was opened with its key ends", || {
+            watches.is_finished()
+        });
+    });
+    for token in [&old, &forged()] {
+        let answer = reads(token);
+        assert!(answer.starts_with("HTTP/1.1 401"), "it left: {answer}");
+    }
+    let answer = reads(&of(&one));
+    assert!(
+        answer.starts_with("HTTP/1.1 200"),
+        "whoever stays goes on: {answer}"
+    );
+
+    let three = let_in(&one, root.path(), "three", one.mesh);
+    let answer = reads(&of(&three));
+    assert!(
+        answer.starts_with("HTTP/1.1 200"),
+        "and so does a new one: {answer}"
+    );
+    three.stop();
     one.stop();
 }
 

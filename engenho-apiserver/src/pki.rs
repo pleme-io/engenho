@@ -283,6 +283,9 @@ pub(crate) fn cluster_keypair(
     Ok(KeyPair::try_from(&pkcs8)?)
 }
 
+/// Before the id of the member a certificate was given to.
+const MEMBER_UNIT: &str = "engenho:member:";
+
 /// The CA the cluster signs server certs with. Holds the parsed params
 /// (DN + key-usages, needed to act as an issuer) + the keypair (the
 /// signing material) + the canonical `ca.crt` PEM bytes (exactly what a
@@ -301,9 +304,22 @@ pub struct ClusterCa {
     /// else. That is what makes the old failure mode (every cluster sharing one
     /// publicly-derivable admin key) unconstructible rather than merely fixed.
     cluster_seed: LeafSeed,
+    /// The member that holds it, named in the administrator's certificate.
+    member: Option<u64>,
 }
 
 impl ClusterCa {
+    /// The same CA, held by `member` of a shared system.
+    #[must_use]
+    pub fn held_by(mut self, member: u64) -> Self {
+        self.member = Some(member);
+        self
+    }
+
+    pub(crate) const fn member(&self) -> Option<u64> {
+        self.member
+    }
+
     /// The CA certificate PEM bytes (for kubeconfig embedding + tests).
     #[must_use]
     pub fn cert_pem(&self) -> &str {
@@ -359,6 +375,10 @@ impl ClusterCa {
             LeafRole::Admin => {
                 named(DnType::CommonName, "engenho-admin");
                 named(DnType::OrganizationName, "system:masters");
+                if let Some(member) = ask.member {
+                    let unit = [MEMBER_UNIT, &member.to_string()].concat();
+                    named(DnType::OrganizationalUnitName, &unit);
+                }
             }
             LeafRole::FrontProxy => {
                 named(DnType::CommonName, FRONT_PROXY_NAME);
@@ -489,6 +509,8 @@ pub struct VerifiedClientCert {
     pub common_name: String,
     /// The cert's Subject Organization values (mapped to K8s groups).
     pub organizations: Vec<String>,
+    /// The member whose machine it was given to, where it says so.
+    pub member: Option<u64>,
 }
 
 /// SAN inputs for the server cert. The listen IP is `Some` only when the
@@ -668,6 +690,7 @@ fn load_ca(
         key,
         ca_cert_pem,
         cluster_seed,
+        member: None,
     })
 }
 
@@ -705,6 +728,7 @@ fn generate_and_persist_ca(
         key,
         ca_cert_pem,
         cluster_seed,
+        member: None,
     })
 }
 
@@ -904,6 +928,10 @@ pub fn parse_client_cert(leaf_der: &[u8]) -> Result<Option<VerifiedClientCert>, 
     Ok(Some(VerifiedClientCert {
         common_name,
         organizations,
+        member: dn
+            .get(&DnType::OrganizationalUnitName)
+            .and_then(dn_value_str)
+            .and_then(|unit| unit.strip_prefix(MEMBER_UNIT)?.parse().ok()),
     }))
 }
 

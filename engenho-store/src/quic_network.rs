@@ -693,6 +693,7 @@ impl MeshNetwork for QuicRouter {
         &self,
         peer: RaftNodeId,
         addr: String,
+        _me: RaftNodeId,
         question: String,
     ) -> Result<String, TellFailed> {
         self.asked(peer, addr, &RpcEnvelope::Ask(question)).await
@@ -796,13 +797,15 @@ async fn serve_stream(
             InFrame::Through => return Err(std::io::Error::other("it is carried, not answered")),
             // Who was let go may still ask for itself, and for nothing else.
             InFrame::Raft(asks @ RpcEnvelope::Standing(node)) if node == caller.mesh_node_id() => {
-                asks.deliver(&serving.inbox).await?
+                asks.deliver(caller.mesh_node_id(), &serving.inbox).await?
             }
             InFrame::Raft(envelope) => {
                 if !serving.peers.admits(&caller) {
                     return Err(std::io::Error::other(format!("{caller} is not admitted")));
                 }
-                envelope.deliver(&serving.inbox).await?
+                envelope
+                    .deliver(caller.mesh_node_id(), &serving.inbox)
+                    .await?
             }
             InFrame::Join(sealed) => answer_join(&serving, caller, &sealed).await?,
         };

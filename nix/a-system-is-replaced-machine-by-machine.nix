@@ -31,11 +31,12 @@ let
     systemd.tmpfiles.rules = [ "d /var/asked 1777 root root -" ];
     services.engenho = {
       package = daemon engenho;
-      config.runtime = if services then {
+      config.runtime = (if services then {
         kubeletBackend = "native";
         closureSignatures = "off";
         hostPathAllowlist = [ "/var/asked" ];
-      } else { kubeletBackend = "fake"; };
+      } else { kubeletBackend = "fake"; })
+        // lib.optionalAttrs (services || replaces ? ${name}) { tokenKeysOverlapSeconds = 5; };
     };
   };
 
@@ -287,8 +288,15 @@ pkgs.testers.runNixOSTest {
 
     client.start()
     client.wait_for_unit("multi-user.target")
-    pki = "/var/lib/engenho/pki"
-    for source, target in [("/var/lib/shared-ca/ca.crt", "ca.crt"), (f"{pki}/admin.crt", "admin.crt"), (f"{pki}/admin.key", "admin.key")]:
+    # Its own certificate: one that was given to a machine ends with it.
+    ant.succeed(
+        "umask 077; cd /root; X=${pkgs.openssl}/bin/openssl; CA=/var/lib/shared-ca/ca;"
+        " $X genpkey -algorithm ed25519 -out admin.key"
+        " && $X req -new -key admin.key -subj /O=system:masters/CN=a-person -out admin.csr"
+        " && printf 'extendedKeyUsage=clientAuth\\n' > admin.ext"
+        " && $X x509 -req -in admin.csr -CA $CA.crt -CAkey $CA.key -set_serial 77 -days 30 -extfile admin.ext -out admin.crt"
+    )
+    for source, target in [("/var/lib/shared-ca/ca.crt", "ca.crt"), ("/root/admin.crt", "admin.crt"), ("/root/admin.key", "admin.key")]:
         text = ant.succeed(f"cat {source}")
         client.succeed(f"umask 077; cat > /root/{target} <<'END'\n{text}\nEND")
     def writes_through(names):

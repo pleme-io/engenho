@@ -180,6 +180,7 @@ mod standing;
 mod state_class_census;
 #[cfg(test)]
 mod testing;
+mod token_keys;
 mod vouch;
 
 pub use boot_config::{PkiField, Unhonoured};

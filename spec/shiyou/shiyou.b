@@ -490,6 +490,11 @@ def promises()
         "Its store, its pods, its key and what its old system signed are set aside and kept, so nothing of one system is ever read as another's."
       ],
       [
+        :engenho,
+        "a machine that left can open no new secret",
+        "The key that service account tokens are signed with is changed before it goes, and the old one ends; its certificates end with its membership, and so does what it still reads."
+      ],
+      [
         :truth,
         "a new rule is written only when every member can read it",
         "Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place."

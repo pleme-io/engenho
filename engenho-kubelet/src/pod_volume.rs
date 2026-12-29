@@ -673,6 +673,12 @@ pub trait ServiceAccountProjector: Send + Sync {
     fn token_lifetime(&self) -> Option<std::time::Duration> {
         None
     }
+
+    /// What tokens are signed with now. When it changes, every pod is given a
+    /// new token at once.
+    fn signed_with(&self) -> Vec<u8> {
+        Vec::new()
+    }
 }
 
 /// A projector that supplies nothing — the honest default for a kubelet with

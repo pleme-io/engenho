@@ -92,6 +92,7 @@ pub const KIND_STATUSES: &[KindStatus] = kind_statuses! {
     "engenho.io" "Derivation" => Facts,
     "engenho.io" "MaterializationReceipt" => Absent,
     "engenho.io" "Plantio" => Facts,
+    "engenho.io" "TokenKeys" => Absent,
     "snapshot.storage.k8s.io" "VolumeSnapshot" => Facts,
     "snapshot.storage.k8s.io" "VolumeSnapshotContent" => Facts,
 };

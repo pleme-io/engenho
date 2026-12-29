@@ -16,7 +16,7 @@ use engenho_apiserver::{
 };
 use engenho_control_types::pin::Spki;
 use engenho_store::command::{Reason, ResourceCommand};
-use engenho_store::{Answers, Doorkeeper, JoinKey, ResourceKey, StoreMesh};
+use engenho_store::{Answers, Doorkeeper, JoinKey, RaftNodeId, ResourceKey, StoreMesh};
 use serde::{Deserialize, Serialize};
 
 use crate::cert_renewal::unix_now;
@@ -44,10 +44,27 @@ enum Question {
 
 /// What every member holds alike.
 #[derive(Serialize, Deserialize)]
-struct Shared {
+pub(crate) struct Shared {
     ca_cert_pem: String,
     /// The seed `ServiceAccount` tokens are signed with, base64.
     token_key: String,
+}
+
+impl Shared {
+    pub(crate) fn token_key(&self) -> Result<[u8; 32], String> {
+        base64::engine::general_purpose::STANDARD
+            .decode(&self.token_key)
+            .map_err(|e| e.to_string())?
+            .try_into()
+            .map_err(|_| "a token key of another length was told".into())
+    }
+}
+
+/// What the first member that can say so tells every member holds.
+pub(crate) async fn told(store: &StoreMesh) -> Result<Shared, String> {
+    let question = serde_json::to_string(&Question::Shared).map_err(|e| e.to_string())?;
+    let answer = store.ask_the_others(&question).await?;
+    serde_json::from_str(&answer).map_err(|e| e.to_string())
 }
 
 /// Answers other members for as long as this one holds what they ask for.
@@ -56,18 +73,20 @@ pub(crate) struct Holder {
     pub(crate) data_dir: PathBuf,
     /// The system's key, where this node holds it.
     pub(crate) ca: Option<ClusterCa>,
+    pub(crate) store: Weak<StoreMesh>,
 }
 
 impl Holder {
-    fn shared(&self) -> std::io::Result<Shared> {
-        let key = std::fs::read(PkiFile::SaKey.path(&self.data_dir))?;
+    async fn shared(&self, asker: RaftNodeId) -> Result<Shared, String> {
+        let store = self.store.upgrade().ok_or("the store is closed")?;
+        let key = crate::token_keys::give(&store, &self.data_dir, asker).await?;
         Ok(Shared {
             ca_cert_pem: self.ca_cert_pem.clone(),
-            token_key: base64::engine::general_purpose::STANDARD.encode(key),
+            token_key: base64::engine::general_purpose::STANDARD.encode(key.as_bytes()),
         })
     }
 
-    fn sign(&self, ask: &LeafAsk) -> Result<SignedLeaf, String> {
+    fn sign(&self, asker: RaftNodeId, ask: LeafAsk) -> Result<SignedLeaf, String> {
         let ca = self
             .ca
             .as_ref()
@@ -76,19 +95,21 @@ impl Holder {
         if !ends && ask.role != LeafRole::FrontProxy {
             return Err("a machine without the system's key is given certificates that end".into());
         }
-        ca.sign_leaf(ask).map_err(|e| e.to_string())
+        ca.sign_leaf(&LeafAsk {
+            member: Some(asker),
+            ..ask
+        })
+        .map_err(|e| e.to_string())
     }
 }
 
 #[async_trait]
 impl Answers for Holder {
-    async fn answer(&self, question: String) -> Result<String, String> {
+    async fn answer(&self, asker: RaftNodeId, question: String) -> Result<String, String> {
         let words = |e: serde_json::Error| e.to_string();
         match serde_json::from_str(&question).map_err(words)? {
-            Question::Shared => {
-                serde_json::to_string(&self.shared().map_err(|e| e.to_string())?).map_err(words)
-            }
-            Question::Sign(ask) => serde_json::to_string(&self.sign(&ask)?).map_err(words),
+            Question::Shared => serde_json::to_string(&self.shared(asker).await?).map_err(words),
+            Question::Sign(ask) => serde_json::to_string(&self.sign(asker, ask)?).map_err(words),
         }
     }
 }
@@ -107,22 +128,17 @@ pub(crate) async fn take_over(
     within: Duration,
 ) -> Result<(), RuntimeError> {
     let refused = |reason: String| RuntimeError::Mesh { reason };
-    let question = serde_json::to_string(&Question::Shared).map_err(|e| refused(e.to_string()))?;
     let deadline = tokio::time::Instant::now() + within;
-    let shared: Shared = loop {
-        match store.ask_the_others(&question).await {
-            Ok(answer) => {
-                break serde_json::from_str(&answer).map_err(|e| refused(e.to_string()))?;
-            }
+    let shared = loop {
+        match told(store).await {
+            Ok(shared) => break shared,
             Err(why) if tokio::time::Instant::now() >= deadline => {
                 return Err(refused(format!("nobody shared the system's keys: {why}")));
             }
             Err(_) => tokio::time::sleep(ASK_AGAIN).await,
         }
     };
-    let key = base64::engine::general_purpose::STANDARD
-        .decode(&shared.token_key)
-        .map_err(|e| refused(e.to_string()))?;
+    let key = shared.token_key().map_err(refused)?;
     let pki = |e: PkiError| RuntimeError::Server(e.into());
     if keeps_ca {
         PkiFile::CaCert

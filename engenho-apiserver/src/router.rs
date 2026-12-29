@@ -840,7 +840,15 @@ async fn authn_middleware(
             req.extensions_mut().insert(user_info.clone());
             let mut response = next.run(req).await;
             response.extensions_mut().insert(user_info);
-            response
+            if creds.client_cert.is_none() && creds.bearer.is_none() {
+                return response;
+            }
+            response.map(|body| {
+                crate::still_good::while_good(body, move || {
+                    let (authenticator, creds) = (Arc::clone(&authenticator), creds.clone());
+                    async move { authenticator.admit(&creds).await.is_ok() }
+                })
+            })
         }
         // A typed-bad credential (e.g. a structurally-SA bearer this brick
         // can't validate) → a typed 401 K8s Status. This is the ONLY authn
@@ -2525,7 +2533,7 @@ async fn do_token_request(
         .map_err(|_| ApiError::Internal("clock past the representable range".into()))?;
 
     let token = crate::sa_token::issue(
-        &issuer.signing,
+        &issuer.signing.now(),
         &issuer.issuer,
         namespace,
         name,

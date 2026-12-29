@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 86 | 119 | 7 | 0 |
+| 87 | 118 | 7 | 0 |
 
 ```mermaid
 flowchart LR
@@ -304,7 +304,7 @@ flowchart TD
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 7<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
-  leave["leave · 4<br/>machines come and go and nothing is lost"]
+  leave["leave · 3<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
   renew["renew · 4<br/>a chart changes what machines are made of"]
@@ -417,7 +417,6 @@ flowchart TD
 - ⚪ **every duty is taken up by any engenho and none is given by name**. When one goes quiet, another holds its duties within a declared time.
 - ⚪ **a volume follows its pod to another machine**. Attach and detach are called, and one machine at a time holds a disk.
 - ⚪ **a leader that was replaced can change nothing outside**. What it asks of a cloud or a disk carries a number the newer leader has passed.
-- ⚪ **a machine that left can open no new secret**. The key is changed when it goes.
 
 ### breathe: the system buys and returns its own machines
 
@@ -775,6 +774,7 @@ Each is held by a test of the same name.
 | engenho | The person names every other voter as gone for good, and one that answers makes it no. The others are shut out first, what may be lost is told, and one that comes back is told it was let go. |
 | engenho | A machine told to be in another system is refused while the first still has it. That one lets it go, its pods end, and only a claim it has not used yet lets it in again. |
 | engenho | Its store, its pods, its key and what its old system signed are set aside and kept, so nothing of one system is ever read as another's. |
+| engenho | The key that service account tokens are signed with is changed before it goes, and the old one ends; its certificates end with its membership, and so does what it still reads. |
 | truth | Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place. |
 | truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |

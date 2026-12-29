@@ -883,7 +883,7 @@ pub struct Kubelet {
     /// tokens. Same cadence discipline as `last_lease_renewal` and for the
     /// same reason — re-minting on every tick would make every idle reconcile
     /// a filesystem write.
-    last_sa_refresh: Mutex<Option<Instant>>,
+    last_sa_refresh: Mutex<Option<(Instant, Vec<u8>)>>,
     node_name: String,
     /// One pass over the pods at a time.
     passing: Mutex<()>,
@@ -1161,13 +1161,15 @@ impl Kubelet {
         {
             let now = self.now();
             let mut last = self.last_sa_refresh.lock().await;
-            if let Some(prev) = *last
-                && now.saturating_duration_since(prev) < interval
+            let signed_with = self.sa_projector.signed_with();
+            if let Some((prev, with)) = &*last
+                && now.saturating_duration_since(*prev) < interval
+                && *with == signed_with
             {
                 report.skipped_not_due = true;
                 return report;
             }
-            *last = Some(now);
+            *last = Some((now, signed_with));
         }
 
         let started: BTreeSet<ResourceKey> = self.local.lock().await.keys().cloned().collect();

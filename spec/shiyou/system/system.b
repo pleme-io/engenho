@@ -866,7 +866,10 @@ def changes()
         %i[give close],
         "it has the last copy of a volume",
         "still a member, and takes no new pods",
-        ["a machine that leaves is drained first and forgotten after"]
+        [
+          "a machine that leaves is drained first and forgotten after",
+          "a machine that left can open no new secret"
+        ]
       ],
       [
         :meet,

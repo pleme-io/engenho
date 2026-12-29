@@ -964,6 +964,11 @@ pub struct RuntimeConfig {
     /// ready elsewhere before it ends the pod. Zero does not wait.
     #[serde(default = "pods_replaced_within_seconds")]
     pub pods_replaced_within_seconds: u32,
+    /// How long the key tokens were signed with stays good beside a new one.
+    /// A machine that leaves waits for its end. Pods are given new tokens at
+    /// once, and most clients read theirs again within a minute.
+    #[serde(default = "token_keys_overlap_seconds")]
+    pub token_keys_overlap_seconds: u32,
     /// Apiserver TLS posture (HTTPS + self-generated cluster CA). The
     /// load-bearing half of local-kubectl compatibility — real kubectl
     /// refuses a `server: https://…` cluster over plaintext.
@@ -983,6 +988,10 @@ const fn pods_serve_on_seconds() -> u32 {
 }
 
 const fn pods_replaced_within_seconds() -> u32 {
+    120
+}
+
+const fn token_keys_overlap_seconds() -> u32 {
     120
 }
 
@@ -1049,6 +1058,7 @@ impl TieredConfig for RuntimeConfig {
             pods_move_after_seconds: 0,
             pods_serve_on_seconds: pods_serve_on_seconds(),
             pods_replaced_within_seconds: pods_replaced_within_seconds(),
+            token_keys_overlap_seconds: token_keys_overlap_seconds(),
             tls: TlsConfig::bare(),
         }
     }
@@ -1150,6 +1160,7 @@ impl TieredConfig for RuntimeConfig {
             pods_move_after_seconds: 300,
             pods_serve_on_seconds: pods_serve_on_seconds(),
             pods_replaced_within_seconds: pods_replaced_within_seconds(),
+            token_keys_overlap_seconds: token_keys_overlap_seconds(),
             tls: TlsConfig::prescribed_default(),
         }
     }
@@ -1267,6 +1278,7 @@ impl TieredConfig for RuntimeConfig {
             },
             pods_serve_on_seconds: self.pods_serve_on_seconds,
             pods_replaced_within_seconds: self.pods_replaced_within_seconds,
+            token_keys_overlap_seconds: self.token_keys_overlap_seconds,
             tls: self.tls.extend(&base.tls),
         }
     }
@@ -1622,6 +1634,7 @@ mod tests {
             pods_move_after_seconds: 0,
             pods_serve_on_seconds: pods_serve_on_seconds(),
             pods_replaced_within_seconds: pods_replaced_within_seconds(),
+            token_keys_overlap_seconds: token_keys_overlap_seconds(),
             tls: TlsConfig::bare(),
         };
         let base = RuntimeConfig::prescribed_default();

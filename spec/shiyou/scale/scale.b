@@ -587,7 +587,7 @@ def rungs()
       owes: 1,
       gives: "pods on two machines are one system to each other"
     },
-    {name: :leave, owes: 4, gives: "machines come and go and nothing is lost"},
+    {name: :leave, owes: 3, gives: "machines come and go and nothing is lost"},
     {
       name: :breathe,
       owes: 14,
@@ -1019,12 +1019,6 @@ def owed()
         "a leader that was replaced can change nothing outside",
         "What it asks of a cloud or a disk carries a number the newer leader has passed.",
         ["what is held is changed only under its newest number"]
-      ],
-      [
-        :leave,
-        "a machine that left can open no new secret",
-        "The key is changed when it goes.",
-        []
       ],
       [
         :breathe,

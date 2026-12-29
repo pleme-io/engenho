@@ -670,6 +670,8 @@ in
         "How long a pod a Service sends to still serves once it is being deleted.";
       podsReplacedWithinSeconds = optional types.ints.unsigned
         "How long a machine that leaves waits for a pod's replacement to be ready.";
+      tokenKeysOverlapSeconds = optional types.ints.unsigned
+        "How long the key tokens were signed with stays good beside a new one.";
       tls = {
         enabled = optional types.bool "Serve the apiserver over TLS.";
         autoGenerate = optional types.bool
@@ -1050,6 +1052,7 @@ in
         pods_move_after_seconds = cfg.runtime.podsMoveAfterSeconds;
         pods_serve_on_seconds = cfg.runtime.podsServeOnSeconds;
         pods_replaced_within_seconds = cfg.runtime.podsReplacedWithinSeconds;
+        token_keys_overlap_seconds = cfg.runtime.tokenKeysOverlapSeconds;
         tls = {
           enabled = cfg.runtime.tls.enabled;
           auto_generate = cfg.runtime.tls.autoGenerate;

@@ -33,6 +33,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, PoisonError, RwLock};
 use thiserror::Error;
 
 /// What a token says about itself.
@@ -91,6 +92,39 @@ pub enum TokenError {
     WrongIssuer { got: String, want: String },
     #[error("token audience {got:?} does not include {want:?}")]
     WrongAudience { got: Vec<String>, want: String },
+}
+
+/// A value that changes while others hold it: whoever holds a copy reads what
+/// was put there last.
+#[derive(Clone, Debug)]
+pub struct Live<T>(Arc<RwLock<Arc<T>>>);
+
+impl<T> Live<T> {
+    /// What stands there now.
+    #[must_use]
+    pub fn now(&self) -> Arc<T> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Put `value` there.
+    pub fn put(&self, value: T) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(value);
+    }
+}
+
+impl<T> From<T> for Live<T> {
+    fn from(value: T) -> Self {
+        Self(Arc::new(RwLock::new(Arc::new(value))))
+    }
+}
+
+impl From<VerifyingKey> for Live<Vec<VerifyingKey>> {
+    fn from(key: VerifyingKey) -> Self {
+        vec![key].into()
+    }
 }
 
 /// The subject string upstream uses for a ServiceAccount.
@@ -243,6 +277,28 @@ pub fn verify(
         });
     }
     Ok(claims)
+}
+
+/// [`verify`] under any of `keys`: while one takes the place of another, both
+/// are good.
+///
+/// # Errors
+/// As [`verify`]. A token that none of them signed is [`TokenError::BadSignature`].
+pub fn verify_any(
+    keys: &[VerifyingKey],
+    token: &str,
+    issuer: &str,
+    audience: &str,
+    now: i64,
+) -> Result<Claims, TokenError> {
+    let mut answer = Err(TokenError::BadSignature);
+    for key in keys {
+        answer = verify(key, token, issuer, audience, now);
+        if answer != Err(TokenError::BadSignature) {
+            break;
+        }
+    }
+    answer
 }
 
 #[cfg(test)]
@@ -484,7 +540,7 @@ impl std::fmt::Debug for SaKeypair {
 #[derive(Clone)]
 pub struct SaIssuer {
     /// Signs minted tokens.
-    pub signing: SigningKey,
+    pub signing: Live<SigningKey>,
     /// The `iss` every minted token carries.
     pub issuer: String,
     /// The `aud` used when a `TokenRequest` names none.

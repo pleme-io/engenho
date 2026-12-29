@@ -68,6 +68,8 @@ use crate::reach::{ForMembers, Reach};
 use crate::rebind::serve_rebinding;
 use crate::release::{BootFailed, BootUnwind, StoreReleased};
 use crate::runtime_health::RuntimeHealthSource;
+use crate::token_keys::TokenKeys;
+use engenho_apiserver::sa_token::Live;
 
 /// The assembled single-node runtime. Owns the store spine, the
 /// apiserver, every child task (drivers + listeners, one owned set), and the
@@ -448,9 +450,39 @@ impl Runtime {
         // existed and worked, and the runtime called the keyless constructor.
         // A capability that is only reachable through the call site nobody
         // audits is indistinguishable from an absent one.
+        let token_keys = TokenKeys::load(&boot.data_dir)
+            .map_err(|e| {
+                warn!(
+                    error = %e,
+                    "no ServiceAccount signing key: in-cluster clients take a typed 401, and pods \
+                     get no ServiceAccount projection"
+                );
+            })
+            .ok()
+            .map(Arc::new);
+        let following = match &token_keys {
+            Some(keys) if boot.membership.shared().is_some() => {
+                if !joins
+                    && !rec.resumes()
+                    && let Err(why) = keys.begin(store).await
+                {
+                    warn!(%why, "who holds the token key is not written down");
+                }
+                if let Err(why) = keys.look(store).await {
+                    info!(%why, "the newest token key is asked for");
+                }
+                Some(engenho_store::OwnedTask::spawn(
+                    Arc::clone(keys).follow(Arc::downgrade(store)),
+                ))
+            }
+            _ => None,
+        };
         let authenticator: Arc<ChainAuthenticator> = Arc::new(
-            build_authenticator(&boot.data_dir, admin_token).with_holders(
-                engenho_apiserver::token_holders::Holders::new(
+            build_authenticator(token_keys.as_deref(), admin_token)
+                .with_members(Arc::new(engenho_apiserver::still_good::StoreMembers(
+                    Arc::downgrade(store),
+                )))
+                .with_holders(engenho_apiserver::token_holders::Holders::new(
                     Arc::new(engenho_apiserver::token_holders::StoreTokenHolders(
                         store.clone(),
                     )),
@@ -465,8 +497,7 @@ impl Runtime {
                             engenho_apiserver::token_holders::HolderCheck::Off
                         }
                     },
-                ),
-            ),
+                )),
         );
 
         // Build the RouterState HERE (not inside ApiServer::start) so the
@@ -548,7 +579,7 @@ impl Runtime {
         // bindings all work, but nothing can present a non-admin identity to
         // be judged, so every workload needing the API has to mount a
         // kubeconfig carrying ADMIN client-key material.
-        let router_state = match build_token_issuer(&boot.data_dir) {
+        let router_state = match token_keys.as_deref().map(build_token_issuer) {
             Some(issuer) => router_state.with_token_issuer(issuer),
             None => router_state,
         };
@@ -638,6 +669,7 @@ impl Runtime {
             scheduler,
             &handler_sink,
             &router_state_for_logs,
+            (token_keys, following),
             windows,
             crate::cert_renewal::CertRenewalController::new(cert_renewer, {
                 let publisher = publisher.clone();
@@ -2102,7 +2134,7 @@ const SA_ISSUER: &str = "https://kubernetes.default.svc";
 /// second node.
 struct RuntimeSaProjector {
     store: Arc<StoreMesh>,
-    signing: ed25519_dalek::SigningKey,
+    signing: Live<ed25519_dalek::SigningKey>,
     issuer: String,
     audience: String,
     ca_cert_pem: String,
@@ -2143,7 +2175,7 @@ impl engenho_kubelet::ServiceAccountProjector for RuntimeSaProjector {
             .unwrap_or(pod_uid);
 
         let token = engenho_apiserver::sa_token::issue(
-            &self.signing,
+            &self.signing.now(),
             &self.issuer,
             namespace,
             service_account,
@@ -2174,6 +2206,10 @@ impl engenho_kubelet::ServiceAccountProjector for RuntimeSaProjector {
         u64::try_from(self.lifetime_secs)
             .ok()
             .map(std::time::Duration::from_secs)
+    }
+
+    fn signed_with(&self) -> Vec<u8> {
+        self.signing.now().verifying_key().to_bytes().to_vec()
     }
 }
 
@@ -3244,36 +3280,28 @@ fn san_listen_ip(addr: SocketAddr) -> Option<std::net::IpAddr> {
 /// is the property that was missing: a capability reachable only through a call
 /// site nobody audits is indistinguishable from one that was never built.
 ///
-/// The key is read with the same idempotent `load_or_generate_sa_key` the pod
-/// projector uses, so the token minted for a pod and the key checking it are the
-/// same keypair by construction rather than by coordination. Issuer and audience
+/// The pod projector signs with the same [`TokenKeys`], so the token minted for
+/// a pod is good here by construction rather than by coordination. Issuer and audience
 /// both come from `SA_ISSUER` for the same reason: split into two literals they
 /// drift, and the failure is a 401 that looks like a key problem.
 ///
-/// A key that cannot be read falls back to the KEYLESS chain, never a permissive
+/// No key falls back to the KEYLESS chain, never a permissive
 /// one — refusing to validate must not become refusing to reject.
 fn build_authenticator(
-    data_dir: &std::path::Path,
+    keys: Option<&TokenKeys>,
     admin_token: Option<String>,
 ) -> ChainAuthenticator {
-    match engenho_apiserver::sa_token::load_or_generate_sa_key(data_dir) {
-        Ok(kp) => {
+    match keys {
+        Some(keys) => {
             info!("ServiceAccount token authentication enabled");
             ChainAuthenticator::bootstrap_with_sa(
                 admin_token,
-                kp.verifying,
+                keys.accepted.clone(),
                 SA_ISSUER.to_string(),
                 SA_ISSUER.to_string(),
             )
         }
-        Err(e) => {
-            warn!(
-                error = %e,
-                "no ServiceAccount signing key; in-cluster clients will take a typed 401 and \
-                 must fall back to a kubeconfig"
-            );
-            ChainAuthenticator::bootstrap(admin_token)
-        }
+        None => ChainAuthenticator::bootstrap(admin_token),
     }
 }
 
@@ -3289,31 +3317,13 @@ fn build_authenticator(
 /// two literals they are free to drift, and the failure mode is silent in the
 /// worst way: the server mints a token its OWN authenticator then rejects,
 /// which reads as a key problem and sends the reader to the PKI.
-///
-/// A key that cannot be read yields `None` — `/token` then answers a typed
-/// error rather than minting something unverifiable. Refusing to issue must
-/// never degrade into issuing.
-fn build_token_issuer(
-    data_dir: &std::path::Path,
-) -> Option<Arc<engenho_apiserver::sa_token::SaIssuer>> {
-    match engenho_apiserver::sa_token::load_or_generate_sa_key(data_dir) {
-        Ok(kp) => {
-            info!("ServiceAccount token issuance enabled (POST serviceaccounts/<name>/token)");
-            Some(Arc::new(engenho_apiserver::sa_token::SaIssuer {
-                signing: kp.signing,
-                issuer: SA_ISSUER.to_string(),
-                default_audience: SA_ISSUER.to_string(),
-            }))
-        }
-        Err(e) => {
-            warn!(
-                error = %e,
-                "no ServiceAccount signing key; `kubectl create token` and every in-cluster \
-                 identity will take a typed error"
-            );
-            None
-        }
-    }
+fn build_token_issuer(keys: &TokenKeys) -> Arc<engenho_apiserver::sa_token::SaIssuer> {
+    info!("ServiceAccount token issuance enabled (POST serviceaccounts/<name>/token)");
+    Arc::new(engenho_apiserver::sa_token::SaIssuer {
+        signing: keys.signing.clone(),
+        issuer: SA_ISSUER.to_string(),
+        default_audience: SA_ISSUER.to_string(),
+    })
 }
 
 /// Every SAN the serving certificate must carry beyond the derived set: the
@@ -4062,6 +4072,10 @@ struct Parts {
     ended: Arc<tokio::sync::watch::Sender<bool>>,
     /// What the etcd door is served over, `None` with TLS off.
     door_tls: Option<TlsMaterial>,
+    /// The keys `ServiceAccount` tokens are signed with and good under.
+    token_keys: Option<Arc<TokenKeys>>,
+    /// Keeps them the newest, in a system of several machines.
+    _following: Option<engenho_store::OwnedTask>,
 }
 
 /// What a write is put to, in this order. The quota goes last: nothing after
@@ -4119,6 +4133,7 @@ impl Parts {
         scheduler: ConfiguredScheduler,
         handler_sink: &Arc<dyn DynamicHandlerSink>,
         router: &RouterState,
+        (token_keys, following): (Option<Arc<TokenKeys>>, Option<engenho_store::OwnedTask>),
         windows: Windows,
         cert_renewal: crate::cert_renewal::CertRenewalController,
         door_tls: Option<TlsMaterial>,
@@ -4135,7 +4150,14 @@ impl Parts {
         // fallback). Held in an Arc so the scheduler child wraps a clone of
         // it rather than consuming it.
         let scheduler = Arc::new(ConfiguredSchedulerLoop(scheduler));
-        let kubelet = build_kubelet(boot, store, backend, events.clone(), &csi_drivers);
+        let kubelet = build_kubelet(
+            boot,
+            store,
+            backend,
+            events.clone(),
+            &csi_drivers,
+            token_keys.as_deref(),
+        );
         Self {
             boot: boot.clone(),
             store: store.clone(),
@@ -4156,6 +4178,8 @@ impl Parts {
             cert_renewal,
             ended: Arc::default(),
             door_tls,
+            token_keys,
+            _following: following,
         }
     }
 
@@ -4180,6 +4204,7 @@ impl Parts {
                 &self.backend,
                 self.events.clone(),
                 &self.csi_drivers,
+                self.token_keys.as_deref(),
             )),
             Child::Driver(_) | Child::Listener(_) | Child::NodeLease => Renewal::Nothing,
         })
@@ -4551,7 +4576,14 @@ impl Parts {
             ),
             Driver::Leaving => self.watch(
                 driver,
-                crate::leaving::Leaving::new(store.clone(), self.boot.pods_replaced_within),
+                crate::leaving::Leaving::new(store.clone(), self.boot.pods_replaced_within)
+                    .changing(
+                        self.boot
+                            .membership
+                            .shared()
+                            .and_then(|_| self.token_keys.clone()),
+                        self.boot.token_keys_overlap,
+                    ),
             ),
             Driver::Seats => self.watch(
                 driver,
@@ -4778,6 +4810,7 @@ fn build_kubelet(
     backend: &Arc<dyn ContainerRuntime>,
     events: Arc<dyn EventSink>,
     csi_drivers: &engenho_kubelet::DriverTable,
+    token_keys: Option<&TokenKeys>,
 ) -> Arc<Kubelet> {
     // Kubelet: bound Pod → container via the backend. Watches Pods. Built
     // ONCE as an Arc<Kubelet> so the SAME instance is shared between its
@@ -4831,17 +4864,14 @@ fn build_kubelet(
     // Both loaders are idempotent (`load_or_generate_*`), so reading them
     // here rather than threading them through costs one file read and keeps
     // the identity plumbing in the layer that uses it.
-    let sa_key = engenho_apiserver::sa_token::load_or_generate_sa_key(&boot.data_dir)
-        .map_err(|e| warn!(error = %e, "no SA signing key; pods get no ServiceAccount projection"))
-        .ok();
     let ca_pem_for_sa = crate::membership::ca_cert_pem(boot)
         .map_err(|e| warn!(error = %e, "no cluster CA; pods get no ServiceAccount projection"))
         .ok();
     let sa_projector: Arc<dyn engenho_kubelet::ServiceAccountProjector> =
-        match (sa_key.as_ref(), ca_pem_for_sa.as_ref()) {
-            (Some(kp), Some(ca)) => Arc::new(RuntimeSaProjector {
+        match (token_keys, ca_pem_for_sa.as_ref()) {
+            (Some(keys), Some(ca)) => Arc::new(RuntimeSaProjector {
                 store: store.clone(),
-                signing: kp.signing.clone(),
+                signing: keys.signing.clone(),
                 issuer: SA_ISSUER.to_string(),
                 audience: SA_ISSUER.to_string(),
                 ca_cert_pem: ca.clone(),
@@ -6305,7 +6335,7 @@ mod tests {
 /// read as a deliberate limitation ("not yet supported") rather than as a bug.
 #[cfg(test)]
 mod authenticator_wiring {
-    use super::{SA_ISSUER, build_authenticator};
+    use super::{SA_ISSUER, TokenKeys, build_authenticator};
     use engenho_apiserver::RequestCreds;
 
     fn now_secs() -> i64 {
@@ -6347,7 +6377,7 @@ mod authenticator_wiring {
         )
         .expect("mint");
 
-        let chain = build_authenticator(dir.path(), None);
+        let chain = build_authenticator(TokenKeys::load(dir.path()).ok().as_ref(), None);
         let user = chain
             .authenticate(&RequestCreds {
                 client_cert: None,
@@ -6400,7 +6430,7 @@ mod authenticator_wiring {
         );
 
         assert!(
-            build_authenticator(dir.path(), None)
+            build_authenticator(TokenKeys::load(dir.path()).ok().as_ref(), None)
                 .authenticate(&creds)
                 .is_ok(),
             "the chain the runtime builds must ACCEPT the same token the keyless \
@@ -6432,7 +6462,7 @@ mod authenticator_wiring {
         )
         .expect("mint");
 
-        let chain = build_authenticator(&not_a_dir, None);
+        let chain = build_authenticator(TokenKeys::load(&not_a_dir).ok().as_ref(), None);
         assert!(
             chain
                 .authenticate(&RequestCreds {

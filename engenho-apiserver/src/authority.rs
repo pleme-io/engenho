@@ -40,6 +40,9 @@ pub struct LeafAsk {
     pub public_key: Vec<u8>,
     /// From when to when.
     pub lease: Lease,
+    /// The member whose machine it is for. Whoever signs writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<u64>,
 }
 
 /// A signed certificate and whose it is.
@@ -89,7 +92,10 @@ impl Authority for ClusterCa {
     }
 
     async fn sign(&self, ask: &LeafAsk) -> Result<SignedLeaf, PkiError> {
-        self.sign_leaf(ask)
+        self.sign_leaf(&LeafAsk {
+            member: ask.member.or(self.member()),
+            ..ask.clone()
+        })
     }
 }
 
@@ -111,6 +117,7 @@ impl Wanted {
             role,
             public_key: key.public_key_raw().to_vec(),
             lease: *lease,
+            member: None,
         };
         Ok(Self { key, ask })
     }
@@ -225,6 +232,7 @@ mod tests {
             .unwrap();
         let who = crate::pki::parse_client_cert(&der).unwrap().unwrap();
         assert_eq!(who.common_name, "engenho-admin");
+        assert_eq!(who.member, None);
         let verifier = crate::pki::client_verifier(&ca).unwrap();
         verifier
             .verify_client_cert(&der, &[], rustls::pki_types::UnixTime::now())
@@ -238,6 +246,41 @@ mod tests {
             .expect("the certificate is over the key that stayed away");
     }
 
+    struct Only(u64);
+
+    #[async_trait]
+    impl crate::still_good::Members for Only {
+        async fn has(&self, member: u64) -> bool {
+            member == self.0
+        }
+    }
+
+    #[tokio::test]
+    async fn a_certificate_is_good_for_as_long_as_its_machine_is_a_member() {
+        let home = tempfile::tempdir().unwrap();
+        let ca = load_or_generate_ca(home.path()).unwrap().held_by(7);
+        let lease = Lease::standing(1);
+        let (client, _) = admin_material(&ca, &lease).await.unwrap();
+        let der = rustls_pemfile::certs(&mut client.cert_pem.as_bytes())
+            .next()
+            .unwrap()
+            .unwrap();
+        let cert = crate::pki::parse_client_cert(&der).unwrap().unwrap();
+        assert_eq!(cert.member, Some(7));
+        let creds = crate::RequestCreds {
+            client_cert: Some(cert),
+            bearer: None,
+        };
+        let chain = |member| {
+            crate::ChainAuthenticator::bootstrap(None)
+                .with_members(std::sync::Arc::new(Only(member)))
+        };
+        let user = chain(7).admit(&creds).await.unwrap();
+        assert_eq!(user.username, "engenho-admin");
+        let refused = chain(8).admit(&creds).await.unwrap_err();
+        assert_eq!(refused, crate::AuthnError::MachineLeft(7));
+    }
+
     #[tokio::test]
     async fn a_key_of_another_length_is_not_signed() {
         let home = tempfile::tempdir().unwrap();
@@ -246,6 +289,7 @@ mod tests {
             role: LeafRole::Admin,
             public_key: vec![0; 31],
             lease: Lease::standing(1),
+            member: None,
         };
         assert!(ca.sign(&ask).await.is_err());
     }

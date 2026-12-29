@@ -19,6 +19,7 @@ use engenho_store::{RaftNodeId, Reason, ResourceCommand, ResourceKey, StoreMesh}
 use serde_json::{Value, json};
 
 use crate::node_registration::{finalizers, holds_membership};
+use crate::token_keys::{self, TokenKeys};
 
 /// Holds a member's Node until its membership has ended.
 pub(crate) const FINALIZER: &str = "engenho.io/membership";
@@ -35,6 +36,9 @@ pub(crate) struct Leaving {
     store: Arc<StoreMesh>,
     /// How long a pod is waited for that another may take over from.
     replaced_within: Duration,
+    /// The keys tokens are signed with, where machines share them, and how
+    /// long an old one is good beside a new one.
+    keys: Option<(Arc<TokenKeys>, Duration)>,
 }
 
 /// What a machine that leaves waits for, or that it is gone.
@@ -52,7 +56,13 @@ impl Leaving {
         Self {
             store,
             replaced_within,
+            keys: None,
         }
+    }
+
+    pub(crate) fn changing(mut self, keys: Option<Arc<TokenKeys>>, overlap: Duration) -> Self {
+        self.keys = keys.map(|keys| (keys, overlap));
+        self
     }
 
     /// Whether `pod` still serves while its set starts another elsewhere. The
@@ -120,6 +130,9 @@ impl Leaving {
         }
         if members.iter().any(|(id, _, votes)| *id == member && *votes) {
             return waits("somebody to take its seat");
+        }
+        if follows && self.keys.is_some() && !token_keys::has_none(&self.store, member).await {
+            return waits("the token key it holds to end");
         }
         if follows {
             if let Err(why) = self.store.let_go(member).await {
@@ -237,6 +250,15 @@ impl Controller for Leaving {
     async fn tick(&self) -> Result<ReconcileOutcome, ControllerError> {
         let mut report = ReconcileReport::default();
         let mut waiting = false;
+        if let Some((keys, overlap)) = &self.keys {
+            match keys.tend(&self.store, *overlap).await {
+                Ok(done) => waiting = !done,
+                Err(why) => {
+                    waiting = true;
+                    tracing::warn!(%why, "the key of the tokens could not be changed yet");
+                }
+            }
+        }
         for (key, node) in self.store.list("", "v1", "Node", None).await {
             if !is_leaving(&node) {
                 continue;

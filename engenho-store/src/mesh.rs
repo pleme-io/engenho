@@ -360,6 +360,7 @@ pub(crate) trait Registration: Send + Sync {
         &self,
         peer: RaftNodeId,
         addr: String,
+        me: RaftNodeId,
         question: String,
     ) -> BoxFuture<'_, Result<String, TellFailed>>;
 
@@ -390,7 +391,7 @@ pub(crate) trait Registration: Send + Sync {
 pub trait Answers: Send + Sync {
     /// # Errors
     /// Why it is not answered here.
-    async fn answer(&self, question: String) -> Result<String, String>;
+    async fn answer(&self, asker: RaftNodeId, question: String) -> Result<String, String>;
 }
 
 type Answerer = Arc<std::sync::OnceLock<Arc<dyn Answers>>>;
@@ -434,9 +435,10 @@ impl<N: MeshNetwork> Registration for N {
         &self,
         peer: RaftNodeId,
         addr: String,
+        me: RaftNodeId,
         question: String,
     ) -> BoxFuture<'_, Result<String, TellFailed>> {
-        Box::pin(MeshNetwork::ask(self, peer, addr, question))
+        Box::pin(MeshNetwork::ask(self, peer, addr, me, question))
     }
 
     fn standing(
@@ -821,11 +823,11 @@ impl StoreMesh {
                                 .send(admit_learner(&raft, &store, &readers, node_id, ask).await);
                         });
                     }
-                    RpcRequest::Ask(question, reply) => {
+                    RpcRequest::Ask(asker, question, reply) => {
                         let answers = answers_for_rpc.get().cloned();
                         admissions.spawn(async move {
                             let answer = match answers {
-                                Some(answers) => answers.answer(question).await,
+                                Some(answers) => answers.answer(asker, question).await,
                                 None => Err("this member answers no question yet".into()),
                             };
                             let _ = reply.send(answer.map_err(ForwardRefused::Failed));
@@ -1134,7 +1136,9 @@ impl StoreMesh {
         others.sort_by_key(|(node, _)| Some(*node) != leader);
         let mut said = Vec::new();
         for (node, addr) in others {
-            let asked = self.router.ask(node, addr, question.to_owned());
+            let asked = self
+                .router
+                .ask(node, addr, self.node_id, question.to_owned());
             match tokio::time::timeout(ANSWERED_WITHIN, asked).await {
                 Ok(Ok(answer)) => return Ok(answer),
                 Ok(Err(why)) => said.push(format!("node {node}: {why}")),

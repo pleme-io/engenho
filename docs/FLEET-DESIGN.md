@@ -92,7 +92,7 @@ reference, a request) is counted, not named; a CRD's kinds take
 
 | Class | Kinds |
 |---|---|
-| Identity and secrets | `Secret` |
+| Identity and secrets | `Secret`, `engenho.io/TokenKeys` (public halves only) |
 | Derived | `Endpoints`, `EndpointSlice`, `ControllerRevision`, `VolumeAttachment` |
 | Observed | `Event`, `CSINode`, `CSIStorageCapacity`, `engenho.io/MaterializationReceipt` |
 | Content | `engenho.io/Derivation` (named by its hash) |

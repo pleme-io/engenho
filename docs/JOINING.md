@@ -72,6 +72,7 @@ sequenceDiagram
   L->>L: no new pods there
   L->>N: its pods go, as fast as their budgets allow
   L->>N: its daemons go last
+  L->>L: whoever stays has a new token key; the old one ends
   L->>L: it is no member; its key is dropped; its Node is gone
   N->>L: am I still in?
   L-->>N: no
@@ -90,6 +91,35 @@ sequenceDiagram
 | It was off meanwhile | ✅ it asks when it is back, stops its pods and ends |
 | It cannot reach anybody | ✅ it stays as it is: silence does not mean it was let go |
 | It starts again | ❌ `this machine was let go by the system`; a claim it has not used yet lets it in as a new machine |
+
+### What it can still open
+
+Whoever has the machine has every key that was on it.
+
+| What it holds | After it left |
+| --- | --- |
+| Its own key for the mesh | ❌ opens nothing |
+| The key that `ServiceAccount` tokens are signed with | ❌ changed: the members that stay get another one, the machine gets none |
+| Tokens it was given or made | ❌ 401, from any member |
+| Its administrator's certificate, and copies of its kubeconfig | ❌ 401: the certificate names its member (`OU=engenho:member:<id>`) |
+| A watch or a log it reads | ❌ ends within 5 s |
+| What it read while it was a member | ⚠️ it has that: change those secrets yourself |
+| The system's CA key, where it held it | 🔴 it can sign anything. A machine let in by a claim never holds it. Else change the CA |
+
+⚠️ Do not work with a copy of a machine's kubeconfig: it ends with the machine.
+A person has a certificate of their own, signed by the system's CA with no
+`OU`, or a token of a `ServiceAccount`.
+
+The old token key stays good beside the new one for
+`runtime.token_keys_overlap_seconds` (120), so that pods and clients take up new
+tokens, and the machine waits for that before it goes. Pods get theirs at once.
+⚠️ A token somebody made to last longer ends there too: make it again.
+
+The key is changed in the same way once after an upgrade from an engenho that
+did not write down who held it.
+
+Proof: `a_machine_that_left_can_open_no_new_secret` in
+`engenho/tests/joins_a_system.rs`.
 
 ## Move one to another system
 

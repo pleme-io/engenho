@@ -69,6 +69,7 @@ pub mod sa_token;
 pub mod scale;
 pub mod schema_validation;
 pub mod server;
+pub mod still_good;
 pub mod table;
 pub mod token_holders;
 pub mod typed_decode;

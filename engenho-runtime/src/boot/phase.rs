@@ -201,6 +201,8 @@ pub struct BootRecorder {
     progress: Option<mpsc::UnboundedSender<BootProgress>>,
     cancel: Option<StopSignal>,
     current: BootPhase,
+    /// What was found in the store, once it is open.
+    found: Option<BootKind>,
 }
 
 impl BootRecorder {
@@ -212,6 +214,7 @@ impl BootRecorder {
             progress: None,
             cancel: None,
             current: BootPhase::FIRST,
+            found: None,
         }
     }
 
@@ -223,6 +226,7 @@ impl BootRecorder {
             progress: Some(progress),
             cancel: Some(cancel),
             current: BootPhase::FIRST,
+            found: None,
         }
     }
 
@@ -273,8 +277,14 @@ impl BootRecorder {
     }
 
     /// Report what the boot found in the store it opened.
-    pub(crate) fn observe(&self, kind: BootKind) {
+    pub(crate) fn observe(&mut self, kind: BootKind) {
+        self.found = Some(kind);
         self.report(BootProgress::Kind(kind));
+    }
+
+    /// Whether the store holds a history from before this boot.
+    pub(crate) fn resumes(&self) -> bool {
+        self.found == Some(BootKind::Resume)
     }
 
     fn report(&self, progress: BootProgress) {

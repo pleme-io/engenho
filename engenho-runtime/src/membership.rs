@@ -89,6 +89,7 @@ pub(crate) fn authority(
     store: &Arc<StoreMesh>,
 ) -> Result<Arc<dyn Authority>, PkiError> {
     Ok(match held_ca(boot)? {
+        Some(ca) if boot.membership.shared().is_some() => Arc::new(ca.held_by(store.node_id())),
         Some(ca) => Arc::new(ca),
         None => Arc::new(Vouched::load(&boot.data_dir, store)?),
     })
@@ -118,6 +119,7 @@ pub(crate) async fn settle(
         ca_cert_pem: ca_cert_pem(boot).map_err(pki)?,
         data_dir: boot.data_dir.clone(),
         ca,
+        store: Arc::downgrade(store),
     }));
     router.kept_by(Arc::new(OpenClaims(Arc::downgrade(store))));
     crate::belongs::it_is_in(boot)

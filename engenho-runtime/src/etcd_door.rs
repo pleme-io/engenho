@@ -13,6 +13,7 @@ use axum::Router;
 use axum::extract::{Request, State};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
+use engenho_apiserver::still_good::{Members as _, StoreMembers, while_good};
 use engenho_apiserver::{Attributes, Authorizer, RbacAuthorizer, StoreRbacEnv, VerifiedClientCert};
 use engenho_etcd::server::StoreGone;
 use engenho_store::StoreMesh;
@@ -45,6 +46,13 @@ impl Doorkeeper {
                 "this door asks for a client certificate signed by the system's CA",
             )
         })?;
+        if let Some(member) = cert.member
+            && !StoreMembers(self.store.clone()).has(member).await
+        {
+            return Err(Status::unauthenticated(format!(
+                "the machine this certificate was given to, member {member}, left the system"
+            )));
+        }
         let store = self.store.upgrade().ok_or(StoreGone)?;
         let rbac = RbacAuthorizer::new(StoreRbacEnv::new(store));
         let user = UserInfo::from_client_cert(&cert.common_name, &cert.organizations);
@@ -77,7 +85,12 @@ fn everything(user: &UserInfo, verb: &str) -> Attributes {
 async fn ask(State(keeper): State<Doorkeeper>, request: Request, next: Next) -> Response {
     let cert = request.extensions().get::<VerifiedClientCert>().cloned();
     match keeper.admit(cert.as_ref()).await {
-        Ok(()) => next.run(request).await,
+        Ok(()) => next.run(request).await.map(|body| {
+            while_good(body, move || {
+                let (keeper, cert) = (keeper.clone(), cert.clone());
+                async move { keeper.admit(cert.as_ref()).await.is_ok() }
+            })
+        }),
         Err(refused) => refused.into_http(),
     }
 }
@@ -93,6 +106,7 @@ mod tests {
 
     fn cert(name: &str, groups: &[&str]) -> VerifiedClientCert {
         VerifiedClientCert {
+            member: None,
             common_name: name.to_string(),
             organizations: groups.iter().map(|g| (*g).to_string()).collect(),
         }

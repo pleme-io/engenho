@@ -89,6 +89,7 @@ pub const STORED_KINDS: &[StoredKind] = stored_kinds! {
     "engenho.io" "Derivation" => Content,
     "engenho.io" "MaterializationReceipt" => Observed,
     "engenho.io" "Plantio" => Declared,
+    "engenho.io" "TokenKeys" => IdentityAndSecrets,
     "snapshot.storage.k8s.io" "VolumeSnapshot" => Declared,
     "snapshot.storage.k8s.io" "VolumeSnapshotContent" => Declared,
 };

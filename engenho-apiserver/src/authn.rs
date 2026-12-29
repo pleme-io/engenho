@@ -31,6 +31,9 @@
 use engenho_types::auth::UserInfo;
 
 use crate::pki::VerifiedClientCert;
+use crate::sa_token::Live;
+use crate::still_good::Members;
+use ed25519_dalek::VerifyingKey;
 
 /// Everything the authenticator chain can refuse on. A typed-bad credential
 /// becomes a 401 Unauthorized at the middleware; it is NEVER turned into a
@@ -87,6 +90,10 @@ pub enum AuthnError {
     /// for is no longer there.
     #[error("service account token rejected: {0}")]
     ServiceAccountGone(#[from] crate::token_holders::Gone),
+
+    /// The certificate was given to a machine that is no member any more.
+    #[error("the machine this certificate was given to, member {0}, left the system")]
+    MachineLeft(u64),
 }
 
 engenho_substrate::impl_error_kind! {
@@ -95,6 +102,7 @@ engenho_substrate::impl_error_kind! {
         (ServiceAccountRejected(_)) => "service_account_rejected",
         ServiceAccountClaimsMissing => "service_account_claims_missing",
         (ServiceAccountGone(_)) => "service_account_gone",
+        (MachineLeft(_)) => "machine_left",
     }
 }
 
@@ -169,8 +177,8 @@ pub struct ServiceAccountTokenAuthenticator {
 /// What the authenticator needs to check an SA token.
 #[derive(Clone)]
 pub struct SaVerifier {
-    /// Public half of the cluster's SA signing key.
-    pub verifying: ed25519_dalek::VerifyingKey,
+    /// The public halves of the keys a token may be signed with now.
+    pub verifying: Live<Vec<VerifyingKey>>,
     /// The `iss` a token must carry.
     pub issuer: String,
     /// The audience this API server accepts.
@@ -190,13 +198,13 @@ impl ServiceAccountTokenAuthenticator {
     /// An authenticator that can actually VALIDATE tokens.
     #[must_use]
     pub fn with_key(
-        verifying: ed25519_dalek::VerifyingKey,
+        verifying: impl Into<Live<Vec<VerifyingKey>>>,
         issuer: String,
         audience: String,
     ) -> Self {
         Self {
             key: Some(SaVerifier {
-                verifying,
+                verifying: verifying.into(),
                 issuer,
                 audience,
             }),
@@ -231,7 +239,8 @@ impl Authenticator for ServiceAccountTokenAuthenticator {
         // `ServiceAccountRejected(reason)` via `#[from]`, so the 401 body names
         // whether the token expired, was forged, or was minted for a different
         // audience — see that variant's doc for why discarding this was costly.
-        let claims = crate::sa_token::verify(&v.verifying, bearer, &v.issuer, &v.audience, now)?;
+        let claims =
+            crate::sa_token::verify_any(&v.verifying.now(), bearer, &v.issuer, &v.audience, now)?;
 
         let (namespace, name) = claims
             .kubernetes
@@ -315,6 +324,7 @@ pub struct ChainAuthenticator {
     stages: Vec<Box<dyn Authenticator>>,
     accounts: Option<SaVerifier>,
     holders: Option<crate::token_holders::Holders>,
+    members: Option<std::sync::Arc<dyn Members>>,
 }
 
 impl ChainAuthenticator {
@@ -332,6 +342,7 @@ impl ChainAuthenticator {
             ],
             accounts: None,
             holders: None,
+            members: None,
         }
     }
 
@@ -340,12 +351,12 @@ impl ChainAuthenticator {
     #[must_use]
     pub fn bootstrap_with_sa(
         admin_token: Option<String>,
-        verifying: ed25519_dalek::VerifyingKey,
+        verifying: impl Into<Live<Vec<VerifyingKey>>>,
         issuer: String,
         audience: String,
     ) -> Self {
         let accounts = SaVerifier {
-            verifying,
+            verifying: verifying.into(),
             issuer,
             audience,
         };
@@ -360,6 +371,7 @@ impl ChainAuthenticator {
             ],
             accounts: Some(accounts),
             holders: None,
+            members: None,
         }
     }
 
@@ -370,6 +382,7 @@ impl ChainAuthenticator {
             stages,
             accounts: None,
             holders: None,
+            members: None,
         }
     }
 
@@ -380,13 +393,27 @@ impl ChainAuthenticator {
         self
     }
 
+    /// Ask whether the machine a certificate was given to is still a member, too.
+    #[must_use]
+    pub fn with_members(mut self, members: std::sync::Arc<dyn Members>) -> Self {
+        self.members = Some(members);
+        self
+    }
+
     /// Run the chain, then ask whether the `ServiceAccount` token that decided
     /// it still speaks for somebody.
     ///
     /// # Errors
-    /// As [`Self::authenticate`], and [`AuthnError::ServiceAccountGone`].
+    /// As [`Self::authenticate`], [`AuthnError::ServiceAccountGone`] and
+    /// [`AuthnError::MachineLeft`].
     pub async fn admit(&self, creds: &RequestCreds) -> Result<UserInfo, AuthnError> {
         let user = self.authenticate(creds)?;
+        let given_to = creds.client_cert.as_ref().and_then(|cert| cert.member);
+        if let (Some(members), Some(member)) = (&self.members, given_to)
+            && !members.has(member).await
+        {
+            return Err(AuthnError::MachineLeft(member));
+        }
         let (Some(holders), None, Some(bearer)) =
             (&self.holders, &creds.client_cert, &creds.bearer)
         else {
@@ -933,6 +960,7 @@ mod tests {
 
     fn admin_cert() -> VerifiedClientCert {
         VerifiedClientCert {
+            member: None,
             common_name: "engenho-admin".to_string(),
             organizations: vec!["system:masters".to_string()],
         }
