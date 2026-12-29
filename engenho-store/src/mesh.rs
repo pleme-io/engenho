@@ -2574,6 +2574,12 @@ async fn admit_learner(
     LearnerVerdict::Admitted { members }
 }
 
+/// How long a member may take to receive and take over one part of a snapshot.
+/// The last part holds the reply until the whole state is on its disk, so a slow
+/// disk or a slow road needs far more than openraft's 200 ms, and with less it is
+/// sent the same part for ever. A member that is gone ends its connection first.
+const ONE_PART_WITHIN: Duration = Duration::from_secs(600);
+
 pub fn default_config(cluster_name: &str) -> Result<Arc<Config>, StoreError> {
     let cfg = Config {
         cluster_name: cluster_name.to_string(),
@@ -2583,6 +2589,7 @@ pub fn default_config(cluster_name: &str) -> Result<Arc<Config>, StoreError> {
         enable_tick: true,
         enable_heartbeat: true,
         enable_elect: true,
+        install_snapshot_timeout: u64::try_from(ONE_PART_WITHIN.as_millis()).unwrap_or(u64::MAX),
         ..Default::default()
     };
     let validated = cfg

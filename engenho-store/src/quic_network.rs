@@ -58,8 +58,9 @@ enum Lane {
 
 const LANES: [Lane; 2] = [Lane::Calls, Lane::Streams];
 
-/// A stream may be silent for longer than an idle connection is kept.
-const STREAMS_KEPT_BY: Duration = Duration::from_secs(10);
+/// A stream, and a call that is not answered yet, may be silent for longer than
+/// an idle connection is kept.
+const KEPT_BY: Duration = Duration::from_secs(10);
 
 /// How long a stream outlives the machine that opened it being let go.
 const LET_GO_SEEN: Duration = Duration::from_secs(1);
@@ -346,11 +347,9 @@ impl QuicRouter {
         tls.alpn_protocols = vec![ALPN.to_vec()];
         let crypto = QuicClientConfig::try_from(tls).map_err(std::io::Error::other)?;
         let mut config = quinn::ClientConfig::new(Arc::new(crypto));
-        if lane == Lane::Streams {
-            let mut transport = quinn::TransportConfig::default();
-            transport.keep_alive_interval(Some(STREAMS_KEPT_BY));
-            config.transport_config(Arc::new(transport));
-        }
+        let mut transport = quinn::TransportConfig::default();
+        transport.keep_alive_interval(Some(KEPT_BY));
+        config.transport_config(Arc::new(transport));
         let conn = self
             .inner
             .endpoint

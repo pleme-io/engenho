@@ -30,6 +30,9 @@ struct Belongs {
     /// It was let go, and what it held is being set aside.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     being_emptied: bool,
+    /// It asked to be let in, and has not seen yet that it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    coming_in: bool,
 }
 
 /// What this machine must do before it may take part.
@@ -52,7 +55,13 @@ fn next(record: Option<&Belongs>, let_go: bool, system: &str, way_in: Option<&st
             }
         }
         None if let_go => Next::StayOut,
-        Some(at) if at.system != system => Next::BelongsElsewhere,
+        Some(at) if at.system != system => {
+            if at.coming_in && way_in.is_some() {
+                Next::EmptyIt
+            } else {
+                Next::BelongsElsewhere
+            }
+        }
         Some(_) | None => Next::GoOn,
     }
 }
@@ -178,11 +187,30 @@ fn set_aside(boot: &BootConfig, shared: &SharedMembership) -> Result<PathBuf, Ru
 
 /// This machine is in.
 pub(crate) fn it_is_in(boot: &BootConfig) -> Result<(), RuntimeError> {
+    stands_so(boot, false)
+}
+
+/// This machine asks to be let in. What it holds before it is in came from that
+/// system, so it can ask again and go on from there.
+pub(crate) fn it_comes_in(boot: &BootConfig) -> Result<(), RuntimeError> {
+    stands_so(boot, true)
+}
+
+/// Whether this machine asked to be let in and never saw that it was.
+pub(crate) fn still_comes_in(boot: &BootConfig) -> Result<bool, RuntimeError> {
+    let Some(shared) = boot.membership.shared() else {
+        return Ok(false);
+    };
+    let record = read(&record_beside(&shared.identity_key))?;
+    Ok(record.is_some_and(|at| at.coming_in && at.system == boot.cluster_name))
+}
+
+fn stands_so(boot: &BootConfig, coming_in: bool) -> Result<(), RuntimeError> {
     let Some(shared) = boot.membership.shared() else {
         return Ok(());
     };
     let path = record_beside(&shared.identity_key);
-    if read(&path)?.is_some() {
+    if read(&path)?.is_some_and(|at| !at.coming_in) {
         return Ok(());
     }
     write(
@@ -191,6 +219,7 @@ pub(crate) fn it_is_in(boot: &BootConfig) -> Result<(), RuntimeError> {
             system: boot.cluster_name.clone(),
             let_in_by: way_in(boot, shared),
             being_emptied: false,
+            coming_in,
         },
     )
 }
@@ -205,6 +234,7 @@ mod tests {
             system: "one".into(),
             let_in_by: Some("claim a".into()),
             being_emptied: false,
+            coming_in: false,
         };
         let asks = |let_go, system, way_in| next(Some(&at), let_go, system, way_in);
         assert_eq!(asks(false, "one", None), Next::GoOn);
@@ -214,6 +244,14 @@ mod tests {
         assert_eq!(asks(true, "two", None), Next::StayOut);
         assert_eq!(asks(true, "two", Some("claim b")), Next::EmptyIt);
         assert_eq!(asks(true, "one", Some("claim b")), Next::EmptyIt);
+
+        let never_seen_in = Belongs {
+            coming_in: true,
+            ..at.clone()
+        };
+        let asks = |system| next(Some(&never_seen_in), false, system, Some("claim b"));
+        assert_eq!(asks("one"), Next::GoOn);
+        assert_eq!(asks("two"), Next::EmptyIt);
 
         let half = Belongs {
             being_emptied: true,

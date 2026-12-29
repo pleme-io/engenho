@@ -308,6 +308,45 @@ async fn a_member_that_nobody_answers_was_not_let_go() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_that_is_slow_to_take_the_whole_state_still_comes_in() {
+    let net = crate::testing::FaultNet::new();
+    let config = Arc::new(openraft::Config {
+        max_in_snapshot_log_to_keep: 0,
+        ..(*crate::default_config(CLUSTER).unwrap()).clone()
+    });
+    let start = async |id: RaftNodeId| {
+        StoreMesh::start(id, format!("m{id}"), net.node(id), config.clone())
+            .await
+            .unwrap()
+    };
+    let (a, b) = (start(1).await, start(2).await);
+    a.initialize_singleton().await.unwrap();
+    assert!(a.wait_for_leadership(BOUND).await);
+    let key = config_map("from-before");
+    a.propose(ResourceCommand::put(
+        key.clone(),
+        serde_json::json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "from-before", "namespace": "default"}}),
+        Reason::Operator,
+    ))
+    .await
+    .unwrap();
+    a.raft.trigger().snapshot().await.unwrap();
+    a.raft
+        .wait(Some(BOUND))
+        .metrics(|m| m.purged.is_some(), "the log is gone")
+        .await
+        .unwrap();
+
+    net.slow_snapshots(1, 2, Duration::from_millis(700));
+    a.admit(2, "m2".into()).await.unwrap();
+    assert!(b.wait_for_revision(a.current_revision().await, BOUND).await);
+    assert!(b.get(&key).await.is_some());
+    for one in [b, a] {
+        one.terminate().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_lead_is_handed_over_also_where_an_answer_takes_its_time() {
     let net = crate::testing::FaultNet::new();
     let config = Arc::new(openraft::Config {

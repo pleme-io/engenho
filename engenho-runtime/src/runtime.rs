@@ -2497,15 +2497,21 @@ pub(crate) async fn boot_store(
         }
         crate::boot_config::MeshFabric::Quic { bind } => {
             let identity = identity.ok_or(crate::Unhonoured::MeshWithoutIdentity)?;
+            crate::membership::socket_is_free(boot, bind).await;
             let mesh = crate::membership::bind_mesh(boot, bind, identity)?;
             let (store, kind) = open_store(boot, node_id, mesh.listen, mesh.router.clone()).await?;
             mesh.router.follow(store.metrics()).await;
             if kind != BootKind::Resume
                 && let Some(shared) = boot.membership.shared()
                 && !shared.seeds.is_empty()
-                && let Err(e) =
-                    crate::membership::join(boot, &store, &mesh.router, &shared.seeds, mesh.socket)
-                        .await
+                && let Err(e) = crate::membership::come_in(
+                    boot,
+                    &store,
+                    &mesh.router,
+                    &shared.seeds,
+                    mesh.socket,
+                )
+                .await
             {
                 let _ = store.terminate().await;
                 return Err(e);
@@ -2556,13 +2562,16 @@ async fn open_store(
             .with_deletion_generation(deletion_generation)
             .with_always_kept(boot.always_kept.clone())
             .with_light_room(boot.light_room);
-        let fresh = !mesh.is_initialized().await;
+        let mut fresh = !mesh.is_initialized().await;
         if fresh && forms {
             mesh.initialize_singleton().await?;
         }
         if !fresh && !mesh.is_member(node_id).await {
-            let _ = mesh.terminate().await;
-            return Err(RuntimeError::NotAMember { node_id });
+            if forms || !crate::belongs::still_comes_in(boot)? {
+                let _ = mesh.terminate().await;
+                return Err(RuntimeError::NotAMember { node_id });
+            }
+            fresh = true;
         }
         let kind = if fresh {
             BootKind::FirstBoot

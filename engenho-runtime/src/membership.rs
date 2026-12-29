@@ -205,7 +205,29 @@ fn gate(boot: &BootConfig, key: &SystemKey) -> Result<engenho_store::JoinGate, S
     }
 }
 
-pub(crate) async fn join(
+/// Ask to be let in, again if a start before this one was not let in in time.
+pub(crate) async fn come_in(
+    boot: &BootConfig,
+    store: &engenho_store::StoreMesh,
+    router: &engenho_store::QuicRouter,
+    seeds: &[std::net::SocketAddr],
+    me: std::net::SocketAddr,
+) -> Result<(), RuntimeError> {
+    crate::belongs::it_comes_in(boot)?;
+    join(boot, store, router, seeds, me).await
+}
+
+/// A start that failed gives its socket back a moment after it ended.
+pub(crate) async fn socket_is_free(boot: &BootConfig, bind: std::net::SocketAddr) {
+    let deadline = tokio::time::Instant::now() + within(boot);
+    while std::net::UdpSocket::bind(bind).is_err_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+async fn join(
     boot: &BootConfig,
     store: &engenho_store::StoreMesh,
     router: &engenho_store::QuicRouter,
@@ -341,6 +363,82 @@ mod tests {
                 .await
                 .unwrap();
         }
+    }
+
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let (from, to) = {
+                let entry = entry.unwrap();
+                (entry.path(), to.join(entry.file_name()))
+            };
+            if from.is_dir() {
+                copy(&from, &to);
+            } else {
+                std::fs::copy(&from, &to).unwrap();
+            }
+        }
+    }
+
+    async fn end(store: std::sync::Arc<engenho_store::StoreMesh>) {
+        let store = std::sync::Arc::try_unwrap(store).ok().unwrap();
+        store.terminate().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_machine_that_was_not_let_in_in_time_asks_again_and_goes_on_from_what_it_holds() {
+        let (ca, one, two) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        engenho_apiserver::load_or_generate_ca(ca.path()).unwrap();
+        let mut forms = boot(one.path(), ca.path(), Vec::new());
+        let bind = std::net::UdpSocket::bind("127.0.0.1:0")
+            .and_then(|free| free.local_addr())
+            .unwrap();
+        forms.fabric = crate::boot_config::MeshFabric::Quic { bind };
+        let (first, _) = crate::runtime::boot_store(&forms).await.unwrap();
+        assert!(first.wait_for_leadership(Duration::from_secs(10)).await);
+        end(first).await;
+        copy(
+            &one.path().join(crate::runtime::STORE_DIR),
+            &two.path().join(crate::runtime::STORE_DIR),
+        );
+
+        let (first, _) = crate::runtime::boot_store(&forms).await.unwrap();
+        assert!(first.wait_for_leadership(Duration::from_secs(10)).await);
+        let seed: MeshAddr = first.listen_addr().parse().unwrap();
+        let comes = boot(two.path(), ca.path(), vec![seed.socket]);
+        assert!(
+            matches!(
+                crate::runtime::boot_store(&comes).await,
+                Err(crate::RuntimeError::NotAMember { .. })
+            ),
+            "a store it never asked for is not its own"
+        );
+
+        crate::belongs::it_comes_in(&comes).unwrap();
+        let (second, kind) = crate::runtime::boot_store(&comes).await.unwrap();
+        assert_eq!(kind, BootKind::FirstBoot);
+        assert!(second.is_member(second.node_id()).await);
+        assert!(!crate::belongs::still_comes_in(&comes).unwrap());
+        end(second).await;
+        end(first).await;
+    }
+
+    #[tokio::test]
+    async fn a_start_waits_for_the_socket_of_the_one_before_it() {
+        let (ca, one) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let boot = boot(one.path(), ca.path(), Vec::new());
+        let before = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let bind = before.local_addr().unwrap();
+        let ends = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(before);
+        };
+        tokio::join!(super::socket_is_free(&boot, bind), ends);
+        std::net::UdpSocket::bind(bind).unwrap();
     }
 
     #[tokio::test]

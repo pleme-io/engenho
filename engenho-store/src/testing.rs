@@ -32,6 +32,7 @@ struct Faults {
     cut: BTreeSet<Link>,
     drops: HashMap<Link, usize>,
     delays: HashMap<Link, Duration>,
+    slow_snapshots: HashMap<Link, Duration>,
     lost: HashMap<Link, u64>,
     delivered: HashMap<Link, u64>,
 }
@@ -112,11 +113,17 @@ impl FaultNet {
         self.faults().delays.insert((from, to), by);
     }
 
+    /// Every part of a snapshot takes this long on its way.
+    pub fn slow_snapshots(&self, from: RaftNodeId, to: RaftNodeId, by: Duration) {
+        self.faults().slow_snapshots.insert((from, to), by);
+    }
+
     pub fn heal(&self) {
         let mut faults = self.faults();
         faults.cut.clear();
         faults.drops.clear();
         faults.delays.clear();
+        faults.slow_snapshots.clear();
     }
 
     pub fn lost(&self, from: RaftNodeId, to: RaftNodeId) -> u64 {
@@ -332,11 +339,13 @@ impl<I: RaftNetwork<TypeConfig>> RaftNetwork<TypeConfig> for FaultNetwork<I> {
         InstallSnapshotResponse<RaftNodeId>,
         RPCError<RaftNodeId, BasicNode, RaftError<RaftNodeId, InstallSnapshotError>>,
     > {
-        carry(
-            &self.net,
-            self.link,
-            self.inner.install_snapshot(rpc, option),
-        )
+        let slow = self.net.faults().slow_snapshots.get(&self.link).copied();
+        carry(&self.net, self.link, async {
+            if let Some(by) = slow {
+                tokio::time::sleep(by).await;
+            }
+            self.inner.install_snapshot(rpc, option).await
+        })
         .await
     }
 
