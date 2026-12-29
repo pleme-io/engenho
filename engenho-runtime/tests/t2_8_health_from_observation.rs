@@ -176,12 +176,54 @@ fn sample(scrape: &str, series: &str) -> Option<f64> {
         .and_then(|v| v.parse().ok())
 }
 
+/// How many reconciles the scrape says `name` has finished.
+fn reconciles(scrape: &str, name: &str) -> f64 {
+    ["success", "error", "requeue_after"]
+        .iter()
+        .map(|result| {
+            let series = format!(
+                "controller_runtime_reconcile_total{{controller=\"{name}\",result=\"{result}\"}}"
+            );
+            sample(scrape, &series)
+                .unwrap_or_else(|| panic!("{series} is on the scrape; got:\n{scrape}"))
+        })
+        .sum()
+}
+
+/// Wait until every one of `drivers` has counted a reconcile. A driver in its
+/// first tick is alive, and has not counted it yet.
+async fn until_counted(client: &reqwest::Client, rt: &Runtime, drivers: &[&str]) {
+    let deadline = Instant::now() + ALL_BEATEN;
+    loop {
+        let (_, scrape) = get(client, rt, "/metrics").await;
+        let waiting: Vec<&&str> = drivers
+            .iter()
+            .filter(|name| reconciles(&scrape, name) < 1.0)
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{waiting:?} counted no reconcile within {ALL_BEATEN:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_daemons_scrape_carries_the_stores_revision_and_every_drivers_ticks() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (rt, client) = boot(&dir).await;
-    // Every driver has ticked once /livez passes.
     until_live(&client, &rt).await;
+    let drivers: Vec<&str> = rt
+        .children()
+        .iter()
+        .filter(|(c, _)| matches!(c, Child::Driver(_)))
+        .map(|(c, _)| c.name())
+        .collect();
+    assert!(!drivers.is_empty(), "HARNESS PRECONDITION: drivers spawned");
+    until_counted(&client, &rt, &drivers).await;
 
     let before = rt.store().current_revision().await.get();
     let (status, scrape) = get(&client, &rt, "/metrics").await;
@@ -202,28 +244,7 @@ async fn the_daemons_scrape_carries_the_stores_revision_and_every_drivers_ticks(
         "the panic count is on the scrape; got:\n{scrape}"
     );
 
-    let drivers: Vec<&str> = rt
-        .children()
-        .iter()
-        .filter(|(c, _)| matches!(c, Child::Driver(_)))
-        .map(|(c, _)| c.name())
-        .collect();
-    assert!(!drivers.is_empty(), "HARNESS PRECONDITION: drivers spawned");
     for name in drivers {
-        let reconciles: f64 = ["success", "error", "requeue_after"]
-            .iter()
-            .map(|result| {
-                let series =
-                    format!("controller_runtime_reconcile_total{{controller=\"{name}\",result=\"{result}\"}}");
-                sample(&scrape, &series).unwrap_or_else(|| {
-                    panic!("{series} is on the scrape; got:\n{scrape}")
-                })
-            })
-            .sum();
-        assert!(
-            reconciles >= 1.0,
-            "{name} has ticked, so it has counted a reconcile; got:\n{scrape}"
-        );
         let last_tick =
             format!("engenho_controller_last_tick_timestamp_seconds{{controller=\"{name}\"}}");
         let at = sample(&scrape, &last_tick)

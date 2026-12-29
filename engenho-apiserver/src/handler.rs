@@ -1593,11 +1593,6 @@ impl ResourceHandler for StoreBackedHandler {
         dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         let key = self.key(namespace, name)?;
-        // A value this node cannot open is there and can be deleted: only one
-        // that is not there at all is not found.
-        if self.store.get(&key).await.is_none() && self.store.secret_fault(&key).await.is_none() {
-            return Err(ApiError::NotFound(format!("{}/{}", self.kind, name)));
-        }
         // Admission runs at the API boundary BEFORE the store proposal so
         // a policy can block deletes. The Delete body is None; any Mutate
         // value is ignored (delete has no body to rewrite). The authenticated
@@ -1625,6 +1620,7 @@ impl ResourceHandler for StoreBackedHandler {
         if dry_run.is_dry() {
             return Ok(match &prior {
                 Some(obj) => inject_type_meta(obj, self.api_version(), &self.kind),
+                None if self.is_absent(&key).await => return Err(self.not_found(name)),
                 None => crate::error::delete_status_success(name, &self.kind),
             });
         }
@@ -1658,6 +1654,12 @@ impl ResourceHandler for StoreBackedHandler {
         if result.op == ResourceOp::Conflict {
             return Err(self.rv_conflict(name, expected));
         }
+        // The store says there was nothing to delete, not this member's own
+        // copy: that may not have what another member just answered for.
+        if result.op == ResourceOp::NoOp && prior.is_none() && self.is_absent(&key_for_reread).await
+        {
+            return Err(self.not_found(name));
+        }
         // Return the response BODY:
         //   * finalizer-blocked delete (DeletionPending) → re-read the LIVE
         //     object so the body carries the freshly-stamped
@@ -1684,6 +1686,16 @@ impl ResourceHandler for StoreBackedHandler {
 }
 
 impl StoreBackedHandler {
+    /// Nothing is there. A value this node cannot open is there, and can be
+    /// deleted.
+    async fn is_absent(&self, key: &ResourceKey) -> bool {
+        self.store.get(key).await.is_none() && self.store.secret_fault(key).await.is_none()
+    }
+
+    fn not_found(&self, name: &str) -> ApiError {
+        ApiError::NotFound([&self.kind, "/", name].concat())
+    }
+
     /// Refuse a delete that names another object than the one that is there.
     fn matches_uid(&self, name: &str, how: &Removal, live: Option<&Value>) -> Result<(), ApiError> {
         let (Some(asked), Some(live)) = (how.uid.as_deref(), live) else {
