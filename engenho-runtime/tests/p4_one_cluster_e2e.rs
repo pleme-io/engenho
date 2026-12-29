@@ -272,6 +272,74 @@ async fn three_daemons_one_cluster_survive_the_leader_being_killed() {
     three.runtime.shutdown().await.unwrap();
 }
 
+/// What one member says of the seats as they change: how many there are, and
+/// who led when `leaves` gave its own up.
+async fn watched(
+    on: std::sync::Arc<engenho_store::StoreMesh>,
+    leaves: u64,
+) -> (usize, Option<u64>) {
+    let mut fewest = usize::MAX;
+    loop {
+        let voters: Vec<u64> = on
+            .members()
+            .await
+            .into_iter()
+            .filter_map(|(id, _, votes)| votes.then_some(id))
+            .collect();
+        fewest = fewest.min(voters.len());
+        if !voters.contains(&leaves) {
+            return (fewest, on.metrics().borrow().current_leader);
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_seat_is_handed_over_and_there_is_never_one_too_few() {
+    let ca_dir = tempfile::tempdir().unwrap();
+    let ca = ca(ca_dir.path());
+    let one = Node::start(&ca, "node-one", &[]).await;
+    let two = Node::start(&ca, "node-two", &[&one]).await;
+    let three = Node::start(&ca, "node-three", &[&one]).await;
+    until_votes(&one, &two, true).await;
+    until_votes(&one, &three, true).await;
+    let four = Node::start(&ca, "node-four", &[&one]).await;
+    let at = one.write("before").await;
+    assert!(
+        four.serves("before", at).await,
+        "the newcomer has caught up"
+    );
+    assert_eq!(four.voter(&two).await, Some(false), "and has no seat yet");
+    assert!(one.runtime.store().is_leader().await, "who leaves leads");
+
+    let seen = tokio::spawn(watched(two.runtime.store(), one.id()));
+    two.runtime
+        .store()
+        .propose(ResourceCommand::delete(
+            ResourceKey::cluster_scoped("", "v1", "Node", "node-one"),
+            Reason::Operator,
+        ))
+        .await
+        .unwrap();
+    let (fewest, led_by) = tokio::time::timeout(BOUND * 2, seen)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fewest, 3, "there was one seat too few");
+    assert!(
+        led_by.is_some_and(|leads| leads != one.id()),
+        "the lead moved before the seat did: {led_by:?}"
+    );
+    until_votes(&two, &four, true).await;
+    let at = two.write("after").await;
+    for node in [&two, &three, &four] {
+        assert!(node.serves("before", at).await && node.serves("after", at).await);
+    }
+    for node in [four, three, two] {
+        node.runtime.shutdown().await.unwrap();
+    }
+}
+
 fn claimed(data_dir: &Path, seeds: Vec<SocketAddr>) -> EngenhoConfig {
     let nowhere = (PathBuf::from("/nowhere"), PathBuf::from("/nowhere"));
     let mut cfg = config(data_dir, &nowhere, "node-claimed", seeds);

@@ -368,6 +368,8 @@ pub(crate) trait Registration: Send + Sync {
         addr: String,
         me: RaftNodeId,
     ) -> BoxFuture<'_, Result<Standing, TellFailed>>;
+
+    fn stand(&self, peer: RaftNodeId, addr: String) -> BoxFuture<'_, Result<bool, TellFailed>>;
 }
 
 /// Answers what one member asks another and the store knows nothing of.
@@ -432,6 +434,10 @@ impl<N: MeshNetwork> Registration for N {
     ) -> BoxFuture<'_, Result<Standing, TellFailed>> {
         Box::pin(MeshNetwork::standing(self, peer, addr, me))
     }
+
+    fn stand(&self, peer: RaftNodeId, addr: String) -> BoxFuture<'_, Result<bool, TellFailed>> {
+        Box::pin(MeshNetwork::stand(self, peer, addr))
+    }
 }
 
 /// How many of the longest elections a member waits for the others before it
@@ -457,6 +463,7 @@ pub struct StoreMesh {
     rpc_pump: OwnedTask,
     deletion_generation: crate::command::DeletionGeneration,
     light: Arc<LightRoad>,
+    lease: Arc<Lease>,
     readers: Arc<Readers>,
     answers: Answerer,
     teller: Option<OwnedTask>,
@@ -748,6 +755,8 @@ impl StoreMesh {
         let light = Arc::new(LightRoad::under(Arc::clone(&lease), Arc::clone(&readers)));
         let light_for_rpc = Arc::clone(&light);
         let readers_for_rpc = Arc::clone(&readers);
+        let comeback_for_rpc = Arc::clone(&comeback);
+        let lease_for_rpc = Arc::clone(&lease);
         let answers = Answerer::default();
         let answers_for_rpc = Arc::clone(&answers);
         let rpc_pump = OwnedTask::spawn(async move {
@@ -778,6 +787,19 @@ impl StoreMesh {
                         let store = store_for_rpc.clone();
                         admissions.spawn(async move {
                             let _ = reply.send(store.standing_of(node).await);
+                        });
+                    }
+                    RpcRequest::Stand(reply) => {
+                        let raft = raft_for_rpc.clone();
+                        let may = comeback_for_rpc.is_back() && votes_in(&raft, node_id);
+                        let after = lease_for_rpc.lasts();
+                        admissions.spawn(async move {
+                            let term = raft.metrics().borrow().current_term;
+                            let tries = may && raft.trigger().elect().await.is_ok();
+                            let _ = reply.send(tries);
+                            if tries {
+                                stand_until_led(&raft, term, after).await;
+                            }
                         });
                     }
                     RpcRequest::Reads(reply) => {
@@ -832,11 +854,13 @@ impl StoreMesh {
                     RpcRequest::AppendEntries(rpc, reply) => {
                         let _ = reply.send(raft_for_rpc.append_entries(rpc).await);
                     }
-                    RpcRequest::Vote(_, reply) if followed_before && lease.may_owe_silence() => {
+                    RpcRequest::Vote(_, reply)
+                        if followed_before && lease_for_rpc.may_owe_silence() =>
+                    {
                         drop(reply);
                     }
                     RpcRequest::Vote(rpc, reply) => {
-                        lease.count_anew();
+                        lease_for_rpc.count_anew();
                         let _ = reply.send(raft_for_rpc.vote(rpc).await);
                     }
                     RpcRequest::InstallSnapshot(rpc, reply) => {
@@ -861,6 +885,7 @@ impl StoreMesh {
             listen_addr,
             router: registry,
             light,
+            lease,
             readers,
             answers,
             teller: None,
@@ -2062,6 +2087,44 @@ impl StoreMesh {
             .map_err(|e| StoreError::ClientWriteFailed(format!("change the seats: {e}")))
     }
 
+    /// Let `heir` lead in place of this member, and return once somebody else
+    /// does. No voter chooses anyone while it still owes its silence to this
+    /// one, so writes wait that long and no longer.
+    ///
+    /// # Errors
+    ///
+    /// This member does not lead, `heir` will not try, or nobody else led in
+    /// time. The system chooses for itself then.
+    pub async fn hand_over(&self, heir: RaftNodeId) -> Result<(), StoreError> {
+        let refused = |why: &str| StoreError::Fatal(format!("hand over to {heir}: {why}"));
+        if !self.is_leader().await {
+            return Err(refused("this member does not lead"));
+        }
+        let addr = light_road::members_but(&self.raft, self.node_id)
+            .into_iter()
+            .find_map(|(node, addr)| (node == heir).then_some(addr))
+            .ok_or_else(|| refused("it is no other member"))?;
+        let tries = tokio::time::timeout(ANSWERED_WITHIN, self.router.stand(heir, addr))
+            .await
+            .map_err(|_| refused("it did not answer"))?
+            .map_err(|why| refused(&why.0))?;
+        if !tries {
+            return Err(refused("it has no vote or is being filled"));
+        }
+        // Its answer to the next append says that this one leads no more.
+        let _ = self.raft.trigger().heartbeat().await;
+        let me = self.node_id;
+        self.raft
+            .wait(Some(self.lease.lasts() * STANDS_FOR))
+            .metrics(
+                |now| now.current_leader.is_some_and(|leads| leads != me),
+                "somebody else leads",
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| refused("nobody else leads yet"))
+    }
+
     /// How many entries of the history `node` does not have yet. Only the
     /// leader knows.
     #[must_use]
@@ -2129,6 +2192,7 @@ impl StoreMesh {
             heard: _,
             named: _,
             guard: _,
+            lease: _,
         } = self;
         if let Some(teller) = teller {
             let _ = teller.stop().await;
@@ -2280,6 +2344,40 @@ async fn lead_write(
             },
             None => ForwardRefused::Failed(e.to_string()),
         }),
+    }
+}
+
+/// For how many leases a member that was asked to lead goes on trying.
+const STANDS_FOR: u32 = 4;
+
+fn votes_in(raft: &Raft<TypeConfig>, node: RaftNodeId) -> bool {
+    let metrics = raft.metrics();
+    let now = metrics.borrow();
+    now.membership_config
+        .membership()
+        .voter_ids()
+        .any(|voter| voter == node)
+}
+
+/// Stand again as soon as the voters may choose, until somebody leads after
+/// `term`.
+async fn stand_until_led(raft: &Raft<TypeConfig>, term: u64, lease: Duration) {
+    let somebody_leads = async |within: Duration| {
+        raft.wait(Some(within))
+            .metrics(
+                move |now| now.current_term > term && now.current_leader.is_some(),
+                "somebody leads",
+            )
+            .await
+            .is_ok()
+    };
+    let until = tokio::time::Instant::now() + lease * STANDS_FOR;
+    let mut wait = lease;
+    while tokio::time::Instant::now() < until && !somebody_leads(wait).await {
+        if raft.trigger().elect().await.is_err() {
+            return;
+        }
+        wait = lease / 5;
     }
 }
 

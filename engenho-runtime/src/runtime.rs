@@ -51,7 +51,7 @@ use engenho_types::kind::GroupVersionKind;
 use tracing::{error, info, warn};
 
 use crate::boot::{BootKind, BootPhase, BootRecorder};
-use crate::boot_config::{ApiserverTls, BootConfig};
+use crate::boot_config::{ApiserverTls, BootConfig, SystemKey};
 use crate::child::{
     Child, ChildHandle, ChildTask, Children, ChildrenFollowed, DeadChild, Driver, EnableSwitch,
     Listener, Placement, Respawn, RespawnError, Respawned, TickLoop, Wiring,
@@ -61,7 +61,7 @@ use crate::health::{Health, Row, Tallied, Tally, Windows};
 use crate::layout::Area;
 use crate::leader_only::OnLeader;
 use crate::node_lease::NodeLease;
-use crate::node_registration::{HostOwned, register_node};
+use crate::node_registration::{HostOwned, Member, register_node};
 use crate::panics::PanicCounter;
 use crate::publish::{KubeconfigTarget, PublishRecord, SkipReason};
 use crate::rebind::serve_rebinding;
@@ -1210,7 +1210,10 @@ async fn register_this_node(
     rec.enter(BootPhase::RegisterNode)?;
     let node_name = &boot.node_name;
     let host = HostOwned::measured(node_name)
-        .member(boot.membership.shared().map(|_| store.node_id()))
+        .member(boot.membership.shared().map(|shared| Member {
+            id: store.node_id(),
+            signs: matches!(shared.key, SystemKey::Held { .. }),
+        }))
         .advertising(advertised)
         .reporting(engenho_kubelet::node_info::measured(backend.as_ref()));
     register_node(store, node_name, &host).await?;

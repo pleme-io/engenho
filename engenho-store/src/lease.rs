@@ -74,6 +74,11 @@ impl Lease {
         *last = (*last).max((term, sent));
     }
 
+    /// How long a member that heard a leader votes for nobody else.
+    pub(crate) const fn lasts(&self) -> Duration {
+        self.promised
+    }
+
     /// Someone asks this member for its vote.
     pub(crate) fn count_anew(&self) {
         let mut counted = self.counted();

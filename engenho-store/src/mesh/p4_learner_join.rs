@@ -276,3 +276,33 @@ async fn a_member_that_nobody_answers_was_not_let_go() {
     assert!(!b.mesh.was_let_go().await);
     b.mesh.terminate().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lead_goes_to_the_member_it_is_handed_to() {
+    let ca_key = b"the shared cluster CA key";
+    let a = Member::form(gate(ca_key)).await;
+    let b = Member::start(gate(ca_key)).await;
+    let c = Member::start(gate(ca_key)).await;
+    b.join(&[&a]).await;
+    c.join(&[&a]).await;
+    a.mesh.seat([a.id(), b.id(), c.id()].into()).await.unwrap();
+    let before = write(&a, "under-a").await;
+
+    let mut leads = a;
+    for heir in [c, b] {
+        leads.mesh.hand_over(heir.id()).await.unwrap();
+        assert!(
+            heir.mesh.wait_for_leadership(BOUND).await,
+            "the one it was handed to leads"
+        );
+        assert!(!leads.mesh.is_leader().await);
+        assert!(reads(&heir, "under-a", before).await);
+        let at = write(&leads, "after").await;
+        assert!(reads(&heir, "after", at).await, "who led before follows on");
+        assert!(
+            leads.mesh.hand_over(heir.id()).await.is_err(),
+            "who does not lead has nothing to hand over"
+        );
+        leads = heir;
+    }
+}

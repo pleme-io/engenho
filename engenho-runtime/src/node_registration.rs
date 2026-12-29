@@ -161,8 +161,8 @@ pub(crate) struct HostOwned {
     resources: BTreeMap<String, Quantity>,
     endpoint: Option<KubeletEndpointFields>,
     node_info: Option<NodeSystemInfo>,
-    /// Which member of a shared system this host is.
-    member: Option<engenho_store::RaftNodeId>,
+    /// What this host is in a shared system.
+    member: Option<Member>,
 }
 
 /// Where this node's kubelet can be reached: `status.addresses` and
@@ -285,8 +285,8 @@ impl HostOwned {
         self
     }
 
-    /// These fields plus which member of the shared system this host is.
-    pub(crate) fn member(mut self, member: Option<engenho_store::RaftNodeId>) -> Self {
+    /// These fields plus what this host is in a shared system.
+    pub(crate) fn member(mut self, member: Option<Member>) -> Self {
         self.member = member;
         self
     }
@@ -319,11 +319,7 @@ impl HostOwned {
         Node {
             metadata: ObjectMeta {
                 labels: self.labels.clone(),
-                annotations: self
-                    .member
-                    .map(|member| (crate::leaving::MEMBER.to_owned(), member.to_string()))
-                    .into_iter()
-                    .collect(),
+                annotations: self.member.iter().flat_map(Member::annotations).collect(),
                 ..ObjectMeta::default()
             },
             spec: None,
@@ -420,11 +416,10 @@ impl HostOwned {
             serde_json::to_value(info).ok().as_ref() == status.and_then(|s| s.get("nodeInfo"))
         });
         let member_current = self.member.is_none_or(|member| {
-            let said = live
-                .get("metadata")
-                .and_then(|m| m.get("annotations"))
-                .and_then(|a| a.get(crate::leaving::MEMBER));
-            said.and_then(|id| id.as_str()) == Some(member.to_string().as_str())
+            member
+                .annotations()
+                .iter()
+                .all(|(name, said)| crate::leaving::said(live, name) == Some(said))
                 && holds_membership(live)
         });
         member_current
@@ -432,6 +427,23 @@ impl HostOwned {
             && resources_current
             && endpoint_current
             && node_info_current
+    }
+}
+
+/// What a host is in a shared system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Member {
+    pub(crate) id: engenho_store::RaftNodeId,
+    /// Whether it holds the system's key, and signs for the others.
+    pub(crate) signs: bool,
+}
+
+impl Member {
+    fn annotations(&self) -> [(String, String); 2] {
+        [
+            (crate::leaving::MEMBER.to_owned(), self.id.to_string()),
+            (crate::leaving::SIGNS.to_owned(), self.signs.to_string()),
+        ]
     }
 }
 

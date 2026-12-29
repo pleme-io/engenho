@@ -82,6 +82,7 @@ sequenceDiagram
 | --- | --- |
 | A budget holds a pod | ⏳ the Node stays, and `engenho.io/leaving-waits-for` on it says which pod |
 | It votes | ✅ another takes its seat first |
+| It alone holds the system's key | ⏳ it stays, and says so: no other could let a machine in |
 | It is the whole system | ⏳ nothing is moved; it stays, and says so |
 | It was off meanwhile | ✅ it asks when it is back, stops its pods and ends |
 | It cannot reach anybody | ✅ it stays as it is: silence does not mean it was let go |
@@ -101,6 +102,7 @@ Nobody is named a voter. The leader gives the seats out and moves them.
 | --- | --- |
 | A follower is to vote | it has caught up first |
 | A voter is silent | the next follower takes its seat; with none, it keeps it |
+| The leader leaves | it names a voter that has caught up, which leads first. Writes wait about a second: a voter chooses nobody new while the old leader may still count on it |
 | Which ones vote now | `engenho.io/seat` on each Node: `votes` or `follows` |
 
 ## What a member is trusted with

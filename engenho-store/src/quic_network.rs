@@ -641,6 +641,18 @@ impl MeshNetwork for QuicRouter {
             .await
             .map_err(|e| TellFailed(e.to_string()))
     }
+
+    async fn stand(&self, peer: RaftNodeId, addr: String) -> Result<bool, TellFailed> {
+        let network = QuicNetwork {
+            target: peer,
+            addr,
+            router: self.clone(),
+        };
+        network
+            .call::<bool, ForwardRefused>(&RpcEnvelope::Stand, FORWARD_TTL)
+            .await
+            .map_err(|e| TellFailed(e.to_string()))
+    }
 }
 
 async fn accept(endpoint: quinn::Endpoint, serving: Arc<Serving>) {

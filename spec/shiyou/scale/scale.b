@@ -579,7 +579,7 @@ def rungs()
     },
     {
       name: :join,
-      owes: 11,
+      owes: 10,
       gives: "a second machine joins with the binary we ship"
     },
     {
@@ -594,7 +594,7 @@ def rungs()
       gives: "the system buys and returns its own machines"
     },
     {name: :warm, owes: 5, gives: "room is ready before it is needed"},
-    {name: :renew, owes: 8, gives: "a chart changes what machines are made of"},
+    {name: :renew, owes: 6, gives: "a chart changes what machines are made of"},
     {
       name: :span,
       owes: 21,
@@ -1018,12 +1018,6 @@ def owed()
         []
       ],
       [
-        :join,
-        "two versions of engenho share one system while it is upgraded",
-        "The history says which rules it was written under.",
-        []
-      ],
-      [
         :reach,
         "a pod on one machine reaches a pod on another",
         "Each node has its own range of addresses, and the ranges are routed.",
@@ -1249,26 +1243,13 @@ def owed()
         :renew,
         "a new machine is ready before the one it replaces is asked to go",
         "One more is made, never one fewer, and an upgrade that stops half way is a whole system.",
-        ["two versions of engenho share one system while it is upgraded"]
-      ],
-      [
-        :renew,
-        "a seat is handed over and there is never one too few",
-        "The new voter has caught up before it is counted, and the lead moves before the old voter goes.",
-        ["a new machine is ready before the one it replaces is asked to go"]
-      ],
-      [
-        :renew,
-        "a system of one is upgraded through a second",
-        "Its one machine is replaced as any other is: the second follows, takes the seat, and the first goes.",
-        ["a seat is handed over and there is never one too few"]
+        []
       ],
       [
         :renew,
         "no client is refused while a whole system is upgraded",
         "Reads, writes, watches and requests to a service go on through every step, and the judge reads the record.",
         [
-          "a seat is handed over and there is never one too few",
           "a watch begun at one member goes on at another",
           "a reclaimed machine leaves no gap in any service that can move"
         ]

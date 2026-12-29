@@ -114,11 +114,39 @@ impl Daemon {
     }
 }
 
+/// How much of what a daemon printed a failed test shows.
+const LAST_WORDS: usize = 80;
+
 impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if thread::panicking() {
+            let output = self.output();
+            let lines: Vec<&str> = output.lines().collect();
+            let last = &lines[lines.len().saturating_sub(LAST_WORDS)..];
+            eprintln!("daemon {} said last:\n{}", self.child.id(), last.join("\n"));
+        }
     }
+}
+
+/// The ports tests give out: below what any system gives out by itself, so
+/// nobody takes one between the moment it is chosen and the moment it is bound.
+const PORTS: std::ops::Range<u32> = 12_000..32_000;
+
+/// An address on the loopback whose port is free for TCP and for UDP.
+pub fn free_address() -> std::net::SocketAddr {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let span = PORTS.end - PORTS.start;
+    for _ in 0..span {
+        let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port = PORTS.start + (std::process::id().wrapping_mul(97).wrapping_add(nth)) % span;
+        let at = std::net::SocketAddr::from(([127, 0, 0, 1], u16::try_from(port).expect("a port")));
+        if std::net::TcpListener::bind(at).is_ok() && std::net::UdpSocket::bind(at).is_ok() {
+            return at;
+        }
+    }
+    panic!("no port of {PORTS:?} is free");
 }
 
 fn pump(stream: impl Read + Send + 'static, tx: mpsc::Sender<String>) -> thread::JoinHandle<()> {

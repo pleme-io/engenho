@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 69 | 134 | 10 | 0 |
+| 72 | 131 | 10 | 0 |
 
 ```mermaid
 flowchart LR
@@ -302,12 +302,12 @@ flowchart TD
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
-  join["join · 11<br/>a second machine joins with the binary we ship"]
+  join["join · 10<br/>a second machine joins with the binary we ship"]
   reach["reach · 4<br/>pods on two machines are one system to each other"]
   leave["leave · 8<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
-  renew["renew · 8<br/>a chart changes what machines are made of"]
+  renew["renew · 6<br/>a chart changes what machines are made of"]
   span["span · 21<br/>many systems answer as one, and a namespace can move between them"]
   reshape["reshape · 8<br/>a system is split, joined to another or redrawn while it serves"]
   split["split · 4<br/>one system writes faster than one log allows"]
@@ -413,7 +413,6 @@ flowchart TD
 - ⚪ **an engenho with an old history is emptied before it is let in**. A store from another system is never read as this one's.
 - ⚪ **a watch begun at one member goes on at another**. One line of numbers behind every door: this is what makes many engenhos look like one etcd.
 - ⚪ **a member takes the history from any other and not only from the leader**. So the leader sends to the seats alone, and a large system costs it no more than a small one.
-- ⚪ **two versions of engenho share one system while it is upgraded**. The history says which rules it was written under.
 
 ### reach: pods on two machines are one system to each other
 
@@ -465,8 +464,6 @@ flowchart TD
 - ⚪ **a system on its own ground cannot remove what it stands on**. To delete or replace the ground takes a hand from outside.
 - ⚪ **a new image takes one machine before it takes the rest**. The first must be ready and stay ready; the image before it is kept.
 - ⚪ **a new machine is ready before the one it replaces is asked to go**. One more is made, never one fewer, and an upgrade that stops half way is a whole system.
-- ⚪ **a seat is handed over and there is never one too few**. The new voter has caught up before it is counted, and the lead moves before the old voter goes.
-- ⚪ **a system of one is upgraded through a second**. Its one machine is replaced as any other is: the second follows, takes the seat, and the first goes.
 - ⚪ **no client is refused while a whole system is upgraded**. Reads, writes, watches and requests to a service go on through every step, and the judge reads the record.
 
 ### span: many systems answer as one, and a namespace can move between them
@@ -779,6 +776,9 @@ Each is held by a test of the same name.
 | engenho | Deleting its Node starts it: its pods go under their budgets, then its daemons, then its membership; it learns that it left, stops what still runs, and its key opens nothing again. |
 | engenho | One of three is killed: the others take the next write and hold every one before it, a follower that has caught up takes its seat, and one more can be killed. |
 | engenho | The leader gives them out: one while there are fewer than three members, three then, and five only where that is asked for. |
+| engenho | The new voter has caught up before it is counted, and a leader that leaves names the next one, which leads before the old seat is gone. |
+| engenho | Every machine of the older one is replaced by one of the newer, one by one, while a client writes: both take its writes, and none that was promised is lost. |
+| engenho | The second follows and is given the one seat, and then the first goes. Asked to go while it is alone, it stays and serves. |
 | truth | Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place. |
 | truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |

@@ -68,11 +68,12 @@ def stages()
           native-delegation
           native-cgroups-vm
           native-outlive-vm
+          two-versions-of-engenho-share-one-system-while-it-is-upgraded
           cri-vm
           cri-vm-crio
         ]
       ),
-      says: "whole machines; run it when the kubelet or a runtime changed"
+      says: "whole machines; run it when the kubelet, a runtime or what members say to each other changed"
     }
   ]
 end

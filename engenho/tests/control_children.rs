@@ -6,7 +6,7 @@
 //! address is rebuilt there. What only a runtime restart can do is refused or
 //! deferred, and says so.
 
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -188,11 +188,7 @@ fn switched_through_the_override_tier(sock: &Path) {
 
 /// A listener's address set while it runs: it is rebuilt there, and serves.
 fn moved_to_a_new_address(sock: &Path) {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("a free port")
-        .port();
-    let addr = SocketAddr::from(([127, 0, 0, 1], port)).to_string();
+    let addr = common::free_address().to_string();
     let moved = ctl_json(
         sock,
         &[

@@ -20,6 +20,8 @@ use crate::node_registration::{finalizers, holds_membership};
 pub(crate) const FINALIZER: &str = "engenho.io/membership";
 /// On a Node, the member it is.
 pub(crate) const MEMBER: &str = "engenho.io/member";
+/// On a Node, whether its machine holds the system's key.
+pub(crate) const SIGNS: &str = "engenho.io/signs";
 /// On a Node that leaves, what it still waits for.
 pub(crate) const WAITS_FOR: &str = "engenho.io/leaving-waits-for";
 
@@ -51,6 +53,9 @@ impl Leaving {
         let members = self.store.members().await;
         if members.len() < 2 {
             return waits("another machine: this one is the whole system");
+        }
+        if said(node, SIGNS) == Some("true") && self.nobody_else_signs(key).await {
+            return waits("another machine that holds the system's key: no other could let one in");
         }
         if !is_cordoned(node) {
             self.patch(key, json!({"spec": {"unschedulable": true}}))
@@ -97,6 +102,17 @@ impl Leaving {
             .await?;
         self.release(key).await?;
         Ok(Seen::Gone)
+    }
+
+    /// Whether every machine that stays says that it does not hold the key. One
+    /// of an older engenho says nothing, and may.
+    async fn nobody_else_signs(&self, leaves: &ResourceKey) -> bool {
+        self.store
+            .list("", "v1", "Node", None)
+            .await
+            .iter()
+            .filter(|(key, node)| key != leaves && !is_leaving(node))
+            .all(|(_, node)| said(node, SIGNS) == Some("false"))
     }
 
     async fn release(&self, key: &ResourceKey) -> Result<(), ControllerError> {

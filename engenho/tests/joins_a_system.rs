@@ -1,12 +1,12 @@
 //! Two daemons of the BUILT binary, one system.
 
 use std::io::{Read as _, Write as _};
-use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod common;
-use common::{Daemon, ctl_json, ctl_until};
+use common::{Daemon, ctl_json, ctl_until, free_address};
 
 const PATIENCE: Duration = Duration::from_secs(90);
 const MAPS: &str = "/api/v1/namespaces/default/configmaps";
@@ -68,9 +68,7 @@ impl Member {
         for (key, value) in keys.as_object().expect("the keys") {
             shared[key] = value.clone();
         }
-        let api = TcpListener::bind("127.0.0.1:0")
-            .and_then(|taken| taken.local_addr())
-            .expect("a free port");
+        let api = free_address();
         let (data, socket) = (home.join("data"), home.join("ctl.sock"));
         let config = serde_json::json!({
             "cluster": { "shared": shared },
@@ -194,7 +192,7 @@ fn claim(member: &Member, root: &Path, for_whom: &str) -> PathBuf {
 /// A system of the machine that formed it and one that was let in by a claim.
 fn one_and_a_claimed_two(root: &Path) -> (Member, Member, SocketAddr) {
     engenho_apiserver::load_or_generate_ca(root).expect("the system's CA");
-    let at = free_mesh_address();
+    let at = free_address();
     let one = Member::start(root, "one", at, &[]);
     one.make(MAPS, &config_map("before-two"));
     let two = let_in(&one, root, "two", at);
@@ -204,7 +202,7 @@ fn one_and_a_claimed_two(root: &Path) -> (Member, Member, SocketAddr) {
 /// One more machine, let in through the machine at `at`.
 fn let_in(one: &Member, root: &Path, name: &str, at: SocketAddr) -> Member {
     let keys = serde_json::json!({ "claim_path": claim(one, root, name) });
-    Member::start_with(root, name, free_mesh_address(), &[at], &keys)
+    Member::start_with(root, name, free_address(), &[at], &keys)
 }
 
 fn config_map(name: &str) -> serde_json::Value {
@@ -255,7 +253,7 @@ fn a_machine_joins_without_holding_the_system_key() {
     }
 
     let keys = serde_json::json!({ "claim_path": root.path().join("two").join("claim") });
-    let three = Member::spawn(root.path(), "three", free_mesh_address(), &[at], &keys);
+    let three = Member::spawn(root.path(), "three", free_address(), &[at], &keys);
     let failed = ctl_until(&three.socket, &["runtime", "show"], PATIENCE, |shown| {
         shown["lifecycle"]["state"] == "failed"
     });
@@ -329,19 +327,13 @@ fn every_member_holds_the_history_and_serves_the_API() {
     one.stop();
 }
 
-fn free_mesh_address() -> SocketAddr {
-    UdpSocket::bind("127.0.0.1:0")
-        .and_then(|taken| taken.local_addr())
-        .expect("a free port")
-}
-
 #[test]
 fn the_shipped_binary_can_join_a_system() {
     let root = tempfile::tempdir().expect("tempdir");
     engenho_apiserver::load_or_generate_ca(root.path()).expect("the system's CA");
-    let at = free_mesh_address();
+    let at = free_address();
     let one = Member::start(root.path(), "one", at, &[]);
-    let two = Member::start(root.path(), "two", free_mesh_address(), &[at]);
+    let two = Member::start(root.path(), "two", free_address(), &[at]);
 
     for (writes, reads, name) in [(&one, &two, "from-one"), (&two, &one, "from-two")] {
         writes.make(MAPS, &config_map(name));
@@ -599,4 +591,62 @@ fn three_voters_outlive_any_one_of_them() {
     until_writes(&three, "after-the-second-was-killed");
     four.sees(&[MAPS, "/after-the-second-was-killed"].concat());
     drop((three, four));
+}
+
+fn let_go(through: &Member, name: &str) {
+    let answer = through.ask("DELETE", &[NODES, "/", name].concat(), "");
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+}
+
+fn until_gone(on: &Member, name: &str) {
+    until("the node is gone", || {
+        on.ask("GET", &[NODES, "/", name].concat(), "")
+            .starts_with("HTTP/1.1 404")
+    });
+}
+
+fn until_it_waits_for(on: &Member, name: &str, what: &str) {
+    until("it says what it waits for", || {
+        on.sees(&[NODES, "/", name].concat())["metadata"]["annotations"]["engenho.io/leaving-waits-for"]
+            .as_str()
+            .is_some_and(|said| said.contains(what))
+    });
+}
+
+#[test]
+fn a_system_of_one_is_upgraded_through_a_second() {
+    let root = tempfile::tempdir().expect("tempdir");
+    engenho_apiserver::load_or_generate_ca(root.path()).expect("the system's CA");
+    let at = free_address();
+    let one = Member::start(root.path(), "one", at, &[]);
+    one.make(MAPS, &config_map("while-it-was-alone"));
+    let_go(&one, "one");
+    until_it_waits_for(&one, "one", "this one is the whole system");
+    one.make(MAPS, &config_map("and-it-serves-on"));
+
+    let two = Member::start(root.path(), "two", free_address(), &[at]);
+    until_gone(&two, "one");
+    until_seats(&two, &[("two", true)]);
+    until_writes(&two, "after-the-first-went");
+    for name in ["while-it-was-alone", "and-it-serves-on"] {
+        two.sees(&[MAPS, "/", name].concat());
+    }
+    one.stop();
+    two.make(MAPS, &config_map("alone-again"));
+    two.stop();
+}
+
+#[test]
+fn the_last_machine_that_holds_the_systems_key_stays() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (one, two, at) = one_and_a_claimed_two(root.path());
+    until_seats(&one, &[("one", true), ("two", false)]);
+    let_go(&two, "one");
+    until_it_waits_for(&two, "one", "holds the system's key");
+    let three = Member::start(root.path(), "three", free_address(), &[at]);
+    until_gone(&three, "one");
+    until_writes(&two, "after-the-key-was-in-other-hands");
+    for member in [one, two, three] {
+        member.stop();
+    }
 }

@@ -405,6 +405,21 @@ def promises()
         "The leader gives them out: one while there are fewer than three members, three then, and five only where that is asked for."
       ],
       [
+        :engenho,
+        "a seat is handed over and there is never one too few",
+        "The new voter has caught up before it is counted, and a leader that leaves names the next one, which leads before the old seat is gone."
+      ],
+      [
+        :engenho,
+        "two versions of engenho share one system while it is upgraded",
+        "Every machine of the older one is replaced by one of the newer, one by one, while a client writes: both take its writes, and none that was promised is lost."
+      ],
+      [
+        :engenho,
+        "a system of one is upgraded through a second",
+        "The second follows and is given the one seat, and then the first goes. Asked to go while it is alone, it stays and serves."
+      ],
+      [
         :truth,
         "a new rule is written only when every member can read it",
         "Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place."

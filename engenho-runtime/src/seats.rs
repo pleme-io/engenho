@@ -38,7 +38,8 @@ struct Member {
 }
 
 /// The seats as they should be, or `None` to leave them. `me` leads, so it is
-/// alive and has everything.
+/// alive and has everything. There are never fewer than before while enough
+/// machines stay: one that leaves waits until another can take its seat.
 fn seated(me: RaftNodeId, members: &[Member], at_most: usize) -> Option<BTreeSet<RaftNodeId>> {
     let now: BTreeSet<RaftNodeId> = members.iter().filter(|m| m.votes).map(|m| m.id).collect();
     let staying: Vec<&Member> = members.iter().filter(|m| !m.leaving).collect();
@@ -55,10 +56,22 @@ fn seated(me: RaftNodeId, members: &[Member], at_most: usize) -> Option<BTreeSet
         .filter_map(|m| rank(m).map(|rank| (rank, *m)))
         .collect();
     able.sort_by_key(|(rank, m)| (*rank, m.id));
-    able.truncate(odd(wanted.min(able.len())));
+    let seats = odd(wanted.min(able.len()));
+    if seats < wanted.min(now.len()) {
+        return None;
+    }
+    able.truncate(seats);
     let next: BTreeSet<RaftNodeId> = able.iter().map(|(_, m)| m.id).collect();
     let up = able.iter().filter(|(rank, _)| *rank < 3).count();
     (next != now && up * 2 > next.len()).then_some(next)
+}
+
+/// Who leads after a leader that gives its seat up: one that votes already.
+fn heir(members: &[Member], next: &BTreeSet<RaftNodeId>) -> Option<RaftNodeId> {
+    members
+        .iter()
+        .find(|m| next.contains(&m.id) && m.votes && m.alive && m.caught_up)
+        .map(|m| m.id)
 }
 
 /// The greatest odd number that is no more than `n`; none of none.
@@ -105,6 +118,15 @@ impl Seats {
             .collect();
         report.objects_examined = members.len();
         if let Some(next) = seated(me, &members, at_most) {
+            if !next.contains(&me)
+                && let Some(heir) = heir(&members, &next)
+            {
+                tracing::info!(heir, "this machine leaves, and another leads first");
+                match self.store.hand_over(heir).await {
+                    Ok(()) => return Ok(report),
+                    Err(why) => tracing::warn!(error = %why, "the lead was not handed over"),
+                }
+            }
             tracing::info!(?members, ?next, "the seats change");
             self.store.seat(next).await?;
             report.record(Effect::answered(true));
@@ -228,6 +250,31 @@ mod tests {
     }
 
     #[test]
+    fn who_leaves_waits_for_a_newcomer_that_is_not_ready() {
+        let going = Member {
+            leaving: true,
+            ..VOTER
+        };
+        for late in [
+            Member {
+                caught_up: false,
+                ..FOLLOWER
+            },
+            Member {
+                alive: false,
+                ..FOLLOWER
+            },
+        ] {
+            assert_eq!(next(&[VOTER, going, VOTER, late], 3), None);
+            assert_eq!(next(&[going, VOTER, VOTER, late], 3), None);
+            assert_eq!(
+                next(&[VOTER, going, VOTER, late, FOLLOWER], 3),
+                Some(vec![1, 3, 5])
+            );
+        }
+    }
+
+    #[test]
     fn who_leaves_gives_its_seat_up_first_and_the_leader_too() {
         let going = Member {
             leaving: true,
@@ -244,6 +291,20 @@ mod tests {
         );
         assert_eq!(next(&[going, FOLLOWER], 3), Some(vec![2]));
         assert_eq!(next(&[going], 3), None, "the last one stays");
+    }
+
+    #[test]
+    fn the_next_leader_votes_already_and_has_caught_up() {
+        let behind = Member {
+            id: 2,
+            caught_up: false,
+            ..VOTER
+        };
+        let able = Member { id: 3, ..VOTER };
+        let new = Member { id: 4, ..FOLLOWER };
+        let next = BTreeSet::from([2, 3, 4]);
+        assert_eq!(heir(&[new, behind, able], &next), Some(3));
+        assert_eq!(heir(&[new, behind], &next), None);
     }
 
     #[test]

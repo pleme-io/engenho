@@ -43,6 +43,7 @@ pub enum RpcRequest {
     Reads(oneshot::Sender<Format>),
     Ask(String, oneshot::Sender<Result<String, ForwardRefused>>),
     Standing(RaftNodeId, oneshot::Sender<Standing>),
+    Stand(oneshot::Sender<bool>),
 }
 
 /// What a member knows of another's place in the system.
@@ -110,6 +111,7 @@ pub enum RpcEnvelope {
     Reads,
     Ask(String),
     Standing(RaftNodeId),
+    Stand,
 }
 
 impl RpcEnvelope {
@@ -184,6 +186,11 @@ impl RpcEnvelope {
                     .send(RpcRequest::Standing(node, tx))
                     .await
                     .map_err(closed)?;
+                encoded(rx.await.map(Ok::<_, ForwardRefused>))
+            }
+            Self::Stand => {
+                let (tx, rx) = oneshot::channel();
+                inbox.send(RpcRequest::Stand(tx)).await.map_err(closed)?;
                 encoded(rx.await.map(Ok::<_, ForwardRefused>))
             }
             Self::Reads => {
@@ -264,6 +271,16 @@ pub trait MeshNetwork: RaftNetworkFactory<TypeConfig> + Clone + Send + Sync + 's
         me: RaftNodeId,
     ) -> impl std::future::Future<Output = Result<Standing, TellFailed>> + Send {
         let _ = (peer, addr, me);
+        std::future::ready(Err(TellFailed("this mesh network does not ask".into())))
+    }
+
+    /// Ask `peer` to lead from now on. It says whether it will try.
+    fn stand(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+    ) -> impl std::future::Future<Output = Result<bool, TellFailed>> + Send {
+        let _ = (peer, addr);
         std::future::ready(Err(TellFailed("this mesh network does not ask".into())))
     }
 }
@@ -380,6 +397,17 @@ impl MeshNetwork for InProcessRouter {
         let (tx, rx) = oneshot::channel();
         sender
             .send(RpcRequest::Standing(me, tx))
+            .await
+            .map_err(|_| unreachable())?;
+        rx.await.map_err(|_| unreachable())
+    }
+
+    async fn stand(&self, peer: RaftNodeId, _addr: String) -> Result<bool, TellFailed> {
+        let unreachable = || TellFailed(format!("no in-process route to node {peer}"));
+        let sender = self.lookup(peer).await.ok_or_else(unreachable)?;
+        let (tx, rx) = oneshot::channel();
+        sender
+            .send(RpcRequest::Stand(tx))
             .await
             .map_err(|_| unreachable())?;
         rx.await.map_err(|_| unreachable())

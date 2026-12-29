@@ -607,6 +607,11 @@
             package = self.packages.${system}.default;
             runtime = "crio";
           };
+          two-versions-of-engenho-share-one-system-while-it-is-upgraded = import ./nix/tests/two-versions-of-engenho-share-one-system-while-it-is-upgraded.nix {
+            pkgs = pkgsFor system;
+            before = builtins.getFlake "github:pleme-io/engenho/96f715d80f1cecefeadb2a445a09a9a706199360";
+            after = self;
+          };
           native-outlive-vm = import ./nix/tests/native-outlive-vm.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
