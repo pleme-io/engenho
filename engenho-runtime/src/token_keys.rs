@@ -26,7 +26,7 @@ use engenho_store::{Format, RaftNodeId, ResourceKey, ResourceOp, StoreMesh};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use crate::leaving::{MEMBER, is_leaving, said};
+use crate::leaving::{who_leaves, who_stays};
 
 /// How often a member looks whether the key was changed.
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
@@ -121,7 +121,7 @@ pub(crate) async fn give(
         if keys.keys[0].public != public_of(&held) {
             return Err("this member does not hold the newest key yet".into());
         }
-        if leaving(store).await.contains(&asker) {
+        if who_leaves(store).await.contains(&asker) {
             return Err("a machine that leaves is given no key".into());
         }
         if !keys.keys[0].given_to.insert(asker) || write(store, &keys, Some(at)).await? {
@@ -129,16 +129,6 @@ pub(crate) async fn give(
         }
     }
     Err("the record of the keys changes too often".into())
-}
-
-/// The members whose Node is being deleted.
-async fn leaving(store: &StoreMesh) -> BTreeSet<RaftNodeId> {
-    let nodes = store.list("", "v1", "Node", None).await;
-    nodes
-        .iter()
-        .filter(|(_, node)| is_leaving(node))
-        .filter_map(|(_, node)| said(node, MEMBER)?.parse().ok())
-        .collect()
 }
 
 /// The keys as this member uses them.
@@ -249,17 +239,7 @@ impl TokenKeys {
     /// does this. Says whether nothing is left to do.
     pub(crate) async fn tend(&self, store: &StoreMesh, overlap: Duration) -> Result<bool, String> {
         let me = store.node_id();
-        let leaving = leaving(store).await;
-        let members: BTreeSet<RaftNodeId> = store
-            .members()
-            .await
-            .into_iter()
-            .map(|(id, ..)| id)
-            .collect();
-        let mut stay: BTreeSet<RaftNodeId> = members.difference(&leaving).copied().collect();
-        if stay.is_empty() {
-            stay.insert(me);
-        }
+        let stay = who_stays(store).await;
         let known = read(store).await;
         let due = match &known {
             // A system whose members could not all follow never changed its
@@ -289,7 +269,12 @@ impl TokenKeys {
                     let first = Known {
                         public: public_of(&self.signing.now()),
                         since: now.since.clone(),
-                        given_to: members,
+                        given_to: store
+                            .members()
+                            .await
+                            .into_iter()
+                            .map(|(id, ..)| id)
+                            .collect(),
                     };
                     (vec![first], None)
                 }
@@ -353,7 +338,7 @@ mod tests {
             "metadata": {
                 "name": name,
                 "finalizers": [crate::leaving::FINALIZER],
-                "annotations": { MEMBER: member }
+                "annotations": { crate::leaving::MEMBER: member }
             }
         });
         store

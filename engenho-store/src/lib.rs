@@ -105,6 +105,7 @@ pub mod drv_committal;
 pub mod fjall_store;
 pub mod format;
 mod freshness;
+pub mod hold;
 mod image_cadence;
 mod lease;
 mod light_road;

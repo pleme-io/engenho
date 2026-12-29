@@ -496,6 +496,16 @@ def promises()
       ],
       [
         :truth,
+        "what is held is changed only under its newest number",
+        "A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides."
+      ],
+      [
+        :judgement,
+        "every duty is taken up by any engenho and none is given by name",
+        "One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order."
+      ],
+      [
+        :truth,
         "a new rule is written only when every member can read it",
         "Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place."
       ],

@@ -182,6 +182,7 @@ const fn store_scope(e: &StoreError) -> ErrorScope {
             ErrorScope::Item
         }
         StoreError::ClientWriteFailed(_)
+        | StoreError::Unheld(_)
         | StoreError::ConfigInvalid(_)
         | StoreError::InitializeFailed(_)
         | StoreError::Fatal(_)
@@ -198,6 +199,8 @@ const fn store_scope(e: &StoreError) -> ErrorScope {
 ///   * `ClientWriteFailed` — Transient. A proposal that did not commit
 ///     (no leader yet, a forward that failed, a quorum that was briefly
 ///     lost) is the store's ordinary weather; the next attempt may land.
+///   * `Unheld` — Transient. Somebody else has the duty now; the next tick
+///     sees that and stands by.
 ///   * `Refused` — Transient. Whoever refused may let the next one through.
 ///   * `Full` — Transient. The next attempt lands once there is room.
 ///   * `ConfigInvalid`, `InitializeFailed`, `Fatal` — Declarative. The
@@ -212,6 +215,7 @@ const fn store_scope(e: &StoreError) -> ErrorScope {
 const fn store_class(e: &StoreError) -> FailureKind {
     match e {
         StoreError::ClientWriteFailed(_)
+        | StoreError::Unheld(_)
         | StoreError::Persist(_)
         | StoreError::NoLeader
         | StoreError::LeaderUnreachable { .. }
@@ -278,6 +282,7 @@ mod tests {
             let want = match &e {
                 ControllerError::Store(s) => match s {
                     StoreError::ClientWriteFailed(_)
+                    | StoreError::Unheld(_)
                     | StoreError::Persist(_)
                     | StoreError::NoLeader
                     | StoreError::LeaderUnreachable { .. }
@@ -329,6 +334,9 @@ mod tests {
                 leader: Some(1),
             })),
             row(ControllerError::Store(StoreError::Refused(m()))),
+            row(ControllerError::Store(StoreError::Unheld(
+                engenho_store::hold::Under::Order(1),
+            ))),
             row(ControllerError::Store(StoreError::Full { free: 1 })),
             row(ControllerError::InvalidResource(m())),
             row(ControllerError::Shape(shape_error())),
@@ -361,6 +369,7 @@ mod tests {
                     | StoreError::Refused(_)
                     | StoreError::Full { .. } => ErrorScope::Item,
                     StoreError::ClientWriteFailed(_)
+                    | StoreError::Unheld(_)
                     | StoreError::ConfigInvalid(_)
                     | StoreError::InitializeFailed(_)
                     | StoreError::Fatal(_)
@@ -386,7 +395,7 @@ mod tests {
     #[test]
     fn store_errors_and_panics_stop_a_sweep_and_nothing_else_does() {
         let rows = every_scope();
-        assert_eq!(rows.len(), 21, "one row per variant");
+        assert_eq!(rows.len(), 22, "one row per variant");
         for (e, want) in rows {
             assert_eq!(e.scope(), want, "{e:?}");
         }
@@ -395,7 +404,7 @@ mod tests {
     #[test]
     fn every_error_variant_maps_to_its_retry_class() {
         let rows = every_variant();
-        assert_eq!(rows.len(), 21, "one row per variant");
+        assert_eq!(rows.len(), 22, "one row per variant");
         for (e, want) in rows {
             assert_eq!(e.classify(), want, "{e:?}");
         }

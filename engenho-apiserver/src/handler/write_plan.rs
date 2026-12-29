@@ -993,7 +993,8 @@ impl StoreBackedHandler {
             op @ (ResourceOp::Patched
             | ResourceOp::DeletionPending
             | ResourceOp::PatchRejected
-            | ResourceOp::ApplyConflict) => Err(WriteRefusal::UnexpectedOutcome(op).into()),
+            | ResourceOp::ApplyConflict
+            | ResourceOp::Unheld) => Err(WriteRefusal::UnexpectedOutcome(op).into()),
         }
     }
 

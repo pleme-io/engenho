@@ -264,6 +264,7 @@ impl ResourceCatalog {
             return Road::Kept(entry);
         }
         if let [key] = entry.command().keys()[..]
+            && entry.under().is_none_or(|hold| hold.stands(self, term))
             && !self.light.on_the_way.contains_key(key)
             && class_of(key).is_some_and(|class| !always_kept.contains(&class))
             && (needs_no_log(key) || self.resources.contains_key(key))

@@ -85,6 +85,7 @@ impl FailureClass {
             | StoreError::NotLinearizable { .. }
             | StoreError::SecretUnreadable { .. }
             | StoreError::Refused(_)
+            | StoreError::Unheld(_)
             | StoreError::Full { .. } => Self::Backoff,
         }
     }

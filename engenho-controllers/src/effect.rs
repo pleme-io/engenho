@@ -142,7 +142,7 @@ impl Effect {
             // no event, so it is not a change. Counting it as one is the
             // "changed=1 on every tick" churn T1.8 exists to end.
             ResourceOp::NoOp | ResourceOp::Unchanged => Self::Unchanged,
-            ResourceOp::Conflict => Self::Rejected(Refusal::Conflict),
+            ResourceOp::Conflict | ResourceOp::Unheld => Self::Rejected(Refusal::Conflict),
             ResourceOp::PatchRejected => Self::Rejected(Refusal::PatchRejected),
             ResourceOp::ApplyConflict => Self::Rejected(Refusal::ApplyConflict),
         }
@@ -201,7 +201,7 @@ mod tests {
     /// `every_row_sits_in_its_slot` fails when a slot and the table
     /// disagree. (A slot past the end with no row is caught only by the
     /// reader of this table: nothing enumerates `ResourceOp`.)
-    const EVERY_OP: [(ResourceOp, Effect); 10] = [
+    const EVERY_OP: [(ResourceOp, Effect); 11] = [
         (ResourceOp::Created, Effect::Written(Landed(()))),
         (ResourceOp::Replaced, Effect::Written(Landed(()))),
         (ResourceOp::Patched, Effect::Written(Landed(()))),
@@ -218,6 +218,7 @@ mod tests {
             ResourceOp::ApplyConflict,
             Effect::Rejected(Refusal::ApplyConflict),
         ),
+        (ResourceOp::Unheld, Effect::Rejected(Refusal::Conflict)),
     ];
 
     /// The slot of `op` in [`EVERY_OP`]. Exhaustive with no wildcard: a new
@@ -234,6 +235,7 @@ mod tests {
             ResourceOp::Conflict => 7,
             ResourceOp::PatchRejected => 8,
             ResourceOp::ApplyConflict => 9,
+            ResourceOp::Unheld => 10,
         }
     }
 

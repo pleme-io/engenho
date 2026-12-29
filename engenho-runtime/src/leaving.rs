@@ -3,6 +3,7 @@
 //! `kubectl delete node` starts it. The Node of a member carries [`FINALIZER`],
 //! so it stays until the leader has seen the machine off.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +25,7 @@ use crate::token_keys::{self, TokenKeys};
 /// Holds a member's Node until its membership has ended.
 pub(crate) const FINALIZER: &str = "engenho.io/membership";
 /// On a Node, the member it is.
-pub(crate) const MEMBER: &str = "engenho.io/member";
+pub(crate) const MEMBER: &str = engenho_store::hold::MEMBER;
 /// On a Node, whether its machine holds the system's key.
 pub(crate) const SIGNS: &str = "engenho.io/signs";
 /// On a Node that leaves, what it still waits for.
@@ -211,6 +212,28 @@ pub(crate) fn said<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
 
 pub(crate) fn is_leaving(node: &Value) -> bool {
     node.pointer("/metadata/deletionTimestamp").is_some() && holds_membership(node)
+}
+
+/// The members whose Node is being deleted.
+pub(crate) async fn who_leaves(store: &StoreMesh) -> BTreeSet<RaftNodeId> {
+    let nodes = store.list("", "v1", "Node", None).await;
+    nodes
+        .iter()
+        .filter(|(_, node)| is_leaving(node))
+        .filter_map(|(_, node)| said(node, MEMBER)?.parse().ok())
+        .collect()
+}
+
+/// The members that go on: those that do not leave, or this one when all do.
+pub(crate) async fn who_stays(store: &StoreMesh) -> BTreeSet<RaftNodeId> {
+    let leaves = who_leaves(store).await;
+    let members = store.members().await.into_iter().map(|(id, ..)| id);
+    let stays: BTreeSet<_> = members.filter(|id| !leaves.contains(id)).collect();
+    if stays.is_empty() {
+        BTreeSet::from([store.node_id()])
+    } else {
+        stays
+    }
 }
 
 pub(crate) fn runs_on(pod: &Value, node: &str) -> bool {

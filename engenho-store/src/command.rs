@@ -493,6 +493,10 @@ pub struct LoggedCommand {
     deletion_generation: DeletionGeneration,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     upon: Option<Upon>,
+    /// The hold its writer had. Written only when every member reads
+    /// [`crate::Format::HOLDS`], so no two of them judge it differently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    under: Option<crate::hold::Under>,
 }
 
 /// What a kept write stands on: the objects as its leader held them, with the
@@ -527,6 +531,7 @@ impl LoggedCommand {
             semantics: ApplySemantics::CURRENT,
             deletion_generation: DeletionGeneration::Kept,
             upon: None,
+            under: None,
         }
         .with_deletion_generation(DeletionGeneration::Bumped)
     }
@@ -564,6 +569,16 @@ impl LoggedCommand {
 
     pub(crate) fn upon(&self) -> Option<&Upon> {
         self.upon.as_ref()
+    }
+
+    pub(crate) fn under(&self) -> Option<&crate::hold::Under> {
+        self.under.as_ref()
+    }
+
+    #[must_use]
+    pub(crate) fn made_under(mut self, hold: Option<crate::hold::Under>) -> Self {
+        self.under = hold;
+        self
     }
 
     pub(crate) fn stands_upon(mut self, upon: Upon) -> Self {
@@ -648,6 +663,9 @@ pub enum ResourceOp {
     /// 409 `Status` (reason "Conflict" + per-field causes) — NEVER a silent
     /// overwrite.
     ApplyConflict,
+    /// Its writer no longer has what it wrote under ([`crate::hold::Under`]):
+    /// that was given again since. Nothing is written.
+    Unheld,
     /// A `Put` or `Patch` (server-side apply included) whose result equals
     /// the stored object — T3.5, a revision means a change. Nothing is
     /// written: no revision consumed, no history entry, no watch event, and

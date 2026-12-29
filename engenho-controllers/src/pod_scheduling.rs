@@ -272,7 +272,7 @@ impl BindOutcome {
                 pod_key: pod.key,
                 node_name,
             }),
-            ResourceOp::Conflict => Self::Refused(Refusal::Conflict),
+            ResourceOp::Conflict | ResourceOp::Unheld => Self::Refused(Refusal::Conflict),
             ResourceOp::PatchRejected => Self::Refused(Refusal::PatchRejected),
             ResourceOp::ApplyConflict => Self::Refused(Refusal::ApplyConflict),
             ResourceOp::Unchanged | ResourceOp::NoOp => Self::Unchanged,

@@ -62,6 +62,7 @@ use crate::layout::Area;
 use crate::leader_only::OnLeader;
 use crate::node_lease::NodeLease;
 use crate::node_registration::{HostOwned, Member, register_node};
+use crate::on_duty::{Duties, OnDuty};
 use crate::panics::PanicCounter;
 use crate::publish::{KubeconfigTarget, PublishRecord, SkipReason};
 use crate::reach::{ForMembers, Reach};
@@ -4310,7 +4311,16 @@ impl Parts {
         let tick_loop = TickLoop::Driver(driver);
         match driver.placement() {
             Placement::EveryNode => drive(tick_loop, controller, &self.store, windows),
-            Placement::Leader => drive(
+            Placement::Duty if self.boot.membership.shared().is_some() => {
+                let duties = Duties {
+                    here: self.boot.node_name.clone(),
+                    quiet: self.boot.duties_quiet,
+                };
+                let duty = Child::Driver(driver).name();
+                let gated = OnDuty::new(controller, self.store.clone(), duty, duties);
+                drive(tick_loop, gated, &self.store, windows)
+            }
+            Placement::Leader | Placement::Duty => drive(
                 tick_loop,
                 OnLeader::new(controller, self.store.clone()),
                 &self.store,
@@ -6236,6 +6246,7 @@ mod tests {
         ("engenho_controllers", "Arc"),
         ("engenho_runtime", "DeclaredHere"),
         ("engenho_runtime", "OnLeader"),
+        ("engenho_runtime", "OnDuty"),
         ("engenho_runtime", "Tallied"),
     ];
 

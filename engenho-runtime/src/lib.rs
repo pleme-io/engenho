@@ -164,6 +164,7 @@ mod membership;
 mod node_lease;
 mod node_manifests;
 mod node_registration;
+mod on_duty;
 mod panics;
 pub mod publish;
 mod reach;

@@ -79,6 +79,7 @@ impl Member {
                 "listen_addr": api,
                 "pods_move_after_seconds": 2,
                 "token_keys_overlap_seconds": 2,
+                "duties_quiet_seconds": 2,
                 "kubelet_listen_addr": "127.0.0.1:0",
                 "etcd_listen_addr": "127.0.0.1:0",
                 "data_dir": data,
@@ -1336,6 +1337,80 @@ fn a_machine_that_vanishes_gives_its_pods_back() {
     for member in [three, two, one] {
         member.stop();
     }
+}
+
+/// Who has each duty, by its name.
+fn duties(member: &Member) -> std::collections::BTreeMap<String, String> {
+    let leases = member.sees("/apis/coordination.k8s.io/v1/namespaces/kube-system/leases");
+    let text = |of: &serde_json::Value| of.as_str().unwrap_or_default().to_owned();
+    leases["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|l| {
+            (
+                text(&l["metadata"]["name"]),
+                text(&l["spec"]["holderIdentity"]),
+            )
+        })
+        .filter(|(name, _)| name.starts_with("engenho-"))
+        .collect()
+}
+
+#[test]
+fn every_duty_is_taken_up_by_any_engenho_and_none_is_given_by_name() {
+    const DUTIES: [&str; 4] = ["scheduler", "deployment", "replicaset", "gc"];
+    let root = tempfile::tempdir().expect("tempdir");
+    engenho_apiserver::load_or_generate_ca(root.path()).expect("the system's CA");
+    let at = free_address();
+    let one = Member::start(root.path(), "one", at, &[]);
+    let two = Member::start(root.path(), "two", free_address(), &[at]);
+    let three = Member::start(root.path(), "three", free_address(), &[at]);
+    until_seats(&one, &[("one", true), ("two", true), ("three", true)]);
+    let all_with = |on: &Member, whose: &dyn Fn(&str) -> bool| {
+        let duties = duties(on);
+        DUTIES
+            .iter()
+            .all(|duty| duties.contains_key(&["engenho-", duty].concat()))
+            && duties.values().all(|holder| whose(holder))
+    };
+    let runs = |on: &Member, name: &str| {
+        on.make(
+            "/apis/apps/v1/namespaces/default/deployments",
+            &serde_json::json!({
+                "apiVersion": "apps/v1", "kind": "Deployment", "metadata": { "name": name },
+                "spec": {
+                    "selector": { "matchLabels": { "app": name } },
+                    "template": {
+                        "metadata": { "labels": { "app": name } },
+                        "spec": { "containers": [{ "name": "c", "image": "nix:/nix/store/a-c" }] }
+                    }
+                }
+            }),
+        );
+        until("the duties are done", || {
+            let pods = pods_of(on, name);
+            pods.iter().any(|pod| pod["status"]["phase"] == "Running")
+        });
+    };
+    until("every duty has a holder", || {
+        all_with(&two, &|holder| !holder.is_empty())
+    });
+    runs(&two, "all-are-here");
+
+    drop(one);
+    until("another holds what the dead one held", || {
+        all_with(&two, &|holder| ["two", "three"].contains(&holder))
+    });
+    runs(&two, "one-is-dead");
+
+    let_go(&two, "two");
+    until(
+        "one that leaves gives its duties back, and the other takes them",
+        || all_with(&three, &|holder| holder == "three"),
+    );
+    runs(&three, "one-leaves");
+    drop((two, three));
 }
 
 #[test]

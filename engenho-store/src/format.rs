@@ -28,8 +28,9 @@ const ASK_AGAIN: Duration = Duration::from_secs(1);
 /// How much of the history's form a member can read. Each number reads all that
 /// the numbers under it read: the first four are the rules of
 /// [`ApplySemantics`], [`Self::LIGHT`] adds the entries light writes need, and
-/// [`Self::HELD`] the rule that a machine holds its pods, and [`Self::KEYS`]
-/// that the keys tokens are accepted under stand in the history.
+/// [`Self::HELD`] the rule that a machine holds its pods, [`Self::KEYS`]
+/// that the keys tokens are accepted under stand in the history, and
+/// [`Self::HOLDS`] that a write under a number that is not the newest is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Format(u32);
@@ -40,8 +41,9 @@ impl Format {
     pub const LIGHT: Self = Self(4);
     pub const HELD: Self = Self(5);
     pub const KEYS: Self = Self(6);
+    pub const HOLDS: Self = Self(7);
     /// What this engenho reads.
-    pub const NEWEST: Self = Self::KEYS;
+    pub const NEWEST: Self = Self::HOLDS;
 
     #[must_use]
     pub const fn numbered(number: u32) -> Self {

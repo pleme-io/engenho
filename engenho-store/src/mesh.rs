@@ -70,6 +70,9 @@ pub enum StoreError {
     /// This member's [`Guard`] did not let it through.
     #[error("{0}")]
     Refused(String),
+    /// What this was written under was given again since.
+    #[error("this member no longer has {0}")]
+    Unheld(crate::hold::Under),
     /// The disk has less left than this member keeps free. Deleting goes on.
     #[error("the store is full: {free} bytes are left on its disk; delete something, or make room")]
     Full { free: u64 },
@@ -102,6 +105,7 @@ engenho_substrate::impl_error_kind! {
         { DirectoryStillHeld { .. } } => "directory_still_held",
         { NotLinearizable { .. } } => "not_linearizable",
         (Refused(_)) => "refused",
+        (Unheld(_)) => "unheld",
         { Full { .. } } => "full",
     }
 }
@@ -1206,9 +1210,22 @@ impl StoreMesh {
         }
         self.stamp_births(&mut cmd).await;
         let all_read = self.readers.all_read(&self.raft, &self.store).await;
+        let hold = crate::hold::now().filter(|_| all_read >= Format::HOLDS);
         let command = LoggedCommand::proposed(cmd)
             .with_deletion_generation(self.deletion_generation)
-            .no_newer_than(all_read.rules());
+            .no_newer_than(all_read.rules())
+            .made_under(hold.clone());
+        let written = self.order(command).await?;
+        match hold {
+            Some(hold) if written.op == crate::command::ResourceOp::Unheld => {
+                Err(StoreError::Unheld(hold))
+            }
+            _ => Ok(written),
+        }
+    }
+
+    /// Have `command` put in the order of all writes, here or by whoever leads.
+    async fn order(&self, command: LoggedCommand) -> Result<ApplyResult, StoreError> {
         let open = self.light.open().await;
         if self.leader_known().0 != Some(self.node_id) {
             drop(open);
@@ -1937,6 +1954,24 @@ impl StoreMesh {
     pub async fn is_leader(&self) -> bool {
         let metrics = self.raft.metrics().borrow().clone();
         metrics.current_leader == Some(self.node_id)
+    }
+
+    /// The term this member leads in, if it leads.
+    #[must_use]
+    pub fn leads_in(&self) -> Option<u64> {
+        let metrics = self.raft.metrics();
+        let metrics = metrics.borrow();
+        (metrics.current_leader == Some(self.node_id)).then_some(metrics.current_term)
+    }
+
+    /// How long `member` has not answered this leader. `None` unless this one
+    /// leads and a majority answers it.
+    #[must_use]
+    pub fn silent_for(&self, member: RaftNodeId) -> Option<Duration> {
+        let metrics = self.raft.metrics().borrow().clone();
+        self.lease
+            .held_by(self.node_id, &metrics)
+            .then(|| self.lease.silent_for(member, metrics.current_term))
     }
 
     pub async fn wait_for_leadership(&self, timeout: Duration) -> bool {

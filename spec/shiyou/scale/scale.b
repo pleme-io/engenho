@@ -579,7 +579,7 @@ def rungs()
     },
     {
       name: :join,
-      owes: 7,
+      owes: 6,
       gives: "a second machine joins with the binary we ship"
     },
     {
@@ -587,7 +587,7 @@ def rungs()
       owes: 1,
       gives: "pods on two machines are one system to each other"
     },
-    {name: :leave, owes: 3, gives: "machines come and go and nothing is lost"},
+    {name: :leave, owes: 2, gives: "machines come and go and nothing is lost"},
     {
       name: :breathe,
       owes: 14,
@@ -965,18 +965,9 @@ def owed()
       ],
       [
         :join,
-        "what is held is changed only under its newest number",
-        "A seat, a duty, a pod, a volume and a home are one kind of thing, with one test for all: what acts looks at the number.",
-        []
-      ],
-      [
-        :join,
         "gossip alone takes no hold from anyone",
         "It may say that one is silent; the history says who holds, and only the seats write that.",
-        [
-          "what is held is changed only under its newest number",
-          "gossip is never an object and never has a version number"
-        ]
+        ["gossip is never an object and never has a version number"]
       ],
       [
         :join,
@@ -1004,21 +995,15 @@ def owed()
       ],
       [
         :leave,
-        "every duty is taken up by any engenho and none is given by name",
-        "When one goes quiet, another holds its duties within a declared time.",
-        ["what is held is changed only under its newest number"]
-      ],
-      [
-        :leave,
         "a volume follows its pod to another machine",
         "Attach and detach are called, and one machine at a time holds a disk.",
-        ["what is held is changed only under its newest number"]
+        []
       ],
       [
         :leave,
         "a leader that was replaced can change nothing outside",
         "What it asks of a cloud or a disk carries a number the newer leader has passed.",
-        ["what is held is changed only under its newest number"]
+        []
       ],
       [
         :breathe,
@@ -1217,7 +1202,6 @@ def owed()
         "a namespace moves home and loses no change",
         "Copied, stopped, caught up, handed over; watchers list again, and a volume moves with it or stops the move.",
         [
-          "what is held is changed only under its newest number",
           "a request is answered by the home of what it asks for",
           "a copy of the store is taken while writes go on",
           "what belongs to no namespace is the same at every home or the move is refused",
@@ -1284,7 +1268,6 @@ def owed()
         "a lost home is opened again elsewhere and the old one cannot come back",
         "From its last copy, by a person's word, and what was lost since is told.",
         [
-          "what is held is changed only under its newest number",
           "every namespace has one home and any system can name it",
           "a store comes back from its copy outside the system"
         ]

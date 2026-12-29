@@ -895,6 +895,15 @@ impl ResourceCatalog {
                 return ApplyOutcome { told, ..refused };
             }
         };
+        if entry.under().is_some_and(|hold| !hold.stands(self, term)) {
+            self.last_applied_term = term;
+            self.last_applied_index = index;
+            return ApplyOutcome {
+                told,
+                laid: laid.keys,
+                ..ApplyOutcome::no_change(ResourceOp::Unheld)
+            };
+        }
         let mut outcome = self.apply_under(
             entry.command(),
             entry.semantics(),

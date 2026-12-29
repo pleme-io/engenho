@@ -672,6 +672,8 @@ in
         "How long a machine that leaves waits for a pod's replacement to be ready.";
       tokenKeysOverlapSeconds = optional types.ints.unsigned
         "How long the key tokens were signed with stays good beside a new one.";
+      dutiesQuietSeconds = optional types.ints.unsigned
+        "How long a member is not heard before the leader takes its duties; 0: the leader has them all.";
       tls = {
         enabled = optional types.bool "Serve the apiserver over TLS.";
         autoGenerate = optional types.bool
@@ -1053,6 +1055,7 @@ in
         pods_serve_on_seconds = cfg.runtime.podsServeOnSeconds;
         pods_replaced_within_seconds = cfg.runtime.podsReplacedWithinSeconds;
         token_keys_overlap_seconds = cfg.runtime.tokenKeysOverlapSeconds;
+        duties_quiet_seconds = cfg.runtime.dutiesQuietSeconds;
         tls = {
           enabled = cfg.runtime.tls.enabled;
           auto_generate = cfg.runtime.tls.autoGenerate;

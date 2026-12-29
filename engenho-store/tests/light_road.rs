@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use engenho_store::command::{Reason, ResourceCommand};
+use engenho_store::hold::{Under, under};
 use engenho_store::{
-    Format, InProcessRouter, ResourceKey, Revision, StoreMesh, WatchGone, WatchOpts, WatchSignal,
-    WatchStream, default_config,
+    Format, InProcessRouter, ResourceKey, Revision, StoreError, StoreMesh, WatchGone, WatchOpts,
+    WatchSignal, WatchStream, default_config,
 };
 use engenho_types::written::{LightClass, STATUS_SEEN_AGAIN};
 use serde_json::{Value, json};
@@ -579,4 +580,89 @@ async fn a_new_rule_is_written_only_when_every_member_can_read_it() {
     guest.read_only(Format::NEWEST);
     led.admit(4, "n4".into()).await.unwrap();
     until(async || renewed(&guest, "n1").await.filter(|at| *at == ROOM)).await;
+}
+
+#[tokio::test]
+async fn what_is_held_is_changed_only_under_its_newest_number() {
+    const DUTY: &str = "places";
+    let meshes = three(ROOM).await;
+    let leads = meshes[leader(&meshes).await].clone();
+    let had = meshes
+        .iter()
+        .find(|mesh| mesh.node_id() != leads.node_id())
+        .unwrap()
+        .clone();
+    let map = |name: &str| ResourceKey::namespaced("", "v1", "ConfigMap", "default", name);
+    let is = |by: &str| json!({"apiVersion": "v1", "kind": "ConfigMap", "data": {"by": by}});
+    had.propose(put(map("one"), is("nobody"))).await.unwrap();
+    had.propose(beat("n", 1)).await.unwrap();
+
+    let term = leads.leads_in().unwrap();
+    let first = under(
+        Under::Order(term),
+        leads.give_duty(DUTY, None, Some("first")),
+    );
+    assert!(first.await.unwrap());
+    let was = leads.duty(DUTY).await;
+    assert!(
+        had.wait_for_revision(leads.current_revision().await, SOON)
+            .await
+    );
+    assert!(had.give_duty(DUTY, was, Some("second")).await.unwrap());
+    let older = had.duty(DUTY).await;
+    let number = older.unwrap().number;
+    assert_eq!(number, was.unwrap().number + 1);
+    let under_it = |number| Under::Duty {
+        duty: DUTY.into(),
+        number,
+    };
+    let every_write = || {
+        [
+            put(map("new"), is("it")),
+            put(map("one"), is("it")),
+            ResourceCommand::patch(
+                map("one"),
+                json!({"data": {"by": "it"}}),
+                Reason::Controller,
+            ),
+            ResourceCommand::delete(map("one"), Reason::Controller),
+            beat("n", 2),
+        ]
+    };
+    under(under_it(number), had.propose(put(map("one"), is("holder"))))
+        .await
+        .unwrap();
+
+    assert!(
+        leads
+            .wait_for_revision(had.current_revision().await, SOON)
+            .await
+    );
+    assert!(leads.give_duty(DUTY, older, Some("first")).await.unwrap());
+    let before = leads.current_revision().await;
+    for stale in [
+        under_it(number),
+        under_it(number + 2),
+        Under::Order(term + 1),
+    ] {
+        for by in [&had, &leads] {
+            for command in every_write() {
+                let refused = under(stale.clone(), by.propose(command)).await;
+                assert!(
+                    matches!(&refused, Err(StoreError::Unheld(what)) if *what == stale),
+                    "{stale}: {refused:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        leads.current_revision().await,
+        before,
+        "nothing was written"
+    );
+    for newest in [under_it(number + 1), Under::Order(term)] {
+        for command in every_write() {
+            under(newest.clone(), had.propose(command)).await.unwrap();
+        }
+    }
 }

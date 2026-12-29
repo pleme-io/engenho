@@ -30,6 +30,8 @@ const SURE_PART: (u32, u32) = (9, 10);
 struct Counted {
     since: Duration,
     answered: BTreeMap<RaftNodeId, (u64, Duration)>,
+    /// The newest term somebody's silence was asked about in, and when first.
+    judged: (u64, Duration),
 }
 
 #[derive(Debug)]
@@ -52,6 +54,7 @@ impl Lease {
             counted: Mutex::new(Counted {
                 since,
                 answered: BTreeMap::new(),
+                judged: (0, since),
             }),
         }
     }
@@ -106,6 +109,19 @@ impl Lease {
         voters
             .iter()
             .all(|config| config.iter().filter(|v| stands(v)).count() > config.len() / 2)
+    }
+
+    /// How long ago `peer` was last sent what it answered in `term`, counted at
+    /// most from when this was first asked in that term.
+    pub(crate) fn silent_for(&self, peer: RaftNodeId, term: u64) -> Duration {
+        let mut counted = self.counted();
+        let now = self.clock.now();
+        if counted.judged.0 != term {
+            counted.judged = (term, now);
+        }
+        let answered = counted.answered.get(&peer).filter(|(at, _)| *at == term);
+        let last = answered.map_or(counted.judged.1, |(_, sent)| *sent);
+        now.saturating_sub(last.max(counted.judged.1))
     }
 
     /// Whether `me` leads, and no other member can have been chosen since.
@@ -232,6 +248,19 @@ mod tests {
         assert!(!lease.holds(1, 1, &three), "sent before the vote was asked");
         lease.answered(3, 1, lease.clock.now());
         assert!(lease.holds(1, 1, &three));
+    }
+
+    #[test]
+    fn silence_is_counted_anew_in_every_term() {
+        let lease = Lease::new(LONG);
+        assert_eq!(lease.silent_for(2, 1), Duration::ZERO, "nobody listened");
+        lease.bend_clock(LONG, 100);
+        assert!(lease.silent_for(2, 1) >= LONG);
+        lease.answered(2, 1, lease.clock.now());
+        assert!(lease.silent_for(2, 1) < LONG);
+        lease.bend_clock(LONG * 2, 100);
+        assert!(lease.silent_for(2, 1) >= LONG);
+        assert!(lease.silent_for(2, 2) < LONG, "another term");
     }
 
     #[test]

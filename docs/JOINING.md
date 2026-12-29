@@ -92,6 +92,22 @@ sequenceDiagram
 | It cannot reach anybody | ✅ it stays as it is: silence does not mean it was let go |
 | It starts again | ❌ `this machine was let go by the system`; a claim it has not used yet lets it in as a new machine |
 
+### Who does what for the whole system
+
+The scheduler and the other controllers are duties. One member at a time has
+each; `kubectl get leases -n kube-system` shows who (`engenho-<duty>`).
+
+| When | |
+| --- | --- |
+| A duty is free | ✅ any member that stays takes it |
+| Its member leaves | ✅ it gives the duty back at once |
+| Its member is not heard for `runtime.duties_quiet_seconds` (15) | ✅ the leader takes it |
+| That member is back and still works on | ❌ each of its writes says an older number and is refused |
+| `duties_quiet_seconds` is 0 | the leader has every duty |
+| A member still runs an older engenho | the leader has every duty until all are new |
+
+Who is a member (`leaving`, `seats`, `node-lifecycle`) stays with the leader.
+
 ### What it can still open
 
 Whoever has the machine has every key that was on it.

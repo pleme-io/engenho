@@ -3,9 +3,11 @@ use std::time::Duration;
 
 use engenho_controllers::{
     Controller, ControllerError, ControllerType, DeclaresReads, Reads, ReconcileOutcome,
-    ReconcileReport, ReconcileResult,
 };
 use engenho_store::StoreMesh;
+use engenho_store::hold::{Under, under};
+
+use crate::on_duty::standing_by;
 
 pub(crate) const STANDBY_POLL: Duration = Duration::from_secs(1);
 
@@ -27,18 +29,10 @@ impl<C: Controller> Controller for OnLeader<C> {
     }
 
     async fn tick(&self) -> Result<ReconcileOutcome, ControllerError> {
-        if self.store.is_leader().await {
-            return self.controller.tick().await;
+        match self.store.leads_in() {
+            Some(term) => under(Under::Order(term), self.controller.tick()).await,
+            None => Ok(standing_by("this node is not the raft leader")),
         }
-        Ok(ReconcileOutcome::new(
-            ReconcileReport {
-                note: Some(String::from(
-                    "standing by: this node is not the raft leader",
-                )),
-                ..ReconcileReport::default()
-            },
-            ReconcileResult::Requeue(STANDBY_POLL),
-        ))
     }
 
     fn controller_type(&self) -> ControllerType {
@@ -53,19 +47,26 @@ impl<C: DeclaresReads> DeclaresReads for OnLeader<C> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use engenho_controllers::{ReconcileReport, ReconcileResult};
     use engenho_store::testing::fast_config;
     use engenho_store::{InProcessRouter, RaftNodeId};
 
     use super::*;
     use crate::child::{Driver, Placement};
 
-    const BOUND: Duration = Duration::from_secs(10);
+    pub(crate) const BOUND: Duration = Duration::from_secs(10);
 
     #[derive(Clone, Default)]
-    struct Counting(Arc<AtomicUsize>);
+    pub(crate) struct Counting(Arc<AtomicUsize>);
+
+    impl Counting {
+        pub(crate) fn count(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
 
     #[async_trait::async_trait]
     impl Controller for Counting {
@@ -82,7 +83,7 @@ mod tests {
         }
     }
 
-    async fn three() -> Vec<Arc<StoreMesh>> {
+    pub(crate) async fn three() -> Vec<Arc<StoreMesh>> {
         let router = InProcessRouter::new();
         let mut nodes = Vec::new();
         for id in 1..=3u64 {
@@ -108,7 +109,7 @@ mod tests {
         nodes
     }
 
-    async fn leader(nodes: &[Arc<StoreMesh>]) -> Arc<StoreMesh> {
+    pub(crate) async fn leader(nodes: &[Arc<StoreMesh>]) -> Arc<StoreMesh> {
         let deadline = tokio::time::Instant::now() + BOUND;
         loop {
             for node in nodes {
@@ -149,7 +150,7 @@ mod tests {
         let counting = Counting::default();
         let gated = OnLeader::new(counting.clone(), on.clone());
         let outcome = gated.tick().await.unwrap();
-        (counting.0.load(Ordering::SeqCst), outcome.result)
+        (counting.count(), outcome.result)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -202,19 +203,19 @@ mod tests {
     }
 
     #[test]
-    fn the_scheduler_and_the_cluster_controllers_are_the_leaders_and_node_loops_run_everywhere() {
+    fn who_is_a_member_is_the_leaders_and_any_member_may_have_the_other_duties() {
+        for driver in [Driver::NodeLifecycle, Driver::Leaving, Driver::Seats] {
+            assert_eq!(driver.placement(), Placement::Leader, "{driver:?}");
+        }
         for driver in [
             Driver::Scheduler,
             Driver::Deployment,
             Driver::ReplicaSet,
             Driver::Gc,
             Driver::Namespace,
-            Driver::NodeLifecycle,
-            Driver::Leaving,
-            Driver::Seats,
             Driver::Endpoints,
         ] {
-            assert_eq!(driver.placement(), Placement::Leader, "{driver:?}");
+            assert_eq!(driver.placement(), Placement::Duty, "{driver:?}");
         }
         for driver in [
             Driver::Kubelet,

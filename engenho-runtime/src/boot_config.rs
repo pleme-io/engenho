@@ -131,6 +131,8 @@ pub(crate) struct BootConfig {
     pub(crate) pods_replaced_within: std::time::Duration,
     /// `runtime.token_keys_overlap_seconds`.
     pub(crate) token_keys_overlap: std::time::Duration,
+    /// `runtime.duties_quiet_seconds`.
+    pub(crate) duties_quiet: std::time::Duration,
     /// `runtime.tls`, as the apiserver serves it.
     pub(crate) tls: ApiserverTls,
     /// `scheduler`, whole. Its one reader is `Scheduler::from_config`.
@@ -339,6 +341,7 @@ impl BootConfig {
             pods_serve_on_seconds,
             pods_replaced_within_seconds,
             token_keys_overlap_seconds,
+            duties_quiet_seconds,
             tls,
         } = runtime;
 
@@ -408,6 +411,7 @@ impl BootConfig {
             token_keys_overlap: std::time::Duration::from_secs(u64::from(
                 *token_keys_overlap_seconds,
             )),
+            duties_quiet: std::time::Duration::from_secs(u64::from(*duties_quiet_seconds)),
             tls: ApiserverTls::read(tls)?,
             scheduler: scheduler.clone(),
             enable: enable.clone(),

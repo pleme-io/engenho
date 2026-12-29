@@ -168,6 +168,8 @@ pub enum Child {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Placement {
     Leader,
+    /// One member at a time, whichever took it ([`crate::on_duty`]).
+    Duty,
     EveryNode,
 }
 
@@ -191,12 +193,10 @@ impl Driver {
             | Self::PvcProtection
             | Self::Scheduler
             | Self::ServedCapability
-            | Self::NodeLifecycle
-            | Self::Leaving
-            | Self::Seats
             | Self::PodRanges
             | Self::Flux
-            | Self::HorizontalPodAutoscaler => Placement::Leader,
+            | Self::HorizontalPodAutoscaler => Placement::Duty,
+            Self::NodeLifecycle | Self::Leaving | Self::Seats => Placement::Leader,
             Self::ServiceRouting
             | Self::Crd
             | Self::NetworkPolicy

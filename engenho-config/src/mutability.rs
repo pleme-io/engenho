@@ -347,6 +347,7 @@ fn build() -> Vec<LeafSpec> {
         pods_serve_on_seconds => restart,
         pods_replaced_within_seconds => restart,
         token_keys_overlap_seconds => restart,
+        duties_quiet_seconds => restart,
         tls,
     });
     // The server certificate is issued in memory at every boot, so a TLS

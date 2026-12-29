@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 87 | 118 | 7 | 0 |
+| 89 | 116 | 7 | 0 |
 
 ```mermaid
 flowchart LR
@@ -302,9 +302,9 @@ flowchart TD
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
-  join["join · 7<br/>a second machine joins with the binary we ship"]
+  join["join · 6<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
-  leave["leave · 3<br/>machines come and go and nothing is lost"]
+  leave["leave · 2<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
   renew["renew · 4<br/>a chart changes what machines are made of"]
@@ -316,14 +316,12 @@ flowchart TD
   keep --> bind
   inception --> bind
   inception --> join
-  join --> leave
   boot --> warm
   breathe --> warm
   breathe --> renew
   boot --> renew
   inception --> span
   bind --> span
-  join --> span
   keep --> span
   inception --> reshape
   span --> reshape
@@ -402,7 +400,6 @@ flowchart TD
 
 - ⚪ **gossip is never an object and never has a version number**. What has a number is history, and what has none is gossip; a reader of the API meets only the first.
 - ⚪ **gossip stops at the edge of its system**. No engenho hears the gossip of a system it is not in, however near it is.
-- ⚪ **what is held is changed only under its newest number**. A seat, a duty, a pod, a volume and a home are one kind of thing, with one test for all: what acts looks at the number.
 - ⚪ **gossip alone takes no hold from anyone**. It may say that one is silent; the history says who holds, and only the seats write that.
 - ⚪ **each proof of birth stops what it says it stops**. A token used twice, a token from another machine, and the right machine with the wrong image.
 - ⚪ **one life of a tie is tried for engenhos and for systems**. Joining a system and becoming a neighbour are the same five states in one piece of code.
@@ -414,7 +411,6 @@ flowchart TD
 
 ### leave: machines come and go and nothing is lost
 
-- ⚪ **every duty is taken up by any engenho and none is given by name**. When one goes quiet, another holds its duties within a declared time.
 - ⚪ **a volume follows its pod to another machine**. Attach and detach are called, and one machine at a time holds a disk.
 - ⚪ **a leader that was replaced can change nothing outside**. What it asks of a cloud or a disk carries a number the newer leader has passed.
 
@@ -775,6 +771,8 @@ Each is held by a test of the same name.
 | engenho | A machine told to be in another system is refused while the first still has it. That one lets it go, its pods end, and only a claim it has not used yet lets it in again. |
 | engenho | Its store, its pods, its key and what its old system signed are set aside and kept, so nothing of one system is ever read as another's. |
 | engenho | The key that service account tokens are signed with is changed before it goes, and the old one ends; its certificates end with its membership, and so does what it still reads. |
+| truth | A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides. |
+| judgement | One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order. |
 | truth | Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place. |
 | truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |
