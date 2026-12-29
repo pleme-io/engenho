@@ -599,7 +599,7 @@ def rungs()
     },
     {
       name: :environment,
-      owes: 18,
+      owes: 16,
       gives: "one declaration raises a whole environment, closed if it asks, and leaves nothing behind"
     },
     {name: :leave, owes: 0, gives: "machines come and go and nothing is lost"},
@@ -910,21 +910,9 @@ def owed()
       ],
       [
         :environment,
-        "an environment is one object and all of it is found from it",
-        "One declaration, one owner, one mark on everything that was made for it.",
-        []
-      ],
-      [
-        :environment,
-        "what an environment needs next is decided in blue and touches nothing",
-        "What is declared and what is seen go in, the next steps come out; thin hands in Rust do them.",
-        ["an environment is one object and all of it is found from it"]
-      ],
-      [
-        :environment,
         "the maker of environments is a pod and engenho runs without it",
         "It is installed as any chart is, and its kind comes with it. No environment code enters the binary.",
-        ["what an environment needs next is decided in blue and touches nothing"]
+        []
       ],
       [
         :environment,
@@ -936,28 +924,25 @@ def owed()
         :environment,
         "an environment that would pass its most is refused before it starts",
         "Machines, memory, time and money are added up from the declaration, before anything is made.",
-        ["an environment is one object and all of it is found from it"]
+        []
       ],
       [
         :environment,
         "an environment ends at its time though its maker is gone",
         "The end is written on what was made, and the host it stands on keeps it.",
-        ["an environment is one object and all of it is found from it"]
+        []
       ],
       [
         :environment,
         "an environment that was removed left nothing and says what it looked for",
         "It looks for its mark in every place it could have made something.",
-        ["an environment is one object and all of it is found from it"]
+        []
       ],
       [
         :environment,
         "a second environment on one host meets nothing of the first",
         "Not its pods, not its names, not its store.",
-        [
-          "an environment is one object and all of it is found from it",
-          "what a network policy forbids does not pass"
-        ]
+        ["what a network policy forbids does not pass"]
       ],
       [
         :environment,

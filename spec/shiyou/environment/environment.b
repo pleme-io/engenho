@@ -292,6 +292,7 @@ def shows()
         :step,
         "the one thing it waits for, in words, and until when it will wait"
       ],
+      [:trouble, "what the last hand could not do, or absent"],
       [:until, "when it ends, as a time and not as a length"],
       [
         :made,

@@ -1,0 +1,140 @@
+#![allow(missing_docs, clippy::unwrap_used)]
+
+use engenho_environment::{Facts, Found, Hand, MARK, Next, Rules};
+use serde_json::{Value, json};
+
+fn declared(holds: &Value) -> Value {
+    json!({
+        "metadata": { "name": "try", "uid": "u-1" },
+        "spec": { "place": "namespace", "holds": holds, "most": { "memoryMiB": 512 } }
+    })
+}
+
+fn at_first(environment: Value) -> Facts {
+    Facts {
+        environment,
+        state: "wanted".into(),
+        step: String::new(),
+        in_state: 0,
+        now: 1_000,
+        until: 2_000,
+        until_text: "2026-12-29T12:00:00Z".into(),
+        found: Vec::new(),
+    }
+}
+
+async fn ask(rules: &Rules, facts: &Facts) -> Next {
+    let next = rules.next(facts).await.unwrap();
+    assert_eq!(next, rules.next(facts).await.unwrap(), "the same facts");
+    next
+}
+
+/// Do what was said in a world that is only a list.
+fn done(facts: &mut Facts, next: &Next) {
+    for hand in &next.hands {
+        match hand {
+            Hand::Make { object } => {
+                assert_eq!(object["metadata"]["labels"][MARK], "u-1", "{object}");
+                assert_eq!(object["metadata"]["ownerReferences"][0]["uid"], "u-1");
+                facts.found.push(Found {
+                    kind: object["kind"].as_str().unwrap().into(),
+                    namespace: object["metadata"]["namespace"].as_str().map(str::to_owned),
+                    name: object["metadata"]["name"].as_str().unwrap().into(),
+                    ready: false,
+                    going: false,
+                    uid: String::new(),
+                });
+            }
+            Hand::Remove { kind, .. } => {
+                if kind == "Namespace" {
+                    facts.found.clear();
+                } else {
+                    facts.found.retain(|thing| thing.kind != *kind);
+                }
+            }
+        }
+    }
+    facts.state.clone_from(&next.state);
+    facts.step.clone_from(&next.step);
+}
+
+#[tokio::test]
+async fn what_an_environment_needs_next_is_decided_in_blue_and_touches_nothing() {
+    let rules = Rules::load().unwrap();
+    let holds = json!({ "closures": [{ "name": "web", "path": "/nix/store/x-web" }] });
+    let mut facts = at_first(declared(&holds));
+    let mut life = Vec::new();
+    loop {
+        let next = ask(&rules, &facts).await;
+        life.push((next.state.clone(), next.step.clone()));
+        let waits = next.hands.is_empty();
+        done(&mut facts, &next);
+        match next.state.as_str() {
+            "gone" => break,
+            "ready" => facts.now = facts.until,
+            "proving" if waits => facts.found.iter_mut().for_each(|thing| thing.ready = true),
+            _ => {}
+        }
+        assert!(life.len() < 20, "it never ends: {life:?}");
+    }
+    let life: Vec<(&str, &str)> = life.iter().map(|(a, b)| (&**a, &**b)).collect();
+    assert_eq!(
+        life,
+        [
+            ("making", "its namespace is made"),
+            ("making", "its limits are put in place"),
+            ("proving", "what it holds is started"),
+            ("proving", "it waits for web"),
+            ("ready", "all it holds is ready"),
+            ("removing", "its time is up"),
+            ("gone", "its time is up"),
+        ]
+    );
+    facts.now = 0;
+    let after = ask(&rules, &facts).await;
+    assert_eq!((after.state.as_str(), after.hands.len()), ("gone", 0));
+}
+
+#[tokio::test]
+async fn an_environment_that_asks_for_what_is_not_built_gets_a_reason_and_nothing_else() {
+    let rules = Rules::load().unwrap();
+    for (part, value) in [
+        ("place", json!("machine")),
+        ("place", json!("cloud")),
+        ("airgap", json!(true)),
+        ("reaches", json!(["example.com"])),
+        ("seed", json!("copied")),
+    ] {
+        let mut environment = declared(&json!({}));
+        environment["spec"][part] = value.clone();
+        let next = ask(&rules, &at_first(environment)).await;
+        assert_eq!(next.state, "removing", "{part} {value}");
+        assert!(next.hands.is_empty(), "{part} {value}: {:?}", next.hands);
+        assert!(next.step.starts_with("this maker"), "{}", next.step);
+    }
+}
+
+#[tokio::test]
+async fn a_state_that_takes_too_long_ends_and_a_ready_one_does_not() {
+    let rules = Rules::load().unwrap();
+    for (state, ends) in [
+        ("wanted", true),
+        ("making", true),
+        ("proving", true),
+        ("ready", false),
+    ] {
+        let mut facts = at_first(declared(&json!({})));
+        facts.state = state.into();
+        facts.in_state = 1_801;
+        facts.found = vec![Found {
+            kind: "Namespace".into(),
+            namespace: None,
+            name: "env-try".into(),
+            ready: false,
+            going: false,
+            uid: String::new(),
+        }];
+        let next = ask(&rules, &facts).await;
+        assert_eq!(next.state == "removing", ends, "{state}: {next:?}");
+    }
+}

@@ -48,6 +48,44 @@ impl ReqwestKubeClient {
         format!("{}{path}", self.conn.server())
     }
 
+    async fn patch_at<T: serde::de::DeserializeOwned>(
+        &self,
+        base: String,
+        patch: &Patch,
+    ) -> Result<T, KubeError> {
+        let url = if let Patch::Apply {
+            field_manager,
+            force,
+            ..
+        } = patch
+        {
+            // Typed query composition (★★ TYPED EMISSION).
+            let mut b =
+                crate::url_builder::KubeUrlBuilder::new(&base)?.pair("fieldManager", field_manager);
+            if *force {
+                b = b.flag("force", "true");
+            }
+            b.finish()
+        } else {
+            base
+        };
+        let body = patch
+            .body_bytes()
+            .map_err(|e| KubeError::Encode(format!("patch body: {e}")))?;
+        let rb = self.conn.auth_header(
+            self.conn
+                .http()
+                .patch(&url)
+                .header("Content-Type", patch.content_type())
+                .body(body),
+        )?;
+        let resp = rb
+            .send()
+            .await
+            .map_err(|e| KubeError::Network(format!("PATCH {url}: {e}")))?;
+        Self::parse_response(resp).await
+    }
+
     async fn parse_response<T: serde::de::DeserializeOwned>(
         resp: reqwest::Response,
     ) -> Result<T, KubeError> {
@@ -207,38 +245,18 @@ impl KubeClient for ReqwestKubeClient {
         name: &str,
         patch: &Patch,
     ) -> Result<R, KubeError> {
-        let base = self.build_url::<R>(namespace, Some(name));
-        let url = if let Patch::Apply {
-            field_manager,
-            force,
-            ..
-        } = patch
-        {
-            // Typed query composition (★★ TYPED EMISSION).
-            let mut b =
-                crate::url_builder::KubeUrlBuilder::new(&base)?.pair("fieldManager", field_manager);
-            if *force {
-                b = b.flag("force", "true");
-            }
-            b.finish()
-        } else {
-            base
-        };
-        let body = patch
-            .body_bytes()
-            .map_err(|e| KubeError::Encode(format!("patch body: {e}")))?;
-        let rb = self.conn.auth_header(
-            self.conn
-                .http()
-                .patch(&url)
-                .header("Content-Type", patch.content_type())
-                .body(body),
-        )?;
-        let resp = rb
-            .send()
+        self.patch_at(self.build_url::<R>(namespace, Some(name)), patch)
             .await
-            .map_err(|e| KubeError::Network(format!("PATCH {url}: {e}")))?;
-        Self::parse_response(resp).await
+    }
+
+    async fn patch_status<R: KubeResource + Send + Sync + 'static>(
+        &self,
+        namespace: Option<&str>,
+        name: &str,
+        patch: &Patch,
+    ) -> Result<R, KubeError> {
+        let object = self.build_url::<R>(namespace, Some(name));
+        self.patch_at([&object, "/status"].concat(), patch).await
     }
 
     async fn delete<R: KubeResource + Send + Sync + 'static>(

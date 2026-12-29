@@ -108,6 +108,12 @@ def layers()
       hears: %i[ground settings truth seams judgement hands faces]
     },
     {
+      name: :makers,
+      gives: "programs that ask engenho as any client does, and ship in no daemon",
+      parts: ["engenho-environment"],
+      hears: %i[ground seams]
+    },
+    {
       name: :bench,
       gives: "oracles, generators and drafts that ship in no daemon",
       parts: %w[
@@ -693,6 +699,16 @@ def promises()
         :whole,
         "the closure reaches through the runtime and stops at revoada",
         "What ships is known by name, and drafts stay out of it."
+      ],
+      [
+        :makers,
+        "an environment is one object and all of it is found from it",
+        "One declaration raises a namespace with its limits and its programs. Each carries the mark of the environment and is owned by it, and what stood there under the same name is not touched. When the one object goes, all of it goes."
+      ],
+      [
+        :makers,
+        "what an environment needs next is decided in blue and touches nothing",
+        "What was declared and what was seen go in as text, and the next steps come out; the program is loaded with nothing it may reach. The same facts give the same steps through a whole life."
       ]
     ]
   )

@@ -102,6 +102,19 @@ pub trait KubeClient: Send + Sync {
         patch: &Patch,
     ) -> Result<R, KubeError>;
 
+    /// PATCH the `status` of an existing resource, and nothing else of it.
+    ///
+    /// # Errors
+    ///
+    /// Same shape as [`Self::patch`]; [`KubeError::NotFound`] also when the
+    /// kind has no status of its own to write.
+    async fn patch_status<R: KubeResource + Send + Sync + 'static>(
+        &self,
+        namespace: Option<&str>,
+        name: &str,
+        patch: &Patch,
+    ) -> Result<R, KubeError>;
+
     /// DELETE a resource by name. Returns Ok(()) on success (no
     /// content; the apiserver may stream the deleted object back but
     /// we don't bother).

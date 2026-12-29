@@ -2196,6 +2196,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "engenho-environment"
+version = "0.53.197"
+dependencies = [
+ "engenho-apiserver",
+ "engenho-blue",
+ "engenho-config",
+ "engenho-kube-client",
+ "engenho-runtime",
+ "engenho-types",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "shikumi",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "engenho-etcd"
 version = "0.53.197"
 dependencies = [

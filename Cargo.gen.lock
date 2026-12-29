@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "625d917be381df903c844e94a4066b1075c32b933942009666d589e4bc0c52d0",
+  "cargo_lock_sha256": "88787d45ef1aa503588cb387b97ec0e913e2dba58f19af421c396dd12727196a",
   "manifest_sha256": {
-    "Cargo.toml": "ae2aa21190e7df9f56b0c9835cc5bb5436bef5153e6d9e3b860174b7b5722ffd",
+    "Cargo.toml": "db70fa051b4af78eafb722cbd79f755e259d71af5b4f0a3056dc82a96dee3118",
     "engenho-apiserver/Cargo.toml": "89b501b2a183b07826787ff15380e31638fda56d0f5a0fb2fdfddd94c9779e19",
     "engenho-blue/Cargo.toml": "95d5812ff18bcbd975b8620b6ef05783dd781e937cabd4bb6a20eef929537ba3",
     "engenho-cluster-config-render/Cargo.toml": "bc169ce048b7e7a8cf50095ce64c234d529b0edfdde5df3bcf796262ac4b21f6",
@@ -15,6 +15,7 @@
     "engenho-controllers/Cargo.toml": "0a9b44911cbe2190232569e59b329879468b07de080caa2261ba8672237606d1",
     "engenho-csi/Cargo.toml": "3c39cb1483e2bcb62a63b87a826fb365c2b971852859e9008352768538a919d3",
     "engenho-diff/Cargo.toml": "b58a040e9e4ade051db52e99e78ad8c20b3c48581751017f66b040081a64d311",
+    "engenho-environment/Cargo.toml": "5029c50920ba19cbbd3ada31c08a2d73d3fa41e118fc03be178ca8b9cfb57c25",
     "engenho-etcd/Cargo.toml": "e6b4272524396e9053cefa45975dd859304c62f4d5992133819fbb932e426884",
     "engenho-fonte-cli/Cargo.toml": "370c6b06297206379f4ad84b91baa3c51796f1a5b8563d7ce127752cc59f1612",
     "engenho-fonte/Cargo.toml": "0661ddb1706112195dc06efbbd0998b211e8db536a4760057f67913d3de9eac1",
@@ -6846,6 +6847,74 @@
             "features": [
               "full"
             ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "engenho-environment-0.53.197": {
+        "runtime_dependencies": [
+          {
+            "name": "engenho_blue",
+            "package_key": "engenho-blue-0.53.197",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "engenho_kube_client",
+            "package_key": "engenho-kube-client-0.53.197",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "engenho_types",
+            "package_key": "engenho-types-0.53.197",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde",
+            "package_key": "serde-1.0.229",
+            "kind": "normal",
+            "features": [
+              "derive"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde_json",
+            "package_key": "serde_json-1.0.157",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "thiserror",
+            "package_key": "thiserror-2.0.21",
+            "kind": "normal",
+            "features": [],
             "uses_default_features": true,
             "optional": false,
             "target": null,
@@ -48004,6 +48073,13 @@
       "edition": "2024",
       "lib_target": {
         "name": "engenho_diff",
+        "path": "src/lib.rs"
+      }
+    },
+    "engenho-environment-0.53.197": {
+      "edition": "2024",
+      "lib_target": {
+        "name": "engenho_environment",
         "path": "src/lib.rs"
       }
     },

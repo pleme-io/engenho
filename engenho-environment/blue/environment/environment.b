@@ -1,0 +1,586 @@
+@moduledoc """
+environment decides what one environment needs next.
+
+What was declared and what was seen go in as JSON text; the next steps come out as data, and Rust does them. No word reads a clock, a network or a file: the time, and everything that was found, are in what was seen. The same facts always give the same steps, so a maker that was stopped asks again and goes on.
+
+    space_of({"metadata" => {"name" => "try"}}) #=> "env-try"
+"""
+
+@doc """
+field: A record's value at a key, or the default when it is absent or the record is not one.
+
+    field({"a" => 1}, "a", 0) #=> 1
+    field(nil, "a", 0) #=> 0
+"""
+def field(m, key, default)
+  if not map?(m)
+    default
+  elsif get(m, key).nil?
+    default
+  else
+    get(m, key)
+  end
+end
+
+@doc """
+mark: The label on all that is made for an environment. Its value is the environment's uid, so one that was made again under the same name owns nothing of the first.
+
+    mark #=> "engenho.io/environment"
+"""
+def mark()
+  "engenho.io/environment"
+end
+
+@doc """
+ends: The annotation that says when a thing ends, kept on the thing itself.
+
+    ends #=> "engenho.io/ends"
+"""
+def ends()
+  "engenho.io/ends"
+end
+
+def meta_of(environment)
+  field(environment, "metadata", {})
+end
+
+def spec_of(environment)
+  field(environment, "spec", {})
+end
+
+@doc """
+space_of: The space a master verb would dispatch the value to (its tag, else the owner of its kind), or nil.
+"""
+def space_of(environment)
+  "env-#{field(meta_of(environment), "name", "")}"
+end
+
+@doc """
+closures_of: What it holds that starts here.
+
+    closures_of({"spec" => {"holds" => {"closures" => [{"name" => "a"}]}}}) #=> [{"name" => "a"}]
+"""
+def closures_of(environment)
+  field(field(spec_of(environment), "holds", {}), "closures", [])
+end
+
+def marks_of(environment)
+  {mark => field(meta_of(environment), "uid", "")}
+end
+
+def owner_of(environment)
+  meta = meta_of(environment)
+  {
+    "apiVersion" => "engenho.io/v1",
+    "kind" => "Environment",
+    "name" => field(meta, "name", ""),
+    "uid" => field(meta, "uid", ""),
+    "controller" => true
+  }
+end
+
+@doc """
+space: The namespace an environment stands in, with its end written on it.
+"""
+def space(environment, until)
+  {
+    "apiVersion" => "v1",
+    "kind" => "Namespace",
+    "metadata" => {
+      "name" => space_of(environment),
+      "labels" => marks_of(environment),
+      "annotations" => {ends => until},
+      "ownerReferences" => [owner_of(environment)]
+    }
+  }
+end
+
+@doc """
+inside: The metadata of a thing in the environment's namespace.
+"""
+def inside(environment, name)
+  {
+    "name" => name,
+    "namespace" => space_of(environment),
+    "labels" => marks_of(environment),
+    "ownerReferences" => [owner_of(environment)]
+  }
+end
+
+def most(environment)
+  asked = field(spec_of(environment), "most", {})
+  {
+    "apiVersion" => "v1",
+    "kind" => "ResourceQuota",
+    "metadata" => inside(environment, "most"),
+    "spec" => {
+      "hard" => {"requests.memory" => "#{field(asked, "memoryMiB", 1024)}Mi"}
+    }
+  }
+end
+
+def pod(environment, closure)
+  {
+    "apiVersion" => "v1",
+    "kind" => "Pod",
+    "metadata" => inside(environment, field(closure, "name", "")),
+    "spec" => {
+      "containers" => [
+        {
+          "name" => field(closure, "name", ""),
+          "image" => "nix:#{field(closure, "path", "")}",
+          "args" => field(closure, "args", []),
+          "resources" => {
+            "requests" => {"memory" => "#{field(closure, "memoryMiB", 128)}Mi"}
+          }
+        }
+      ]
+    }
+  }
+end
+
+@doc """
+unmet: What was asked for that this maker can not give, or nil. It is said before anything is made: a part that was passed over in silence would be believed.
+
+    unmet({"spec" => {"place" => "namespace"}}) #=> nil
+    unmet({"spec" => {"place" => "cloud"}}) #=> "this maker has no hands for a cloud yet"
+    unmet({"spec" => {"airgap" => true}}) #=> "this maker can not close an airgap yet"
+"""
+def unmet(environment)
+  spec = spec_of(environment)
+  holds = field(spec, "holds", {})
+  place = field(spec, "place", "namespace")
+  if place != "namespace"
+    "this maker has no hands for a #{place} yet"
+  elsif field(spec, "airgap", false)
+    "this maker can not close an airgap yet"
+  elsif length(field(spec, "reaches", [])) != 0
+    "this maker can not hold an environment to what it may reach yet"
+  elsif field(spec, "seed", "nothing") != "nothing"
+    "this maker can not begin with #{field(spec, "seed", "")} data yet"
+  elsif length(field(holds, "charts", [])) != 0
+    "this maker can not start charts yet"
+  elsif field(holds, "engenho", false)
+    "a system of its own needs a machine, not a namespace"
+  end
+end
+
+@doc """
+seen: The first thing found of a kind and a name, or nil.
+
+    seen({"found" => [{"kind" => "Pod", "name" => "a"}]}, "Pod", "a") #=> {"kind" => "Pod", "name" => "a"}
+    seen({}, "Pod", "a") #=> nil
+"""
+def seen(facts, kind, name)
+  fits = filter(
+    fn(thing)
+      field(thing, "kind", "") == kind and field(thing, "name", "") == name
+    end,
+    field(facts, "found", [])
+  )
+  if length(fits) == 0
+    nil
+  else
+    fits[0]
+  end
+end
+
+def answer(state, step, hands)
+  {"state" => state, "step" => step, "hands" => hands}
+end
+
+def make(object)
+  {"does" => "make", "object" => object}
+end
+
+@doc """
+remove: The elements f rejects.
+"""
+def remove(thing)
+  {
+    "does" => "remove",
+    "kind" => field(thing, "kind", ""),
+    "namespace" => field(thing, "namespace", nil),
+    "name" => field(thing, "name", "")
+  }
+end
+
+def staying(things)
+  filter((thing) -> not field(thing, "going", false), things)
+end
+
+@doc """
+removing: End what was found. What stands in a namespace goes with it, so the namespace goes first and the rest is asked for only when it outlives one. It is gone when nothing was found twice.
+
+    removing({"state" => "removing", "found" => []}, "its time is up")["state"] #=> "gone"
+    removing({"state" => "ready", "found" => []}, "its time is up")["state"] #=> "removing"
+"""
+def removing(facts, why)
+  found = field(facts, "found", [])
+  spaces = filter((thing) -> field(thing, "kind", "") == "Namespace", found)
+  if length(found) == 0
+    if member?(field(facts, "state", "wanted"), %w[removing gone])
+      answer("gone", why, [])
+    else
+      answer("removing", why, [])
+    end
+  elsif length(spaces) != 0
+    answer("removing", why, map(remove, staying(spaces)))
+  else
+    answer("removing", why, map(remove, staying(found)))
+  end
+end
+
+@doc """
+late: Why a state took too long, or nil. The limits are the ones the spec gives each state.
+
+    late({"state" => "making", "for" => 1801}) #=> "making took longer than 1800s"
+    late({"state" => "ready", "for" => 9000}) #=> nil
+"""
+def late(facts)
+  limits = {"wanted" => 60, "making" => 1800, "proving" => 1800}
+  state = field(facts, "state", "wanted")
+  limit = field(limits, state, nil)
+  if limit != nil
+    if field(facts, "for", 0) > limit
+      "#{state} took longer than #{limit}s"
+    end
+  end
+end
+
+@doc """
+over: Why it ends now, or nil. An environment that began to end never starts again.
+
+    over({"now" => 5, "until" => 5}) #=> "its time is up"
+    over({"now" => 4, "until" => 5}) #=> nil
+"""
+def over(facts)
+  environment = field(facts, "environment", {})
+  if member?(field(facts, "state", "wanted"), %w[removing gone])
+    field(facts, "step", "it is ending")
+  elsif field(meta_of(environment), "deletionTimestamp", nil) != nil
+    "it was asked to go"
+  elsif field(facts, "now", 0) >= field(facts, "until", 0)
+    "its time is up"
+  elsif unmet(environment) != nil
+    unmet(environment)
+  else
+    late(facts)
+  end
+end
+
+def kept(stood, otherwise)
+  if stood
+    "ready"
+  else
+    otherwise
+  end
+end
+
+@doc """
+raising: The first thing that is not there yet, in order: the place, its limits, what it holds. One that was ready stays ready while a part of it starts again.
+"""
+def raising(facts)
+  environment = field(facts, "environment", {})
+  stood = field(facts, "state", "wanted") == "ready"
+  waits = kept(stood, "proving")
+  place = seen(facts, "Namespace", space_of(environment))
+  absent = filter(
+    (closure) -> seen(facts, "Pod", field(closure, "name", "")).nil?,
+    closures_of(environment)
+  )
+  waited = filter(
+    fn(closure)
+      not field(seen(facts, "Pod", field(closure, "name", "")), "ready", false)
+    end,
+    closures_of(environment)
+  )
+  if place.nil? and stood
+    removing(facts, "its namespace was taken away")
+  elsif place.nil?
+    answer(
+      "making",
+      "its namespace is made",
+      [make(space(environment, field(facts, "until_text", "")))]
+    )
+  elsif field(place, "going", false)
+    removing(facts, "its namespace was taken away")
+  elsif seen(facts, "ResourceQuota", "most").nil?
+    answer(
+      kept(stood, "making"),
+      "its limits are put in place",
+      [make(most(environment))]
+    )
+  elsif length(absent) != 0
+    answer(
+      waits,
+      "what it holds is started",
+      map((closure) -> make(pod(environment, closure)), absent)
+    )
+  elsif length(waited) != 0
+    names = map((closure) -> field(closure, "name", ""), waited)
+    answer(waits, "it waits for #{join(names, ", ")}", [])
+  else
+    answer("ready", "all it holds is ready", [])
+  end
+end
+
+@doc """
+next: What one environment needs now: its state, the one thing it waits for, and what the hands do. The first rule that fits wins.
+"""
+def next(facts)
+  why = over(facts)
+  if why.nil?
+    raising(facts)
+  else
+    removing(facts, why)
+  end
+end
+
+@doc """
+decide: The same as `next`, from text to text.
+
+    json_read(decide(json_stringify({"now" => 1, "until" => 1}))).state #=> "removing"
+"""
+def decide(text)
+  json_stringify(next(json_read(text)))
+end
+
+def text(says)
+  {"type" => "string", "description" => says}
+end
+
+def named(says)
+  {
+    "type" => "string",
+    "maxLength" => 59,
+    "pattern" => "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+    "description" => says
+  }
+end
+
+def one_of(values, starts_as, says)
+  {
+    "type" => "string",
+    "enum" => values,
+    "default" => starts_as,
+    "description" => says
+  }
+end
+
+def list_of(item, most, says)
+  {
+    "type" => "array",
+    "maxItems" => most,
+    "description" => says,
+    "items" => item
+  }
+end
+
+def record_of(required, parts)
+  {"type" => "object", "required" => required, "properties" => parts}
+end
+
+def closure_schema()
+  record_of(
+    %w[name path],
+    {
+      "name" => named("What it is called inside the environment."),
+      "path" => {
+        "type" => "string",
+        "maxLength" => 1024,
+        "pattern" => "^/nix/store/.+$",
+        "description" => "The program, by its store path."
+      },
+      "args" => list_of({"type" => "string"}, 64, "What it is started with."),
+      "memoryMiB" => {"type" => "integer", "minimum" => 1, "default" => 128}
+    }
+  )
+end
+
+@doc """
+asked: All a person may write. What is left out is filled in by the server, so the shortest declaration is a name and what it holds.
+
+    asked["required"] #=> ["holds"]
+"""
+def asked()
+  record_of(
+    ["holds"],
+    {
+      "place" => one_of(
+        %w[namespace machine cloud],
+        "namespace",
+        "Where it stands."
+      ),
+      "holds" => {
+        "type" => "object",
+        "minProperties" => 1,
+        "description" => "What is in it.",
+        "properties" => {
+          "closures" => list_of(
+            closure_schema,
+            64,
+            "Programs that are started."
+          ),
+          "charts" => list_of(text("A chart, by reference."), 64, "Charts."),
+          "engenho" => {
+            "type" => "boolean",
+            "description" => "A whole engenho system with nothing in it."
+          }
+        }
+      },
+      "seed" => one_of(
+        %w[nothing made copied],
+        "nothing",
+        "What it begins with."
+      ),
+      "ends" => {
+        "type" => "string",
+        "pattern" => "^[1-9][0-9]{0,3}[mhd]$",
+        "default" => "2h",
+        "description" => "How long after it was asked for it is taken down, whatever happens."
+      },
+      "most" => {
+        "type" => "object",
+        "default" => {},
+        "description" => "How much it may use.",
+        "properties" => {
+          "memoryMiB" => {
+            "type" => "integer",
+            "minimum" => 1,
+            "default" => 1024
+          }
+        }
+      },
+      "reaches" => list_of(
+        text("A name or an address outside."),
+        64,
+        "What outside it may call. Nothing, unless it is said."
+      ),
+      "airgap" => {
+        "type" => "boolean",
+        "default" => false,
+        "description" => "Whether being closed is proven and watched."
+      },
+      "whenDisturbed" => one_of(
+        %w[tell stop remove],
+        "tell",
+        "What follows when the gap was disturbed."
+      )
+    }
+  )
+end
+
+def shown()
+  record_of(
+    [],
+    {
+      "state" => text("Where in its life it is."),
+      "since" => text("Since when."),
+      "step" => text("The one thing it waits for, or why it ended."),
+      "trouble" => text("What the last hand could not do, or absent."),
+      "until" => text("When it ends."),
+      "made" => list_of(
+        record_of(
+          %w[kind name],
+          {
+            "kind" => text("What it is."),
+            "namespace" => text("Where it is."),
+            "name" => text("What it is called.")
+          }
+        ),
+        256,
+        "What was found of it, by its mark."
+      )
+    }
+  )
+end
+
+def column(name, path)
+  {"name" => name, "type" => "string", "jsonPath" => path}
+end
+
+@doc """
+kind: The kind Environment, as a definition any Kubernetes takes. The maker brings it; engenho does not know it.
+"""
+def kind()
+  {
+    "apiVersion" => "apiextensions.k8s.io/v1",
+    "kind" => "CustomResourceDefinition",
+    "metadata" => {"name" => "environments.engenho.io"},
+    "spec" => {
+      "group" => "engenho.io",
+      "scope" => "Cluster",
+      "names" => {
+        "kind" => "Environment",
+        "listKind" => "EnvironmentList",
+        "plural" => "environments",
+        "singular" => "environment",
+        "shortNames" => ["env"]
+      },
+      "versions" => [
+        {
+          "name" => "v1",
+          "served" => true,
+          "storage" => true,
+          "subresources" => {"status" => {}},
+          "additionalPrinterColumns" => [
+            column("Place", ".spec.place"),
+            column("State", ".status.state"),
+            column("Until", ".status.until"),
+            column("Step", ".status.step")
+          ],
+          "schema" => {
+            "openAPIV3Schema" => {
+              "type" => "object",
+              "required" => ["spec"],
+              "properties" => {
+                "metadata" => {"type" => "object"},
+                "spec" => asked,
+                "status" => shown
+              },
+              "x-kubernetes-validations" => [
+                {
+                  "rule" => "size(self.metadata.name) <= 59",
+                  "message" => "a name has at most 59 letters, since its namespace is called env- and the name"
+                },
+                {
+                  "rule" => "self.spec == oldSelf.spec",
+                  "message" => "an environment is not changed; make another"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+end
+
+def definition(_facts)
+  json_stringify(kind)
+end
+
+test "the shortest declaration needs only what it holds"
+  assert asked["required"] == ["holds"]
+end
+
+test "nothing is made for an environment that asks for what is not built"
+  facts = {
+    "environment" => {"spec" => {"place" => "machine"}},
+    "now" => 1,
+    "until" => 9
+  }
+  assert next(facts) ==
+    answer("removing", "this maker has no hands for a machine yet", [])
+end
+
+test "an environment that began to end never starts again"
+  facts = {
+    "state" => "gone",
+    "step" => "its time is up",
+    "now" => 1,
+    "until" => 9
+  }
+  assert next(facts) == answer("gone", "its time is up", [])
+end

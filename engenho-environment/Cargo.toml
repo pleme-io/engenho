@@ -1,0 +1,33 @@
+[package]
+name = "engenho-environment"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+homepage.workspace     = true
+readme.workspace       = true
+categories.workspace   = true
+keywords.workspace     = true
+description = "The maker of environments: one declaration raises a whole environment on an engenho that already runs. What comes next is decided in blue; the hands here only do it. It is a client like any other and ships in no daemon."
+
+[dependencies]
+engenho-types       = { workspace = true }
+engenho-blue        = { workspace = true }
+engenho-kube-client = { workspace = true }
+serde               = { workspace = true }
+serde_json          = { workspace = true }
+thiserror           = { workspace = true }
+
+[dev-dependencies]
+engenho-apiserver = { workspace = true }
+engenho-config    = { workspace = true }
+engenho-runtime   = { workspace = true }
+reqwest           = { workspace = true }
+shikumi           = "0.1.0"
+tempfile          = "3"
+tokio             = { workspace = true }
+
+[lints]
+workspace = true

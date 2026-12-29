@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 112 | 124 | 6 | 2 |
+| 114 | 122 | 6 | 2 |
 
 ```mermaid
 flowchart LR
@@ -32,7 +32,7 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 
 |  | wave | owes | gives | tried on | what you see at the end |
 |---|---|---|---|---|---|
-| ⚪ | raise | 7 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
+| ⚪ | raise | 5 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
 | ⚪ | close | 5 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
 | ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
 | ⚪ | airgap | 9 | an environment is closed, proven closed, and told when it is not | the same builder | the gap is opened on purpose in every way we know, and each one is told |
@@ -462,6 +462,7 @@ Seen, never asked.
 |---|---|
 | state | where in its life it is, and since when |
 | step | the one thing it waits for, in words, and until when it will wait |
+| trouble | what the last hand could not do, or absent |
 | until | when it ends, as a time and not as a length |
 | made | each thing that was made for it: its kind, its name there, and whether it was seen since |
 | enter | how to reach it, by reference; never a key |
@@ -586,7 +587,7 @@ flowchart TD
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
   close["close · 4<br/>a pod reaches what it declared and nothing else"]
-  environment["environment · 18<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
+  environment["environment · 16<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
   leave["leave · 0<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   abroad["abroad · 6<br/>an engenho that runs raises another in a cloud, and takes it down"]
@@ -682,8 +683,6 @@ flowchart TD
 
 ### environment: one declaration raises a whole environment, closed if it asks, and leaves nothing behind
 
-- ⚪ **an environment is one object and all of it is found from it**. One declaration, one owner, one mark on everything that was made for it.
-- ⚪ **what an environment needs next is decided in blue and touches nothing**. What is declared and what is seen go in, the next steps come out; thin hands in Rust do them.
 - ⚪ **the maker of environments is a pod and engenho runs without it**. It is installed as any chart is, and its kind comes with it. No environment code enters the binary.
 - ⚪ **a maker stopped at any step goes on where it was and makes nothing twice**. It is stopped after every step in turn, and the end is the same.
 - ⚪ **an environment that would pass its most is refused before it starts**. Machines, memory, time and money are added up from the declaration, before anything is made.
@@ -1124,6 +1123,8 @@ Each is held by a test of the same name.
 | hands | `nix:x86_64-linux=<closure>,aarch64-darwin=<closure>`: a node takes its own, and one that has none is passed over. |
 | hands | A closure that cannot be had is named, never waited for in silence. |
 | whole | What ships is known by name, and drafts stay out of it. |
+| makers | One declaration raises a namespace with its limits and its programs. Each carries the mark of the environment and is owned by it, and what stood there under the same name is not touched. When the one object goes, all of it goes. |
+| makers | What was declared and what was seen go in as text, and the next steps come out; the program is loaded with nothing it may reach. The same facts give the same steps through a whole life. |
 
 ## Layers
 
@@ -1139,6 +1140,7 @@ A crate may use its own layer and the ones it hears.
 | hands | pods running on this machine | engenho-kubelet | ground, settings, truth, seams, judgement |
 | faces | every way to ask: the Kubernetes API, the control API, MCP | engenho-apiserver, engenho-control-server, engenho-control-client, engenho-mcp | ground, settings, truth, seams, judgement |
 | whole | the daemon: every part constructed, started, watched and stopped | engenho-runtime, engenho | ground, settings, truth, seams, judgement, hands, faces |
+| makers | programs that ask engenho as any client does, and ship in no daemon | engenho-environment | ground, seams |
 | bench | oracles, generators and drafts that ship in no daemon | engenho-diff, engenho-oracle, engenho-kube-codegen, engenho-substrate-props, engenho-substrate-incubator, engenho-sui-typescape, engenho-fonte, engenho-fonte-cli | ground, settings, truth, seams, judgement, hands, faces, whole |
 
 ## Documents

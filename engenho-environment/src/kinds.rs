@@ -1,0 +1,229 @@
+//! The kinds a maker has hands for, each carried as the JSON it is.
+//!
+//! An object is handed on whole: a field this crate does not know, such as an
+//! owner, is neither read nor lost.
+
+use std::borrow::Cow;
+use std::marker::PhantomData;
+
+use engenho_types::client::{DeleteOptions, DeletePreconditions, KubeClient, ListOptions};
+use engenho_types::error::KubeError;
+use engenho_types::kind::{GroupVersionKind, GroupVersionResource, KubeResource, Scope};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::MARK;
+
+/// Where a kind is served.
+pub trait Known: Clone + Send + Sync + 'static {
+    /// Its group, version and kind.
+    const GVK: GroupVersionKind;
+    /// Its group, version and plural.
+    const GVR: GroupVersionResource;
+    /// Whether it is in a namespace.
+    const SCOPE: Scope;
+}
+
+/// One object of a kind.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(transparent, bound = "")]
+pub struct Thing<K> {
+    value: Value,
+    #[serde(skip)]
+    kind: PhantomData<K>,
+}
+
+impl<K> Thing<K> {
+    /// The object as the API holds it.
+    #[must_use]
+    pub const fn value(&self) -> &Value {
+        &self.value
+    }
+
+    /// The text at a JSON pointer, or none of it.
+    #[must_use]
+    pub fn text(&self, at: &str) -> &str {
+        self.value
+            .pointer(at)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
+    fn some(&self, at: &str) -> Option<&str> {
+        Some(self.text(at)).filter(|text| !text.is_empty())
+    }
+}
+
+impl<K> From<Value> for Thing<K> {
+    fn from(value: Value) -> Self {
+        Self {
+            value,
+            kind: PhantomData,
+        }
+    }
+}
+
+impl<K: Known> KubeResource for Thing<K> {
+    const GVK: GroupVersionKind = K::GVK;
+    const GVR: GroupVersionResource = K::GVR;
+    const SCOPE: Scope = K::SCOPE;
+
+    fn name(&self) -> Cow<'_, str> {
+        self.text("/metadata/name").into()
+    }
+
+    fn namespace(&self) -> Option<Cow<'_, str>> {
+        self.some("/metadata/namespace").map(Cow::from)
+    }
+
+    fn resource_version(&self) -> Option<Cow<'_, str>> {
+        self.some("/metadata/resourceVersion").map(Cow::from)
+    }
+}
+
+/// One thing that carries the mark of an environment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Found {
+    /// Its kind.
+    pub kind: String,
+    /// Where it is, unless it is in no namespace.
+    pub namespace: Option<String>,
+    /// What it is called there.
+    pub name: String,
+    /// Whether it says it is ready.
+    pub ready: bool,
+    /// Whether it was asked to go.
+    pub going: bool,
+    /// Which one it is, among all that ever had its name.
+    #[serde(skip)]
+    pub uid: String,
+}
+
+impl<K: Known> From<&Thing<K>> for Found {
+    fn from(thing: &Thing<K>) -> Self {
+        let ready =
+            |condition: &Value| condition["type"] == "Ready" && condition["status"] == "True";
+        Self {
+            kind: K::GVK.kind.to_owned(),
+            namespace: thing.some("/metadata/namespace").map(str::to_owned),
+            name: thing.text("/metadata/name").to_owned(),
+            ready: thing.value["status"]["conditions"]
+                .as_array()
+                .is_some_and(|all| all.iter().any(ready)),
+            going: thing.some("/metadata/deletionTimestamp").is_some(),
+            uid: thing.text("/metadata/uid").to_owned(),
+        }
+    }
+}
+
+async fn look_for<K: Known, C: KubeClient>(
+    client: &C,
+    uid: &str,
+    found: &mut Vec<Found>,
+) -> Result<(), KubeError> {
+    let marked = ListOptions {
+        label_selector: [MARK, "=", uid].concat(),
+        ..ListOptions::default()
+    };
+    let all = client.list::<Thing<K>>(None, &marked).await?;
+    let ours = |thing: &&Thing<K>| thing.value["metadata"]["labels"][MARK] == uid;
+    found.extend(all.items.iter().filter(ours).map(Found::from));
+    Ok(())
+}
+
+async fn make_one<K: Known, C: KubeClient>(client: &C, object: &Value) -> Result<(), KubeError> {
+    client
+        .create(&Thing::<K>::from(object.clone()))
+        .await
+        .map(drop)
+}
+
+async fn remove_one<K: Known, C: KubeClient>(client: &C, thing: &Found) -> Result<(), KubeError> {
+    let this_one = DeleteOptions {
+        preconditions: Some(DeletePreconditions {
+            uid: Some(thing.uid.clone()),
+            ..DeletePreconditions::default()
+        }),
+        ..DeleteOptions::default()
+    };
+    match client
+        .delete::<Thing<K>>(thing.namespace.as_deref(), &thing.name, &this_one)
+        .await
+    {
+        Err(KubeError::NotFound(_)) => Ok(()),
+        done => done,
+    }
+}
+
+macro_rules! kind {
+    ($(#[$doc:meta])* $name:ident $group:literal $resource:literal $scope:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug)]
+        pub struct $name;
+
+        impl Known for $name {
+            const GVK: GroupVersionKind = GroupVersionKind {
+                group: $group,
+                version: "v1",
+                kind: stringify!($name),
+            };
+            const GVR: GroupVersionResource = GroupVersionResource {
+                group: $group,
+                version: "v1",
+                resource: $resource,
+            };
+            const SCOPE: Scope = Scope::$scope;
+        }
+    };
+}
+
+macro_rules! made {
+    ($($name:ident $resource:literal $scope:ident),+ $(,)?) => {
+        $(kind!($name "" $resource $scope);)+
+
+        /// All that carries the mark `uid`, of every kind a maker makes.
+        pub(crate) async fn look<C: KubeClient>(
+            client: &C,
+            uid: &str,
+        ) -> Result<Vec<Found>, KubeError> {
+            let mut found = Vec::new();
+            $(look_for::<$name, C>(client, uid, &mut found).await?;)+
+            Ok(found)
+        }
+
+        pub(crate) async fn make<C: KubeClient>(
+            client: &C,
+            object: &Value,
+        ) -> Result<(), KubeError> {
+            match object["kind"].as_str().unwrap_or_default() {
+                $(stringify!($name) => make_one::<$name, C>(client, object).await,)+
+                other => Err(no_hands(other)),
+            }
+        }
+
+        pub(crate) async fn remove<C: KubeClient>(
+            client: &C,
+            thing: &Found,
+        ) -> Result<(), KubeError> {
+            match thing.kind.as_str() {
+                $(stringify!($name) => remove_one::<$name, C>(client, thing).await,)+
+                other => Err(no_hands(other)),
+            }
+        }
+    };
+}
+
+fn no_hands(kind: &str) -> KubeError {
+    KubeError::Encode(["this maker has no hands for the kind ", kind].concat())
+}
+
+kind!(
+    /// One declaration of a whole environment.
+    Environment "engenho.io" "environments" Cluster
+);
+
+made!(
+    Namespace "namespaces" Cluster,
+    ResourceQuota "resourcequotas" Namespaced,
+    Pod "pods" Namespaced,
+);

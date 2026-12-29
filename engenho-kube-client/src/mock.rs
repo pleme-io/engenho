@@ -209,6 +209,15 @@ impl KubeClient for MockKubeClient {
         serde_json::from_value(new_body).map_err(|e| KubeError::Decode(format!("mock decode: {e}")))
     }
 
+    async fn patch_status<R: KubeResource + Send + Sync + 'static>(
+        &self,
+        namespace: Option<&str>,
+        name: &str,
+        patch: &Patch,
+    ) -> Result<R, KubeError> {
+        self.patch(namespace, name, patch).await
+    }
+
     async fn delete<R: KubeResource + Send + Sync + 'static>(
         &self,
         namespace: Option<&str>,
