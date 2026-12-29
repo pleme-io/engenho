@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 100 | 105 | 5 | 0 |
+| 101 | 104 | 5 | 0 |
 
 ```mermaid
 flowchart LR
@@ -299,7 +299,7 @@ flowchart TD
   trial["trial · 3<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 3<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
-  inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
+  inception["inception · 8<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
@@ -342,7 +342,6 @@ flowchart TD
 
 ### inception: a system starts from nothing, and a second is introduced to it
 
-- ⚪ **the first engenho starts with nothing else running**. No bus, no registry, no other machine: it holds what it needs to serve and to run its first pod.
 - ⚪ **what binds systems is carried and needs no network to start**. The bus comes by hash, its charts already rendered, since engenho has no Helm engine of its own yet.
 - ⚪ **a system is made again from git and one sealed key**. Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.
 - ⚪ **a system is known by an id made from its founding key and a type it declares**. Nobody hands out numbers, and the list of types is open.
@@ -761,6 +760,7 @@ Each is held by a test of the same name.
 | truth | It is read from a view of the disk that no write touches, in pieces, and the file that names them comes last. |
 | truth | A machine with no store goes on from the newest whole copy, and gives no number twice; what came after the copy is lost. |
 | truth | What was kept stays on the disk for a declared time, in a store of records. A kind with light writes lists again: what was told and never kept is gone. |
+| truth | A machine with no network and one daemon serves the API and answers from its first pod, whose closure it carries. |
 | truth | A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides. |
 | judgement | One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order. |
 | truth | What members say of themselves goes from one to another by chance and is kept nowhere; a reader of the API never meets it. |

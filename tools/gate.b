@@ -71,6 +71,7 @@ def stages()
           two-versions-of-engenho-share-one-system-while-it-is-upgraded
           two-versions-serve-one-system-while-links-are-cut
           a-pod-on-one-machine-reaches-a-pod-on-another
+          the-first-engenho-starts-with-nothing-else-running
           cri-vm
           cri-vm-crio
         ]

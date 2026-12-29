@@ -526,6 +526,11 @@ def promises()
       ],
       [
         :truth,
+        "the first engenho starts with nothing else running",
+        "A machine with no network and one daemon serves the API and answers from its first pod, whose closure it carries."
+      ],
+      [
+        :truth,
         "what is held is changed only under its newest number",
         "A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides."
       ],

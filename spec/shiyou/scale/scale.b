@@ -564,7 +564,7 @@ def rungs()
     },
     {
       name: :inception,
-      owes: 9,
+      owes: 8,
       gives: "a system starts from nothing, and a second is introduced to it"
     },
     {
@@ -665,27 +665,21 @@ def owed()
       ],
       [
         :inception,
-        "the first engenho starts with nothing else running",
-        "No bus, no registry, no other machine: it holds what it needs to serve and to run its first pod.",
-        []
-      ],
-      [
-        :inception,
         "what binds systems is carried and needs no network to start",
         "The bus comes by hash, its charts already rendered, since engenho has no Helm engine of its own yet.",
-        ["the first engenho starts with nothing else running"]
+        []
       ],
       [
         :inception,
         "a system is made again from git and one sealed key",
         "Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.",
-        ["the first engenho starts with nothing else running"]
+        []
       ],
       [
         :inception,
         "a system is known by an id made from its founding key and a type it declares",
         "Nobody hands out numbers, and the list of types is open.",
-        ["the first engenho starts with nothing else running"]
+        []
       ],
       [
         :inception,

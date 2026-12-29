@@ -646,6 +646,11 @@
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
           };
+          the-first-engenho-starts-with-nothing-else-running = import ./nix/tests/the-first-engenho-starts-with-nothing-else-running.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
           native-outlive-vm = import ./nix/tests/native-outlive-vm.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
