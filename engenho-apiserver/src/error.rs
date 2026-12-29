@@ -94,7 +94,7 @@ pub enum ApiError {
     #[error("Apply failed with conflicts")]
     ApplyConflict(serde_json::Value),
     /// A LIST named a `resourceVersion` the store did not reach within
-    /// [`crate::list_floor::LIST_WAIT_FOR_REVISION`]. Rendered as upstream's
+    /// [`crate::list_floor::WAIT_FOR_REVISION`]. Rendered as upstream's
     /// `storage.NewTooLargeResourceVersionError`: 504, reason `Timeout`,
     /// message `Timeout: Too large resource version: N, current: M`,
     /// `details.causes = [ResourceVersionTooLarge]`,

@@ -280,6 +280,7 @@ mod tests {
             identity_key_path: data_dir.join("mesh").join("node.key"),
             seeds,
             seats: 3,
+            replaces: None,
         });
         config.fabric = Fabric::Quic {
             bind: "127.0.0.1:0".parse().unwrap(),
@@ -351,6 +352,7 @@ mod tests {
             identity_key_path: "/node.key".into(),
             seeds: vec!["127.0.0.1:7946".parse().unwrap()],
             seats: 3,
+            replaces: None,
         });
         assert_eq!(
             BootConfig::read(&config).map(|_| ()).unwrap_err(),

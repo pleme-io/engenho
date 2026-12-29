@@ -79,6 +79,7 @@ driver_names!(
     Leaving,
     Seats,
     Standing,
+    Replacing,
     Kubelet,
     HorizontalPodAutoscaler,
     Flux,

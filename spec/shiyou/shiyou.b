@@ -420,6 +420,21 @@ def promises()
         "The second follows and is given the one seat, and then the first goes. Asked to go while it is alone, it stays and serves."
       ],
       [
+        :engenho,
+        "logs and exec work whichever node holds the pod",
+        "The API reaches the kubelet of another machine over the mesh, where each has shown its key. A kubelet's port is open to its own machine alone."
+      ],
+      [
+        :engenho,
+        "a watch begun at one member goes on at another",
+        "One line of numbers behind every door. A member that is a moment behind the number it is given waits for it before it says anything."
+      ],
+      [
+        :engenho,
+        "a new machine is ready before the one it replaces is asked to go",
+        "One more is made, never one fewer, and an upgrade that stops half way is a whole system. The new machine names the one whose place it takes, and asks once."
+      ],
+      [
         :truth,
         "a new rule is written only when every member can read it",
         "Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place."

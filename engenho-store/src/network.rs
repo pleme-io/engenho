@@ -59,6 +59,20 @@ pub struct Standing {
 #[error("{0}")]
 pub struct TellFailed(pub String);
 
+/// Bytes both ways between this member and another.
+pub trait Duplex: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
+
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> Duplex for T {}
+
+/// A stream one member opened to another. Both have shown their key.
+pub type Carried = Box<dyn Duplex>;
+
+/// Takes the streams that other members open to this one.
+#[async_trait::async_trait]
+pub trait Receives: Send + Sync {
+    async fn receive(&self, from: RaftNodeId, stream: Carried);
+}
+
 pub type Forwarded = Result<ApplyResult, ForwardRefused>;
 
 /// The place in the log a member must have applied to hold everything that was
@@ -272,6 +286,24 @@ pub trait MeshNetwork: RaftNetworkFactory<TypeConfig> + Clone + Send + Sync + 's
     ) -> impl std::future::Future<Output = Result<Standing, TellFailed>> + Send {
         let _ = (peer, addr, me);
         std::future::ready(Err(TellFailed("this mesh network does not ask".into())))
+    }
+
+    /// Open a stream to whatever `peer` has listening for its fellow members.
+    fn through(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+    ) -> impl std::future::Future<Output = Result<Carried, TellFailed>> + Send {
+        let _ = (peer, addr);
+        std::future::ready(Err(TellFailed(
+            "this mesh network carries no streams".into(),
+        )))
+    }
+
+    /// Who takes the streams opened to this member. The first given stays.
+    fn received_by(&self, receives: Arc<dyn Receives>) -> bool {
+        let _ = receives;
+        false
     }
 
     /// Ask `peer` to lead from now on. It says whether it will try.

@@ -650,3 +650,249 @@ fn the_last_machine_that_holds_the_systems_key_stays() {
         member.stop();
     }
 }
+
+/// Everything the far side sends once a request for `path` was upgraded.
+fn upgraded(member: &Member, path: &str) -> String {
+    let token = std::fs::read_to_string(engenho_apiserver::PkiFile::AdminToken.path(&member.data))
+        .expect("the admin token");
+    let mut stream = TcpStream::connect(member.api).expect("the API answers");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("a bound");
+    let head = [
+        ["GET ", path, " HTTP/1.1"].concat(),
+        "host: engenho".to_string(),
+        "connection: Upgrade".to_string(),
+        "upgrade: websocket".to_string(),
+        "sec-websocket-version: 13".to_string(),
+        "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==".to_string(),
+        "sec-websocket-protocol: v5.channel.k8s.io".to_string(),
+        ["authorization: Bearer ", token.trim()].concat(),
+    ]
+    .join("\r\n");
+    stream
+        .write_all([&head, "\r\n\r\n"].concat().as_bytes())
+        .expect("send");
+    let mut said = Vec::new();
+    let mut some = [0u8; 4096];
+    while let Ok(n @ 1..) = stream.read(&mut some) {
+        said.extend_from_slice(&some[..n]);
+        if String::from_utf8_lossy(&said).contains("\"status\":") {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&said).into_owned()
+}
+
+#[test]
+fn logs_and_exec_work_whichever_node_holds_the_pod() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (one, two, _) = one_and_a_claimed_two(root.path());
+    for node in ["one", "two"] {
+        one.make(
+            PODS,
+            &serde_json::json!({
+                "apiVersion": "v1", "kind": "Pod", "metadata": { "name": ["on-", node].concat() },
+                "spec": {
+                    "nodeName": node,
+                    "containers": [{ "name": "c", "image": "nix:/nix/store/a-c" }]
+                }
+            }),
+        );
+        for member in [&one, &two] {
+            let pod = [PODS, "/on-", node].concat();
+            until("it runs", || {
+                member.sees(&pod)["status"]["phase"] == "Running"
+            });
+            let log = member.ask("GET", &[&pod, "/log"].concat(), "");
+            assert!(
+                log.starts_with("HTTP/1.1 200") && log.contains(" log line"),
+                "the log of a pod on {node}: {log}"
+            );
+            let refused = member.ask("GET", &[&pod, "/log?container=none"].concat(), "");
+            assert!(!refused.starts_with("HTTP/1.1 200"), "{refused}");
+            let ran = upgraded(member, &[&pod, "/exec?command=true&stdout=true"].concat());
+            assert!(
+                ran.starts_with("HTTP/1.1 101") && ran.contains("Success"),
+                "a command in a pod on {node}: {ran}"
+            );
+        }
+    }
+    two.stop();
+    one.stop();
+}
+
+/// What a watch from `version` tells of the maps called `w-…` in `seconds`:
+/// what happened, to which, at which version.
+fn watched(member: &Member, version: &str, seconds: u32) -> Vec<(String, String, String)> {
+    events(member, MAPS, version, seconds)
+        .iter()
+        .map(|event| {
+            let text = |at: &str| {
+                event
+                    .pointer(at)
+                    .and_then(|t| t.as_str())
+                    .map(str::to_owned)
+            };
+            let name = text("/object/metadata/name").unwrap_or_default();
+            (
+                text("/type").expect("a type"),
+                name,
+                version_of(&event["object"]),
+            )
+        })
+        .filter(|(_, name, _)| name.starts_with("w-"))
+        .collect()
+}
+
+/// Every event of a watch on `list` from `version`, for `seconds`.
+fn events(member: &Member, list: &str, version: &str, seconds: u32) -> Vec<serde_json::Value> {
+    let path = [
+        list,
+        "?watch=true&resourceVersion=",
+        version,
+        "&timeoutSeconds=",
+        &seconds.to_string(),
+    ]
+    .concat();
+    let answer = member.ask("GET", &path, "");
+    assert!(
+        answer.starts_with("HTTP/1.1 200") && !answer.contains("\"ERROR\""),
+        "from {version}: {answer}"
+    );
+    answer
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).expect("an event"))
+        .collect()
+}
+
+fn version_of(object: &serde_json::Value) -> String {
+    object["metadata"]["resourceVersion"]
+        .as_str()
+        .expect("a version")
+        .to_owned()
+}
+
+#[test]
+fn a_watch_begun_at_one_member_goes_on_at_another() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (one, two, at) = one_and_a_claimed_two(root.path());
+    let three = Member::start(root.path(), "three", free_address(), &[at]);
+    let began = version_of(&one.sees(MAPS));
+    for (n, member) in [&one, &two, &three, &one].into_iter().enumerate() {
+        member.make(MAPS, &config_map(&["w-", &n.to_string()].concat()));
+    }
+    let all = watched(&one, &began, 2);
+    let names: Vec<&str> = all.iter().map(|(_, name, _)| name.as_str()).collect();
+    assert_eq!(names, ["w-0", "w-1", "w-2", "w-3"]);
+    for member in [&two, &three] {
+        assert_eq!(
+            watched(member, &all[1].2, 2),
+            all[2..],
+            "nothing lost or told twice"
+        );
+    }
+
+    for n in 0..5 {
+        let made = one.make(MAPS, &config_map(&["w-new-", &n.to_string()].concat()));
+        assert_eq!(
+            watched(&two, &version_of(&made), 1),
+            [],
+            "two is at most a moment behind, and says nothing twice"
+        );
+    }
+
+    let_go(&two, "one");
+    until_gone(&two, "one");
+    for member in [&two, &three] {
+        let told = watched(member, &all[1].2, 2);
+        assert_eq!(told[..2], all[2..], "whoever leads now, the numbers go on");
+        assert_eq!(told.len(), 7);
+    }
+    for member in [one, two, three] {
+        member.stop();
+    }
+}
+
+#[test]
+fn a_new_machine_is_ready_before_the_one_it_replaces_is_asked_to_go() {
+    let root = tempfile::tempdir().expect("tempdir");
+    engenho_apiserver::load_or_generate_ca(root.path()).expect("the system's CA");
+    let at = free_address();
+    let one = Member::start(root.path(), "one", at, &[]);
+    let two = Member::start(root.path(), "two", free_address(), &[at]);
+    let began = version_of(&one.sees(NODES));
+    one.make(
+        NODES,
+        &serde_json::json!({
+            "apiVersion": "v1", "kind": "Node",
+            "metadata": { "name": "three" }, "spec": { "unschedulable": true }
+        }),
+    );
+    let pki = engenho_apiserver::PkiFile::dir(root.path());
+    let keys = serde_json::json!({
+        "ca_cert_path": pki.join("ca.crt"), "ca_key_path": pki.join("ca.key"),
+        "replaces": "one",
+    });
+    let three = Member::start_with(root.path(), "three", free_address(), &[at], &keys);
+    let of_three = [NODES, "/three"].concat();
+    until("the new machine says why the old one stays", || {
+        two.sees(&of_three)["metadata"]["annotations"]["engenho.io/replacing-waits-for"]
+            .as_str()
+            .is_some_and(|said| said.contains("cordoned"))
+    });
+    let old = one.sees(&[NODES, "/one"].concat());
+    assert!(old["metadata"]["deletionTimestamp"].is_null(), "{old}");
+    one.make(MAPS, &config_map("half-way-it-is-a-whole-system"));
+
+    cordon(&two, "three", false);
+    until_gone(&two, "one");
+    let mut ready = false;
+    let mut asked = false;
+    for event in events(&two, NODES, &began, 2) {
+        let node = &event["object"];
+        match node["metadata"]["name"].as_str() {
+            Some("three") => {
+                ready = node["status"]["conditions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|said| said["type"] == "Ready" && said["status"] == "True");
+            }
+            Some("one") if !node["metadata"]["deletionTimestamp"].is_null() => {
+                assert!(ready, "asked to go before the new machine was ready");
+                asked = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(asked, "the watch tells of the old machine being asked");
+    until("it is written down whose place it took", || {
+        two.sees(&of_three)["metadata"]["annotations"]["engenho.io/replaced"] == "one"
+    });
+    until_writes(&three, "after-the-old-one-went");
+    one.stop();
+
+    let again = Member::start_with(
+        &root.path().join("again"),
+        "one",
+        free_address(),
+        &[two.mesh],
+        &serde_json::json!({
+            "ca_cert_path": pki.join("ca.crt"), "ca_key_path": pki.join("ca.key"),
+        }),
+    );
+    let mesh = three.mesh;
+    three.stop();
+    let three = Member::start_with(root.path(), "three", mesh, &[two.mesh], &keys);
+    until_seats(&two, &[("one", true), ("two", true), ("three", true)]);
+    let later = two.sees(&[NODES, "/one"].concat());
+    assert!(
+        later["metadata"]["deletionTimestamp"].is_null(),
+        "a later machine of that name is another machine: {later}"
+    );
+    for member in [again, two, three] {
+        member.stop();
+    }
+}

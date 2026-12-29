@@ -175,7 +175,7 @@ impl engenho_kubelet::server::KubeletApi for LoopbackPods {
         _: &str,
         _: &str,
         _: &engenho_kubelet::backend::LogOptions,
-    ) -> Result<String, String> {
+    ) -> Result<engenho_kubelet::backend::LogRead, String> {
         Err("not routed here".into())
     }
     async fn pods(&self) -> Value {

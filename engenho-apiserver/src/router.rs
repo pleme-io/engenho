@@ -2058,6 +2058,16 @@ async fn watch_response(
     let requested: ResumePoint = p.resume_point()?;
     let initial = p.watch_initial_events()?;
     let mut from = requested;
+    if let ResumePoint::At(floor) = requested {
+        // A client that comes from another member may be a moment ahead of
+        // this one. Whether it is still ahead after the wait is judged below.
+        let _ = crate::list_floor::await_revision(
+            h.as_ref(),
+            floor,
+            crate::list_floor::WAIT_FOR_REVISION,
+        )
+        .await;
+    }
 
     // ── initial state as events (streaming lists, K8s 1.27 ──
     // ── `sendInitialEvents`, and the legacy watch it defaults to) ──

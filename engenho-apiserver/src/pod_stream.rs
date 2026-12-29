@@ -293,6 +293,54 @@ pub async fn dial_kubelet_with(
     target: &PodStreamTarget,
     bearer: Option<&str>,
 ) -> Result<PodStreamUpstream, ApiError> {
+    let request = kubelet_request(authority, target, bearer)?;
+    let (ws, response) = tokio_tungstenite::connect_async(request)
+        .await
+        .map_err(|e| upstream_error(authority, target, e))?;
+    Ok(upstream_of(ws, &response))
+}
+
+/// [`dial_kubelet`] over a stream that is open already, to the kubelet of
+/// `node`.
+///
+/// # Errors
+///
+/// As [`dial_kubelet`].
+pub async fn dial_kubelet_over<S>(
+    stream: S,
+    node: &str,
+    target: &PodStreamTarget,
+) -> Result<PodStreamUpstream, ApiError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+{
+    let request = kubelet_request(node, target, None)?;
+    let (ws, response) = tokio_tungstenite::client_async(request, stream)
+        .await
+        .map_err(|e| upstream_error(node, target, e))?;
+    Ok(upstream_of(ws, &response))
+}
+
+fn upstream_of(
+    frames: impl FrameDuplex + 'static,
+    response: &tungstenite::handshake::client::Response,
+) -> PodStreamUpstream {
+    let protocol = response
+        .headers()
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    PodStreamUpstream {
+        protocol,
+        frames: Box::new(frames),
+    }
+}
+
+fn kubelet_request(
+    authority: &str,
+    target: &PodStreamTarget,
+    bearer: Option<&str>,
+) -> Result<tungstenite::handshake::client::Request, ApiError> {
     let url = format!("ws://{authority}{}", target.kubelet_path());
     let mut request = url
         .as_str()
@@ -310,18 +358,7 @@ pub async fn dial_kubelet_with(
             .map_err(|e| ApiError::Internal(format!("kubelet bearer token: {e}")))?;
         request.headers_mut().insert(header::AUTHORIZATION, value);
     }
-    let (ws, response) = tokio_tungstenite::connect_async(request)
-        .await
-        .map_err(|e| upstream_error(authority, target, e))?;
-    let protocol = response
-        .headers()
-        .get(header::SEC_WEBSOCKET_PROTOCOL)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    Ok(PodStreamUpstream {
-        protocol,
-        frames: Box::new(ws),
-    })
+    Ok(request)
 }
 
 fn upstream_error(authority: &str, target: &PodStreamTarget, e: tungstenite::Error) -> ApiError {

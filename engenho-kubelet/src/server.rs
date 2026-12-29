@@ -44,7 +44,7 @@ use axum::routing::get;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
-use crate::backend::{ExecOutcome, LogOptions};
+use crate::backend::{ExecOutcome, LogOptions, LogRead};
 use crate::exec_channel::{
     Channel, FrameError, SUBPROTOCOL_V4, SUBPROTOCOL_V5, decode_from_client, encode, parse_resize,
 };
@@ -68,7 +68,7 @@ pub trait KubeletApi: Send + Sync + 'static {
         pod: &str,
         container: &str,
         opts: &LogOptions,
-    ) -> Result<String, String>;
+    ) -> Result<LogRead, String>;
 
     /// Every pod this kubelet is managing, as a `v1.PodList`.
     async fn pods(&self) -> serde_json::Value;
@@ -130,6 +130,9 @@ pub struct LogQuery {
     #[serde(default)]
     pub previous: bool,
     pub since_seconds: Option<u64>,
+    pub since_time: Option<String>,
+    /// Where the read before this one ended, as its answer said.
+    pub from_byte: Option<u64>,
 }
 
 impl LogQuery {
@@ -146,10 +149,16 @@ impl LogQuery {
         LogOptions {
             tail: self.tail_lines,
             timestamps: self.timestamps,
-            from_byte: None,
-            since: self.since_seconds.and_then(|s| {
-                std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(s))
-            }),
+            from_byte: self.from_byte,
+            since: self
+                .since_time
+                .as_deref()
+                .and_then(engenho_types::time::parse_rfc3339_system_time)
+                .or_else(|| {
+                    self.since_seconds.and_then(|s| {
+                        std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(s))
+                    })
+                }),
         }
     }
 }
@@ -251,7 +260,13 @@ async fn container_logs(
         .container_logs(&namespace, &pod, &container, &q.to_options())
         .await
     {
-        Ok(body) => (StatusCode::OK, body).into_response(),
+        Ok(read) => {
+            let cursor = [(
+                engenho_types::pod::LOG_CURSOR_HEADER,
+                read.cursor.to_string(),
+            )];
+            (StatusCode::OK, cursor, read.text).into_response()
+        }
         // The reason travels in the body: kubectl prints it verbatim, and
         // it is the only thing an operator sees.
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
@@ -759,14 +774,17 @@ mod tests {
             pod: &str,
             container: &str,
             opts: &LogOptions,
-        ) -> Result<String, String> {
+        ) -> Result<LogRead, String> {
             if pod == "missing" {
                 return Err("pod not found".to_string());
             }
-            Ok(format!(
-                "{namespace}/{pod}/{container} tail={:?} ts={}",
-                opts.tail, opts.timestamps
-            ))
+            Ok(LogRead {
+                text: format!(
+                    "{namespace}/{pod}/{container} tail={:?} ts={}",
+                    opts.tail, opts.timestamps
+                ),
+                cursor: opts.from_byte.unwrap_or(0) + 7,
+            })
         }
         async fn pods(&self) -> serde_json::Value {
             serde_json::json!({ "kind": "PodList", "items": [{ "metadata": { "name": "a" } }] })

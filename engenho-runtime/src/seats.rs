@@ -154,8 +154,8 @@ impl Seats {
     }
 }
 
-fn is_ready(node: &Value) -> bool {
-    find_ready_condition(node).is_some_and(|ready| ready["status"] == "True")
+pub(crate) fn is_ready(of: &Value) -> bool {
+    find_ready_condition(of).is_some_and(|ready| ready["status"] == "True")
 }
 
 impl DeclaresReads for Seats {

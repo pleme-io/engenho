@@ -1252,7 +1252,7 @@ impl ResourceHandler for StoreBackedHandler {
 
     async fn read_the_newest(&self) -> Result<(), ApiError> {
         self.store
-            .read_the_newest(crate::list_floor::LIST_WAIT_FOR_REVISION)
+            .read_the_newest(crate::list_floor::WAIT_FOR_REVISION)
             .await
             .map_err(|refused| {
                 ApiError::ServiceUnavailable(format!(

@@ -5,6 +5,7 @@ let
   old = [ "ant" "bee" "cat" ];
   new = [ "dog" "eel" "fox" ];
   members = old ++ new;
+  replaces = lib.listToAttrs (lib.zipListsWith lib.nameValuePair new old);
 
   daemon = engenho: engenho.packages.${pkgs.stdenv.hostPlatform.system}.default;
 
@@ -38,7 +39,7 @@ let
           caKeyPath = "/var/lib/shared-ca/ca.key";
           identityKeyPath = "/var/lib/engenho-mesh/node.key";
           seeds = lib.optionals (name != "ant") (map (mesh nodes) (lib.remove name members));
-        };
+        } // lib.optionalAttrs (replaces ? ${name}) { replaces = replaces.${name}; };
         fabric.quic.bind = mesh nodes name;
         runtime = {
           nodeName = name;
@@ -171,18 +172,15 @@ pkgs.testers.runNixOSTest {
             raise
 
     here = ["ant", "bee", "cat"]
+    replaced = json.loads('${builtins.toJSON (lib.mapAttrsToList (comes: goes: [ goes comes ]) replaces)}')
     writes_through(here)
     client.succeed("touch /root/kept.jsonl; systemd-run --unit=client $(readlink -f $(command -v client))")
     writes_go_on()
-    for goes, comes in [("ant", "dog"), ("bee", "eel"), ("cat", "fox")]:
+    for goes, comes in replaced:
         with subtest(f"{comes} comes, and {goes} goes after"):
             start(comes)
-            here.append(comes)
-            settled(MACHINE[comes], here, 3)
-            writes_through(here)
-            writes_go_on()
-            here.remove(goes)
-            MACHINE[comes].succeed(K + f"delete node {goes} --wait=false")
+            writes_through([*here, comes])
+            here = [comes, *(name for name in here if name != goes)]
             settled(MACHINE[comes], here, 3)
             MACHINE[goes].wait_until_succeeds("test -e /var/lib/engenho-mesh/let-go", timeout=120)
             MACHINE[goes].shutdown()

@@ -58,8 +58,8 @@ impl KubeletApi for Api {
         _p: &str,
         _c: &str,
         _o: &engenho_kubelet::backend::LogOptions,
-    ) -> Result<String, String> {
-        Ok(String::new())
+    ) -> Result<engenho_kubelet::backend::LogRead, String> {
+        Ok(engenho_kubelet::backend::LogRead::default())
     }
     async fn pods(&self) -> serde_json::Value {
         serde_json::json!({})

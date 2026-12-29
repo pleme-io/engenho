@@ -382,6 +382,39 @@ impl Drop for OwnedStreams {
     }
 }
 
+/// Serve HTTP on one stream that is open already, until it closes.
+pub async fn serve_stream<Io, S, B>(io: Io, service: S)
+where
+    Io: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: tower_service::Service<
+            hyper::Request<Incoming>,
+            Response = hyper::Response<B>,
+            Error = Infallible,
+        > + Clone
+        + Send
+        + 'static,
+    S::Future: Send + 'static,
+    B: hyper::body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn StdError + Send + Sync>>,
+{
+    let streams = OwnedStreams(Streams::new());
+    let (_never, stop) = stop_channel();
+    // A set of one: letting go of this future ends the connection with it.
+    let mut one = tokio::task::JoinSet::new();
+    one.spawn(connection(
+        io,
+        (),
+        Plain,
+        move |_: &Io, (): &()| service.clone(),
+        stop,
+        streams.0.clone(),
+    ));
+    if let Some(Err(why)) = one.join_next().await {
+        tracing::warn!(error = %why, "a carried connection ended badly");
+    }
+}
+
 /// One connection, from handshake to close.
 async fn connection<Io, A, H, F, S, B>(
     io: Io,

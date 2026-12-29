@@ -32,6 +32,7 @@ fn node(
         identity_key_path: data_dir.join("mesh").join("node.key"),
         seeds,
         seats: 3,
+        replaces: None,
     });
     cfg.fabric = Fabric::Quic {
         bind: "127.0.0.1:0".parse().unwrap(),

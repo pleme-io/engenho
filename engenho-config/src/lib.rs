@@ -307,6 +307,15 @@ impl EngenhoConfig {
             ));
         }
 
+        if let Some(shared) = &self.cluster.shared
+            && shared.replaces.as_ref() == Some(&self.runtime.node_name)
+        {
+            return Err(ConfigError::InvalidField {
+                field: "cluster.shared.replaces".into(),
+                reason: "a machine cannot take its own place".into(),
+            });
+        }
+
         // Cross-section: quorum-requiring consensus needs >=3 nodes.
         if matches!(
             self.revoada.topology.strategy,

@@ -106,6 +106,25 @@ impl LogQuery {
 }
 
 impl LogQuery {
+    /// What a kubelet is asked for this read.
+    fn kubelet_path(&self, namespace: &str, pod: &str) -> String {
+        let container = self.container.as_deref().unwrap_or_default();
+        let since = self
+            .since
+            .and_then(engenho_types::time::system_time_to_rfc3339_nano);
+        let asked: Vec<(String, String)> = [
+            ("tailLines", self.tail_lines.map(|n| n.to_string())),
+            ("timestamps", self.timestamps.then(|| "true".to_owned())),
+            ("sinceTime", since),
+            ("fromByte", self.from_byte.map(|n| n.to_string())),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?)))
+        .collect();
+        let path = ["/containerLogs", namespace, pod, container].join("/");
+        [path.as_str(), "?", &crate::pod_stream::query_of(&asked)].concat()
+    }
+
     /// Resolve `sinceSeconds` / `sinceTime` against `now` into
     /// [`Self::since`]. Call once, after [`Self::admit`].
     pub fn resolve_since(&mut self, now: std::time::SystemTime) {
@@ -142,6 +161,68 @@ pub fn truncate_to(mut text: String, limit: Option<u64>) -> String {
         text.truncate(cut);
     }
     text
+}
+
+/// How long the kubelet of another node may take over one read.
+const READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Read a log from the kubelet of `node`, over a stream that is open already.
+///
+/// # Errors
+///
+/// [`ApiError::BadRequest`] with the kubelet's own words when it refuses,
+/// [`ApiError::ServiceUnavailable`] when it does not answer.
+pub async fn read_log_over<S>(
+    stream: S,
+    node: &str,
+    namespace: &str,
+    name: &str,
+    query: &LogQuery,
+) -> Result<LogChunk, ApiError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+{
+    let away = |why: String| {
+        ApiError::ServiceUnavailable(format!("the log of {namespace}/{name} on {node}: {why}"))
+    };
+    let asked = async {
+        let io = hyper_util::rt::TokioIo::new(stream);
+        let (mut kubelet, connection) = hyper::client::conn::http1::handshake(io)
+            .await
+            .map_err(|e| away(e.to_string()))?;
+        let mut open = tokio::task::JoinSet::new();
+        open.spawn(connection);
+        let request = axum::http::Request::get(query.kubelet_path(namespace, name))
+            .header(axum::http::header::HOST, "kubelet")
+            .body(axum::body::Body::empty())
+            .map_err(|e| away(e.to_string()))?;
+        let answer = kubelet
+            .send_request(request)
+            .await
+            .map_err(|e| away(e.to_string()))?;
+        let (head, body) = answer.into_parts();
+        let body = axum::body::to_bytes(axum::body::Body::new(body), usize::MAX)
+            .await
+            .map_err(|e| away(e.to_string()))?;
+        let text = String::from_utf8_lossy(&body).into_owned();
+        if head.status == axum::http::StatusCode::BAD_REQUEST {
+            return Err(ApiError::BadRequest(text));
+        }
+        let cursor = head
+            .headers
+            .get(engenho_types::pod::LOG_CURSOR_HEADER)
+            .and_then(|at| at.to_str().ok()?.parse().ok());
+        match cursor {
+            Some(cursor) if head.status.is_success() => Ok(LogChunk { text, cursor }),
+            _ => Err(away(format!(
+                "its kubelet answered {}: {text}",
+                head.status
+            ))),
+        }
+    };
+    tokio::time::timeout(READ_WITHIN, asked)
+        .await
+        .unwrap_or_else(|_| Err(away(format!("no answer in {READ_WITHIN:?}"))))
 }
 
 /// The in-process Pod-log reader the apiserver's Pod handler delegates to.

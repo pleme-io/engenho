@@ -17,7 +17,7 @@ use engenho_store::HeldAge;
 use crate::error::ApiError;
 use crate::field_validation::Warnings;
 use crate::handler::ResourceHandler;
-use crate::list_floor::{LIST_WAIT_FOR_REVISION, await_revision};
+use crate::list_floor::{WAIT_FOR_REVISION, await_revision};
 use crate::params::{ListWatchParams, ResumePoint};
 
 /// The age from which an answer is called old in words.
@@ -48,7 +48,7 @@ pub(crate) async fn stand(
         return Ok(HeldAge::Newest);
     }
     if let ResumePoint::At(floor) = p.resume_point()? {
-        await_revision(h.as_ref(), floor, LIST_WAIT_FOR_REVISION).await?;
+        await_revision(h.as_ref(), floor, WAIT_FOR_REVISION).await?;
     } else if p.asks_for_the_newest() && newest == NewestReads::Majority {
         h.read_the_newest().await?;
         return Ok(HeldAge::Newest);

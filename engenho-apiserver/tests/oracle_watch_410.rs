@@ -25,10 +25,10 @@
 //!
 //! ## Where engenho differs on purpose
 //!
-//! A watch whose revision is ahead of the store is refused at once with an
-//! in-band 410 (T3.9a, `watch_start.rs`); upstream accepts a plain one and
-//! makes a watch-list wait 3 s for a 504. Every row about a watch ahead of
-//! the store is a declared deviation. A LIST ahead of the store waits and
+//! A watch whose revision is still ahead of the store after 3 s is refused
+//! with an in-band 410 (T3.9a, `watch_start.rs`); upstream accepts a plain one
+//! at once and answers a watch-list with a 504. Every row about a watch the
+//! store does not reach is a declared deviation. A LIST ahead of the store waits and
 //! answers upstream's 504 (`list_floor.rs`), and its row agrees.
 
 mod watch_oracle;
@@ -201,13 +201,8 @@ const DEVIATIONS: &[Deviation] = &[
     },
     Deviation {
         case: "future_rv.plain_watch_ahead_of_cache_is_accepted_without_504",
-        why: "T3.9a (watch_start.rs): a watch ahead of the store is refused at once with an \
+        why: "T3.9a (watch_start.rs): a watch the store does not reach in 3 s is refused with an \
               in-band 410, never attached and left silent",
-    },
-    Deviation {
-        case: "future_rv.watchlist_succeeds_when_cache_catches_up_within_timeout",
-        why: "T3.9a (watch_start.rs): engenho refuses a watch-list ahead of the store at once \
-              rather than waiting up to 3 s for it",
     },
     Deviation {
         case: "future_rv.events_up_to_requested_rv_are_suppressed",
@@ -217,13 +212,13 @@ const DEVIATIONS: &[Deviation] = &[
     },
     Deviation {
         case: "future_rv.periodic_bookmarks_suppressed_until_cache_passes_rv",
-        why: "T3.9a (watch_start.rs): a watch ahead of the store is refused at once, so no \
+        why: "T3.9a (watch_start.rs): a watch the store does not reach in 3 s is refused, so no \
               bookmark is ever due",
     },
     Deviation {
         case: "future_rv.watchlist_blocks_3s_then_504_too_large",
-        why: "T3.9a (watch_start.rs): engenho refuses a watch-list ahead of the store at once \
-              with an in-band 410 Expired, which both clients relist on; upstream waits 3 s and \
+        why: "T3.9a (watch_start.rs): engenho refuses a watch-list the store does not reach in 3 s \
+              with an in-band 410 Expired, which both clients relist on; upstream \
               sends 504, which kube-rs keeps re-watching",
     },
     Deviation {
@@ -570,7 +565,7 @@ async fn answer(case: &Case) -> Answer {
             let c = Cluster::boot(Bookmarks::Production).await;
             json!({"outcome": outcome(&c.watch("resourceVersion=abc").await)})
         }
-        // ── ahead of the store: engenho refuses at once (deviations) ──
+        // ── ahead of the store: engenho refuses after 3 s (deviations) ──
         "future_rv.plain_watch_ahead_of_cache_is_accepted_without_504" => {
             let c = history(5, &[], Bookmarks::Production).await;
             json!({"outcome": outcome(&c.watch(&plain_from(6)).await)})
@@ -578,12 +573,15 @@ async fn answer(case: &Case) -> Answer {
         "future_rv.watchlist_succeeds_when_cache_catches_up_within_timeout" => {
             let c = Cluster::boot(Bookmarks::Production).await;
             c.advance_to(100).await;
-            let w = c
-                .watch(
-                    "resourceVersion=105&sendInitialEvents=true\
-                     &resourceVersionMatch=NotOlderThan&allowWatchBookmarks=true&timeoutSeconds=1",
-                )
-                .await;
+            let watch = c.watch(
+                "resourceVersion=105&sendInitialEvents=true\
+                 &resourceVersionMatch=NotOlderThan&allowWatchBookmarks=true&timeoutSeconds=1",
+            );
+            let catches_up = async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                c.advance_to(105).await;
+            };
+            let (w, ()) = tokio::join!(watch, catches_up);
             json!({"outcome": outcome(&w)})
         }
         "future_rv.events_up_to_requested_rv_are_suppressed" => {

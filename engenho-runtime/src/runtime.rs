@@ -64,6 +64,7 @@ use crate::node_lease::NodeLease;
 use crate::node_registration::{HostOwned, Member, register_node};
 use crate::panics::PanicCounter;
 use crate::publish::{KubeconfigTarget, PublishRecord, SkipReason};
+use crate::reach::{ForMembers, Reach};
 use crate::rebind::serve_rebinding;
 use crate::release::{BootFailed, BootUnwind, StoreReleased};
 use crate::runtime_health::RuntimeHealthSource;
@@ -644,6 +645,7 @@ impl Runtime {
             }),
             door_tls,
         );
+        store.received_by(Arc::new(ForMembers(Arc::downgrade(&parts.kubelet))));
         store.guarded_by(Arc::new(
             engenho_controllers::controller_admission::StatusAdmission::new(&parts.admission),
         ));
@@ -1524,6 +1526,7 @@ impl engenho_controllers::event_recorder::EventStore for MeshEventStore {
 /// from the new one.
 struct KubeletLogReader {
     kubelet: KubeletSlot,
+    reach: Reach,
 }
 
 /// The kubelet HTTP surface's view of the kubelet, held WEAKLY.
@@ -1538,11 +1541,17 @@ struct KubeletLogReader {
 /// A dropped kubelet then answers with a REASON rather than a hang or a
 /// panic: the surface is gone because the node is shutting down, and that
 /// is exactly what a client should be told.
-struct WeakKubeletApi {
+pub(crate) struct WeakKubeletApi {
     kubelet: std::sync::Weak<Kubelet>,
 }
 
 impl WeakKubeletApi {
+    pub(crate) fn of(kubelet: &Arc<Kubelet>) -> Self {
+        Self {
+            kubelet: Arc::downgrade(kubelet),
+        }
+    }
+
     fn get(&self) -> Result<Arc<Kubelet>, String> {
         self.kubelet
             .upgrade()
@@ -1558,7 +1567,7 @@ impl engenho_kubelet::server::KubeletApi for WeakKubeletApi {
         pod: &str,
         container: &str,
         opts: &LogOptions,
-    ) -> Result<String, String> {
+    ) -> Result<engenho_kubelet::backend::LogRead, String> {
         engenho_kubelet::server::KubeletApi::container_logs(
             self.get()?.as_ref(),
             namespace,
@@ -1660,6 +1669,11 @@ impl engenho_apiserver::PodLogReader for KubeletLogReader {
         name: &str,
         query: &engenho_apiserver::LogQuery,
     ) -> Result<engenho_apiserver::LogChunk, engenho_apiserver::ApiError> {
+        if let Some(node) = self.reach.node_of(namespace, name).await
+            && let Some(stream) = self.reach.to(&node).await?
+        {
+            return engenho_apiserver::read_log_over(stream, &node, namespace, name, query).await;
+        }
         let opts = LogOptions {
             tail: query.tail_lines,
             timestamps: query.timestamps,
@@ -1813,14 +1827,13 @@ fn kubelet_token() -> Arc<str> {
 /// The Pod streaming relay: resolves the pod's node to a kubelet address and
 /// dials it over the kubelet's own WebSocket protocol, even on this node.
 struct KubeletStreamProxy {
-    store: Arc<StoreMesh>,
-    local_node: String,
+    reach: Reach,
     local_kubelet: KubeletEndpoint,
 }
 
 impl KubeletStreamProxy {
     async fn authority(&self, node: &str) -> Result<String, engenho_apiserver::ApiError> {
-        if node == self.local_node {
+        if node == self.reach.here {
             let Some(bound) = self.local_kubelet.load_full() else {
                 return Err(engenho_apiserver::ApiError::ServiceUnavailable(format!(
                     "the kubelet listener on node {node} is not bound"
@@ -1838,6 +1851,7 @@ impl KubeletStreamProxy {
             return Ok(SocketAddr::new(ip, bound.port()).to_string());
         }
         let Some(live) = self
+            .reach
             .store
             .get(&crate::node_registration::node_key(node))
             .await
@@ -1866,6 +1880,9 @@ impl engenho_apiserver::PodStreamProxy for KubeletStreamProxy {
                 target.namespace, target.pod
             )));
         };
+        if let Some(stream) = self.reach.to(node).await? {
+            return engenho_apiserver::dial_kubelet_over(stream, node, target).await;
+        }
         let authority = self.authority(node).await?;
         engenho_apiserver::dial_kubelet_with(&authority, target, Some(kubelet_token().as_ref()))
             .await
@@ -4167,9 +4184,17 @@ impl Parts {
         })
     }
 
+    fn reach(&self) -> Reach {
+        Reach {
+            store: self.store.clone(),
+            here: self.boot.node_name.clone(),
+        }
+    }
+
     fn log_reader(&self) -> Arc<KubeletLogReader> {
         Arc::new(KubeletLogReader {
             kubelet: self.kubelet.clone(),
+            reach: self.reach(),
         })
     }
 
@@ -4177,8 +4202,7 @@ impl Parts {
     /// listener of the pod's node.
     fn stream_proxy(&self) -> Arc<KubeletStreamProxy> {
         Arc::new(KubeletStreamProxy {
-            store: self.store.clone(),
-            local_node: self.boot.node_name.clone(),
+            reach: self.reach(),
             local_kubelet: self.kubelet_endpoint.clone(),
         })
     }
@@ -4531,6 +4555,17 @@ impl Parts {
                     store.clone(),
                     self.kubelet.clone(),
                     self.ended.clone(),
+                ),
+            ),
+            Driver::Replacing => self.watch(
+                driver,
+                crate::replacing::Replacing::new(
+                    store.clone(),
+                    self.boot.node_name.clone(),
+                    self.boot
+                        .membership
+                        .shared()
+                        .and_then(|shared| shared.replaces.clone()),
                 ),
             ),
             // Kubelet: bound Pod → container via the backend.
@@ -5458,11 +5493,11 @@ mod tests {
         // node_manifests (21 → 22), node_lifecycle (22 → 23), and hpa
         // (23 → 24, LEAVES.md EH1), cert_renewal (24 → 25), flux
         // (25 → 26, NATIVE-GITOPS.md), resource_quota (26 → 27), and
-        // leaving, seats and standing (27 → 30, JOINING.md).
+        // leaving, seats, standing and replacing (27 → 31, JOINING.md).
         // Every driver in the catalog is on in this config, so it is also the
         // catalog's size.
-        assert_eq!(running_drivers(&rt), 30);
-        assert_eq!(Driver::ALL.len(), 30);
+        assert_eq!(running_drivers(&rt), 31);
+        assert_eq!(Driver::ALL.len(), 31);
         rt.shutdown().await.unwrap();
     }
 
@@ -5675,8 +5710,10 @@ mod tests {
             .await
             .expect("the published endpoint is the one the kubelet listens on");
         let remote = KubeletStreamProxy {
-            store: store.clone(),
-            local_node: "node-B".into(),
+            reach: Reach {
+                store: store.clone(),
+                here: "node-B".into(),
+            },
             local_kubelet: KubeletEndpoint::default(),
         };
         assert_eq!(remote.authority("node-A").await.unwrap(), bound.to_string());
@@ -5812,11 +5849,11 @@ mod tests {
     #[tokio::test]
     async fn disabling_service_routing_drops_one_driver() {
         // Gating works: turning off enable.service_routing removes exactly
-        // one spawned driver (30 → 29).
+        // one spawned driver (31 → 30).
         let mut cfg = ephemeral_test_config();
         cfg.controllers.enable.service_routing = false;
         let rt = Runtime::start(cfg).await.unwrap();
-        assert_eq!(running_drivers(&rt), 29);
+        assert_eq!(running_drivers(&rt), 30);
         assert!(
             rt.children()
                 .get(Child::Driver(Driver::ServiceRouting))
@@ -5898,6 +5935,7 @@ mod tests {
             Driver::Leaving => vec![file!("engenho-runtime/src/leaving.rs")],
             Driver::Seats => vec![file!("engenho-runtime/src/seats.rs")],
             Driver::Standing => vec![file!("engenho-runtime/src/standing.rs")],
+            Driver::Replacing => vec![file!("engenho-runtime/src/replacing.rs")],
             Driver::Kubelet => vec![file!("engenho-kubelet/src/kubelet.rs")],
             Driver::HorizontalPodAutoscaler => vec![file!("engenho-controllers/src/hpa.rs")],
             Driver::Flux => vec![file!("engenho-runtime/src/flux.rs")],

@@ -120,10 +120,10 @@ pub use pki::{
     parse_client_cert,
 };
 pub use pki_files::PkiFile;
-pub use pod_logs::{LogChunk, LogQuery, PodLogReader};
+pub use pod_logs::{LogChunk, LogQuery, PodLogReader, read_log_over};
 pub use pod_stream::{
     PodStreamKind, PodStreamProxy, PodStreamTarget, PodStreamUpstream, dial_kubelet,
-    dial_kubelet_with, kubelet_authority_of_node,
+    dial_kubelet_over, dial_kubelet_with, kubelet_authority_of_node,
 };
 pub use router::{BatchProtobuf, RouterState, build};
 pub use scale::{

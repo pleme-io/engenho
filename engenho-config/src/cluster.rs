@@ -131,6 +131,10 @@ pub struct SharedCluster {
     /// the rest hold the same history and follow.
     #[serde(default = "SharedCluster::default_seats")]
     pub seats: u8,
+    /// The machine whose place this one takes, by its node name. It is asked
+    /// to go once this one is ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
 }
 
 impl SharedCluster {

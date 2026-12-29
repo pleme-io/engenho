@@ -40,20 +40,19 @@
 //!
 //! ## Ahead of the store: a deliberate deviation
 //!
-//! kube-apiserver v1.34 does not refuse a watch whose revision is ahead of
-//! its cache. A plain watch is accepted at once and sends nothing until the
-//! cache passes the revision; only a `sendInitialEvents` watch waits (3 s)
-//! and then ends with an in-band `504 Timeout` (cause
-//! `ResourceVersionTooLarge`). engenho refuses both at once with the 410
-//! above (T3.9a): it reads the store itself rather than a cache fed from it,
-//! so a revision it has not reached is more likely one from a history it no
-//! longer holds (a restore, a replay that renumbered revisions) than one it
-//! is about to reach, and accepting it would leave that client's cache
-//! silently stale. The cost falls on a replica that is merely behind: its
-//! client relists where upstream's would have waited. The oracle rows that
-//! disagree are declared deviations in `tests/oracle_watch_410.rs`. A LIST
-//! ahead of the store, by contrast, waits and answers upstream's 504
-//! ([`crate::list_floor`]).
+//! A watch ahead of the store waits up to
+//! [`crate::list_floor::WAIT_FOR_REVISION`] for it, as a LIST does: a client
+//! that goes on at another member names a revision this one is about to reach.
+//! What is still ahead then is refused with the 410 above (T3.9a). It is more
+//! likely from a history the store no longer holds (a restore, a replay that
+//! renumbered revisions), and accepting it would leave that client's cache
+//! silently stale.
+//!
+//! kube-apiserver v1.34 never refuses a plain watch: it is accepted at once
+//! and sends nothing until the cache passes the revision. A
+//! `sendInitialEvents` watch waits 3 s and then ends with an in-band
+//! `504 Timeout` (cause `ResourceVersionTooLarge`). The oracle rows that
+//! disagree are declared deviations in `tests/oracle_watch_410.rs`.
 //!
 //! [`WatchRefusal`] has no `IntoResponse` and no conversion into
 //! [`ApiError`](crate::ApiError), so the router cannot render one as an HTTP status by

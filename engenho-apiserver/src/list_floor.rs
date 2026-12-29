@@ -15,7 +15,7 @@
 //! `watchCache.WaitUntilFreshAndGetList`). client-go's reflector recognises
 //! that cause and relists with no `resourceVersion`; kube-rs lists with none
 //! by default. [`await_revision`] does the same: it waits up to
-//! [`LIST_WAIT_FOR_REVISION`] for the store to reach `N`, and otherwise
+//! [`WAIT_FOR_REVISION`] for the store to reach `N`, and otherwise
 //! returns the [`TooLargeResourceVersion`] the router renders as that 504.
 //!
 //! ## What is sealed, and how
@@ -36,9 +36,9 @@ use engenho_store::Revision;
 use crate::handler::ResourceHandler;
 use crate::params::{ResumePoint, TooLargeResourceVersion};
 
-/// How long a LIST waits for the store to reach the `resourceVersion` it
-/// named: kube-apiserver's `blockTimeout`.
-pub const LIST_WAIT_FOR_REVISION: Duration = Duration::from_secs(3);
+/// How long a LIST or a WATCH waits for the store to reach the
+/// `resourceVersion` it named: kube-apiserver's `blockTimeout`.
+pub const WAIT_FOR_REVISION: Duration = Duration::from_secs(3);
 
 /// `details.retryAfterSeconds` on the 504: kube-apiserver's
 /// `resourceVersionTooHighRetrySeconds`.

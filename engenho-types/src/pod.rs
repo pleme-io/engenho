@@ -1,5 +1,8 @@
 use serde_json::{Map, Value};
 
+/// On a kubelet's answer with a log: where the next read of a follow resumes.
+pub const LOG_CURSOR_HEADER: &str = "engenho-log-cursor";
+
 pub fn stamp_birth_status(body: &mut Value) {
     let qos = qos_class(body.get("spec"));
     let Some(obj) = body.as_object_mut() else {

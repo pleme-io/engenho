@@ -88,6 +88,30 @@ sequenceDiagram
 | It cannot reach anybody | ✅ it stays as it is: silence does not mean it was let go |
 | It starts again | ❌ `this machine was let go by the system`; an empty `data_dir`, a new key and a new claim let it in |
 
+## Replace one
+
+Give the new machine `cluster.shared.replaces: <node name of the old one>`. It
+joins, and asks the old one to go once it can do what that one did.
+
+```mermaid
+sequenceDiagram
+  participant N as the new machine
+  participant L as the leader
+  participant O as the old machine
+  N->>L: joins, and holds the whole history
+  N->>N: ready, and every daemon of the old one is ready here
+  N->>L: delete the Node of the old one
+  L->>O: seen off, as above
+```
+
+| When | |
+| --- | --- |
+| The new one is not ready, or cordoned | ⏳ both stay; `engenho.io/replacing-waits-for` on its Node says what it waits for |
+| A daemon of the old one does not fit the new one | ⏳ the same; delete the old Node by hand to go on without it |
+| Another machine is leaving | ⏳ one goes at a time |
+| The new one dies on the way | ✅ the old one was not asked: the system is whole |
+| The old one went | `engenho.io/replaced` on the new Node. A later machine of that name stays |
+
 ## Who votes
 
 Nobody is named a voter. The leader gives the seats out and moves them.

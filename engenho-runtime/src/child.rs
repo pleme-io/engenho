@@ -128,6 +128,7 @@ engenho_controllers::closed_enum! {
         Leaving,
         Seats,
         Standing,
+        Replacing,
         Kubelet,
         HorizontalPodAutoscaler,
         Flux,
@@ -199,6 +200,7 @@ impl Driver {
             | Self::NodeManifests
             | Self::CertRenewal
             | Self::Standing
+            | Self::Replacing
             | Self::Kubelet => Placement::EveryNode,
         }
     }
@@ -236,6 +238,7 @@ impl Driver {
             Self::Leaving => "leaving",
             Self::Seats => "seats",
             Self::Standing => "standing",
+            Self::Replacing => "replacing",
             Self::Kubelet => "kubelet",
             Self::HorizontalPodAutoscaler => "hpa",
             Self::Flux => "flux",
@@ -266,6 +269,7 @@ impl Driver {
             | Self::Seats
             // What it learned is asked again, and the end is the runtime's.
             | Self::Standing
+            | Self::Replacing
             // Since when each quota was left alone; losing it costs a second.
             | Self::ResourceQuota
             // Its only memory is a skip cache; losing it costs one full pass.
@@ -327,6 +331,7 @@ impl Driver {
             | Self::Leaving
             | Self::Seats
             | Self::Standing
+            | Self::Replacing
             | Self::Flux
             | Self::Kubelet => None,
         }
@@ -662,6 +667,7 @@ impl Child {
                 | Driver::Leaving
                 | Driver::Seats
                 | Driver::Standing
+                | Driver::Replacing
                 | Driver::Scheduler
                 | Driver::NetworkPolicy
                 | Driver::Flux

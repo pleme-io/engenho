@@ -1197,7 +1197,7 @@ async fn a_list_ahead_of_a_store_that_stays_behind_is_a_504_too_large() {
         .await
         .unwrap();
     assert!(
-        started.elapsed() >= engenho_apiserver::list_floor::LIST_WAIT_FOR_REVISION,
+        started.elapsed() >= engenho_apiserver::list_floor::WAIT_FOR_REVISION,
         "the LIST waited before it gave up"
     );
     assert_eq!(resp.status(), reqwest::StatusCode::GATEWAY_TIMEOUT);

@@ -26,8 +26,8 @@ use crate::format::{Format, Readers};
 use crate::lease::{Lease, Noting};
 use crate::light_road::{self, LightRoad, NewsGate};
 use crate::network::{
-    ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, RpcRequest, Standing,
-    TellFailed,
+    Carried, ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, Receives,
+    RpcRequest, Standing, TellFailed,
 };
 use crate::owned_task::{OwnedTask, TaskStop};
 use crate::pagination::PageAtRevision;
@@ -370,6 +370,11 @@ pub(crate) trait Registration: Send + Sync {
     ) -> BoxFuture<'_, Result<Standing, TellFailed>>;
 
     fn stand(&self, peer: RaftNodeId, addr: String) -> BoxFuture<'_, Result<bool, TellFailed>>;
+
+    fn through(&self, peer: RaftNodeId, addr: String)
+    -> BoxFuture<'_, Result<Carried, TellFailed>>;
+
+    fn received_by(&self, receives: Arc<dyn Receives>) -> bool;
 }
 
 /// Answers what one member asks another and the store knows nothing of.
@@ -437,6 +442,18 @@ impl<N: MeshNetwork> Registration for N {
 
     fn stand(&self, peer: RaftNodeId, addr: String) -> BoxFuture<'_, Result<bool, TellFailed>> {
         Box::pin(MeshNetwork::stand(self, peer, addr))
+    }
+
+    fn through(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+    ) -> BoxFuture<'_, Result<Carried, TellFailed>> {
+        Box::pin(MeshNetwork::through(self, peer, addr))
+    }
+
+    fn received_by(&self, receives: Arc<dyn Receives>) -> bool {
+        MeshNetwork::received_by(self, receives)
     }
 }
 
@@ -1050,6 +1067,25 @@ impl StoreMesh {
     /// The store owns it, so it must not own the store.
     pub fn answered_by(&self, answers: Arc<dyn Answers>) -> bool {
         self.answers.set(answers).is_ok()
+    }
+
+    /// Who takes the streams other members open to this one. The first given
+    /// stays, and it must not own the store.
+    pub fn received_by(&self, receives: Arc<dyn Receives>) -> bool {
+        self.router.received_by(receives)
+    }
+
+    /// Open a stream to `member`, to whoever takes them there.
+    ///
+    /// # Errors
+    ///
+    /// It is no other member, it cannot be reached, or it takes none.
+    pub async fn through(&self, member: RaftNodeId) -> Result<Carried, TellFailed> {
+        let addr = light_road::members_but(&self.raft, self.node_id)
+            .into_iter()
+            .find_map(|(node, addr)| (node == member).then_some(addr))
+            .ok_or_else(|| TellFailed(format!("{member} is no other member")))?;
+        self.router.through(member, addr).await
     }
 
     /// The answer of the first member that has one, the leader asked first.

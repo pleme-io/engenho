@@ -579,12 +579,12 @@ def rungs()
     },
     {
       name: :join,
-      owes: 10,
+      owes: 9,
       gives: "a second machine joins with the binary we ship"
     },
     {
       name: :reach,
-      owes: 4,
+      owes: 3,
       gives: "pods on two machines are one system to each other"
     },
     {name: :leave, owes: 8, gives: "machines come and go and nothing is lost"},
@@ -594,7 +594,7 @@ def rungs()
       gives: "the system buys and returns its own machines"
     },
     {name: :warm, owes: 5, gives: "room is ready before it is needed"},
-    {name: :renew, owes: 6, gives: "a chart changes what machines are made of"},
+    {name: :renew, owes: 5, gives: "a chart changes what machines are made of"},
     {
       name: :span,
       owes: 21,
@@ -1007,12 +1007,6 @@ def owed()
       ],
       [
         :join,
-        "a watch begun at one member goes on at another",
-        "One line of numbers behind every door: this is what makes many engenhos look like one etcd.",
-        []
-      ],
-      [
-        :join,
         "a member takes the history from any other and not only from the leader",
         "So the leader sends to the seats alone, and a large system costs it no more than a small one.",
         []
@@ -1033,12 +1027,6 @@ def owed()
         :reach,
         "a pod on a Mac is held to its access",
         "Today it runs as the daemon and sees what the daemon sees; Linux holds it already.",
-        []
-      ],
-      [
-        :reach,
-        "logs and exec work whichever node holds the pod",
-        "The API finds the node, and the node knows it is the API asking.",
         []
       ],
       [
@@ -1241,18 +1229,9 @@ def owed()
       ],
       [
         :renew,
-        "a new machine is ready before the one it replaces is asked to go",
-        "One more is made, never one fewer, and an upgrade that stops half way is a whole system.",
-        []
-      ],
-      [
-        :renew,
         "no client is refused while a whole system is upgraded",
         "Reads, writes, watches and requests to a service go on through every step, and the judge reads the record.",
-        [
-          "a watch begun at one member goes on at another",
-          "a reclaimed machine leaves no gap in any service that can move"
-        ]
+        ["a reclaimed machine leaves no gap in any service that can move"]
       ],
       [
         :span,

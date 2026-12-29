@@ -21,8 +21,8 @@ use crate::command::LoggedCommand;
 use crate::format::Format;
 use crate::mesh_join::{Doorkeeper, JoinAnswer, JoinGate, JoinRequest, Sealed};
 use crate::network::{
-    ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, ReadIndex, RpcEnvelope,
-    RpcRequest, Standing, TellFailed, remote_answer,
+    Carried, ForwardRefused, Forwarded, LearnerAsk, LearnerVerdict, MeshNetwork, ReadIndex,
+    Receives, RpcEnvelope, RpcRequest, Standing, TellFailed, remote_answer,
 };
 use crate::owned_task::OwnedTask;
 use crate::peer_table::{Peer, PeerTable, PeerTableError};
@@ -38,13 +38,33 @@ const FORWARD_TTL: Duration = Duration::from_secs(30);
 enum OutFrame<'a> {
     Raft(&'a RpcEnvelope),
     Join(&'a Sealed),
+    Through,
 }
 
 #[derive(Deserialize)]
 enum InFrame {
     Raft(RpcEnvelope),
     Join(Sealed),
+    Through,
 }
+
+/// What a connection is for. Each has its own, so a stream that is held open
+/// takes no room from the calls the system lives by.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Lane {
+    Calls,
+    Streams,
+}
+
+const LANES: [Lane; 2] = [Lane::Calls, Lane::Streams];
+
+/// A stream may be silent for longer than an idle connection is kept.
+const STREAMS_KEPT_BY: Duration = Duration::from_secs(10);
+
+/// How long a stream outlives the machine that opened it being let go.
+const LET_GO_SEEN: Duration = Duration::from_secs(1);
+
+const CARRIED_AT_ONCE: usize = 64 << 10;
 
 #[derive(Debug)]
 struct Anyone;
@@ -148,7 +168,8 @@ struct Inner {
     table: Option<Arc<PeerTable>>,
     gate: Option<JoinGate>,
     door: Arc<std::sync::OnceLock<Arc<dyn Doorkeeper>>>,
-    connections: Mutex<HashMap<RaftNodeId, quinn::Connection>>,
+    receives: Arc<std::sync::OnceLock<Arc<dyn Receives>>>,
+    connections: Mutex<HashMap<(RaftNodeId, Lane), quinn::Connection>>,
     accept: Mutex<Option<OwnedTask>>,
     follow: Mutex<Option<OwnedTask>>,
 }
@@ -215,6 +236,7 @@ impl QuicRouter {
                 table,
                 gate,
                 door: Arc::default(),
+                receives: Arc::default(),
                 connections: Mutex::new(HashMap::new()),
                 accept: Mutex::new(None),
                 follow: Mutex::new(None),
@@ -263,8 +285,11 @@ impl QuicRouter {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&node);
-        if let Some(conn) = self.inner.connections.lock().await.remove(&node) {
-            conn.close(0u32.into(), b"revoked");
+        let mut connections = self.inner.connections.lock().await;
+        for conn in LANES.map(|lane| connections.remove(&(node, lane))) {
+            if let Some(conn) = conn {
+                conn.close(0u32.into(), b"revoked");
+            }
         }
     }
 
@@ -303,8 +328,9 @@ impl QuicRouter {
         &self,
         target: RaftNodeId,
         addr: &str,
+        lane: Lane,
     ) -> std::io::Result<quinn::Connection> {
-        if let Some(conn) = self.inner.connections.lock().await.get(&target)
+        if let Some(conn) = self.inner.connections.lock().await.get(&(target, lane))
             && conn.close_reason().is_none()
         {
             return Ok(conn.clone());
@@ -319,14 +345,16 @@ impl QuicRouter {
             pin::client_config(&self.inner.identity, vec![pin]).map_err(std::io::Error::other)?;
         tls.alpn_protocols = vec![ALPN.to_vec()];
         let crypto = QuicClientConfig::try_from(tls).map_err(std::io::Error::other)?;
+        let mut config = quinn::ClientConfig::new(Arc::new(crypto));
+        if lane == Lane::Streams {
+            let mut transport = quinn::TransportConfig::default();
+            transport.keep_alive_interval(Some(STREAMS_KEPT_BY));
+            config.transport_config(Arc::new(transport));
+        }
         let conn = self
             .inner
             .endpoint
-            .connect_with(
-                quinn::ClientConfig::new(Arc::new(crypto)),
-                addr,
-                pin::CERT_NAME,
-            )
+            .connect_with(config, addr, pin::CERT_NAME)
             .map_err(std::io::Error::other)?
             .await
             .map_err(std::io::Error::other)?;
@@ -334,12 +362,12 @@ impl QuicRouter {
             .connections
             .lock()
             .await
-            .insert(target, conn.clone());
+            .insert((target, lane), conn.clone());
         Ok(conn)
     }
 
-    async fn forget(&self, target: RaftNodeId) {
-        self.inner.connections.lock().await.remove(&target);
+    async fn forget(&self, target: RaftNodeId, lane: Lane) {
+        self.inner.connections.lock().await.remove(&(target, lane));
     }
 
     pub async fn follow(
@@ -524,10 +552,28 @@ struct Serving {
     peers: Arc<Peers>,
     gate: Option<JoinGate>,
     door: Arc<std::sync::OnceLock<Arc<dyn Doorkeeper>>>,
+    receives: Arc<std::sync::OnceLock<Arc<dyn Receives>>>,
     spki: Spki,
 }
 
 impl QuicRouter {
+    async fn asked<T: DeserializeOwned>(
+        &self,
+        peer: RaftNodeId,
+        addr: String,
+        what: &RpcEnvelope,
+    ) -> Result<T, TellFailed> {
+        let network = QuicNetwork {
+            target: peer,
+            addr,
+            router: self.clone(),
+        };
+        network
+            .call::<T, ForwardRefused>(what, FORWARD_TTL)
+            .await
+            .map_err(|e| TellFailed(e.to_string()))
+    }
+
     async fn ask_the_leader<T: serde::de::DeserializeOwned>(
         &self,
         leader: RaftNodeId,
@@ -555,6 +601,7 @@ impl MeshNetwork for QuicRouter {
             peers: Arc::clone(&self.inner.peers),
             gate: self.inner.gate.clone(),
             door: Arc::clone(&self.inner.door),
+            receives: Arc::clone(&self.inner.receives),
             spki: self.spki(),
         });
         let task = OwnedTask::spawn(accept(endpoint, serving));
@@ -585,27 +632,11 @@ impl MeshNetwork for QuicRouter {
     }
 
     async fn tell(&self, peer: RaftNodeId, addr: String, news: News) -> Result<Heard, TellFailed> {
-        let network = QuicNetwork {
-            target: peer,
-            addr,
-            router: self.clone(),
-        };
-        network
-            .call::<Heard, ForwardRefused>(&RpcEnvelope::Tell(news), FORWARD_TTL)
-            .await
-            .map_err(|e| TellFailed(e.to_string()))
+        self.asked(peer, addr, &RpcEnvelope::Tell(news)).await
     }
 
     async fn reads(&self, peer: RaftNodeId, addr: String) -> Result<Format, TellFailed> {
-        let network = QuicNetwork {
-            target: peer,
-            addr,
-            router: self.clone(),
-        };
-        network
-            .call::<Format, ForwardRefused>(&RpcEnvelope::Reads, FORWARD_TTL)
-            .await
-            .map_err(|e| TellFailed(e.to_string()))
+        self.asked(peer, addr, &RpcEnvelope::Reads).await
     }
 
     async fn ask(
@@ -614,15 +645,7 @@ impl MeshNetwork for QuicRouter {
         addr: String,
         question: String,
     ) -> Result<String, TellFailed> {
-        let network = QuicNetwork {
-            target: peer,
-            addr,
-            router: self.clone(),
-        };
-        network
-            .call::<String, ForwardRefused>(&RpcEnvelope::Ask(question), FORWARD_TTL)
-            .await
-            .map_err(|e| TellFailed(e.to_string()))
+        self.asked(peer, addr, &RpcEnvelope::Ask(question)).await
     }
 
     async fn standing(
@@ -631,27 +654,35 @@ impl MeshNetwork for QuicRouter {
         addr: String,
         me: RaftNodeId,
     ) -> Result<Standing, TellFailed> {
-        let network = QuicNetwork {
-            target: peer,
-            addr,
-            router: self.clone(),
-        };
-        network
-            .call::<Standing, ForwardRefused>(&RpcEnvelope::Standing(me), FORWARD_TTL)
-            .await
-            .map_err(|e| TellFailed(e.to_string()))
+        self.asked(peer, addr, &RpcEnvelope::Standing(me)).await
     }
 
     async fn stand(&self, peer: RaftNodeId, addr: String) -> Result<bool, TellFailed> {
-        let network = QuicNetwork {
-            target: peer,
-            addr,
-            router: self.clone(),
+        self.asked(peer, addr, &RpcEnvelope::Stand).await
+    }
+
+    async fn through(&self, peer: RaftNodeId, addr: String) -> Result<Carried, TellFailed> {
+        let opened = async {
+            let conn = self.connection(peer, &addr, Lane::Streams).await?;
+            let (mut send, mut recv) = conn.open_bi().await.map_err(std::io::Error::other)?;
+            let frame = serde_json::to_vec(&OutFrame::Through).map_err(std::io::Error::other)?;
+            write_frame(&mut send, &frame).await?;
+            let taken: Result<(), String> = serde_json::from_slice(&read_frame(&mut recv).await?)
+                .map_err(std::io::Error::other)?;
+            taken.map_err(std::io::Error::other)?;
+            Ok::<Carried, std::io::Error>(Box::new(tokio::io::join(recv, send)))
         };
-        network
-            .call::<bool, ForwardRefused>(&RpcEnvelope::Stand, FORWARD_TTL)
-            .await
-            .map_err(|e| TellFailed(e.to_string()))
+        let failed = match tokio::time::timeout(ASK_TTL, opened).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => format!("no answer from node {peer} in {ASK_TTL:?}"),
+        };
+        self.forget(peer, Lane::Streams).await;
+        Err(TellFailed(failed))
+    }
+
+    fn received_by(&self, receives: Arc<dyn Receives>) -> bool {
+        self.inner.receives.set(receives).is_ok()
     }
 }
 
@@ -688,10 +719,22 @@ async fn serve_stream(
     serving: Arc<Serving>,
     caller: Spki,
 ) {
-    let answered = async {
+    let asked = async {
         let request = read_frame(&mut recv).await?;
-        let frame: InFrame = serde_json::from_slice(&request).map_err(std::io::Error::other)?;
+        serde_json::from_slice::<InFrame>(&request).map_err(std::io::Error::other)
+    };
+    let frame = match asked.await {
+        Ok(InFrame::Through) => return carry(send, recv, &serving, caller).await,
+        Ok(frame) => frame,
+        Err(e) => {
+            tracing::debug!(%e, "a mesh stream asked for nothing known here");
+            let _ = send.reset(1u32.into());
+            return;
+        }
+    };
+    let answered = async {
         let reply = match frame {
+            InFrame::Through => return Err(std::io::Error::other("it is carried, not answered")),
             // Who was let go may still ask for itself, and for nothing else.
             InFrame::Raft(asks @ RpcEnvelope::Standing(node)) if node == caller.mesh_node_id() => {
                 asks.deliver(&serving.inbox).await?
@@ -710,6 +753,40 @@ async fn serve_stream(
     if let Err(e) = answered.await {
         tracing::debug!(%e, "mesh stream ended without a reply");
         let _ = send.reset(1u32.into());
+    }
+}
+
+/// Hand the stream to whoever takes it here, for as long as its opener is a
+/// member.
+async fn carry(
+    mut send: quinn::SendStream,
+    recv: quinn::RecvStream,
+    serving: &Serving,
+    caller: Spki,
+) {
+    let takes = match serving.receives.get() {
+        _ if !serving.peers.admits(&caller) => Err("the caller is no member"),
+        Some(takes) => Ok(takes),
+        None => Err("nothing takes a stream here"),
+    };
+    let Ok(said) = serde_json::to_vec(&takes.as_ref().map(|_| ())) else {
+        return;
+    };
+    let (Ok(()), Ok(takes)) = (write_frame(&mut send, &said).await, takes) else {
+        return;
+    };
+    let (theirs, mut ours) = tokio::io::duplex(CARRIED_AT_ONCE);
+    let mut stream = tokio::io::join(recv, send);
+    let served = takes.receive(caller.mesh_node_id(), Box::new(theirs));
+    let moved = tokio::io::copy_bidirectional(&mut stream, &mut ours);
+    let let_go = async {
+        while serving.peers.admits(&caller) {
+            tokio::time::sleep(LET_GO_SEEN).await;
+        }
+    };
+    tokio::select! {
+        ((), _) = async { tokio::join!(served, moved) } => {}
+        () = let_go => tracing::info!(%caller, "a stream ended with the membership of its opener"),
     }
 }
 
@@ -836,7 +913,7 @@ impl QuicNetwork {
             .map_err(|e| RPCError::Network(NetworkError::new(&e)))?;
         let conn = self
             .router
-            .connection(self.target, &self.addr)
+            .connection(self.target, &self.addr, Lane::Calls)
             .await
             .map_err(|e| RPCError::Unreachable(Unreachable::new(&e)))?;
         let exchange = async {
@@ -853,7 +930,7 @@ impl QuicNetwork {
                 std::io::Error::other(format!("no reply from node {} in {ttl:?}", self.target))
             }
         };
-        self.router.forget(self.target).await;
+        self.router.forget(self.target, Lane::Calls).await;
         Err(RPCError::Network(NetworkError::new(&failed)))
     }
 }
@@ -965,6 +1042,51 @@ mod tests {
             1,
             "only the pinned peer's vote arrived"
         );
+    }
+
+    struct SaysBack;
+
+    #[async_trait::async_trait]
+    impl Receives for SaysBack {
+        async fn receive(&self, from: RaftNodeId, mut stream: Carried) {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let _ = stream.write_u64(from).await;
+            while let Ok(byte) = stream.read_u8().await {
+                if stream.write_u8(byte + 1).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stream_is_carried_for_a_member_and_ends_when_it_is_let_go() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (a, b, stranger) = (bound(), bound(), bound());
+        let (one, two) = (a.spki().mesh_node_id(), b.spki().mesh_node_id());
+        let at = b.local_addr().unwrap().to_string();
+        let _inbox = serving(&b, two).await;
+        for router in [&a, &stranger] {
+            router.admit(two, b.spki());
+        }
+        b.admit(one, a.spki());
+        let refused = |answer: Result<Carried, TellFailed>| answer.err().unwrap().0;
+        let why = refused(a.through(two, at.clone()).await);
+        assert!(why.contains("nothing takes a stream here"), "{why}");
+        assert!(b.received_by(Arc::new(SaysBack)));
+
+        let mut stream = a.through(two, at.clone()).await.unwrap();
+        assert_eq!(stream.read_u64().await.unwrap(), one, "it knows who asks");
+        for byte in [1, 7] {
+            stream.write_u8(byte).await.unwrap();
+            assert_eq!(stream.read_u8().await.unwrap(), byte + 1);
+        }
+        assert!(stranger.through(two, at.clone()).await.is_err());
+
+        b.revoke(one).await;
+        let ended = tokio::time::timeout(LET_GO_SEEN * 5, stream.read_u8()).await;
+        assert!(ended.expect("it was cut").is_err());
+        assert!(a.through(two, at).await.is_err());
     }
 
     #[tokio::test]

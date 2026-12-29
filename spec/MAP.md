@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 72 | 131 | 10 | 0 |
+| 75 | 128 | 10 | 0 |
 
 ```mermaid
 flowchart LR
@@ -302,12 +302,12 @@ flowchart TD
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
-  join["join · 10<br/>a second machine joins with the binary we ship"]
-  reach["reach · 4<br/>pods on two machines are one system to each other"]
+  join["join · 9<br/>a second machine joins with the binary we ship"]
+  reach["reach · 3<br/>pods on two machines are one system to each other"]
   leave["leave · 8<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
-  renew["renew · 6<br/>a chart changes what machines are made of"]
+  renew["renew · 5<br/>a chart changes what machines are made of"]
   span["span · 21<br/>many systems answer as one, and a namespace can move between them"]
   reshape["reshape · 8<br/>a system is split, joined to another or redrawn while it serves"]
   split["split · 4<br/>one system writes faster than one log allows"]
@@ -321,7 +321,6 @@ flowchart TD
   breathe --> warm
   breathe --> renew
   boot --> renew
-  join --> renew
   inception --> span
   bind --> span
   join --> span
@@ -411,7 +410,6 @@ flowchart TD
 - ⚪ **an engenho belongs to one system or to none**. It is let go by one before it asks another, and what it ran is given back first.
 - ⚪ **one life of a tie is tried for engenhos and for systems**. Joining a system and becoming a neighbour are the same five states in one piece of code.
 - ⚪ **an engenho with an old history is emptied before it is let in**. A store from another system is never read as this one's.
-- ⚪ **a watch begun at one member goes on at another**. One line of numbers behind every door: this is what makes many engenhos look like one etcd.
 - ⚪ **a member takes the history from any other and not only from the leader**. So the leader sends to the seats alone, and a large system costs it no more than a small one.
 
 ### reach: pods on two machines are one system to each other
@@ -419,7 +417,6 @@ flowchart TD
 - ⚪ **a pod on one machine reaches a pod on another**. Each node has its own range of addresses, and the ranges are routed.
 - ⚪ **a service name resolves on every node**. The system's DNS runs in the shipped binary.
 - ⚪ **a pod on a Mac is held to its access**. Today it runs as the daemon and sees what the daemon sees; Linux holds it already.
-- ⚪ **logs and exec work whichever node holds the pod**. The API finds the node, and the node knows it is the API asking.
 
 ### leave: machines come and go and nothing is lost
 
@@ -463,7 +460,6 @@ flowchart TD
 - ⚪ **every ground a system can stand on starts and ends cleanly**. Given, tended and own are each raised and taken down on the simulated cloud.
 - ⚪ **a system on its own ground cannot remove what it stands on**. To delete or replace the ground takes a hand from outside.
 - ⚪ **a new image takes one machine before it takes the rest**. The first must be ready and stay ready; the image before it is kept.
-- ⚪ **a new machine is ready before the one it replaces is asked to go**. One more is made, never one fewer, and an upgrade that stops half way is a whole system.
 - ⚪ **no client is refused while a whole system is upgraded**. Reads, writes, watches and requests to a service go on through every step, and the judge reads the record.
 
 ### span: many systems answer as one, and a namespace can move between them
@@ -779,6 +775,9 @@ Each is held by a test of the same name.
 | engenho | The new voter has caught up before it is counted, and a leader that leaves names the next one, which leads before the old seat is gone. |
 | engenho | Every machine of the older one is replaced by one of the newer, one by one, while a client writes: both take its writes, and none that was promised is lost. |
 | engenho | The second follows and is given the one seat, and then the first goes. Asked to go while it is alone, it stays and serves. |
+| engenho | The API reaches the kubelet of another machine over the mesh, where each has shown its key. A kubelet's port is open to its own machine alone. |
+| engenho | One line of numbers behind every door. A member that is a moment behind the number it is given waits for it before it says anything. |
+| engenho | One more is made, never one fewer, and an upgrade that stops half way is a whole system. The new machine names the one whose place it takes, and asks once. |
 | truth | Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place. |
 | truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |

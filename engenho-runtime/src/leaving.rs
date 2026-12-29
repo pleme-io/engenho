@@ -167,13 +167,13 @@ pub(crate) fn is_leaving(node: &Value) -> bool {
     node.pointer("/metadata/deletionTimestamp").is_some() && holds_membership(node)
 }
 
-fn runs_on(pod: &Value, node: &str) -> bool {
+pub(crate) fn runs_on(pod: &Value, node: &str) -> bool {
     let phase = pod.pointer("/status/phase").and_then(Value::as_str);
     pod.pointer("/spec/nodeName").and_then(Value::as_str) == Some(node)
         && !matches!(phase, Some("Succeeded" | "Failed"))
 }
 
-fn is_daemon(pod: &Value) -> bool {
+pub(crate) fn is_daemon(pod: &Value) -> bool {
     pod.pointer("/metadata/ownerReferences")
         .and_then(Value::as_array)
         .into_iter()

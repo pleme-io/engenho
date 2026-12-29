@@ -163,10 +163,12 @@ mod node_manifests;
 mod node_registration;
 mod panics;
 pub mod publish;
+mod reach;
 #[cfg(test)]
 mod read_census;
 mod rebind;
 mod release;
+mod replacing;
 mod runtime;
 mod runtime_health;
 mod seats;

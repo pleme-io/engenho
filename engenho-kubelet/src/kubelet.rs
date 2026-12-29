@@ -7512,13 +7512,13 @@ impl crate::server::KubeletApi for Kubelet {
         pod: &str,
         container: &str,
         opts: &crate::backend::LogOptions,
-    ) -> Result<String, String> {
+    ) -> Result<crate::backend::LogRead, String> {
         let id = self
             .container_id_of(namespace, pod, container)
             .await
             .ok_or_else(|| Self::no_such_container(namespace, pod, container))?;
         self.backend
-            .logs(&id, opts)
+            .read_log(&id, opts)
             .await
             .map_err(|e| e.to_string())
     }

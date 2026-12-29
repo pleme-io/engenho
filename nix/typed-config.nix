@@ -108,6 +108,11 @@ in
               default = 3;
               description = "The most members that vote. Fewer do while there are fewer; the rest follow.";
             };
+            replaces = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              description = "The node name of the machine whose place this one takes. It is asked to go once this one is ready.";
+            };
           };
         });
       };
@@ -938,7 +943,7 @@ in
           if cfg.cluster.shared == null
           then null
           else {
-            inherit (cfg.cluster.shared) name seeds seats;
+            inherit (cfg.cluster.shared) name seeds seats replaces;
             ca_cert_path = cfg.cluster.shared.caCertPath;
             ca_key_path = cfg.cluster.shared.caKeyPath;
             claim_path = cfg.cluster.shared.claimPath;
