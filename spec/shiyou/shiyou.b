@@ -536,6 +536,11 @@ def promises()
       ],
       [
         :truth,
+        "a system changes its signing key and keeps its id",
+        "The founding key signs which key speaks for the system and until when. engenho makes that key and says only its public half."
+      ],
+      [
+        :truth,
         "what is held is changed only under its newest number",
         "A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides."
       ],

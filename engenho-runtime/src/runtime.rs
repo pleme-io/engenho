@@ -6164,7 +6164,10 @@ mod tests {
             Driver::HorizontalPodAutoscaler => vec![file!("engenho-controllers/src/hpa.rs")],
             Driver::Flux => vec![file!("engenho-runtime/src/flux.rs")],
             Driver::StoreCopy => vec![file!("engenho-runtime/src/copying.rs")],
-            Driver::SystemIdentity => vec![file!("engenho-runtime/src/known_as.rs")],
+            Driver::SystemIdentity => vec![
+                file!("engenho-runtime/src/known_as.rs"),
+                file!("engenho-runtime/src/signing_key.rs"),
+            ],
         }
     }
 

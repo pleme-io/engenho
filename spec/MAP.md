@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 102 | 103 | 5 | 0 |
+| 103 | 102 | 5 | 0 |
 
 ```mermaid
 flowchart LR
@@ -299,7 +299,7 @@ flowchart TD
   trial["trial · 3<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 3<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
-  inception["inception · 7<br/>a system starts from nothing, and a second is introduced to it"]
+  inception["inception · 6<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
@@ -346,7 +346,6 @@ flowchart TD
 - ⚪ **a system is made again from git and one sealed key**. Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.
 - ⚪ **where a system ends is declared and never guessed**. Two systems may share a site, and one may span several.
 - ⚪ **two systems are neighbours only when both say so**. Each names the other and knows it by its key.
-- ⚪ **a system changes its signing key and keeps its id**. The id comes from a founding key kept away, which signs the one in use.
 - ⚪ **a store that came back never gives a number or a uid twice**. It starts above every number it may have given, and a uid names the system that made it.
 - ⚪ **a system taken out leaves nothing behind in the others**. Its offers, its key and its place are withdrawn.
 
@@ -761,6 +760,7 @@ Each is held by a test of the same name.
 | truth | What was kept stays on the disk for a declared time, in a store of records. A kind with light writes lists again: what was told and never kept is gone. |
 | truth | A machine with no network and one daemon serves the API and answers from its first pod, whose closure it carries. |
 | truth | The public half of the founding key is declared once in the System named this and cannot be changed; the id is made from it alone. Any word is a type. |
+| truth | The founding key signs which key speaks for the system and until when. engenho makes that key and says only its public half. |
 | truth | A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides. |
 | judgement | One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order. |
 | truth | What members say of themselves goes from one to another by chance and is kept nowhere; a reader of the API never meets it. |

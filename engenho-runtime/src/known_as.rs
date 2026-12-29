@@ -9,14 +9,15 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::VerifyingKey;
-use ed25519_dalek::pkcs8::DecodePublicKey as _;
 use engenho_control_types::pin::Spki;
 use engenho_controllers::{
     Controller, ControllerError, DeclaresReads, Effect, Reads, ReconcileOutcome, ReconcileReport,
     ReconcileResult, gvk,
 };
-use engenho_store::{Reason, ResourceCommand, ResourceKey, StoreMesh};
+use engenho_store::{Reason, ResourceCommand, ResourceKey, ResourceOp, StoreMesh};
 use serde_json::{Value, json};
+
+use crate::signing_key::{self, Grant, Held};
 
 const GROUP: &str = "engenho.io";
 const VERSION: &str = "v1";
@@ -27,7 +28,7 @@ const THIS: &str = "this";
 /// On the definition, how new its shape is. While a system is upgraded an
 /// older engenho may hold the duty, and it leaves a newer shape alone.
 const SHAPE: &str = "engenho.io/shape";
-const SHAPE_HERE: u32 = 1;
+const SHAPE_HERE: u32 = 2;
 
 /// The one line between the first and the last of
 /// `openssl pkey -in founding.pem -pubout`, for an ed25519 key. The last sign
@@ -38,21 +39,21 @@ const KEY_LINE: &str = "^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$";
 /// 160 bits, so an id is also a name and a label.
 const ID_SIGNS: usize = 40;
 
-/// The id of the system whose founding key has this public half.
+/// The founding key with this public half, and the id of its system.
 ///
 /// # Errors
 ///
 /// It is no ed25519 key on one line.
-fn id_of(founding_key: &str) -> Result<String, String> {
+fn founded_by(founding_key: &str) -> Result<(VerifyingKey, String), String> {
     let refused = |why: &dyn std::fmt::Display| format!("spec.foundingKey: {why}");
+    let key = signing_key::read_line(founding_key).map_err(|e| refused(&e))?;
     let der = B64.decode(founding_key).map_err(|e| refused(&e))?;
-    let key = VerifyingKey::from_public_key_der(&der).map_err(|e| refused(&e))?;
     if key.is_weak() {
         return Err(refused(&"anyone can sign for this key"));
     }
     let of = Spki::of_spki_der(&der).to_string();
     let digest = of.trim_start_matches("sha256:");
-    Ok(digest.chars().take(ID_SIGNS).collect())
+    Ok((key, digest.chars().take(ID_SIGNS).collect()))
 }
 
 fn definition_key() -> ResourceKey {
@@ -87,6 +88,29 @@ fn definition() -> Value {
                 "maxLength": 63,
                 "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
                 "description": "What kind of system it is, such as site, region, tenant, edge or lab. The list is open."
+            },
+            "signer": {
+                "type": "object",
+                "description": "The key this system signs with, granted by the founding key. Another may be declared at any time and the id stays.",
+                "required": ["key", "until", "proof"],
+                "properties": {
+                    "key": {
+                        "type": "string",
+                        "pattern": KEY_LINE,
+                        "description": "What status.next said."
+                    },
+                    "until": {
+                        "type": "string",
+                        "format": "date-time",
+                        "maxLength": 40,
+                        "description": "It is refused from then on."
+                    },
+                    "proof": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9+/]{86}==$",
+                        "description": "The founding key's signature, in base64, over five lines: engenho.io/v1 signer, the id, the key, until, and an empty one."
+                    }
+                }
             }
         }
     });
@@ -100,6 +124,23 @@ fn definition() -> Value {
             "refused": {
                 "type": "string",
                 "description": "Why no id was made."
+            },
+            "next": {
+                "type": "string",
+                "description": "The public half of the key to be granted next. Its private half never left this system."
+            },
+            "signer": {
+                "type": "object",
+                "description": "The grant this system signs under.",
+                "properties": {
+                    "key": {"type": "string"},
+                    "until": {"type": "string"},
+                    "proof": {"type": "string"}
+                }
+            },
+            "signerRefused": {
+                "type": "string",
+                "description": "Why the declared signer is not the one in use."
             }
         }
     });
@@ -186,12 +227,24 @@ impl KnownAs {
         };
         report.objects_examined += 1;
         let declared = system["spec"]["foundingKey"].as_str().unwrap_or_default();
-        let status = match id_of(declared) {
-            Ok(id) => json!({"id": id, "refused": null}),
-            Err(why) => json!({"id": null, "refused": why}),
+        let status = match founded_by(declared) {
+            Ok(founded) => {
+                let Some(signs) = self.signs(&founded, &system, report).await? else {
+                    return Ok(());
+                };
+                json!({
+                    "id": founded.1, "refused": null,
+                    "signer": signs.signer, "signerRefused": signs.refused, "next": signs.next
+                })
+            }
+            Err(why) => json!({
+                "id": null, "refused": why,
+                "signer": null, "signerRefused": null, "next": null
+            }),
         };
         let says = |field: &str| system["status"].get(field).cloned().unwrap_or_default();
-        if says("id") == status["id"] && says("refused") == status["refused"] {
+        let told = status.as_object().into_iter().flatten();
+        if told.clone().all(|(field, value)| says(field) == *value) {
             return Ok(());
         }
         tracing::info!(id = %status["id"], refused = %status["refused"], "who this system is");
@@ -202,11 +255,56 @@ impl KnownAs {
     }
 }
 
+impl KnownAs {
+    /// Under which grant this system signs. `None` when somebody else changed
+    /// the keys meanwhile: that change is looked at next.
+    async fn signs(
+        &self,
+        (founding, id): &(VerifyingKey, String),
+        system: &Value,
+        report: &mut ReconcileReport,
+    ) -> Result<Option<signing_key::Decided>, ControllerError> {
+        let grant = |at: &Value| serde_json::from_value::<Grant>(at.clone()).ok();
+        let kept = self.store.get_with_meta(&Held::place()).await;
+        let at = kept.as_ref().map(|(_, meta)| meta.mod_revision);
+        let held = kept.and_then(|(value, _)| Held::of(&value));
+        let made = held.is_none();
+        let mut held = held.map_or_else(Held::first, Ok).map_err(no_key)?;
+        let decided = signing_key::decide(
+            (id, founding),
+            grant(&system["spec"]["signer"]),
+            grant(&system["status"]["signer"]),
+            &mut held,
+            chrono::Utc::now(),
+        )
+        .map_err(no_key)?;
+        if made || decided.changed {
+            let command = ResourceCommand::Put {
+                key: Held::place(),
+                value: held.value(),
+                expected: at,
+                reason: Reason::Controller,
+            };
+            let op = self.store.propose(command).await?.op;
+            report.record(Effect::of(op));
+            if !matches!(op, ResourceOp::Created | ResourceOp::Replaced) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(decided))
+    }
+}
+
+fn no_key(why: String) -> ControllerError {
+    ControllerError::Internal(["the key this system signs with: ", &why].concat())
+}
+
 impl DeclaresReads for KnownAs {
     fn reads(&self) -> Reads {
         Reads::of(&[
             gvk("apiextensions.k8s.io", "v1", "CustomResourceDefinition"),
             gvk(GROUP, VERSION, KIND),
+            gvk("", "v1", "Secret"),
         ])
     }
 }
@@ -234,16 +332,16 @@ mod tests {
 
     #[test]
     fn one_key_gives_one_id_and_what_is_no_key_gives_none() {
-        let id = id_of(PUBLIC).unwrap();
+        let id = founded_by(PUBLIC).unwrap().1;
         assert_eq!(id.len(), ID_SIGNS);
         assert!(
             id.chars()
                 .all(|c| c.is_ascii_hexdigit() && !c.is_uppercase())
         );
-        assert_eq!(id_of(PUBLIC).unwrap(), id, "it never changes");
+        assert_eq!(founded_by(PUBLIC).unwrap().1, id, "it never changes");
         let nobody = ["MCowBQYDK2VwAyEA", &"A".repeat(43), "="].concat();
         for not_a_key in ["", "site", &PUBLIC[..40], &nobody] {
-            assert!(id_of(not_a_key).is_err(), "{not_a_key}");
+            assert!(founded_by(not_a_key).is_err(), "{not_a_key}");
         }
     }
 

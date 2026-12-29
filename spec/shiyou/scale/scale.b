@@ -564,7 +564,7 @@ def rungs()
     },
     {
       name: :inception,
-      owes: 7,
+      owes: 6,
       gives: "a system starts from nothing, and a second is introduced to it"
     },
     {
@@ -685,12 +685,6 @@ def owed()
         :inception,
         "two systems are neighbours only when both say so",
         "Each names the other and knows it by its key.",
-        []
-      ],
-      [
-        :inception,
-        "a system changes its signing key and keeps its id",
-        "The id comes from a founding key kept away, which signs the one in use.",
         []
       ],
       [
@@ -1243,10 +1237,7 @@ def owed()
         :reshape,
         "a system that ended is never believed again",
         "Its neighbours remember the end, signed by its founding key alone.",
-        [
-          "a system changes its signing key and keeps its id",
-          "news is believed for its signature and not for its road"
-        ]
+        ["news is believed for its signature and not for its road"]
       ],
       [
         :reshape,

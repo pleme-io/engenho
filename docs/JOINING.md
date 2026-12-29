@@ -327,11 +327,38 @@ spec:
 | `status.refused` | why there is no id |
 | Another name than `this` | is refused |
 
+### Give it the key it signs with
+
+The founding key signs one thing: which key speaks for the system, and until
+when. engenho makes that key itself and says its public half in `status.next`.
+
+```bash
+printf 'engenho.io/v1 signer\n%s\n%s\n%s\n' "$ID" "$NEXT" "$UNTIL" > grant
+openssl pkeyutl -sign -rawin -inkey founding.pem -in grant | base64 | tr -d '\n'
+```
+
+```yaml
+spec:
+  signer:
+    key: MCowBQYDK2VwAyEA…        # status.next
+    until: "2027-06-01T00:00:00Z"  # refused from then on
+    proof: …                       # what openssl printed
+```
+
+| | |
+| --- | --- |
+| Another key | sign the new `status.next` in the same way. The id stays |
+| `status.signer` | the grant in use |
+| `status.signerRefused` | why the declared one is not in use. A good one before it stays until it ends |
+| Take one back early | grant the same key with an `until` that is past |
+| The private half | in the Secret `system-signer` in `kube-system`, and nowhere else |
+
 ⚠️ Deleting `this` takes the declaration away, and it can then be declared with
 another key. Who may do that is decided by access rules.
 
 Proof: `a_system_is_known_by_an_id_made_from_its_founding_key_and_a_type_it_declares`
-in `engenho-runtime/tests/who_a_system_is.rs`.
+and `a_system_changes_its_signing_key_and_keeps_its_id` in
+`engenho-runtime/tests/who_a_system_is.rs`.
 
 ## Who votes
 
