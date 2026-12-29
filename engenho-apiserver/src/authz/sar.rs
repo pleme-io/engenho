@@ -18,7 +18,7 @@
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -367,7 +367,47 @@ pub async fn subject_access_review(
     headers: HeaderMap,
     raw: Bytes,
 ) -> Result<Response, ApiError> {
-    let review: SubjectAccessReview = decode_sar_body(&headers, &raw, "SubjectAccessReview")?;
+    let review = decode_sar_body(&headers, &raw, "SubjectAccessReview")?;
+    answer(&state, review, "SubjectAccessReview").await
+}
+
+/// `POST .../namespaces/{namespace}/localsubjectaccessreviews`: the same
+/// question about one namespace, for whoever may ask in that one only.
+pub async fn local_subject_access_review(
+    State(state): State<RouterState>,
+    Path(namespace): Path<String>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Result<Response, ApiError> {
+    let review: SubjectAccessReview = decode_sar_body(&headers, &raw, "LocalSubjectAccessReview")?;
+    let asked = review
+        .spec
+        .resource_attributes
+        .as_ref()
+        .and_then(|attributes| attributes.namespace.as_deref());
+    if review.spec.non_resource_attributes.is_some() || asked != Some(namespace.as_str()) {
+        return Err(ApiError::BadRequest(
+            [
+                "spec.resourceAttributes.namespace must be ",
+                &namespace,
+                ", and a path that is no resource can not be asked about here",
+            ]
+            .concat(),
+        ));
+    }
+    answer(&state, review, "LocalSubjectAccessReview").await
+}
+
+/// A local review names its namespace in the path, and none can be read back.
+pub async fn local_review_without_a_namespace() -> ApiError {
+    ApiError::MethodNotAllowed("a localsubjectaccessreview is created in a namespace".into())
+}
+
+async fn answer(
+    state: &RouterState,
+    review: SubjectAccessReview,
+    kind: &str,
+) -> Result<Response, ApiError> {
     let subject = subject_user(&review.spec);
     let attrs = attributes_from_spec(
         subject,
@@ -377,7 +417,7 @@ pub async fn subject_access_review(
     let decision = state.authorizer.authorize(&attrs).await;
     let out = SubjectAccessReview {
         api_version: "authorization.k8s.io/v1".to_string(),
-        kind: "SubjectAccessReview".to_string(),
+        kind: kind.to_string(),
         spec: review.spec,
         status: Some(status_for(decision)),
     };

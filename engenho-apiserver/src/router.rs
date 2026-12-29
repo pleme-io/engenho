@@ -755,6 +755,14 @@ fn route_table() -> Vec<(&'static str, axum::routing::MethodRouter<RouterState>)
             axum::routing::post(crate::authz::sar::subject_access_review),
         ),
         (
+            "/apis/authorization.k8s.io/v1/namespaces/:namespace/localsubjectaccessreviews",
+            axum::routing::post(crate::authz::sar::local_subject_access_review),
+        ),
+        (
+            "/apis/authorization.k8s.io/v1/localsubjectaccessreviews",
+            axum::routing::any(crate::authz::sar::local_review_without_a_namespace),
+        ),
+        (
             "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
             axum::routing::post(crate::authz::sar::self_subject_access_review),
         ),

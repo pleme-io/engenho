@@ -997,3 +997,86 @@ async fn breadth_new_groups_appear_in_discovery() {
 
     server.shutdown().await.unwrap();
 }
+
+/// Every kind the server lists, with the path its collection is at.
+async fn served(base: &str) -> Vec<(String, Vec<String>)> {
+    let read = |path: String| async move {
+        let answer = reqwest::get(path).await.unwrap();
+        answer.json::<serde_json::Value>().await.unwrap()
+    };
+    let mut groups = vec!["/api/v1".to_owned()];
+    for group in read([base, "/apis"].concat()).await["groups"]
+        .as_array()
+        .unwrap()
+    {
+        for version in group["versions"].as_array().unwrap() {
+            groups.push(["/apis/", version["groupVersion"].as_str().unwrap()].concat());
+        }
+    }
+    let mut all = Vec::new();
+    for group in groups {
+        for kind in read([base, &group].concat()).await["resources"]
+            .as_array()
+            .unwrap()
+        {
+            let name = kind["name"].as_str().unwrap();
+            if !name.contains('/') {
+                let verbs = serde_json::from_value(kind["verbs"].clone()).unwrap();
+                all.push(([&group, "/", name].concat(), verbs));
+            }
+        }
+    }
+    all
+}
+
+#[tokio::test]
+async fn a_kind_can_be_listed_when_discovery_says_so_and_only_then() {
+    let (_store, server) = boot().await;
+    let base = ["http://", &server.local_addr().to_string()].concat();
+    let all = served(&base).await;
+    let questions = all.iter().filter(|(_, verbs)| *verbs == ["create"]);
+    assert_eq!(questions.count(), 5, "{all:?}");
+    for (path, verbs) in all {
+        let status = reqwest::get([base.as_str(), &path].concat())
+            .await
+            .unwrap()
+            .status();
+        let expected = if verbs.iter().any(|verb| verb == "list") {
+            200
+        } else {
+            405
+        };
+        assert_eq!(status, expected, "{path} advertises {verbs:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_question_about_one_namespace_is_answered_and_not_kept() {
+    let (store, server) = boot().await;
+    let path = "/apis/authorization.k8s.io/v1/namespaces/a/localsubjectaccessreviews";
+    let url = ["http://", &server.local_addr().to_string(), path].concat();
+    let ask = |namespace: &str| {
+        let body = serde_json::json!({
+            "apiVersion": "authorization.k8s.io/v1", "kind": "LocalSubjectAccessReview",
+            "metadata": { "namespace": "a" },
+            "spec": { "user": "ann", "resourceAttributes":
+                { "namespace": namespace, "verb": "get", "resource": "pods" } }
+        });
+        reqwest::Client::new().post(&url).json(&body).send()
+    };
+    let answer = ask("a").await.unwrap();
+    assert_eq!(answer.status(), 201);
+    let said: serde_json::Value = answer.json().await.unwrap();
+    assert_eq!(said["kind"], "LocalSubjectAccessReview", "{said}");
+    assert!(said["status"]["allowed"].is_boolean(), "{said}");
+    assert_eq!(ask("b").await.unwrap().status(), 400);
+    let kept = store
+        .list(
+            "authorization.k8s.io",
+            "v1",
+            "LocalSubjectAccessReview",
+            None,
+        )
+        .await;
+    assert!(kept.is_empty(), "{kept:?}");
+}

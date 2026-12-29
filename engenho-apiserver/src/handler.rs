@@ -126,6 +126,13 @@ pub trait ResourceHandler: Send + Sync + 'static {
         false
     }
 
+    /// Whether this kind is a question that is answered and never kept, such
+    /// as a `TokenReview`: it is created, and there is nothing to read back.
+    /// Discovery advertises exactly that. Default `false`.
+    fn is_question(&self) -> bool {
+        false
+    }
+
     fn openapi_v3_schema(&self) -> Option<&Value> {
         None
     }
@@ -951,6 +958,13 @@ impl ResourceHandler for StoreBackedHandler {
 
     fn subresources(&self) -> &[Subresource] {
         self.subresources
+    }
+
+    fn is_question(&self) -> bool {
+        matches!(
+            self.group.as_str(),
+            "authentication.k8s.io" | "authorization.k8s.io"
+        )
     }
 
     fn supports_delete_collection(&self) -> bool {

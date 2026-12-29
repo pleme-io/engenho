@@ -43,6 +43,9 @@ fn base_verbs(h: &dyn ResourceHandler) -> Vec<String> {
     if h.read_only() {
         return vec!["get".to_string(), "list".to_string()];
     }
+    if h.is_question() {
+        return vec!["create".to_string()];
+    }
     let mut verbs: Vec<String> = VERBS.iter().map(|v| (*v).to_string()).collect();
     if h.supports_delete_collection() {
         verbs.push("deletecollection".to_string());
