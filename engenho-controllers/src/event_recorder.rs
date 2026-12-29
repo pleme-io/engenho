@@ -137,6 +137,9 @@ pub enum Reason {
     /// provisioner derived. Upstream's `VolumeFailedDelete`. Emitted by the
     /// pv-binder's volume sweep on the volume, once, as it goes `Failed`.
     VolumeFailedDelete,
+    /// A volume a pod needs is still at another machine. Upstream's
+    /// `FailedAttachVolume`.
+    FailedAttachVolume,
     // ── networking ──
     /// A `NetworkPolicy` was accepted and its rules computed, but no packet
     /// filter was installed — so the traffic it claims to restrict is
@@ -184,6 +187,7 @@ impl Reason {
             Self::ProvisioningSucceeded => "ProvisioningSucceeded",
             Self::ProvisioningFailed => "ProvisioningFailed",
             Self::VolumeFailedDelete => "VolumeFailedDelete",
+            Self::FailedAttachVolume => "FailedAttachVolume",
             Self::NetworkPolicyNotEnforced => "NetworkPolicyNotEnforced",
             Self::ResourcesNotEnforced => "ResourcesNotEnforced",
             Self::ConfinementNotEnforced => "ConfinementNotEnforced",
@@ -210,6 +214,7 @@ impl Reason {
             | Self::FailedScheduling
             | Self::ProvisioningFailed
             | Self::VolumeFailedDelete
+            | Self::FailedAttachVolume
             | Self::FailedCreate
             | Self::FailedUpdate
             | Self::ReplicaSetCreateError
@@ -369,6 +374,7 @@ mod tests {
             Reason::FailedScheduling,
             Reason::ProvisioningFailed,
             Reason::VolumeFailedDelete,
+            Reason::FailedAttachVolume,
             Reason::FailedCreate,
             Reason::FailedUpdate,
             Reason::ReplicaSetCreateError,

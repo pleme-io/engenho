@@ -176,7 +176,7 @@ fn ephemeral_claim_is(pod: &Value, volume: &Value, claim_name: &str, claim: &Val
 /// Upstream's `podIsShutDown`: a pod Terminating with a zero grace period
 /// has been through the kubelet (or was force-deleted) and only waits for
 /// garbage collection.
-fn is_shut_down(pod: &Value) -> bool {
+pub(crate) fn is_shut_down(pod: &Value) -> bool {
     pod.is_terminating()
         && pod
             .get("metadata")

@@ -1,10 +1,9 @@
 # CNI + CSI — the plugin-contract programme
 
-**Status: both contracts are implemented (2026-08-30); neither is fully
-called.** No node runs a CNI chain to attach a pod, and no volume is attached
-to a machine (CSI ControllerPublish), so a driver that needs attach, the AWS
-EBS one included, does not work yet: [the spec](../spec/MAP.md). The measurements below were taken before
-the work; they are kept as the starting position because they explain why
+**Status: both contracts are implemented (2026-08-30).** Volumes are attached
+and detached since 2026-12-29 (`engenho-controllers/src/attach.rs`), against our
+own test driver only. No node runs a CNI chain to attach a pod:
+[the spec](../spec/MAP.md). The measurements below were taken before the work; they are kept as the starting position because they explain why
 each piece is shaped the way it is.
 
 ## Why these two, and why now
@@ -348,7 +347,8 @@ are real processes speaking the real wire — but they are still ours. Until
 a third-party driver registers and a third-party plugin assigns an address,
 the claim is "the contract is implemented", not "the contract is proven".
 
-**`ControllerPublishVolume` (attach/detach) is reachable but unwired.** The
-client method exists and is tested; no controller calls it, because
-attaching is only meaningful for a driver whose volumes move between nodes
-and engenho is single-node today. Named rather than silently absent.
+**Attach and detach, two limits.** engenho calls a driver itself only on the
+machine that has the duty, so that machine must run the driver's controller
+half; otherwise the driver's own attacher answers the `VolumeAttachment`. Of
+two pods that want one single-machine disk at two machines, the second waits
+with `FailedAttachVolume`.

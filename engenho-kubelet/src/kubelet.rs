@@ -2802,6 +2802,9 @@ impl Controller for Kubelet {
         let mut soonest_requeue: Option<Duration> = None;
         self.cleanup_orphans(&bound, &mut report, &mut soonest_requeue)
             .await;
+        self.volume_materializer
+            .unpublish_all_but(&self.holding_volumes(&bound).await)
+            .await;
         if !bound.is_empty() {
             let claimants: BTreeSet<String> = bound
                 .values()
@@ -3276,6 +3279,12 @@ impl Kubelet {
         self.cleanup_orphans(&BTreeMap::new(), &mut report, &mut requeue)
             .await;
         let released = self.backend.release_unclaimed(&BTreeSet::new()).await;
+        if released.is_ok() {
+            let still_here = self.holding_volumes(&BTreeMap::new()).await;
+            self.volume_materializer
+                .unpublish_all_but(&still_here)
+                .await;
+        }
         if let Err(e) = &released {
             warn!(error = %e, "adopted containers of a machine that left were not released");
         }
@@ -3295,6 +3304,33 @@ impl Kubelet {
             self.caught_up.store(true, Relaxed);
         }
         self.caught_up.load(Relaxed)
+    }
+
+    /// The pods here that may still use a volume: all but those that ended.
+    async fn holding_volumes(&self, bound: &BTreeMap<ResourceKey, Value>) -> BTreeSet<String> {
+        let ended: BTreeSet<&str> = bound
+            .values()
+            .filter(|pod| Self::has_ended(pod))
+            .map(pod_uid)
+            .collect();
+        let local = self.local.lock().await;
+        bound
+            .values()
+            .map(pod_uid)
+            .chain(local.values().map(|pod| pod.uid.as_str()))
+            .filter(|uid| !ended.contains(uid))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Whether the pod is over and none of its containers runs any more.
+    fn has_ended(pod: &Value) -> bool {
+        Self::pod_already_terminal(pod)
+            && ["containerStatuses", "initContainerStatuses"]
+                .iter()
+                .filter_map(|field| pod["status"][field].as_array())
+                .flatten()
+                .all(|container| container["state"]["running"].is_null())
     }
 
     /// (A) Delete-cleanup: local entries no longer in the bound set.
@@ -7040,6 +7076,18 @@ mod tests {
             &json!({"status": {"phase": "Pending"}})
         ));
         assert!(!Kubelet::pod_already_terminal(&json!({"spec": {}})));
+    }
+
+    #[test]
+    fn a_pod_that_ended_lets_its_volumes_go_and_one_that_still_runs_does_not() {
+        let pod = |phase: &str, state: Value| json!({ "status": { "phase": phase, "containerStatuses": [{ "state": state }] } });
+        let over = json!({ "terminated": { "exitCode": 0 } });
+        assert!(Kubelet::has_ended(&pod("Succeeded", over.clone())));
+        assert!(!Kubelet::has_ended(&pod("Running", over)));
+        assert!(!Kubelet::has_ended(&pod(
+            "Failed",
+            json!({ "running": {} })
+        )));
     }
 
     fn one_running_status() -> Vec<ContainerStatusOut> {

@@ -40,6 +40,7 @@ pub mod admission;
 pub mod admission_policy;
 pub mod admission_webhook;
 pub mod aggregated;
+pub mod attach;
 pub mod attestation;
 pub mod build_backend_roceiro;
 pub mod cluster_ip;

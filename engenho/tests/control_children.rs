@@ -155,11 +155,16 @@ fn switched_through_the_override_tier(sock: &Path) {
     assert_eq!(gc["state"]["state"], "running", "{gc}");
     assert_eq!(gc["generation"], 0, "a re-enabled driver starts afresh");
 
-    // One switch, three drivers.
+    // One switch, four drivers.
     let binder = ctl_json(sock, &["children", "disable", "pv_binder"]);
     assert_eq!(
         effect(&binder)["children"],
-        serde_json::json!(["pv_binder", "volume_snapshot", "pvc_protection"]),
+        serde_json::json!([
+            "pv_binder",
+            "volume_snapshot",
+            "pvc_protection",
+            "volume_attach"
+        ]),
         "{binder}"
     );
     ctl_json(sock, &["children", "enable", "pv_binder"]);

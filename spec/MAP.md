@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 94 | 111 | 7 | 0 |
+| 95 | 110 | 6 | 0 |
 
 ```mermaid
 flowchart LR
@@ -304,7 +304,7 @@ flowchart TD
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
-  leave["leave · 2<br/>machines come and go and nothing is lost"]
+  leave["leave · 1<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
   renew["renew · 4<br/>a chart changes what machines are made of"]
@@ -406,7 +406,6 @@ flowchart TD
 
 ### leave: machines come and go and nothing is lost
 
-- ⚪ **a volume follows its pod to another machine**. Attach and detach are called, and one machine at a time holds a disk.
 - ⚪ **a leader that was replaced can change nothing outside**. What it asks of a cloud or a disk carries a number the newer leader has passed.
 
 ### breathe: the system buys and returns its own machines
@@ -494,7 +493,6 @@ Read from the code. When the code changes, the check says so.
 | 🔴 today | where | ended by |
 |---|---|---|
 | a node cannot say which cloud machine it is | `engenho-runtime/src` | each proof of birth stops what it says it stops |
-| a volume is never attached to a machine | `engenho-runtime/src` | a volume follows its pod to another machine |
 | nothing here asks a cloud for a machine | `engenho-runtime/src` | a second try at one claim buys one machine |
 | the whole state is written to disk again and again | `engenho-store/src/fjall_store.rs` | one change writes one change to disk |
 | the whole state is held in memory | `engenho-store/src/state.rs` | what is stored may be larger than memory |
@@ -766,6 +764,7 @@ Each is held by a test of the same name.
 | engenho | A machine told to be in another system is refused while the first still has it. That one lets it go, its pods end, and only a claim it has not used yet lets it in again. |
 | engenho | Its store, its pods, its key and what its old system signed are set aside and kept, so nothing of one system is ever read as another's. |
 | engenho | The key that service account tokens are signed with is changed before it goes, and the old one ends; its certificates end with its membership, and so does what it still reads. |
+| engenho | Attach and detach are called. A disk that one machine may hold is given to the next only after the last says that nothing there mounts it, or is said to be off. |
 | truth | A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides. |
 | judgement | One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order. |
 | truth | What members say of themselves goes from one to another by chance and is kept nowhere; a reader of the API never meets it. |
@@ -817,7 +816,7 @@ How far to believe each one.
 | [README.md](../README.md) | states a wish as a fact in places | the front page; its contract table is dated row by row |
 | [docs/API-SURFACE.md](../docs/API-SURFACE.md) | says what is wanted | more faces from one model |
 | [docs/CI-PIPELINE.md](../docs/CI-PIPELINE.md) | says what the code does | what runs on a push and on a tag |
-| [docs/CNI-CSI-PROGRAMME.md](../docs/CNI-CSI-PROGRAMME.md) | says what was measured on its day | both plugin contracts built; attaching a pod or a volume is not called |
+| [docs/CNI-CSI-PROGRAMME.md](../docs/CNI-CSI-PROGRAMME.md) | says what was measured on its day | both plugin contracts built; attaching a pod is not called |
 | [docs/CONSISTENCY-FABRIC.md](../docs/CONSISTENCY-FABRIC.md) | says what is wanted | a tier for each resource; only the strong one runs |
 | [docs/CONTROL-PLANE.md](../docs/CONTROL-PLANE.md) | says what the code does | managing the daemon itself |
 | [docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md) | says what the code does | how a change is made, tried and landed |

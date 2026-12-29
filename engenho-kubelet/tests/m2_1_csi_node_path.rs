@@ -68,6 +68,7 @@ async fn materializer_for(d: &TestDriver, root: &std::path::Path) -> CsiVolumeMa
             RegisteredDriver {
                 client,
                 stage_unstage: info.stage_unstage,
+                publish_unpublish: info.publish_unpublish,
                 node_id: info.node_id.clone(),
             },
         )

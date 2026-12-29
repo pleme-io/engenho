@@ -69,6 +69,7 @@ driver_names!(
     PvBinder,
     VolumeSnapshot,
     PvcProtection,
+    VolumeAttach,
     Crd,
     Scheduler,
     ServedCapability,

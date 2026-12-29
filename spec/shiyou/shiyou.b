@@ -495,6 +495,11 @@ def promises()
         "The key that service account tokens are signed with is changed before it goes, and the old one ends; its certificates end with its membership, and so does what it still reads."
       ],
       [
+        :engenho,
+        "a volume follows its pod to another machine",
+        "Attach and detach are called. A disk that one machine may hold is given to the next only after the last says that nothing there mounts it, or is said to be off."
+      ],
+      [
         :truth,
         "what is held is changed only under its newest number",
         "A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides."
@@ -625,13 +630,6 @@ def claims()
         "each proof of birth stops what it says it stops"
       ],
       [
-        "a volume is never attached to a machine",
-        "engenho-runtime/src",
-        "controller_publish",
-        :gone,
-        "a volume follows its pod to another machine"
-      ],
-      [
         "nothing here asks a cloud for a machine",
         "engenho-runtime/src",
         "NodeClaim",
@@ -688,7 +686,7 @@ def chapters()
     "docs/CI-PIPELINE.md" => [:current, "what runs on a push and on a tag"],
     "docs/CNI-CSI-PROGRAMME.md" => [
       :record,
-      "both plugin contracts built; attaching a pod or a volume is not called"
+      "both plugin contracts built; attaching a pod is not called"
     ],
     "docs/CONSISTENCY-FABRIC.md" => [
       :plan,

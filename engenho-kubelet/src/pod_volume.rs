@@ -533,6 +533,13 @@ pub enum VolumeResolveError {
         driver: String,
     },
 
+    /// The volume is not at this machine yet. Pending reason
+    /// `"VolumeNotAttached"`; its `VolumeAttachment` says why.
+    #[error("volume {vol} is not attached to this machine yet")]
+    NotAttached {
+        /// The offending volume's name.
+        vol: String,
+    },
     /// A `persistentVolumeClaim` is `Bound` but its PV carries a source class
     /// the kubelet can't mount node-locally (CSI / NFS / cloud disk / …; only
     /// `hostPath` + `local` are served). Pending reason
@@ -579,6 +586,7 @@ impl VolumeResolveError {
             VolumeResolveError::PvcNotBound { .. } => "PvcNotBound",
             VolumeResolveError::PvcSourceUnsupported { .. } => "PvcSourceUnsupported",
             VolumeResolveError::CsiUnavailable { .. } => "CsiUnavailable",
+            VolumeResolveError::NotAttached { .. } => "VolumeNotAttached",
             VolumeResolveError::Materialize(_) => "VolumeMaterializeError",
             VolumeResolveError::RemoveMaterialized { .. } => "VolumeTeardownError",
         }
@@ -596,6 +604,7 @@ engenho_substrate::impl_error_kind! {
         { PvcNotBound { .. } } => "pvc_not_bound",
         { PvcSourceUnsupported { .. } } => "pvc_source_unsupported",
         { CsiUnavailable { .. } } => "csi_unavailable",
+        { NotAttached { .. } } => "not_attached",
         (Materialize(_)) => "materialize",
         { RemoveMaterialized { .. } } => "remove_materialized",
     }
@@ -785,6 +794,10 @@ pub trait VolumeMaterializer: Send + Sync {
     ) -> Result<(), VolumeResolveError> {
         Ok(())
     }
+
+    /// Unpublish what was published for a pod that is not in `here`: one that
+    /// went before a container of it started has nobody else to say so.
+    async fn unpublish_all_but(&self, _here: &std::collections::BTreeSet<String>) {}
 
     /// Idempotently remove the named volume backing the emptyDir `volume` of
     /// pod `<namespace>/<pod>` — the pod-delete counterpart of
@@ -1365,7 +1378,7 @@ fn secret_files(
 /// publishes the wrong volume or nothing at all. `volume_attributes` is the
 /// opaque bag `CreateVolume` returned and the driver expects back verbatim;
 /// dropping it is how a mount succeeds against the wrong backend path.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CsiPublishRequest {
     /// `spec.csi.driver` — which registered driver to call.
     pub driver: String,

@@ -116,6 +116,7 @@ engenho_controllers::closed_enum! {
         PvBinder,
         VolumeSnapshot,
         PvcProtection,
+        VolumeAttach,
         Crd,
         Scheduler,
         ServedCapability,
@@ -191,6 +192,7 @@ impl Driver {
             | Self::PvBinder
             | Self::VolumeSnapshot
             | Self::PvcProtection
+            | Self::VolumeAttach
             | Self::Scheduler
             | Self::ServedCapability
             | Self::PodRanges
@@ -232,6 +234,7 @@ impl Driver {
             Self::PvBinder => "pv-binder",
             Self::VolumeSnapshot => "volume-snapshot",
             Self::PvcProtection => "pvc-protection",
+            Self::VolumeAttach => "volume-attach",
             Self::Crd => "crd",
             Self::Scheduler => "scheduler",
             Self::ServedCapability => "served-capability",
@@ -270,6 +273,7 @@ impl Driver {
             | Self::PvBinder
             | Self::VolumeSnapshot
             | Self::PvcProtection
+            | Self::VolumeAttach
             | Self::ServedCapability
             | Self::CniStatus
             | Self::NodeLifecycle
@@ -326,8 +330,11 @@ impl Driver {
             // The snapshot controller snapshots the directories the binder
             // provisions; enabling one without the other yields a controller
             // that can only ever decline. pvc-protection guards the claims the
-            // binder binds, so it runs whenever the binder does.
-            Self::PvBinder | Self::VolumeSnapshot | Self::PvcProtection => Some(S::PvBinder),
+            // binder binds, and attaching moves the volumes it bound them to, so
+            // both run whenever the binder does.
+            Self::PvBinder | Self::VolumeSnapshot | Self::PvcProtection | Self::VolumeAttach => {
+                Some(S::PvBinder)
+            }
             Self::Crd => Some(S::Crd),
             Self::HorizontalPodAutoscaler => Some(S::Hpa),
             Self::Scheduler
@@ -387,7 +394,8 @@ engenho_controllers::closed_enum! {
         Crd,
         /// `namespace`.
         Namespace,
-        /// `pv_binder`: the binder, the snapshot controller and pvc-protection.
+        /// `pv_binder`: the binder, the snapshot controller, pvc-protection
+        /// and the controller that attaches volumes.
         PvBinder,
         /// `pdb`.
         Pdb,
@@ -674,6 +682,7 @@ impl Child {
                 | Driver::PvBinder
                 | Driver::VolumeSnapshot
                 | Driver::PvcProtection
+                | Driver::VolumeAttach
                 | Driver::ServedCapability
                 | Driver::CniStatus
                 | Driver::NodeManifests
@@ -1755,7 +1764,8 @@ mod tests {
             [
                 Driver::PvBinder,
                 Driver::VolumeSnapshot,
-                Driver::PvcProtection
+                Driver::PvcProtection,
+                Driver::VolumeAttach
             ]
         );
         assert_eq!(EnableSwitch::of_leaf("controllers.enable"), None);

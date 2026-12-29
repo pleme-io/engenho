@@ -109,6 +109,7 @@ async fn provisioner_for(d: &TestDriver) -> DriverCsiProvisioner {
             RegisteredDriver {
                 client,
                 stage_unstage: info.stage_unstage,
+                publish_unpublish: info.publish_unpublish,
                 node_id: info.node_id.clone(),
             },
         )

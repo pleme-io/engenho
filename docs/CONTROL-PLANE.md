@@ -227,7 +227,8 @@ respawned on its own. The control plane respawns it on request:
   leaf is. The runtime follows at once: a disabled driver is stopped and
   forgotten, exactly as if the boot had never enabled it; an enabled one is
   spawned. One switch can gate several drivers (`pv_binder` gates the
-  binder, the snapshot controller and pvc-protection). A driver with no
+  binder, the snapshot controller, pvc-protection and attaching volumes). A
+  driver with no
   switch always runs, and toggling it is refused.
 * **A listener's address** (`runtime.kubelet_listen_addr`,
   `runtime.etcd_listen_addr`) set while running rebuilds that listener at the

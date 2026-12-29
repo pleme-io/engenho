@@ -4041,7 +4041,8 @@ impl<C> DeclaresReads for DeclaredHere<C> {
 /// node), its own Node and node Lease (the Ready condition is judged from
 /// the Lease read back out of the store), the Services it resolves into a
 /// pod's environment and host aliases, and the `ConfigMaps`, Secrets,
-/// `ServiceAccounts`, claims and volumes a pod's volumes and env name.
+/// `ServiceAccounts`, claims and volumes a pod's volumes and env name, and
+/// whether a volume is attached to this machine yet.
 ///
 /// The Lease and Node are also what it writes, once per renewal and on a
 /// readiness change: its own write wakes it once more, bounded, never in a
@@ -4057,6 +4058,8 @@ const KUBELET_READS: &[GroupVersionKind] = &[
     gvk("", "v1", "ServiceAccount"),
     gvk("", "v1", "PersistentVolumeClaim"),
     gvk("", "v1", "PersistentVolume"),
+    gvk("storage.k8s.io", "v1", "VolumeAttachment"),
+    gvk("storage.k8s.io", "v1", "CSIDriver"),
 ];
 
 /// What the scheduler's tick reads: the Pods it binds and the Nodes it
@@ -4494,6 +4497,17 @@ impl Parts {
                         .with_event_sink(events()),
                 )
             }
+            // Attaching: a volume follows its pod from machine to machine.
+            Driver::VolumeAttach => self.watch(
+                driver,
+                engenho_controllers::attach::AttachController::new(
+                    store.clone(),
+                    Arc::new(engenho_kubelet::DriverCsiProvisioner::new(
+                        self.csi_drivers.clone(),
+                    )),
+                )
+                .with_event_sink(events()),
+            ),
             // VolumeSnapshot: the snapshot half of the same local-path
             // provisioner — gated with the binder (see `Driver::enabled`).
             Driver::VolumeSnapshot => {
@@ -4575,17 +4589,20 @@ impl Parts {
             // is inert — a driver deploys, creates its sockets, and nothing
             // ever dials them.
             //
-            // It reads nothing from the store: registration is a filesystem
-            // event, so no store event wakes it and the fallback tick drives
-            // the scan.
+            // Registration is a filesystem event: the fallback tick drives the
+            // scan. From the store it reads only what it says of this machine.
             Driver::CsiRegistrar => self.watch(
                 driver,
                 DeclaredHere::new(
                     engenho_kubelet::CsiRegistrarController::new(
                         &self.boot.data_dir,
                         self.csi_drivers.clone(),
-                    ),
-                    Reads::nothing(),
+                    )
+                    .at_node(store.clone(), self.boot.node_name.clone()),
+                    Reads::of(&[
+                        gvk("storage.k8s.io", "v1", "CSINode"),
+                        gvk("storage.k8s.io", "v1", "CSIDriver"),
+                    ]),
                 ),
             ),
             // CNI status: publish which network config this node resolved
@@ -4880,8 +4897,8 @@ fn build_kubelet(
     // The CSI node path is layered ON the podman materializer rather than
     // replacing it: configMap / secret / emptyDir keep the behaviour that
     // took several passes to get right, and CSI is two additional methods.
-    let csi_materializer: Arc<dyn engenho_kubelet::VolumeMaterializer> =
-        Arc::new(engenho_kubelet::CsiVolumeMaterializer::new(
+    let csi_materializer: Arc<dyn engenho_kubelet::VolumeMaterializer> = Arc::new(
+        engenho_kubelet::CsiVolumeMaterializer::new(
             // ── Root the podman materializer at the DECLARED data dir ────────
             // `PodmanVolumeMaterializer::new()` defaults its data root to
             // `$HOME/.local/share/engenho/volumes`, and falls back to a
@@ -4909,7 +4926,9 @@ fn build_kubelet(
             ),
             csi_drivers.clone(),
             boot.data_dir.clone(),
-        ));
+        )
+        .at_node(store.clone(), boot.node_name.clone()),
+    );
     // The pod ServiceAccount projection. Built here because this is the only
     // layer holding both the signing key and the kubelet.
     //
@@ -5649,11 +5668,12 @@ mod tests {
         // (23 → 24, LEAVES.md EH1), cert_renewal (24 → 25), flux
         // (25 → 26, NATIVE-GITOPS.md), resource_quota (26 → 27), and
         // leaving, seats, standing and replacing (27 → 31, JOINING.md),
-        // pod_ranges and pod_network (31 → 33, NETWORK.md).
+        // pod_ranges and pod_network (31 → 33, NETWORK.md), then
+        // volume_attach (33 → 34).
         // Every driver in the catalog is on in this config, so it is also the
         // catalog's size.
-        assert_eq!(running_drivers(&rt), 33);
-        assert_eq!(Driver::ALL.len(), 33);
+        assert_eq!(running_drivers(&rt), 34);
+        assert_eq!(Driver::ALL.len(), 34);
         rt.shutdown().await.unwrap();
     }
 
@@ -6033,11 +6053,11 @@ mod tests {
     #[tokio::test]
     async fn disabling_service_routing_drops_one_driver() {
         // Gating works: turning off enable.service_routing removes exactly
-        // one spawned driver (33 → 32).
+        // one spawned driver (34 → 33).
         let mut cfg = ephemeral_test_config();
         cfg.controllers.enable.service_routing = false;
         let rt = Runtime::start(cfg).await.unwrap();
-        assert_eq!(running_drivers(&rt), 32);
+        assert_eq!(running_drivers(&rt), 33);
         assert!(
             rt.children()
                 .get(Child::Driver(Driver::ServiceRouting))
@@ -6089,6 +6109,7 @@ mod tests {
             Driver::Gc => vec![file!("engenho-controllers/src/gc.rs")],
             Driver::Namespace => vec![file!("engenho-controllers/src/namespace.rs")],
             Driver::PvcProtection => vec![file!("engenho-controllers/src/pvc_protection.rs")],
+            Driver::VolumeAttach => vec![file!("engenho-controllers/src/attach.rs")],
             Driver::PvBinder => vec![
                 file!("engenho-controllers/src/pv_binder.rs"),
                 file!("engenho-controllers/src/pv_binder/identity.rs"),
@@ -6227,16 +6248,13 @@ mod tests {
             seen(Driver::Scheduler).into_iter().collect::<Vec<_>>(),
             ["Namespace", "Node", "Pod"]
         );
-        let registrar = Census::of(&controller_sources(Driver::CsiRegistrar));
-        assert!(registrar.kinds.is_empty() && registrar.computed == 0);
     }
 
-    /// The CSI registrar reads nothing from the store, so no store event
-    /// wakes it: registration is a filesystem event the fallback tick scans
-    /// for. The hand list this replaced woke it on `CSINode`, a kind it
-    /// never reads.
+    /// The CSI registrar reads only what it says of its machine, so a pod
+    /// never wakes it: registration is a filesystem event the fallback tick
+    /// scans for.
     #[tokio::test]
-    async fn a_driver_whose_controller_reads_nothing_wakes_on_nothing() {
+    async fn the_csi_registrar_wakes_only_on_what_it_says_of_its_machine() {
         let rt = Runtime::start(ephemeral_test_config()).await.unwrap();
         let wiring = rt
             .children()
@@ -6245,8 +6263,8 @@ mod tests {
             .cloned()
             .expect("the CSI registrar is spawned with its wiring");
         rt.shutdown().await.unwrap();
-        assert_eq!(wiring.reads().kinds(), Some(&[][..]));
-        assert!(!wiring.wakes().wakes_on("CSINode"));
+        assert!(wiring.wakes().wakes_on("CSINode"));
+        assert!(wiring.wakes().wakes_on("CSIDriver"));
         assert!(!wiring.wakes().wakes_on("Pod"));
     }
 

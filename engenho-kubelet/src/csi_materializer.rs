@@ -28,15 +28,24 @@
 //! driver error is logged — losing the reason entirely is how an
 //! undeletable pod becomes unexplainable.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use tokio::sync::Mutex;
 
+use engenho_controllers::attach::{
+    AttachRequest, MOUNTED, STORAGE, VolumeAttacher, attach_required, attachment, is_mounted,
+};
+use engenho_controllers::effect::Effect;
+use engenho_controllers::error::ControllerError;
+use engenho_controllers::meta::ObjectMeta;
 use engenho_csi::client::CsiClient;
 use engenho_csi::pb;
+use engenho_store::command::{Reason, ResourceCommand};
+use engenho_store::{ResourceKey, Revision, StoreMesh};
+use serde_json::Value;
 
 use crate::pod_volume::{
     CsiPublishRequest, MaterializedDir, MountSource, VolumeMaterializer, VolumeResolveError,
@@ -52,6 +61,8 @@ pub struct RegisteredDriver {
     pub client: CsiClient,
     /// Whether the driver requires `NodeStageVolume` first.
     pub stage_unstage: bool,
+    /// Whether the driver attaches a volume to a machine first.
+    pub publish_unpublish: bool,
     /// The driver's own id for this node.
     pub node_id: String,
 }
@@ -148,12 +159,15 @@ pub fn target_path(
 /// Recorded rather than recomputed at delete time: the PV may already be
 /// gone by then, and recomputing from a vanished object is how a teardown
 /// silently unpublishes nothing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Published {
+    pod_uid: String,
     driver: String,
     volume_handle: String,
     target: PathBuf,
     staging: Option<PathBuf>,
+    /// Nothing is mounted any more, and only the attachment has still to say it.
+    undone: bool,
 }
 
 /// A materializer that adds the CSI node path to a base materializer.
@@ -162,6 +176,150 @@ pub struct CsiVolumeMaterializer {
     drivers: DriverTable,
     root: PathBuf,
     published: Arc<Mutex<BTreeMap<String, Published>>>,
+    attachments: Option<Attachments>,
+}
+
+/// What this machine reads and says of the volumes attached to it.
+struct Attachments {
+    store: Arc<StoreMesh>,
+    node: String,
+}
+
+impl Attachments {
+    /// Say that this machine mounts the volume, and give what the driver said
+    /// when it attached it. Refused while the volume is not here, or going.
+    async fn hold(
+        &self,
+        volume: &str,
+        req: &CsiPublishRequest,
+    ) -> Result<HashMap<String, String>, VolumeResolveError> {
+        let driver = ResourceKey::cluster_scoped(STORAGE, "v1", "CSIDriver", &*req.driver);
+        if !attach_required(self.store.get(&driver).await.as_ref()) {
+            return Ok(HashMap::new());
+        }
+        let not_here = || VolumeResolveError::NotAttached {
+            vol: volume.to_owned(),
+        };
+        let key = attachment(&req.driver, &req.volume_handle, &self.node);
+        let (at, meta) = self.store.get_with_meta(&key).await.ok_or_else(not_here)?;
+        if at["status"]["attached"] != true || at.is_terminating() {
+            return Err(not_here());
+        }
+        if !is_mounted(&at) {
+            self.mark(&key, meta.mod_revision, "yes".into()).await?;
+        }
+        Ok(at["status"]["attachmentMetadata"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .collect())
+    }
+
+    /// Say that nothing here mounts the volume any more.
+    async fn let_go(&self, driver: &str, volume_handle: &str) -> Result<(), VolumeResolveError> {
+        let key = attachment(driver, volume_handle, &self.node);
+        match self.store.get_with_meta(&key).await {
+            Some((at, meta)) if is_mounted(&at) => {
+                self.mark(&key, meta.mod_revision, Value::Null).await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn mark(
+        &self,
+        key: &ResourceKey,
+        at: Revision,
+        mounted: Value,
+    ) -> Result<(), VolumeResolveError> {
+        let patch = serde_json::json!({ "metadata": { "annotations": { MOUNTED: mounted } } });
+        let said = self
+            .store
+            .propose(ResourceCommand::patch_cas(
+                key.clone(),
+                patch,
+                Some(at),
+                Reason::Controller,
+            ))
+            .await
+            .map_err(|e| VolumeResolveError::Materialize(e.to_string()))?;
+        match Effect::of(said.op) {
+            Effect::Written(_) | Effect::Unchanged => Ok(()),
+            Effect::Rejected(why) => Err(VolumeResolveError::Materialize(why.note().to_owned())),
+        }
+    }
+}
+
+impl Attachments {
+    /// A driver that attaches and brings no `CSIDriver` is given one, so that
+    /// whoever places a volume knows to wait.
+    async fn that_it_attaches(&self, driver: &str) -> Result<Effect, ControllerError> {
+        let key = ResourceKey::cluster_scoped(STORAGE, "v1", "CSIDriver", driver);
+        if self.store.get(&key).await.is_some() {
+            return Ok(Effect::Unchanged);
+        }
+        let object = serde_json::json!({
+            "apiVersion": "storage.k8s.io/v1",
+            "kind": "CSIDriver",
+            "metadata": { "name": driver },
+            "spec": { "attachRequired": true },
+        });
+        self.put(key, object).await
+    }
+
+    /// The `CSINode` of this machine: each driver, and what it calls this one.
+    async fn what_is_here(&self, drivers: &DriverTable) -> Result<Effect, ControllerError> {
+        let mut here = Vec::new();
+        for name in drivers.names().await {
+            if let Some(driver) = drivers.get(&name).await {
+                here.push(serde_json::json!({
+                    "name": name, "nodeID": driver.node_id, "topologyKeys": null,
+                }));
+            }
+        }
+        let key = ResourceKey::cluster_scoped(STORAGE, "v1", "CSINode", &*self.node);
+        let said = self.store.get(&key).await;
+        let same = match &said {
+            Some(said) => {
+                let ids = |drivers: &[Value]| -> Vec<(Value, Value)> {
+                    drivers
+                        .iter()
+                        .map(|d| (d["name"].clone(), d["nodeID"].clone()))
+                        .collect()
+                };
+                ids(said["spec"]["drivers"]
+                    .as_array()
+                    .map_or(&[], Vec::as_slice))
+                    == ids(&here)
+            }
+            None => here.is_empty(),
+        };
+        if same {
+            return Ok(Effect::Unchanged);
+        }
+        let node = ResourceKey::cluster_scoped("", "v1", "Node", &*self.node);
+        let owner = self.store.get(&node).await.and_then(|node| {
+            Some(serde_json::json!({
+                "apiVersion": "v1", "kind": "Node", "name": self.node, "uid": node.uid()?,
+            }))
+        });
+        let object = serde_json::json!({
+            "apiVersion": "storage.k8s.io/v1",
+            "kind": "CSINode",
+            "metadata": {
+                "name": self.node,
+                "ownerReferences": owner.into_iter().collect::<Vec<_>>(),
+            },
+            "spec": { "drivers": here },
+        });
+        self.put(key, object).await
+    }
+
+    async fn put(&self, key: ResourceKey, object: Value) -> Result<Effect, ControllerError> {
+        let put = ResourceCommand::put(key, object, Reason::Controller);
+        Ok(Effect::of(self.store.propose(put).await?.op))
+    }
 }
 
 impl std::fmt::Debug for CsiVolumeMaterializer {
@@ -182,12 +340,24 @@ impl CsiVolumeMaterializer {
         drivers: DriverTable,
         root: impl Into<PathBuf>,
     ) -> Self {
+        let root = root.into();
         Self {
             base,
             drivers,
-            root: root.into(),
-            published: Arc::new(Mutex::new(BTreeMap::new())),
+            published: Arc::new(Mutex::new(notes_under(&root))),
+            root,
+            attachments: None,
         }
+    }
+
+    /// Mount only what is attached to `node`, as the store says it.
+    #[must_use]
+    pub fn at_node(mut self, store: Arc<StoreMesh>, node: impl Into<String>) -> Self {
+        self.attachments = Some(Attachments {
+            store,
+            node: node.into(),
+        });
+        self
     }
 
     /// The driver table, so a registrar can populate it.
@@ -293,7 +463,27 @@ impl VolumeMaterializer for CsiVolumeMaterializer {
             });
         };
 
+        let publish_context = match &self.attachments {
+            Some(attachments) => attachments.hold(volume, req).await?,
+            None => HashMap::new(),
+        };
+
         let target = target_path(&self.root, namespace, pod, pod_uid, volume);
+        // Before the driver is asked: what it did in part is undone too.
+        self.note(
+            &Self::book_key(namespace, pod, pod_uid, volume),
+            Published {
+                pod_uid: pod_uid.to_owned(),
+                driver: req.driver.clone(),
+                volume_handle: req.volume_handle.clone(),
+                target: target.clone(),
+                staging: driver
+                    .stage_unstage
+                    .then(|| staging_path(&self.root, &req.driver, &req.volume_handle)),
+                undone: false,
+            },
+        )
+        .await?;
         // The driver mounts AT this path and does not create it; upstream's
         // kubelet is the one that mkdirs. A driver handed a nonexistent
         // target fails with an errno that reads as a driver bug.
@@ -324,7 +514,7 @@ impl VolumeMaterializer for CsiVolumeMaterializer {
                 .client
                 .node_stage(pb::NodeStageVolumeRequest {
                     volume_id: req.volume_handle.clone(),
-                    publish_context: HashMap::new(),
+                    publish_context: publish_context.clone(),
                     staging_target_path: staging.display().to_string(),
                     volume_capability: capability.clone(),
                     secrets: HashMap::new(),
@@ -341,7 +531,7 @@ impl VolumeMaterializer for CsiVolumeMaterializer {
             .client
             .node_publish(pb::NodePublishVolumeRequest {
                 volume_id: req.volume_handle.clone(),
-                publish_context: HashMap::new(),
+                publish_context,
                 staging_target_path: staging
                     .as_ref()
                     .map(|p| p.display().to_string())
@@ -354,16 +544,6 @@ impl VolumeMaterializer for CsiVolumeMaterializer {
             })
             .await
             .map_err(|e| driver_err(volume, &e))?;
-
-        self.published.lock().await.insert(
-            Self::book_key(namespace, pod, pod_uid, volume),
-            Published {
-                driver: req.driver.clone(),
-                volume_handle: req.volume_handle.clone(),
-                target: target.clone(),
-                staging,
-            },
-        );
 
         // A published CSI volume is, from the container runtime's point of
         // view, just a host directory. `PvcHostDir` carries the read-only
@@ -383,53 +563,161 @@ impl VolumeMaterializer for CsiVolumeMaterializer {
         volume: &str,
     ) -> Result<(), VolumeResolveError> {
         let key = Self::book_key(namespace, pod, pod_uid, volume);
-        // Never published, or already torn down: SUCCESS. Teardown runs on
-        // a path that may already be half-complete.
-        let Some(record) = self.published.lock().await.remove(&key) else {
-            return Ok(());
-        };
-        let Some(driver) = self.drivers.get(&record.driver).await else {
-            // The driver is gone. There is nothing to call, and refusing to
-            // delete the pod over it would strand the pod forever.
+        if self.release(&key).await? == Released::DriverGone {
+            // Refusing to delete the pod over it would strand the pod forever.
+            // The volume stays marked as mounted here, because it may be.
             tracing::warn!(
-                driver = %record.driver,
-                volume,
-                "CSI driver gone at teardown; the mount may be left behind"
+                volume = key,
+                "CSI driver gone at teardown; its mount is undone when it comes back"
             );
-            return Ok(());
-        };
-
-        if let Err(e) = driver
-            .client
-            .node_unpublish(pb::NodeUnpublishVolumeRequest {
-                volume_id: record.volume_handle.clone(),
-                target_path: record.target.display().to_string(),
-            })
-            .await
-        {
-            tracing::warn!(volume, error = %e, "NodeUnpublishVolume failed");
         }
-
-        if let Some(staging) = record.staging {
-            // Unstage is per-NODE, so it is only correct once the last pod
-            // using the volume is gone. engenho publishes one pod per
-            // volume today (a PVC with ReadWriteOnce), so unstaging here is
-            // right; a shared-volume future needs a refcount, and this is
-            // the line that will need it.
-            if let Err(e) = driver
-                .client
-                .node_unstage(pb::NodeUnstageVolumeRequest {
-                    volume_id: record.volume_handle,
-                    staging_target_path: staging.display().to_string(),
-                })
-                .await
-            {
-                tracing::warn!(volume, error = %e, "NodeUnstageVolume failed");
-            }
-        }
-
         Ok(())
     }
+
+    async fn unpublish_all_but(&self, here: &BTreeSet<String>) {
+        let gone: Vec<String> = {
+            let published = self.published.lock().await;
+            published
+                .iter()
+                .filter(|(_, record)| !here.contains(&record.pod_uid))
+                .map(|(key, _)| key.clone())
+                .collect()
+        };
+        for key in gone {
+            if let Err(e) = self.release(&key).await {
+                tracing::warn!(volume = key, error = %e, "a volume of a pod that is gone is still held");
+            }
+        }
+    }
+}
+
+impl CsiVolumeMaterializer {
+    /// Undo one publish. Never published, or already torn down, is success:
+    /// teardown runs on a path that may already be half-complete. The record
+    /// goes last, so what fails is tried again.
+    async fn release(&self, key: &str) -> Result<Released, VolumeResolveError> {
+        let (mut record, shared) = {
+            let published = self.published.lock().await;
+            let Some(record) = published.get(key).cloned() else {
+                return Ok(Released::Done);
+            };
+            let shared = published.iter().any(|(other, held)| {
+                other != key
+                    && !held.undone
+                    && held.driver == record.driver
+                    && held.volume_handle == record.volume_handle
+            });
+            (record, shared)
+        };
+        if !record.undone {
+            let Some(driver) = self.drivers.get(&record.driver).await else {
+                return Ok(Released::DriverGone);
+            };
+            driver
+                .client
+                .node_unpublish(pb::NodeUnpublishVolumeRequest {
+                    volume_id: record.volume_handle.clone(),
+                    target_path: record.target.display().to_string(),
+                })
+                .await
+                .map_err(|e| driver_err(key, &e))?;
+            // Unstage is per-NODE, so it waits for the last pod here that has
+            // the volume, and so does what this machine says of it.
+            if let Some(staging) = record.staging.as_ref().filter(|_| !shared) {
+                driver
+                    .client
+                    .node_unstage(pb::NodeUnstageVolumeRequest {
+                        volume_id: record.volume_handle.clone(),
+                        staging_target_path: staging.display().to_string(),
+                    })
+                    .await
+                    .map_err(|e| driver_err(key, &e))?;
+            }
+            record.undone = true;
+            self.note(key, record.clone()).await?;
+        }
+        if let Some(attachments) = self.attachments.as_ref().filter(|_| !shared) {
+            // Nothing is mounted any more, so the pod need not wait for this.
+            if let Err(e) = attachments
+                .let_go(&record.driver, &record.volume_handle)
+                .await
+            {
+                tracing::debug!(volume = key, error = %e, "nobody could be told yet that a volume is free");
+                return Ok(Released::Untold);
+            }
+        }
+        remove_note(&record.target).map_err(|e| VolumeResolveError::Materialize(e.to_string()))?;
+        self.published.lock().await.remove(key);
+        Ok(Released::Done)
+    }
+
+    /// Write down what is published, so the next process of this kubelet can
+    /// undo it too.
+    async fn note(&self, key: &str, record: Published) -> Result<(), VolumeResolveError> {
+        write_note(key, &record).map_err(|e| VolumeResolveError::Materialize(e.to_string()))?;
+        self.published.lock().await.insert(key.to_owned(), record);
+        Ok(())
+    }
+}
+
+/// How far a release came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Released {
+    Done,
+    /// Nothing is mounted, and the attachment does not say so yet.
+    Untold,
+    /// There is no driver to ask. It may come back.
+    DriverGone,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Note {
+    key: String,
+    record: Published,
+}
+
+fn note_of(target: &Path) -> PathBuf {
+    target.with_file_name("published.json")
+}
+
+fn write_note(key: &str, record: &Published) -> std::io::Result<()> {
+    let at = note_of(&record.target);
+    if let Some(dir) = at.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let part = at.with_extension("part");
+    let note = Note {
+        key: key.to_owned(),
+        record: record.clone(),
+    };
+    std::fs::write(&part, serde_json::to_vec(&note)?)?;
+    std::fs::rename(&part, &at)
+}
+
+fn remove_note(target: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(note_of(target)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// What an earlier process of this kubelet published and did not undo.
+fn notes_under(root: &Path) -> BTreeMap<String, Published> {
+    let entries = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries(root.join("pods"))
+        .flat_map(|pod| entries(pod.path().join("volumes").join("kubernetes.io~csi")))
+        .filter_map(|volume| {
+            let at = note_of(&volume.path().join("mount"));
+            let bytes = std::fs::read(&at).ok()?;
+            match serde_json::from_slice::<Note>(&bytes) {
+                Ok(note) => Some((note.key, note.record)),
+                Err(e) => {
+                    tracing::warn!(at = %at.display(), error = %e, "what was published here cannot be read");
+                    None
+                }
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -521,6 +809,13 @@ impl DriverCsiProvisioner {
     pub fn new(drivers: DriverTable) -> Self {
         Self { drivers }
     }
+
+    async fn registered(&self, driver: &str) -> Result<RegisteredDriver, String> {
+        self.drivers
+            .get(driver)
+            .await
+            .ok_or_else(|| format!("CSI driver {driver} is not registered"))
+    }
 }
 
 #[async_trait]
@@ -533,11 +828,7 @@ impl engenho_controllers::csi_provisioner::CsiProvisioner for DriverCsiProvision
         &self,
         req: &engenho_controllers::csi_provisioner::CsiCreateRequest,
     ) -> Result<engenho_controllers::csi_provisioner::CsiCreatedVolume, String> {
-        let driver = self
-            .drivers
-            .get(&req.driver)
-            .await
-            .ok_or_else(|| format!("CSI driver {} is not registered", req.driver))?;
+        let driver = self.registered(&req.driver).await?;
 
         // The access mode the driver is told about is the CLAIM's, because
         // it changes how the driver locks the volume. Defaulting everything
@@ -601,15 +892,58 @@ impl engenho_controllers::csi_provisioner::CsiProvisioner for DriverCsiProvision
     }
 
     async fn delete_volume(&self, driver: &str, volume_handle: &str) -> Result<(), String> {
-        let driver = self
-            .drivers
-            .get(driver)
-            .await
-            .ok_or_else(|| format!("CSI driver {driver} is not registered"))?;
+        let driver = self.registered(driver).await?;
         driver
             .client
             .delete_volume(pb::DeleteVolumeRequest {
                 volume_id: volume_handle.to_string(),
+                secrets: HashMap::new(),
+            })
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[async_trait]
+impl VolumeAttacher for DriverCsiProvisioner {
+    async fn attaches(&self, driver: &str) -> bool {
+        self.drivers
+            .get(driver)
+            .await
+            .is_some_and(|d| d.publish_unpublish)
+    }
+
+    async fn attach(&self, req: &AttachRequest) -> Result<BTreeMap<String, String>, String> {
+        let driver = self.registered(&req.driver).await?;
+        let mode = if req.many_nodes {
+            pb::volume_capability::access_mode::Mode::MultiNodeMultiWriter
+        } else {
+            pb::volume_capability::access_mode::Mode::SingleNodeWriter
+        };
+        let mut capability = CsiVolumeMaterializer::capability(req.fs_type.as_deref());
+        capability.access_mode = Some(pb::volume_capability::AccessMode { mode: mode as i32 });
+        let said = driver
+            .client
+            .controller_publish(pb::ControllerPublishVolumeRequest {
+                volume_id: req.volume_handle.clone(),
+                node_id: req.node_id.clone(),
+                volume_capability: Some(capability),
+                readonly: req.read_only,
+                secrets: HashMap::new(),
+                volume_context: req.volume_attributes.clone().into_iter().collect(),
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(said.into_iter().collect())
+    }
+
+    async fn detach(&self, driver: &str, volume_handle: &str, node_id: &str) -> Result<(), String> {
+        let driver = self.registered(driver).await?;
+        driver
+            .client
+            .controller_unpublish(pb::ControllerUnpublishVolumeRequest {
+                volume_id: volume_handle.to_owned(),
+                node_id: node_id.to_owned(),
                 secrets: HashMap::new(),
             })
             .await
@@ -637,6 +971,7 @@ impl engenho_controllers::csi_provisioner::CsiProvisioner for DriverCsiProvision
 pub struct CsiRegistrarController {
     registry: engenho_csi::registry::PluginRegistry,
     drivers: DriverTable,
+    says: Option<Attachments>,
 }
 
 impl CsiRegistrarController {
@@ -646,7 +981,18 @@ impl CsiRegistrarController {
         Self {
             registry: engenho_csi::registry::PluginRegistry::under_kubelet_root(root),
             drivers,
+            says: None,
         }
+    }
+
+    /// Say in the store which drivers `node` has and what they call it.
+    #[must_use]
+    pub fn at_node(mut self, store: Arc<StoreMesh>, node: impl Into<String>) -> Self {
+        self.says = Some(Attachments {
+            store,
+            node: node.into(),
+        });
+        self
     }
 
     /// The directory being scanned.
@@ -706,12 +1052,18 @@ impl engenho_controllers::Controller for CsiRegistrarController {
                 stage_unstage = plugin.info.stage_unstage,
                 "CSI driver registered"
             );
+            if let Some(says) = &self.says
+                && plugin.info.publish_unpublish
+            {
+                report.record(says.that_it_attaches(name).await?);
+            }
             self.drivers
                 .insert(
                     name.clone(),
                     RegisteredDriver {
                         client,
                         stage_unstage: plugin.info.stage_unstage,
+                        publish_unpublish: plugin.info.publish_unpublish,
                         node_id: plugin.info.node_id.clone(),
                     },
                 )
@@ -726,6 +1078,9 @@ impl engenho_controllers::Controller for CsiRegistrarController {
                 self.drivers.remove(&name).await;
                 report.objects_changed += 1;
             }
+        }
+        if let Some(says) = &self.says {
+            report.record(says.what_is_here(&self.drivers).await?);
         }
 
         Ok(engenho_controllers::controller::ReconcileOutcome::from(
