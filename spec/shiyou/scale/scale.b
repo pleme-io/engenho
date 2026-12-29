@@ -569,7 +569,7 @@ def rungs()
     },
     {
       name: :bind,
-      owes: 25,
+      owes: 24,
       gives: "systems hear each other over packaged NATS, Vector and change capture"
     },
     {
@@ -815,12 +815,6 @@ def owed()
           "a bench runs many systems and breaks any road between them",
           "what a neighbour costs does not grow with how many systems there are"
         ]
-      ],
-      [
-        :bind,
-        "a silent neighbour is withdrawn and nothing inside stops",
-        "No vote is ever held between two systems.",
-        []
       ],
       [
         :bind,
@@ -1164,10 +1158,7 @@ def owed()
         :span,
         "a pod reaches a service that a neighbour offers",
         "The offer is a name here and a path to there.",
-        [
-          "a system tells its neighbour only what its policy lets out",
-          "a silent neighbour is withdrawn and nothing inside stops"
-        ]
+        ["a system tells its neighbour only what its policy lets out"]
       ],
       [
         :reshape,

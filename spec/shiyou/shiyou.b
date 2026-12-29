@@ -566,6 +566,11 @@ def promises()
       ],
       [
         :truth,
+        "a silent neighbour is withdrawn and nothing inside stops",
+        "What was agreed with it ends when its tie closes. Writes, pods and the other ties go on, since no vote is ever held between two systems."
+      ],
+      [
+        :truth,
         "what is held is changed only under its newest number",
         "A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides."
       ],

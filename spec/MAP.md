@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 108 | 99 | 5 | 0 |
+| 109 | 98 | 5 | 0 |
 
 ```mermaid
 flowchart LR
@@ -345,7 +345,7 @@ flowchart TD
   keep["keep · 3<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 4<br/>a system starts from nothing, and a second is introduced to it"]
-  bind["bind · 25<br/>systems hear each other over packaged NATS, Vector and change capture"]
+  bind["bind · 24<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
@@ -412,7 +412,6 @@ flowchart TD
 - ⚪ **news is told by its maker alone and never passed on**. So nothing can go round, and nothing held grows with systems that are far away.
 - ⚪ **what a neighbour costs does not grow with how many systems there are**. A system holds its own neighbours and what they offer, never a list of every system, so there may be any number.
 - ⚪ **a thousand systems cost each one no more than ten do**. Measured on the bench: what each holds, says and waits for.
-- ⚪ **a silent neighbour is withdrawn and nothing inside stops**. No vote is ever held between two systems.
 - ⚪ **an older system reads the news of a newer one**. News says its shape, and what is not known is passed over, never guessed.
 - ⚪ **logs and numbers leave by vector and never enter the store**. They are the most bytes and the least truth.
 - ⚪ **systems all started cold at once find each other in any order**. None waits for another to be first.
@@ -806,6 +805,7 @@ Each is held by a test of the same name.
 | truth | A late proof is a condition and a number while the tie is still open, with the time it will close. |
 | truth | The id, the key, the proof and the shapes are looked at first, and the one refused is told why. Policies that share nothing make a tie with nothing in it, and it says so. |
 | truth | Each side says what it reads, lets out and lets in, and both find the same terms by one rule. An old word changes nothing, and what is no longer let out ends at once. |
+| truth | What was agreed with it ends when its tie closes. Writes, pods and the other ties go on, since no vote is ever held between two systems. |
 | truth | A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides. |
 | judgement | One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order. |
 | truth | What members say of themselves goes from one to another by chance and is kept nowhere; a reader of the API never meets it. |

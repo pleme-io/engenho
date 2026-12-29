@@ -450,6 +450,10 @@ flowchart LR
 | ❌ | `RefusedThere` | it says that our word does not fit, and why |
 | ➖ | `NotHeard` | there is no word to go by |
 
+When a neighbour falls silent, what was agreed with it is withdrawn once the tie
+closes. Writes, pods and the other ties go on: no vote is ever held between two
+systems.
+
 ⚠️ Nothing is told over a tie yet, and engenho carries no hello by itself.
 
 Proof: `two_systems_are_neighbours_only_when_both_say_so` in

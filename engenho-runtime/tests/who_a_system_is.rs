@@ -375,6 +375,8 @@ async fn a_tie_tells_how_old_its_proof_is_and_warns_before_it_closes() {
 /// Another system, played by the test: it says what it is told to say.
 struct Played {
     id: String,
+    /// Where `site` holds it, by the name `site` gave it.
+    at: String,
     founding: SigningKey,
     signs: SigningKey,
 }
@@ -382,29 +384,35 @@ struct Played {
 impl Played {
     /// Named by `site` as `the-other`, under the id that `site` made.
     async fn named_by(site: &Site, seed: u8, lets: &Value) -> Self {
+        Self::named("the-other", site, seed, lets).await
+    }
+
+    async fn named(name: &str, site: &Site, seed: u8, lets: &Value) -> Self {
         let founding = SigningKey::from_bytes(&[seed; 32]);
         let neighbour = json!({
             "apiVersion": "engenho.io/v1", "kind": "Neighbour",
-            "metadata": {"name": "the-other"},
+            "metadata": {"name": name},
             "spec": {
                 "foundingKey": line(&founding), "lets": lets,
                 "life": {"proveEvery": 1, "open": 6, "quiet": 2, "closing": 2, "proving": 600}
             },
         });
         site.api.make(NEIGHBOURS, &neighbour).await;
+        let at = [NEIGHBOURS, "/", name].concat();
         let named = site
             .api
-            .until(OTHER, |held| held["status"]["hello"].is_object())
+            .until(&at, |held| held["status"]["hello"].is_object())
             .await;
         Self {
             id: named["status"]["id"].as_str().unwrap().into(),
+            at,
             founding,
             signs: SigningKey::from_bytes(&[seed + 1; 32]),
         }
     }
 
     async fn says(&self, site: &Site, more: &Value) {
-        let told = heard(&site.api.read(OTHER).await);
+        let told = heard(&site.api.read(&self.at).await);
         let grant = granted(
             &self.founding,
             &self.id,
@@ -437,12 +445,12 @@ impl Played {
         for _ in 0..200 {
             self.says(site, more).await;
             tokio::time::sleep(Duration::from_millis(100)).await;
-            let held = site.api.read(OTHER).await;
+            let held = site.api.read(&self.at).await;
             if seen(&held) {
                 return held;
             }
         }
-        panic!("never seen: {}", site.api.read(OTHER).await)
+        panic!("never seen: {}", site.api.read(&self.at).await)
     }
 }
 
@@ -586,5 +594,80 @@ async fn what_two_systems_agreed_is_worked_out_again_with_every_proof() {
         .await;
     let why = held["status"]["tie"]["why"].as_str().unwrap();
     assert!(why.contains("it reads 7"), "{held}");
+    here.rt.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_neighbour_is_withdrawn_and_nothing_inside_stops() {
+    const PATIENT: Duration = Duration::from_secs(2);
+    let here = Site::start(29).await;
+    let lets = json!({"out": ["nodes"], "in": ["events"]});
+    let brings = json!({"in": ["nodes"], "out": ["events"]});
+    let falls_silent = Played::named("falls-silent", &here, 30, &lets).await;
+    let stays = Played::named("stays", &here, 32, &lets).await;
+    for other in [&falls_silent, &stays] {
+        other
+            .says_until(&here, &brings, |held| fits(held).0 == "Agreed")
+            .await;
+    }
+
+    let work = json!({
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": {"name": "goes-on"},
+        "spec": {
+            "replicas": 2, "selector": {"matchLabels": {"app": "goes-on"}},
+            "template": {
+                "metadata": {"labels": {"app": "goes-on"}},
+                "spec": {"containers": [{"name": "c", "image": "busybox"}]}
+            }
+        }
+    });
+    let deployments = "/apis/apps/v1/namespaces/default/deployments";
+    let (mut states, mut version) = (Vec::<String>::new(), 0);
+    for number in 0.. {
+        assert!(number < 600, "it never went: {states:?}");
+        stays.says(&here, &brings).await;
+        let write = json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"name": (["write-", &number.to_string()].concat())}
+        });
+        let maps = "/api/v1/namespaces/default/configmaps";
+        let written = tokio::time::timeout(PATIENT, here.api.make(maps, &write)).await;
+        let written = written.expect("a write waited for a neighbour");
+        let next = written["metadata"]["resourceVersion"].as_str().unwrap();
+        let next: u64 = next.parse().unwrap();
+        assert!(next > version, "one line of numbers");
+        version = next;
+
+        let kept = here.api.read(&stays.at).await;
+        assert_eq!(kept["status"]["tie"]["state"], "open", "{kept}");
+        assert_eq!(fits(&kept).0, "Agreed", "{kept}");
+        let held = here.api.read(&falls_silent.at).await;
+        let state = held["status"]["tie"]["state"].as_str().unwrap();
+        let given = &held["status"]["terms"];
+        match state {
+            "open" | "quiet" => assert_eq!(given["gives"], json!(["nodes"]), "{held}"),
+            _ => assert!(given.is_null(), "it is withdrawn: {held}"),
+        }
+        if states.last().is_none_or(|last| last != state) {
+            states.push(state.to_owned());
+            if state == "closing" {
+                here.api.make(deployments, &work).await;
+            }
+        }
+        if state == "apart" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(states, ["open", "quiet", "closing", "apart"]);
+    let placed = [deployments, "/goes-on"].concat();
+    here.api
+        .until(&placed, |held| held["status"]["readyReplicas"] == 2)
+        .await;
+
+    falls_silent
+        .says_until(&here, &brings, |held| fits(held).0 == "Agreed")
+        .await;
     here.rt.shutdown().await.unwrap();
 }
