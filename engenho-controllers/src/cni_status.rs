@@ -36,13 +36,12 @@ use serde_json::{Value, json};
 use engenho_cni::config::load_conflist_dir;
 use engenho_cni::exec::CniInstall;
 use engenho_store::StoreMesh;
-use engenho_store::command::{Reason, ResourceCommand};
 use engenho_store::resource::ResourceKey;
 
 use crate::controller::{Controller, ReconcileOutcome, ReconcileReport};
-use crate::effect::Effect;
 use crate::error::ControllerError;
 use crate::reads::{DeclaresReads, Reads, gvk};
+use crate::status::write_part;
 
 /// Whether the plugin chain is executed or only computed.
 pub const INSTALL_ANNOTATION: &str = "engenho.io/cni-install";
@@ -83,24 +82,14 @@ impl CniStatus {
             && ann(CONFIG_ANNOTATION) == Some(self.config.as_str())
     }
 
-    /// The Node with this status applied.
+    /// The part of a Node this says.
     #[must_use]
-    pub fn applied_to(&self, node: &Value) -> Value {
-        let mut out = node.clone();
-        let Some(obj) = out.as_object_mut() else {
-            return out;
-        };
-        let meta = obj.entry("metadata").or_insert_with(|| json!({}));
-        let Some(meta) = meta.as_object_mut() else {
-            return out;
-        };
-        let ann = meta.entry("annotations").or_insert_with(|| json!({}));
-        if let Some(ann) = ann.as_object_mut() {
-            ann.insert(INSTALL_ANNOTATION.into(), json!(self.install.as_str()));
-            ann.insert(NETWORK_ANNOTATION.into(), json!(self.network));
-            ann.insert(CONFIG_ANNOTATION.into(), json!(self.config));
-        }
-        out
+    pub fn part(&self) -> Value {
+        json!({ "metadata": { "annotations": {
+            INSTALL_ANNOTATION: self.install.as_str(),
+            NETWORK_ANNOTATION: self.network,
+            CONFIG_ANNOTATION: self.config,
+        } } })
     }
 }
 
@@ -179,6 +168,24 @@ impl CniStatusController {
             }
         }
     }
+
+    /// Write `status` on the Node that was `seen`, and nothing else of it.
+    async fn say(
+        &self,
+        key: &ResourceKey,
+        seen: &Value,
+        status: &CniStatus,
+        report: &mut ReconcileReport,
+    ) {
+        if status.already_on(seen) {
+            report.objects_skipped = 1;
+            return;
+        }
+        match write_part(&self.store, key, seen, status.part()).await {
+            Ok(effect) => report.record(effect),
+            Err(_) => report.objects_skipped = 1,
+        }
+    }
 }
 
 /// This node's Node object, which it publishes the resolved network onto.
@@ -205,24 +212,7 @@ impl Controller for CniStatusController {
         report.objects_examined = 1;
 
         let status = self.observe();
-        if status.already_on(&node) {
-            report.objects_skipped = 1;
-            return Ok(ReconcileOutcome::from(report));
-        }
-
-        match self
-            .store
-            .propose(ResourceCommand::Put {
-                key,
-                value: status.applied_to(&node),
-                expected: None,
-                reason: Reason::Controller,
-            })
-            .await
-        {
-            Ok(applied) => report.record(Effect::of(applied.op)),
-            Err(_) => report.objects_skipped = 1,
-        }
+        self.say(&key, &node, &status, &mut report).await;
         Ok(ReconcileOutcome::from(report))
     }
 }
@@ -233,6 +223,12 @@ mod tests {
 
     fn node() -> Value {
         json!({ "apiVersion": "v1", "kind": "Node", "metadata": { "name": "n1" } })
+    }
+
+    fn told(status: &CniStatus, node: &Value) -> Value {
+        let mut out = node.clone();
+        engenho_store::patch_apply::merge_rfc7396(&mut out, &status.part());
+        out
     }
 
     fn status(install: CniInstall) -> CniStatus {
@@ -247,7 +243,7 @@ mod tests {
     fn the_verdict_lands_on_the_node_and_is_idempotent() {
         let s = status(CniInstall::Planned);
         assert!(!s.already_on(&node()));
-        let once = s.applied_to(&node());
+        let once = told(&s, &node());
         assert_eq!(
             once["metadata"]["annotations"][INSTALL_ANNOTATION],
             "Planned"
@@ -256,14 +252,14 @@ mod tests {
         assert!(s.already_on(&once));
         // Rewriting an unchanged Node every tick advances the revision
         // forever — the hot-loop class the node lease already hit.
-        assert_eq!(once, s.applied_to(&once));
+        assert_eq!(once, told(&s, &once));
     }
 
     #[test]
     fn a_planned_verdict_never_satisfies_an_invoked_check() {
         // The direction that matters: a node whose plugins did NOT run must
         // never read as one whose did.
-        let planned = status(CniInstall::Planned).applied_to(&node());
+        let planned = told(&status(CniInstall::Planned), &node());
         assert!(!status(CniInstall::Invoked).already_on(&planned));
     }
 
@@ -273,7 +269,7 @@ mod tests {
         // cluster ends up on the wrong CNI it is because a file nobody
         // expected sorted first. So the SOURCE has to be part of the
         // identity, not just the network name.
-        let a = status(CniInstall::Planned).applied_to(&node());
+        let a = told(&status(CniInstall::Planned), &node());
         let b = CniStatus {
             install: CniInstall::Planned,
             network: "cbr0".into(),
@@ -286,11 +282,49 @@ mod tests {
     fn existing_annotations_survive() {
         let mut n = node();
         n["metadata"]["annotations"] = json!({ "keep": "me" });
-        let out = status(CniInstall::Invoked).applied_to(&n);
+        let out = told(&status(CniInstall::Invoked), &n);
         assert_eq!(out["metadata"]["annotations"]["keep"], "me");
         assert_eq!(
             out["metadata"]["annotations"][INSTALL_ANNOTATION],
             "Invoked"
         );
+    }
+
+    #[tokio::test]
+    async fn a_machine_deleted_as_it_joins_stays_deleted() {
+        use engenho_store::command::{Reason, ResourceCommand};
+        use engenho_store::{InProcessRouter, default_config};
+        use std::time::Duration;
+
+        let config = default_config("deleted-as-it-joins").unwrap();
+        let store = StoreMesh::start(1, "n1".into(), InProcessRouter::new(), config);
+        let store = Arc::new(store.await.unwrap());
+        store.initialize_singleton().await.unwrap();
+        assert!(store.wait_for_leadership(Duration::from_secs(20)).await);
+
+        for held in [true, false] {
+            let name = if held { "held" } else { "free" };
+            let key = ResourceKey::cluster_scoped("", "v1", "Node", name);
+            let mut node = json!({ "apiVersion": "v1", "kind": "Node",
+                "metadata": { "name": name } });
+            if held {
+                node["metadata"]["finalizers"] = json!(["engenho.io/membership"]);
+            }
+            let put = ResourceCommand::put(key.clone(), node, Reason::Operator);
+            store.propose(put).await.unwrap();
+            let seen = store.get(&key).await.unwrap();
+            let delete = ResourceCommand::delete(key.clone(), Reason::Operator);
+            store.propose(delete).await.unwrap();
+
+            let cni = CniStatusController::new(store.clone(), name, "/none", CniInstall::Planned);
+            let mut report = ReconcileReport::default();
+            cni.say(&key, &seen, &status(CniInstall::Planned), &mut report)
+                .await;
+
+            assert_eq!(report.objects_changed, 0, "{name}");
+            let now = store.get(&key).await;
+            let leaving = now.map(|now| now["metadata"]["deletionTimestamp"].is_string());
+            assert_eq!(leaving, held.then_some(true), "{name}");
+        }
     }
 }

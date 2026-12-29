@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 111 | 124 | 6 | 2 |
+| 112 | 124 | 6 | 2 |
 
 ```mermaid
 flowchart LR
@@ -1074,6 +1074,7 @@ Each is held by a test of the same name.
 | engenho | One more is made, never one fewer, and an upgrade that stops half way is a whole system. The new machine names the one whose place it takes, and asks once. |
 | engenho | Each node has its own range of addresses and routes to the others'. Nothing is wrapped, and a pod sees who asked it. |
 | engenho | Every daemon answers from its own copy of the history. A name that is not the system's is asked of the machine's own resolver. |
+| truth | It writes only the part it says, and only on what it read; a delete in between stands. |
 | engenho | Its pods leave the Services when it falls silent and are placed elsewhere after the time each allows. One that must be alone under its name waits until the machine answers, or a person deletes its Node. A machine that comes back starts nothing before it has heard what is asked of it. |
 | engenho | A delete marks the pod; its record, and with it its name, is free only when its containers have stopped. `--force` waits for no machine. |
 | engenho | Its set starts another pod first and ends this one once enough others are ready; a pod a Service sends to still serves until every machine has heard, and its preStop hook ends before it is stopped. |

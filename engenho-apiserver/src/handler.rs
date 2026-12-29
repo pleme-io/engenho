@@ -2182,7 +2182,8 @@ fn stamp_namespace(body: &mut Value, namespace: &str) {
 ///     Terminating object back to life; and a patch that SET one on a
 ///     finalizer-free object deleted it through the store's finalizer
 ///     release. (Upstream answers that last case 422; engenho corrects the
-///     field silently, as it does `uid`.)
+///     field silently, as it does `uid`.) `deletionGracePeriodSeconds`
+///     follows it: a pod its machine let go would be held again without it.
 ///
 /// Pure JSON mutation; idempotent.
 fn preserve_immutable_meta(body: &mut Value, existing: &Value) {
@@ -2197,12 +2198,14 @@ fn preserve_immutable_meta(body: &mut Value, existing: &Value) {
                     meta_obj.insert(field.to_string(), v.clone());
                 }
             }
-            match existing_meta.and_then(|m| m.get("deletionTimestamp")) {
-                Some(live) => {
-                    meta_obj.insert("deletionTimestamp".to_string(), live.clone());
-                }
-                None => {
-                    meta_obj.remove("deletionTimestamp");
+            for field in ["deletionTimestamp", "deletionGracePeriodSeconds"] {
+                match existing_meta.and_then(|m| m.get(field)) {
+                    Some(live) => {
+                        meta_obj.insert(field.to_string(), live.clone());
+                    }
+                    None => {
+                        meta_obj.remove(field);
+                    }
                 }
             }
         }
@@ -2262,6 +2265,21 @@ mod tests {
         assert_eq!(dep.group, "apps");
         assert_eq!(dep.version, "v1");
         assert_eq!(dep.plural, "deployments");
+    }
+
+    #[test]
+    fn an_update_keeps_the_whole_mark_a_delete_made_and_can_make_none() {
+        let at = "2026-01-01T00:00:00Z";
+        let going = serde_json::json!({"metadata": {
+            "deletionTimestamp": at, "deletionGracePeriodSeconds": 0 }});
+        let mut read_before = serde_json::json!({"metadata": {"labels": {"a": "b"}}});
+        preserve_immutable_meta(&mut read_before, &going);
+        assert_eq!(read_before["metadata"]["deletionTimestamp"], at);
+        assert_eq!(read_before["metadata"]["deletionGracePeriodSeconds"], 0);
+
+        let mut forged = going;
+        preserve_immutable_meta(&mut forged, &serde_json::json!({"metadata": {}}));
+        assert_eq!(forged, serde_json::json!({"metadata": {}}));
     }
 
     #[test]

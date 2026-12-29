@@ -53,6 +53,7 @@ use crate::controller::{Controller, ReconcileOutcome, ReconcileReport};
 use crate::effect::Effect;
 use crate::error::ControllerError;
 use crate::reads::{DeclaresReads, Reads, gvk};
+use crate::status::write_part;
 
 /// The condition type engenho uses to declare that a kind's behaviour is
 /// not implemented on this server.
@@ -531,17 +532,9 @@ impl Controller for ServedCapabilityController {
                     continue;
                 }
                 let desired = stamped(&object, kind, &now);
-                match self
-                    .store
-                    .propose(ResourceCommand::Put {
-                        key,
-                        value: desired,
-                        expected: None,
-                        reason: Reason::Controller,
-                    })
-                    .await
-                {
-                    Ok(applied) => report.record(Effect::of(applied.op)),
+                let part = json!({ "status": desired["status"] });
+                match write_part(&self.store, &key, &object, part).await {
+                    Ok(effect) => report.record(effect),
                     // Never fatal: failing to annotate an inert object must
                     // not stop the rest of the control plane. The next tick
                     // retries, and the object is no worse off than the

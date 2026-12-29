@@ -52,7 +52,7 @@
 
 use async_trait::async_trait;
 use engenho_store::{
-    ApplyResult, StoreMesh,
+    ApplyResult, StoreError, StoreMesh,
     command::{Reason, ResourceCommand},
     resource::ResourceKey,
     revision::Revision,
@@ -212,6 +212,29 @@ fn read_answer(key: &ResourceKey, expected: Revision, answer: &ApplyResult) -> S
         );
     }
     StatusWriteOutcome::Proposed(effect)
+}
+
+/// Write `part` into the object that was `seen`, and nothing else of it.
+/// `Rejected(Conflict)` when it moved or went since, so what another writer
+/// said in between stands: a delete above all, which putting back the whole
+/// object would undo.
+///
+/// # Errors
+///
+/// [`StoreError`] when the store could not be asked.
+pub async fn write_part(
+    store: &StoreMesh,
+    key: &ResourceKey,
+    seen: &Value,
+    part: Value,
+) -> Result<Effect, StoreError> {
+    let command = ResourceCommand::patch_cas(
+        key.clone(),
+        part,
+        resource_version_of(seen),
+        Reason::Controller,
+    );
+    Ok(Effect::of(store.propose(command).await?.op))
 }
 
 /// What the store did with a proposed status patch, logging a refusal of

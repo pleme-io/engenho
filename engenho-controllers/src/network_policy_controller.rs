@@ -48,7 +48,6 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tracing::warn;
 
-use engenho_store::command::{Reason as CommandReason, ResourceCommand};
 use engenho_store::{ResourceKey, StoreMesh};
 
 use crate::controller::{Controller, ReconcileOutcome};
@@ -60,6 +59,7 @@ use crate::network_policy::{
     Direction, NetworkPolicyEnforcer, NetworkPolicyRule, PeerSelector, PolicyDatapath, PortSpec,
 };
 use crate::reads::{DeclaresReads, Reads, gvk};
+use crate::status::write_part;
 use crate::sweep::{ObjectOutcome, Sweep};
 
 /// The annotation carrying the enforcement verdict, so the distinction is
@@ -419,19 +419,13 @@ impl NetworkPolicyController {
             });
         }
         let desired = annotated(policy, datapath)?;
-        let Ok(applied) = self
-            .store
-            .propose(ResourceCommand::Put {
-                key: key.clone(),
-                value: desired,
-                expected: None,
-                reason: CommandReason::Controller,
-            })
-            .await
-        else {
+        let said = &desired["metadata"]["annotations"][ENFORCEMENT_ANNOTATION];
+        let part = serde_json::json!({
+            "metadata": { "annotations": { ENFORCEMENT_ANNOTATION: said } }
+        });
+        let Ok(effect) = write_part(&self.store, key, policy, part).await else {
             return Ok(ObjectOutcome::SKIPPED);
         };
-        let effect = Effect::of(applied.op);
 
         // The event fires only on the transition — the annotation check
         // above already returned for a policy seen on a previous tick —

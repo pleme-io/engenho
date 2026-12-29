@@ -22,7 +22,7 @@ use crate::effect::Effect;
 use crate::meta::ObjectMeta;
 use crate::node_lease::{NodeReadiness, find_ready_condition};
 use crate::placement::{Taint, TaintEffect, tolerations_for};
-use crate::status::{pod_is_ready, resource_version_of};
+use crate::status::{pod_is_ready, resource_version_of, write_part};
 
 /// On a Node nobody hears.
 pub const UNREACHABLE: &str = "node.kubernetes.io/unreachable";
@@ -126,7 +126,7 @@ impl Silent {
         for (key, mut node) in store.list("", "v1", "Node", None).await {
             if let Some(taints) = taints_due(&node, &now) {
                 let effect =
-                    patch(store, &key, &node, json!({ "spec": { "taints": taints } })).await?;
+                    write_part(store, &key, &node, json!({ "spec": { "taints": taints } })).await?;
                 report.record(effect);
                 node["spec"]["taints"] = taints.into();
                 tracing::warn!(node = %key.name, silent = is_silent(&node), "what the system says of a machine's silence changed");
@@ -200,7 +200,7 @@ impl Silent {
                 }
             }
             let not_ready = json!({ "status": { "conditions": conditions } });
-            report.record(patch(store, key, pod, not_ready).await?);
+            report.record(write_part(store, key, pod, not_ready).await?);
         }
         Ok(())
     }
@@ -232,21 +232,6 @@ impl Silent {
             .or_insert_with(Instant::now)
             .elapsed()
     }
-}
-
-async fn patch(
-    store: &StoreMesh,
-    key: &ResourceKey,
-    seen: &Value,
-    patch: Value,
-) -> Result<Effect, StoreError> {
-    let command = ResourceCommand::patch_cas(
-        key.clone(),
-        patch,
-        resource_version_of(seen),
-        Reason::Controller,
-    );
-    Ok(Effect::of(store.propose(command).await?.op))
 }
 
 #[cfg(test)]

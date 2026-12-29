@@ -55,9 +55,9 @@ use engenho_store::{
 use serde_json::{Value, json};
 
 use crate::controller::{Controller, ReconcileOutcome, ReconcileReport};
-use crate::effect::Effect;
 use crate::error::ControllerError;
 use crate::reads::{DeclaresReads, Reads, gvk};
+use crate::status::write_part;
 
 /// The snapshot API group.
 pub const SNAPSHOT_GROUP: &str = "snapshot.storage.k8s.io";
@@ -340,29 +340,14 @@ impl Controller for VolumeSnapshotController {
                 .await?;
 
             // ── Stamp the snapshot's status ──────────────────────────────
-            let mut updated = snap.clone();
-            updated["status"] = json!({
+            let part = json!({ "status": {
                 "readyToUse": true,
                 "boundVolumeSnapshotContentName": content_name,
                 "creationTime": engenho_types::time::now_rfc3339_utc(),
                 "restoreSize": size,
-            });
-            let applied = self
-                .store
-                .propose(ResourceCommand::Put {
-                    key: ResourceKey::namespaced(
-                        SNAPSHOT_GROUP,
-                        SNAPSHOT_VERSION,
-                        "VolumeSnapshot",
-                        ns.to_string(),
-                        name.clone(),
-                    ),
-                    value: updated,
-                    expected: None,
-                    reason: Reason::Controller,
-                })
-                .await?;
-            report.record(Effect::of(applied.op));
+                "error": null,
+            } });
+            report.record(write_part(&self.store, key, snap, part).await?);
         }
 
         Ok(report.into())

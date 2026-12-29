@@ -445,6 +445,11 @@ def promises()
         "Every daemon answers from its own copy of the history. A name that is not the system's is asked of the machine's own resolver."
       ],
       [
+        :truth,
+        "a controller that read an object before its delete does not undo it",
+        "It writes only the part it says, and only on what it read; a delete in between stands."
+      ],
+      [
         :engenho,
         "a machine that vanishes gives its pods back",
         "Its pods leave the Services when it falls silent and are placed elsewhere after the time each allows. One that must be alone under its name waits until the machine answers, or a person deletes its Node. A machine that comes back starts nothing before it has heard what is asked of it."
