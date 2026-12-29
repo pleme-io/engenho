@@ -713,6 +713,7 @@ fn claim(
     id: &str,
     spec: &ContainerSpec,
     verdict: &Verdict,
+    env: &std::collections::BTreeMap<String, String>,
     pod_ip: std::net::IpAddr,
 ) -> Result<Option<ContainerStatus>, NativeError> {
     let Some(previous) = state.get_mut(id) else {
@@ -724,7 +725,7 @@ fn claim(
     }
     if let Some(record) = previous.unclaimed.take() {
         if record.runs(spec) && record.verdict.encloses_as(verdict) {
-            previous.env.clone_from(&spec.env);
+            previous.env.clone_from(env);
             tracing::info!(container = %id, pid = record.pid, "a running native workload is claimed by its pod");
             return Ok(Some(ContainerStatus {
                 container_id: id.to_string(),
@@ -907,6 +908,7 @@ pub struct NativeBackend {
     cgroups: Cgroups,
     state: Arc<Mutex<HashMap<String, NativeContainer>>>,
     survival: Option<Arc<Store>>,
+    kubernetes_service: Option<(String, u16)>,
 }
 
 impl Drop for NativeBackend {
@@ -988,6 +990,24 @@ impl NativeBackend {
     pub fn with_pod_ip(mut self, pod_ip: std::net::IpAddr) -> Self {
         self.pod_ip = pod_ip;
         self
+    }
+
+    /// Say where a pod finds the API server. A pod is told nothing by default.
+    #[must_use]
+    pub fn with_kubernetes_service(mut self, host: impl Into<String>, port: u16) -> Self {
+        self.kubernetes_service = Some((host.into(), port));
+        self
+    }
+
+    /// What the process of `spec` is told. The address is not part of the
+    /// spec, so a workload that runs already is still the one its pod asks for
+    /// when the address changes.
+    fn env_of(&self, spec: &ContainerSpec) -> std::collections::BTreeMap<String, String> {
+        let mut env = spec.env.clone();
+        if let Some((host, port)) = &self.kubernetes_service {
+            crate::backend::inject_kubernetes_service_env(&mut env, host, *port);
+        }
+        env
     }
 
     #[must_use]
@@ -1174,6 +1194,7 @@ impl NativeBackend {
             cgroups,
             state: Arc::new(Mutex::new(HashMap::new())),
             survival: None,
+            kubernetes_service: None,
         }
     }
 
@@ -1681,6 +1702,7 @@ impl ContainerRuntime for NativeBackend {
         let private_mounts = private.is_some();
         self.hand_over_volumes(spec, &verdict)?;
 
+        let env = self.env_of(spec);
         let id = Self::container_id(spec);
         // ── ★ ONE PROCESS PER ID ───────────────────────────────────────────
         // Held from the check to the insert, so nothing can slip a second
@@ -1689,7 +1711,7 @@ impl ContainerRuntime for NativeBackend {
         // start beside it is two copies of the workload. Checked before the
         // log is opened, because opening it sets that run's log aside.
         let mut state = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
-        if let Some(claimed) = claim(&mut state, &id, spec, &verdict, self.pod_ip)? {
+        if let Some(claimed) = claim(&mut state, &id, spec, &verdict, &env, self.pod_ip)? {
             return Ok(claimed);
         }
         let outliving = self
@@ -1716,7 +1738,7 @@ impl ContainerRuntime for NativeBackend {
         let mut cmd = workload_command(
             &program,
             args.iter(),
-            &spec.env,
+            &env,
             self.survival.is_none() || outliving.is_none(),
         );
         let mut fifos = None;
@@ -1841,7 +1863,7 @@ impl ContainerRuntime for NativeBackend {
                 program,
                 grace: spec.termination_grace.duration(),
                 verdict,
-                env: spec.env.clone(),
+                env,
                 private_mounts,
                 process: Process::Live(child),
                 leaf,

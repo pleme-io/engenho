@@ -64,9 +64,14 @@ pkgs.testers.runNixOSTest {
 
     with subtest("one declaration raises a namespace"):
         host.succeed(K + "apply -f /etc/try.json")
-        host.wait_until_succeeds(
-            K + "get environment try -o jsonpath='{.status.state}' | grep -x ready", timeout=240
-        )
+        try:
+            host.wait_until_succeeds(
+                K + "get environment try -o jsonpath='{.status.state}' | grep -x ready", timeout=240
+            )
+        except Exception:
+            print(host.execute(K + "get environments,namespaces,pods -A -o yaml")[1])
+            print(host.execute(K + "logs deployment/maker; " + K + "logs --previous deployment/maker")[1])
+            raise
         uid, address = web()
         said = host.succeed(f"${pkgs.busybox}/bin/wget -q -O - http://{address}:8080/")
         assert said.strip() == "from an environment", said

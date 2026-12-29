@@ -381,8 +381,8 @@ fn make_one_runtime(
             }
         }
         KubeletBackendKind::Fake => Arc::new(FakeBackend::new()),
-        KubeletBackendKind::Native => Arc::new(
-            crate::native_backend::NativeBackend::new(
+        KubeletBackendKind::Native => {
+            let b = crate::native_backend::NativeBackend::new(
                 // The honest tier, named at the construction site so it appears in
                 // review rather than only in a doc comment: this backend confines
                 // nothing yet. See native_backend's module docs.
@@ -398,8 +398,12 @@ fn make_one_runtime(
             .with_seatbelt(native_seatbelt)
             .with_pod_ip(native_pod_ip)
             .with_lifetime(native_lifetime)
-            .map_err(|e| BackendRefused::NativeSurvival(e.to_string()))?,
-        ),
+            .map_err(|e| BackendRefused::NativeSurvival(e.to_string()))?;
+            Arc::new(match apiserver {
+                Some((h, p)) => b.with_kubernetes_service(h, p),
+                None => b,
+            })
+        }
     };
     let runtime: Arc<dyn ContainerRuntime> = match kind {
         KubeletBackendKind::PodmanApi | KubeletBackendKind::Podman | KubeletBackendKind::Cri => {

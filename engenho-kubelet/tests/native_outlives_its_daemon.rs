@@ -188,7 +188,9 @@ async fn a_restarted_daemon_adopts_the_running_workload_with_its_pid_unchanged()
         "the workload must outlive the backend that started it"
     );
 
-    let second = node.daemon("outlive");
+    let second = node
+        .daemon("outlive")
+        .with_kubernetes_service("127.0.0.1", 6443);
     assert_eq!(second.readoption(), Readoption::AdoptsRunning);
     let adopted = second
         .start(&spec(&bash, "uid-1", &[]))
