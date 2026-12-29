@@ -9,7 +9,12 @@ use("retsu", %i[first flat_map index_of is_empty last size])
 
 use("shiyou", %i[chapters claims layers promises standings])
 
-use("shiyou/environment", %i[airgap declaration places rests road states tries])
+use(
+  "shiyou/environment",
+  %i[airgap declaration faults hands places rests road states tries]
+)
+
+use("shiyou/plan", %i[unplanned waves])
 
 use(
   "shiyou/scale",
@@ -327,7 +332,9 @@ def scale_drift()
         ["place", places],
         ["part of an airgap", airgap],
         ["try", tries],
-        ["step abroad", road]
+        ["step abroad", road],
+        ["hand", hands],
+        ["fault", faults]
       ],
       fn(t)
         append(
@@ -344,6 +351,8 @@ def scale_drift()
       map((l) -> l[:name], layers)
     ),
     miscounted(rungs, owed),
+    unplanned(owed),
+    unanswered("wave", "rung", waves, :rungs, rung_names),
     retired_in(
       glossary,
       flat_map([identity, ties], (t) -> [{name: "a table", says: words_of(t)}])
@@ -371,7 +380,9 @@ def scale_drift()
           states,
           airgap,
           tries,
-          road
+          road,
+          hands,
+          faults
         )
       )
     ),

@@ -4,6 +4,7 @@ The parts of a system's life that could lose something, as small models that are
     homes_of(begin_handover) #=> 1
 """
 
+use("jisho", [:merge])
 use("junjo", [:sort_by])
 use("retsu", %i[flat_map is_empty size])
 use("shiyou/system", [:tie])
@@ -618,4 +619,175 @@ end
 test "with one system gone another walk still ends at the id"
   assert find([[1, 0]], 0, 21, [2]).nil?
   assert find([[1, 0], [0, 9, :beside]], 0, 21, [2]) == 21
+end
+
+@doc """
+begin_gap: the model of an airgap. `open` is the road, `moved` whether the rules changed since they were last seen right, `quiet` how many beats passed since a good try, and `early` whether something started before the road was ever tried shut.
+
+    begin_gap[:open] #=> true
+"""
+def begin_gap()
+  {
+    open: true,
+    moved: false,
+    tried: false,
+    ran: false,
+    early: false,
+    watch: true,
+    quiet: 0,
+    told: false,
+    counts: false
+  }
+end
+
+@doc """
+gap_moves: every event around one airgap. In `:ours` nothing starts before a good try, a try also reads the number of the rules, silence is told, and a gap that was told stays told. `:hurried` starts first, `:only_tries` does not read the number, `:trusting` takes silence for closed, and `:forgiving` forgets when the road shuts again.
+
+    size(gap_moves(:ours, begin_gap)) #=> 2
+"""
+def gap_moves(rule, s)
+  good = not s[:open] and (rule == :only_tries or not s[:moved])
+  fresh = rule == :trusting or s[:watch] and s[:quiet] < 2
+  silent = s[:quiet] >= 1 and rule != :trusting
+  if s[:counts]
+    []
+  else
+    append(
+      when_true(s[:open] and not s[:ran], () -> assoc(s, :open, false)),
+      when_true(
+        not s[:ran] and (s[:tried] and good or rule == :hurried),
+        () -> merge(s, {ran: true, early: not s[:tried]})
+      ),
+      when_true(
+        s[:ran] and not s[:open],
+        () -> merge(s, {open: true, moved: true})
+      ),
+      when_true(
+        s[:ran] and s[:open],
+        fn()
+          if rule == :forgiving
+            merge(s, {open: false, moved: false, told: false})
+          else
+            assoc(s, :open, false)
+          end
+        end
+      ),
+      when_true(
+        s[:watch],
+        fn()
+          if good
+            merge(s, {tried: true, quiet: 0})
+          else
+            assoc(s, :told, s[:told] or s[:ran])
+          end
+        end
+      ),
+      when_true(s[:watch] and s[:ran], () -> assoc(s, :watch, false)),
+      when_true(
+        s[:ran] and not s[:watch] and s[:quiet] < 2,
+        () -> merge(s, {quiet: s[:quiet] + 1, told: s[:told] or silent})
+      ),
+      when_true(
+        s[:ran] and
+          not s[:told] and
+          fresh and
+          (good or rule == :trusting and not s[:watch]),
+        () -> assoc(s, :counts, true)
+      )
+    )
+  end
+end
+
+@doc """
+leaks: the states where something started before the road was shut, a result counts though the gap was opened, or silence was told to nobody.
+
+    leaks(:ours) #=> []
+"""
+def leaks(rule)
+  filter(
+    fn(s)
+      s[:early] or
+        s[:counts] and s[:moved] or
+        not s[:watch] and s[:quiet] >= 2 and not s[:told]
+    end,
+    every_state((s) -> gap_moves(rule, s), begin_gap)
+  )
+end
+
+test "in every order of events nothing counts from behind a gap that was opened"
+  assert leaks(:ours) == []
+end
+
+test "a gap that held can still count and one that opened can still be told"
+  seen = every_state((s) -> gap_moves(:ours, s), begin_gap)
+  assert not is_empty(filter((s) -> s[:counts], seen))
+  assert not is_empty(filter((s) -> s[:told] and s[:moved], seen))
+end
+
+test "the model catches a start before the try, a number that is not read, silence that is believed and a gap that is forgiven"
+  assert filter(
+    (rule) -> is_empty(leaks(rule)),
+    %i[hurried only_tries trusting forgiving]
+  ) == []
+end
+
+@doc """
+begin_raised: the model of how an environment ends. `thing` is what was made, `rule` the end that something else keeps, and `maker` whether its maker is still there.
+
+    begin_raised[:maker] #=> true
+"""
+def begin_raised()
+  {maker: true, thing: false, rule: false, going: false}
+end
+
+@doc """
+raise_moves: every event in the life of what an environment made; the maker may be gone for good at any point. In `:ours` the end is written before the thing is made and taken away after it. `:late` makes the thing first, `:tidy` takes the end away first, and `:alone` writes no end at all.
+
+    size(raise_moves(:ours, begin_raised)) #=> 3
+"""
+def raise_moves(rule, s)
+  append(
+    when_true(
+      s[:maker] and not s[:going] and not s[:rule] and rule != :alone,
+      () -> assoc(s, :rule, true)
+    ),
+    when_true(
+      s[:maker] and
+        not s[:going] and
+        not s[:thing] and
+        (s[:rule] or rule != :ours and rule != :tidy),
+      () -> assoc(s, :thing, true)
+    ),
+    when_true(s[:maker] and not s[:going], () -> assoc(s, :going, true)),
+    when_true(
+      s[:maker] and s[:going] and s[:thing] and (rule != :tidy or not s[:rule]),
+      () -> assoc(s, :thing, false)
+    ),
+    when_true(
+      s[:maker] and s[:going] and s[:rule] and (rule == :tidy or not s[:thing]),
+      () -> assoc(s, :rule, false)
+    ),
+    when_true(s[:maker], () -> assoc(s, :maker, false)),
+    when_true(s[:rule], () -> merge(s, {thing: false, rule: false}))
+  )
+end
+
+@doc """
+stranded: the states where something is left, its maker is gone, and nothing will ever end it.
+
+    stranded(:ours) #=> []
+"""
+def stranded(rule)
+  filter(
+    (s) -> s[:thing] and not s[:maker] and not s[:rule],
+    every_state((s) -> raise_moves(rule, s), begin_raised)
+  )
+end
+
+test "wherever its maker is lost what was made still ends"
+  assert stranded(:ours) == []
+end
+
+test "the model catches an end that is written late, taken away early or left to the maker"
+  assert filter((rule) -> is_empty(stranded(rule)), %i[late tidy alone]) == []
 end

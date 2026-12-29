@@ -1,13 +1,14 @@
 @moduledoc """
-What to build next, and what a machine still lacks. `blue run spec/next.b` names the debts that wait for nothing, the one that opens the most first; `blue run spec/next.b keep` those of one rung. `blue run spec/next.b lacks REV` names the promises kept here that commit REV does not keep, so a machine that runs REV does not either.
+What to build next, and what a machine still lacks. `blue run spec/next.b` names the debts that wait for nothing, by the wave they belong to and then the one that opens the most first; `blue run spec/next.b keep` those of one rung or one wave. `blue run spec/next.b lacks REV` names the promises kept here that commit REV does not keep, so a machine that runs REV does not either.
 
     head_of([]) #=> "0 can be built now"
 """
 
 use("moji", [:lines])
-use("retsu", %i[first is_empty size])
+use("retsu", %i[first flat_map is_empty size])
 use("shisutemu", %i[status_of stdout_of])
 use("shiyou", [:promises])
+use("shiyou/plan", %i[wave_of waves])
 use("shiyou/scale", [:owed])
 use("tsukiawase", [:ready])
 
@@ -25,26 +26,29 @@ def head_of(debts)
 end
 
 @doc """
-line_of: one debt as it is shown: how many wait behind it, its rung, its name and what it asks.
+line_of: one debt as it is shown: its wave, how many wait behind it, its rung, its name and what it asks.
 
-    first(lines(line_of({rung: :keep, name: "a", says: "b", opens: 3}))) #=> "🟢 opens 3 · keep · a"
+    first(lines(line_of({rung: :keep, name: "a", says: "b", opens: 3}))) #=> "🟢 store · opens 3 · keep · a"
 """
 def line_of(debt)
   join_lines(
     [
-      "🟢 opens #{to_s(debt[:opens])} · #{to_s(debt[:rung])} · #{debt[:name]}",
+      "🟢 #{to_s(wave_of(debt))} · opens #{to_s(debt[:opens])} · #{to_s(debt[:rung])} · #{debt[:name]}",
       "     #{debt[:says]}"
     ]
   )
 end
 
 @doc """
-of_rung: the debts of one rung, or all of them when none is named.
+of_rung: the debts of one rung or one wave, or all of them when none is named.
 
     of_rung([{rung: :keep}, {rung: :join}], "keep") #=> [{rung: :keep}]
 """
 def of_rung(debts, rung)
-  filter((d) -> rung == "" or to_s(d[:rung]) == rung, debts)
+  filter(
+    (d) -> rung == "" or to_s(d[:rung]) == rung or to_s(wave_of(d)) == rung,
+    debts
+  )
 end
 
 @doc """
@@ -56,8 +60,17 @@ def lacking(kept, text)
   filter((p) -> not contains?(text, "\"#{p[:name]}\""), kept)
 end
 
+@doc """
+in_order: debts by the wave they belong to; within one wave they stay as they were.
+
+    map((d) -> d[:name], in_order([{rung: :bind, name: "b"}, {rung: :keep, name: "a"}])) #=> ["a", "b"]
+"""
+def in_order(debts)
+  flat_map(waves, (w) -> filter((d) -> wave_of(d) == w[:name], debts))
+end
+
 def next_of(rung)
-  found = of_rung(ready(owed), rung)
+  found = in_order(of_rung(ready(owed), rung))
   say(head_of(found))
   map((d) -> say(line_of(d)), found)
   0

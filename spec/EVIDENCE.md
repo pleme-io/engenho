@@ -42,9 +42,12 @@ The list is `claims` in the spec, checked against the source each time.
 | Notices are hints | AWS sends the interruption notice on a best-effort basis | 📖 |
 | Ask in batches, and wait between | [RunInstances and StartInstances: 5 at once, then 2 a second](https://docs.aws.amazon.com/ec2/latest/devguide/ec2-api-throttling.html) | 📖 |
 | Environments are raised by a pod on engenho | The operator, 2026-12-29. No environment code enters the binary, and the same maker is used for a namespace, a machine and a cloud | 🟢 decided |
-| An airgap must be enforced before it can be proven | engenho works a `NetworkPolicy` out and installs nothing ([SECURITY](../docs/SECURITY.md), root 4), so in a namespace there is no gap today | 🟢 read in the code |
+| An airgap must be enforced before it can be proven | engenho works a `NetworkPolicy` out and installs nothing ([SECURITY](../docs/SECURITY.md), root 4), so a group of pods cannot be closed today. One pod alone can: with no network declared it gets an empty one, on Linux | 🟢 read in the code |
 | Closed by there being no road, and tried besides | A try finds only the roads it tries; a missing gateway stops the ones nobody thought of | ⚠️ our design |
 | A closed road counts only if something else answered | A dead network looks the same as a closed one | ⚠️ our design |
+| A machine inside a machine can be tried on our builder | Its kernel allows it, read on 2026-12-29; and a test already starts a whole engenho with no network card | 🟢 measured |
+| The rules of a gap have a number | The [model](model.b) finds a gap that opened and shut between two tries, and no try sees it. ⚠️ nftables is said to keep such a number; to be read before it is built on | 🟢 modelled, not built |
+| The end is written before the thing is made, and taken away after it | The [model](model.b): any other order leaves a machine that nothing ends, when its maker is lost at the wrong moment | 🟢 modelled, not built |
 | Breathe works here unchanged | It already [mints `NodeClaim`s](https://github.com/pleme-io/breathe) on Karpenter; its auction crate has the seam and no general implementation | 🟢 read in its code |
 | No gap needs spare room first | Two minutes' notice against about 45 s for a k3s node to be ready, before any pod starts; the rebalance signal may come earlier, or not at all | 📖 |
 | ⚠️ One copy on one disk has a gap | The disk must leave one machine before it joins another | 📖 |

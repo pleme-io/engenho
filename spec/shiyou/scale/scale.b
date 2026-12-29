@@ -599,7 +599,7 @@ def rungs()
     },
     {
       name: :environment,
-      owes: 17,
+      owes: 18,
       gives: "one declaration raises a whole environment, closed if it asks, and leaves nothing behind"
     },
     {name: :leave, owes: 0, gives: "machines come and go and nothing is lost"},
@@ -999,9 +999,15 @@ def owed()
       ],
       [
         :environment,
+        "a gap that opened and shut between two tries is told",
+        "The rules have a number that rises when they change, and a try reads it too.",
+        ["an airgap is tried from inside and outside for as long as it lives"]
+      ],
+      [
+        :environment,
         "a disturbed airgap is told and what was tried in it stops counting",
         "The alarm names the road, the side and the time. It is never ready again, even if the gap closes.",
-        ["an airgap is tried from inside and outside for as long as it lives"]
+        ["a gap that opened and shut between two tries is told"]
       ],
       [
         :environment,

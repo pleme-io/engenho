@@ -10,8 +10,24 @@ use("shiyou", %i[chapters claims law layers name promises standings])
 
 use(
   "shiyou/environment",
-  %i[airgap declaration limits places road states tries]
+  %i[
+    airgap
+    declaration
+    faults
+    hands
+    limits
+    made_of
+    places
+    record
+    road
+    rules
+    shows
+    states
+    tries
+  ]
 )
+
+use("shiyou/plan", %i[before_real of_wave only_real waves])
 
 use(
   "shiyou/scale",
@@ -512,6 +528,38 @@ def counted_as(by)
   )
 end
 
+def planned()
+  append(
+    section(
+      "The plan",
+      "Everything owed, in the order it is built. A wave ends when a person can see it. A real cloud is last, and a person is asked again before it."
+    ),
+    table(
+      ["", "wave", "owes", "gives", "tried on", "what you see at the end"],
+      map(
+        fn(w)
+          [
+            mark(w[:name] == :real, "🔴", "⚪"),
+            to_s(w[:name]),
+            to_s(size(of_wave(w[:name], owed))),
+            w[:gives],
+            w[:on],
+            w[:seen]
+          ]
+        end,
+        waves
+      )
+    ),
+    section("Before the first real machine", "All of these, in this order."),
+    bullets(before_real),
+    section(
+      "What only a real cloud can answer",
+      "Nothing else is left for it."
+    ),
+    bullets(only_real)
+  )
+end
+
 def environments()
   append(
     section(
@@ -567,7 +615,39 @@ def environments()
         tries
       )
     ),
-    bullets(limits)
+    bullets(limits),
+    section("What it says of itself", "Seen, never asked."),
+    table(%w[part says], map((s) -> [to_s(s[:name]), s[:says]], shows)),
+    section(
+      "What the maker does next",
+      "The first line that fits wins. It is blue, and it touches nothing."
+    ),
+    table(
+      %w[when does then],
+      map((r) -> [r[:when], r[:does], r[:then]], rules)
+    ),
+    section(
+      "The maker's hands",
+      "The same words in every place, so the rules never ask where they are."
+    ),
+    table(
+      ["hand", "does", "in a namespace", "in a machine", "in a cloud"],
+      map(
+        fn(h)
+          [to_s(h[:name]), h[:does], h[:namespace], h[:machine], h[:cloud]]
+        end,
+        hands
+      )
+    ),
+    section("What is done to it on purpose", "Each is a test."),
+    table(["fault", "must follow"], map((f) -> [f[:name], f[:must]], faults)),
+    section("One row of its record", "Chained by hash, and signed."),
+    bullets(record),
+    section("Built from", "What is there, and what the plan adds."),
+    table(
+      ["part", "🟢 has", "⚪ lacks"],
+      map((m) -> [m[:part], m[:has], m[:lacks]], made_of)
+    )
   )
 end
 
@@ -752,7 +832,7 @@ page: the whole map as text.
     starts_with?(page, "# engenho") #=> true
 """
 def page()
-  "#{join(append(top, system_told, environments, work, scaling, whole), line_break)}"
+  "#{join(append(top, planned, system_told, environments, work, scaling, whole), line_break)}"
 end
 
 def main()
