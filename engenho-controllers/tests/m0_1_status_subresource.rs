@@ -141,8 +141,8 @@ async fn replicaset_status_reflects_live_ready_pods() {
     rc.tick().await.unwrap();
     let rs = store.get(&rs_key).await.unwrap();
     assert_eq!(status_i64(&rs, "replicas"), 3);
-    assert_eq!(status_i64(&rs, "readyReplicas"), 0);
-    assert_eq!(status_i64(&rs, "availableReplicas"), 0);
+    assert!(rs["status"].get("readyReplicas").is_none(), "{rs}");
+    assert!(rs["status"].get("availableReplicas").is_none(), "{rs}");
     assert_eq!(status_i64(&rs, "fullyLabeledReplicas"), 3);
     // observedGeneration tracks metadata.generation (status writes don't
     // bump generation, so they stay aligned).
@@ -389,7 +389,7 @@ async fn statefulset_status_reflects_ordinal_pods() {
     sc.tick().await.unwrap(); // create db-0, db-1, db-2 + status
     let sts = store.get(&sts_key).await.unwrap();
     assert_eq!(status_i64(&sts, "replicas"), 3);
-    assert_eq!(status_i64(&sts, "readyReplicas"), 0);
+    assert!(sts["status"].get("readyReplicas").is_none(), "{sts}");
     assert_eq!(status_i64(&sts, "currentReplicas"), 3);
     assert_eq!(status_i64(&sts, "updatedReplicas"), 3);
 

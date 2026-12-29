@@ -330,7 +330,11 @@ async fn a_child_status_count_that_cannot_be_read_writes_no_deployment_status() 
     let dc = DeploymentController::new(store.clone(), Some("default".into()));
     dc.tick().await.unwrap();
     let before = store.get(&key).await.unwrap()["status"].clone();
-    assert_eq!(before["replicas"], json!(0), "no RS status yet: {before}");
+    assert!(before.is_object(), "a status was written: {before}");
+    assert!(
+        before.get("replicas").is_none(),
+        "no RS status yet: {before}"
+    );
 
     let (rs, _) = owned(&store, "apps", "ReplicaSet", &uid)
         .await
