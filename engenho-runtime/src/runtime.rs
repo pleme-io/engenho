@@ -2565,6 +2565,7 @@ pub(crate) const fn store_options(boot: &BootConfig) -> engenho_store::StoreOpti
             engenho_config::StoreShape::Records => engenho_store::StoreShape::Records,
         },
         room: boot.store_room,
+        history: boot.history_kept,
     }
 }
 

@@ -91,6 +91,7 @@ pub(crate) struct BootConfig {
     pub(crate) secrets_at_rest: SecretsAtRest,
     pub(crate) store_shape: StoreShape,
     pub(crate) store_room: engenho_store::RoomKept,
+    pub(crate) history_kept: std::time::Duration,
     pub(crate) copies: Option<crate::copying::Copies>,
     pub(crate) light_room: u64,
     pub(crate) always_kept: BTreeSet<LightClass>,
@@ -311,6 +312,7 @@ impl BootConfig {
             secrets_at_rest,
             store_shape,
             store_keep_free_mib,
+            history_kept_seconds,
             store_copies_to,
             store_copy_every_seconds,
             store_copies_kept,
@@ -380,6 +382,7 @@ impl BootConfig {
             closure_local_builds: *closure_local_builds,
             secrets_at_rest: *secrets_at_rest,
             store_shape: *store_shape,
+            history_kept: std::time::Duration::from_secs(u64::from(*history_kept_seconds)),
             copies: store_copies_to.clone().map(|to| crate::copying::Copies {
                 to,
                 every: std::time::Duration::from_secs(u64::from(*store_copy_every_seconds)),

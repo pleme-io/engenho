@@ -521,6 +521,11 @@ def promises()
       ],
       [
         :truth,
+        "a watch goes on after a restart",
+        "What was kept stays on the disk for a declared time, in a store of records. A kind with light writes lists again: what was told and never kept is gone."
+      ],
+      [
+        :truth,
         "what is held is changed only under its newest number",
         "A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides."
       ],
@@ -669,13 +674,6 @@ def claims()
         "pub resources: BTreeMap<ResourceKey",
         :there,
         "what is stored may be larger than memory"
-      ],
-      [
-        "the history a watch goes on from is lost at a restart",
-        "engenho-store/src/state.rs",
-        "The ring is never persisted",
-        :there,
-        "a watch goes on after a restart"
       ],
       [
         "the etcd door refuses every write",

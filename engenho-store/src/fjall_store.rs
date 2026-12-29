@@ -95,6 +95,7 @@ use crate::command::ResourceCommand;
 use crate::copies::{Records, View};
 use crate::format::Format;
 use crate::image_cadence::ImageCadence;
+use crate::kept_history::KeptHistory;
 use crate::mesh::StoreError;
 use crate::on_disk::FormsUsed;
 use crate::owned_task::TaskStop;
@@ -401,6 +402,7 @@ struct FjallInner {
     catalog: fjall::PartitionHandle,
     /// `Some` when this store keeps one record for each object.
     records: Option<fjall::PartitionHandle>,
+    history: KeptHistory,
     sealer: SecretSealer,
     forms: std::sync::Mutex<FormsUsed>,
     news_gate: crate::light_road::NewsGate,
@@ -789,6 +791,7 @@ impl FjallInner {
         records: &fjall::PartitionHandle,
         state: &MaterializedState,
         changed: &std::collections::BTreeSet<ResourceKey>,
+        changes: &[Arc<crate::revision::Change>],
         membership_changed: bool,
     ) -> Result<(), StorageError<RNodeId>> {
         let mut batch = self
@@ -805,6 +808,9 @@ impl FjallInner {
                 None => batch.remove(records, record_key(key)),
             }
         }
+        self.history
+            .add(&mut batch, changes, &state.catalog, &self.sealer)
+            .map_err(|e| write_sm_err(&e))?;
         self.put_head(&mut batch, &state.catalog, state.last_applied)
             .map_err(|e| write_sm_err(&e))?;
         if membership_changed {
@@ -862,6 +868,7 @@ impl FjallInner {
                 batch.insert(records, record_key(key), record);
             }
         }
+        self.history.begin_again(&mut batch, catalog)?;
         self.put_head(&mut batch, catalog, last_applied)?;
         batch.insert(
             &self.meta,
@@ -986,6 +993,7 @@ impl FjallStore {
             writes,
             shape,
             room,
+            history,
         }: StoreOptions,
         dir_lock: crate::data_dir_lock::DataDirLock,
     ) -> Result<Self, StoreError> {
@@ -1076,6 +1084,16 @@ impl FjallStore {
             StoreShape::Records => Some(open_records(&keyspace)?),
             StoreShape::Image => None,
         };
+        let history = KeptHistory::open(&keyspace, history)
+            .map_err(|e| StoreError::Fatal(format!("open the history: {e}")))?;
+        if records.is_some()
+            && found == Some(StoreShape::Records)
+            && let Some(recalled) = history
+                .recall(&keyspace, state.catalog.revision(), &sealer)
+                .map_err(|e| StoreError::Fatal(format!("read the history: {e}")))?
+        {
+            state.catalog.recall(recalled);
+        }
         let mut inner = FjallInner {
             _dir_lock: dir_lock,
             disk: Disk::new(&path, room),
@@ -1086,6 +1104,7 @@ impl FjallStore {
             meta,
             catalog,
             records,
+            history,
             sealer,
             forms: std::sync::Mutex::new(forms),
             news_gate: crate::light_road::NewsGate::default(),
@@ -1911,6 +1930,7 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
         let mut reshaped = false;
         let mut lost = false;
         let mut kept: std::collections::BTreeSet<ResourceKey> = std::collections::BTreeSet::new();
+        let mut written: Vec<Arc<crate::revision::Change>> = Vec::new();
 
         for entry in entries {
             let log_id = entry.log_id;
@@ -1954,6 +1974,7 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
                     lost |= outcome.told.lost;
                     if self.inner.records.is_some() {
                         kept.extend(outcome.changes().map(|change| change.key.clone()));
+                        written.extend(outcome.changes().cloned());
                         kept.extend(outcome.laid.iter().cloned());
                     }
                     committed.extend(outcome.told.changes.iter().cloned());
@@ -2014,7 +2035,7 @@ impl RaftStateMachine<TypeConfig> for FjallStore {
                     .map_err(|e| write_sm_err(&io_to_anyerror_dyn(&*e)))?;
             } else {
                 self.inner
-                    .persist_changes(records, &state, &kept, membership_changed)?;
+                    .persist_changes(records, &state, &kept, &written, membership_changed)?;
             }
             state.records_behind = false;
         } else {

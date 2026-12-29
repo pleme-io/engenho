@@ -542,7 +542,7 @@ pub(crate) enum RestImageError {
 
 pub(crate) type RestRecord = (ResourceKey, (ResourceValue, VersionMeta));
 
-fn render_at_rest<'a>(
+pub(crate) fn render_at_rest<'a>(
     sealer: &SecretSealer,
     key: &ResourceKey,
     value: &'a ResourceValue,
@@ -629,7 +629,8 @@ impl PartialEq for ResourceCatalog {
 // sorted) so the resulting bytes are deterministic across nodes.
 //
 // The history ring is intentionally NOT serialized: it is a local
-// watch-replay buffer rebuilt by re-applying the log, not part of
+// watch-replay buffer rebuilt by re-applying the log (and, beside records,
+// by [`crate::kept_history`]), not part of
 // the converged durable state. `compacted_revision` is still WRITTEN,
 // byte for byte as before, so a blob stays readable by a previous
 // release and a replayed log still produces the recorded catalog
@@ -726,6 +727,11 @@ impl ResourceCatalog {
             ear: Ear::default(),
             light: Light::default(),
         }
+    }
+
+    /// Take back what this node's disk held of the changes before the load.
+    pub(crate) fn recall(&mut self, recalled: crate::kept_history::Recalled) {
+        self.history.recall(recalled);
     }
 
     /// One object as it is stored on this node; `None` when there is none.
@@ -2004,7 +2010,7 @@ impl ResourceCatalog {
     /// Judge `consistency` against this catalog's head and floor, read
     /// together from its one history.
     fn read_point(&self, consistency: ReadConsistency) -> Result<ReadPoint, ReadRefused> {
-        consistency.judge(self.history.head(), self.history.floor())
+        consistency.judge(self.history.head(), self.history.read_floor())
     }
 
     fn page(

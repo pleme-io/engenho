@@ -254,6 +254,22 @@ not know.
 Proof: `an_older_store_opens_in_a_newer_engenho_and_a_step_back_is_refused_by_name`
 in `engenho-store/src/on_disk.rs`.
 
+## Watch across a restart
+
+A store that keeps `records` writes what changed beside what is there, for
+`runtime.history_kept_seconds` (300; 0: not at all).
+
+| Who watched, after the engenho it asked starts again | |
+| --- | --- |
+| A kind that is always kept: Service, ConfigMap, Secret, a role, a claim | ✅ it goes on where it was |
+| Any kind, where `light_room` is 0 | ✅ it goes on where it was |
+| A kind with light writes: Pod, Node, a custom kind | it lists again: what was told and never kept is gone |
+| Longer ago than the declared time, or more than 8192 changes | it lists again |
+| A store that keeps one image | it lists again |
+
+It never goes on over a gap: rows that do not reach the newest record are
+dropped. Proof: `engenho-store/tests/history_on_disk.rs`.
+
 ## Come back from a copy
 
 For the day every voter is gone. The leader takes a copy of the store while

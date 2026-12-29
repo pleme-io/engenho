@@ -18,11 +18,13 @@
 //! over an empty ring at revision 57 was exactly that: a floor the ring did
 //! not back. It answered `changes_since(0)` with nothing, and a client read
 //! that as "nothing happened". Now the fields are private to this module, and
-//! the only ways to change them are these four:
+//! the only ways to change them are these five:
 //!
 //!   * [`WatchHistory::new`]: nothing committed yet, so floor = head = 0.
 //!   * [`WatchHistory::loaded_at`]: a catalog read back from disk or from a
 //!     snapshot. The ring does not make that trip, so floor = head.
+//!   * [`WatchHistory::recall`]: what the disk held of the changes before the
+//!     load, whole from some revision to the head. The floor goes down to it.
 //!   * [`WatchHistory::commit`]: one revision, whole. The head advances by
 //!     exactly one, then the oldest whole revisions leave until the ring
 //!     fits, and the floor rises to the last one to leave.
@@ -65,6 +67,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::kept_history::Recalled;
 use crate::revision::{Change, CompactedTooOld, Revision};
 
 /// Default bound on the history ring. 8192 committed changes cover the
@@ -106,6 +109,9 @@ pub(crate) struct WatchHistory {
     /// The most changes `ring` may hold.
     capacity: NonZeroUsize,
     numbers: Numbers,
+    /// Below it the ring lacks the light changes there may have been, so the
+    /// past cannot be read there.
+    read_floor: Revision,
     light_floor: Revision,
     light: BTreeSet<Revision>,
 }
@@ -127,6 +133,7 @@ impl WatchHistory {
             head: Revision::ZERO,
             capacity,
             numbers: Numbers::default(),
+            read_floor: Revision::ZERO,
             light_floor: Revision::ZERO,
             light: BTreeSet::new(),
         }
@@ -154,9 +161,47 @@ impl WatchHistory {
                 top: head,
                 ..Numbers::default()
             }),
+            read_floor: head,
             light_floor: head,
             light: BTreeSet::new(),
         }
+    }
+
+    /// Take back what the disk held of the changes that led to the head: all
+    /// the kept ones after its beginning, in order.
+    pub(crate) fn recall(&mut self, recalled: Recalled) {
+        let Recalled {
+            from,
+            all_from,
+            changes,
+        } = recalled;
+        let mut last = from;
+        let whole = self.ring.is_empty()
+            && from <= self.head
+            && changes.iter().all(|change| {
+                let follows = change.revision >= last && change.revision > from;
+                last = change.revision;
+                follows
+            })
+            && last <= self.head;
+        if !whole {
+            return;
+        }
+        self.floor = from;
+        self.ring = changes.into();
+        if let Some(all_from) = all_from {
+            self.light_floor = all_from.max(from).min(self.head);
+            self.read_floor = self.light_floor;
+        }
+        while self.ring.len() > self.capacity.get() {
+            self.evict_oldest_revision();
+        }
+    }
+
+    /// The oldest revision the past can be read at.
+    #[must_use]
+    pub(crate) fn read_floor(&self) -> Revision {
+        self.floor.max(self.read_floor)
     }
 
     /// The newest committed revision.
@@ -545,6 +590,7 @@ mod tests {
                 "head",
                 "capacity",
                 "numbers",
+                "read_floor",
                 "light_floor",
                 "light"
             ]

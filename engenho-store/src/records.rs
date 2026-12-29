@@ -29,6 +29,9 @@ pub struct StoreOptions {
     pub shape: StoreShape,
     /// What the store leaves free on its disk.
     pub room: RoomKept,
+    /// How long what changed stays on the disk beside the records, so a watch
+    /// goes on after a restart. Zero: it does not.
+    pub history: std::time::Duration,
 }
 
 impl From<SealWrites> for StoreOptions {

@@ -554,7 +554,7 @@ def rungs()
     },
     {
       name: :keep,
-      owes: 4,
+      owes: 3,
       gives: "a store holds far more than its memory, and comes back from a copy"
     },
     {
@@ -659,12 +659,6 @@ def owed()
       ],
       [
         :keep,
-        "a watch goes on after a restart",
-        "History is on disk for a declared time, so a restart is not a storm of lists.",
-        ["one change writes one change to disk"]
-      ],
-      [
-        :keep,
         "a large value is kept once by its hash",
         "The object names it, and any engenho that has it can give it.",
         ["one change writes one change to disk"]
@@ -757,10 +751,7 @@ def owed()
         :bind,
         "news that was missed is noticed and asked for",
         "Each stream counts its own news, so a hole is seen and the list is asked for again.",
-        [
-          "a change is told again until the bus has stored it",
-          "a watch goes on after a restart"
-        ]
+        ["a change is told again until the bus has stored it"]
       ],
       [
         :bind,

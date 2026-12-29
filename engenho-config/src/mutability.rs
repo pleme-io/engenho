@@ -314,6 +314,7 @@ fn build() -> Vec<LeafSpec> {
         secrets_at_rest => restart,
         store_shape => restart,
         store_keep_free_mib => restart,
+        history_kept_seconds => restart,
         store_copies_to => restart,
         store_copy_every_seconds => restart,
         store_copies_kept => restart,

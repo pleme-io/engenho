@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 99 | 106 | 6 | 0 |
+| 100 | 105 | 5 | 0 |
 
 ```mermaid
 flowchart LR
@@ -297,7 +297,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 ```mermaid
 flowchart TD
   trial["trial · 3<br/>what clients saw under faults is judged, and a rare failure can be played again"]
-  keep["keep · 4<br/>a store holds far more than its memory, and comes back from a copy"]
+  keep["keep · 3<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 9<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
@@ -312,7 +312,6 @@ flowchart TD
   reshape["reshape · 8<br/>a system is split, joined to another or redrawn while it serves"]
   split["split · 4<br/>one system writes faster than one log allows"]
   etcd_face["etcd_face · 1<br/>someone else's control plane keeps its state here"]
-  keep --> bind
   inception --> bind
   inception --> join
   boot --> warm
@@ -336,7 +335,6 @@ flowchart TD
 
 - ⚪ **one change writes one change to disk**. Today the whole state is written again and again, so a write costs more as the system grows.
 - ⚪ **what is stored may be larger than memory**. Memory is a cache with a size, not the store.
-- ⚪ **a watch goes on after a restart**. History is on disk for a declared time, so a restart is not a storm of lists.
 - ⚪ **a large value is kept once by its hash**. The object names it, and any engenho that has it can give it.
 
 ### face: a program written for Kubernetes finds what it was promised
@@ -490,7 +488,6 @@ Read from the code. When the code changes, the check says so.
 | nothing here asks a cloud for a machine | `engenho-runtime/src` | a second try at one claim buys one machine |
 | the whole state is written to disk again and again | `engenho-store/src/fjall_store.rs` | one change writes one change to disk |
 | the whole state is held in memory | `engenho-store/src/state.rs` | what is stored may be larger than memory |
-| the history a watch goes on from is lost at a restart | `engenho-store/src/state.rs` | a watch goes on after a restart |
 | the etcd door refuses every write | `engenho-etcd/src/server.rs` | a kube apiserver we did not write runs on engenho |
 
 ## Decided
@@ -763,6 +760,7 @@ Each is held by a test of the same name.
 | truth | The disk says what its log needs of a reader. An engenho that reads less says which one wrote it, touches nothing and waits; it opens again once those entries are purged. |
 | truth | It is read from a view of the disk that no write touches, in pieces, and the file that names them comes last. |
 | truth | A machine with no store goes on from the newest whole copy, and gives no number twice; what came after the copy is lost. |
+| truth | What was kept stays on the disk for a declared time, in a store of records. A kind with light writes lists again: what was told and never kept is gone. |
 | truth | A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides. |
 | judgement | One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order. |
 | truth | What members say of themselves goes from one to another by chance and is kept nowhere; a reader of the API never meets it. |

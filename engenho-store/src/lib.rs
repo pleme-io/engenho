@@ -108,6 +108,7 @@ pub mod format;
 mod freshness;
 pub mod hold;
 mod image_cadence;
+mod kept_history;
 mod lease;
 mod light_road;
 pub mod mesh;

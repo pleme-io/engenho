@@ -537,6 +537,12 @@ in
         `256`. `0`: nothing is refused until the disk refuses it.
       '';
 
+      historyKeptSeconds = optional types.ints.unsigned ''
+        How long what changed stays on the disk of a store that keeps
+        `records`, so a watch goes on after a restart. engenho's default is
+        `300`. `0`: whoever watches lists again.
+      '';
+
       storeCopiesTo = optional types.str ''
         A directory outside this machine, or on another disk, that copies of
         the store go to. Unset: none is taken. It must be there: engenho does
@@ -1021,6 +1027,7 @@ in
         secrets_at_rest = cfg.runtime.secretsAtRest;
         store_shape = cfg.runtime.storeShape;
         store_keep_free_mib = cfg.runtime.storeKeepFreeMib;
+        history_kept_seconds = cfg.runtime.historyKeptSeconds;
         store_copies_to = cfg.runtime.storeCopiesTo;
         store_copy_every_seconds = cfg.runtime.storeCopyEverySeconds;
         store_copies_kept = cfg.runtime.storeCopiesKept;

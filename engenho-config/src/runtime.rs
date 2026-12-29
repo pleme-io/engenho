@@ -824,6 +824,10 @@ pub struct RuntimeConfig {
     /// be changed and deleted. Zero: nothing is refused until the disk is.
     #[serde(default = "store_keep_free_mib")]
     pub store_keep_free_mib: u64,
+    /// How long what changed stays on the disk of a store that keeps records,
+    /// so a watch goes on after a restart. Zero: whoever watches lists again.
+    #[serde(default = "history_kept_seconds")]
+    pub history_kept_seconds: u32,
     /// A directory outside this machine, or on another disk, that copies of the
     /// store go to. Unset, the default: none is taken. It must be there:
     /// engenho does not make it, since a disk that is not mounted looks the
@@ -1007,6 +1011,10 @@ const fn light_room() -> u64 {
     64
 }
 
+const fn history_kept_seconds() -> u32 {
+    300
+}
+
 const fn store_copy_every_seconds() -> u32 {
     300
 }
@@ -1082,6 +1090,7 @@ impl TieredConfig for RuntimeConfig {
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
             store_keep_free_mib: store_keep_free_mib(),
+            history_kept_seconds: history_kept_seconds(),
             store_copies_to: None,
             store_copy_every_seconds: store_copy_every_seconds(),
             store_copies_kept: store_copies_kept(),
@@ -1191,6 +1200,7 @@ impl TieredConfig for RuntimeConfig {
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
             store_keep_free_mib: store_keep_free_mib(),
+            history_kept_seconds: history_kept_seconds(),
             store_copies_to: None,
             store_copy_every_seconds: store_copy_every_seconds(),
             store_copies_kept: store_copies_kept(),
@@ -1298,6 +1308,7 @@ impl TieredConfig for RuntimeConfig {
             secrets_at_rest: self.secrets_at_rest,
             store_shape: self.store_shape,
             store_keep_free_mib: self.store_keep_free_mib,
+            history_kept_seconds: self.history_kept_seconds,
             store_copies_to: self
                 .store_copies_to
                 .or_else(|| base.store_copies_to.clone()),
@@ -1681,6 +1692,7 @@ mod tests {
             secrets_at_rest: SecretsAtRest::Encrypt,
             store_shape: StoreShape::Image,
             store_keep_free_mib: store_keep_free_mib(),
+            history_kept_seconds: history_kept_seconds(),
             store_copies_to: None,
             store_copy_every_seconds: store_copy_every_seconds(),
             store_copies_kept: store_copies_kept(),

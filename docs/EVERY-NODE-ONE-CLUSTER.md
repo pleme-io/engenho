@@ -48,7 +48,7 @@ the mechanisms.
 | Voters | always one: `boot_store` builds `InProcessRouter` and node 1 at `in-process://1`, `initialize_singleton` | `engenho-runtime/src/runtime.rs:1825-1846` |
 | Ordering | one global revision per apply; per-key CAS decided inside that log; one catalog `BTreeMap` | `engenho-store/src/state.rs:369-382,573-623,71-76` |
 | Reads | local catalog, no read index | `mesh.rs:429-434` |
-| Watch | history ring of 8192 changes; 410 after restart; bookmarks every 5 s | `watch_history.rs:71`, `state.rs:484-503`, `watch_backend.rs:76` |
+| Watch | history ring of 8192 changes; kept on disk for `history_kept_seconds` with `records`, else 410 after restart; bookmarks every 5 s | `watch_history.rs:71`, `state.rs:484-503`, `watch_backend.rs:76` |
 | Eventual tier | none in the binary; `ConsistencyTier` exists and nothing calls it; `consistency.default_tier` accepts only `Strong` | `engenho-types/src/consistency_tier.rs:38-63`, `boot_config.rs:309-321` |
 | Transport | in-process routers only; NATS behind `teia-nats` (off) and unwired; `Fabric` has one arm, `InBinary` | `engenho-store/src/network.rs:37-161`, `engenho-config/src/fabric.rs:15-27` |
 | Membership | no join, no peer keys; multi-master formations refused; a node that is not leader fails boot | `mesh.rs:385-413`, `boot_config.rs:276-293`, `runtime.rs:1038-1057` |
