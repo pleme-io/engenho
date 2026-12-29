@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 111 | 96 | 5 | 0 |
+| 111 | 123 | 6 | 2 |
 
 ```mermaid
 flowchart LR
@@ -46,6 +46,8 @@ Each has one meaning. An object is what is true, a hold is who may change it, a 
 | name | what one system calls another; it means nothing anywhere else | none |  |
 | edge | what a system declares about who and what may be in it | none | boundary |
 | duty | work that is held, so it is done by as many as it needs and no more | leader election | role |
+| environment | something whole that is raised from one declaration, used, and taken down | none | sandbox |
+| airgap | no road between an environment and the outside, proven before it is used and tried for as long as it lives | none |  |
 
 ## Systems
 
@@ -315,6 +317,104 @@ Nothing here grows with how many systems there are.
 | how long it takes to find a far system | walk | the names in the walk, then none: what was found is kept |
 | how many must agree on a name | nothing | one: whoever uses it |
 
+## Environments
+
+One declaration raises a whole environment on an engenho that already runs. The same steps lead to a cloud, and only the last one is real.
+
+```mermaid
+flowchart LR
+  maker --> beside --> shut --> simulated --> real
+```
+
+| step | does | proof | real |
+|---|---|---|---|
+| maker | the controller starts as a pod on a throwaway engenho | it makes and removes a namespace, and engenho runs without it | ➖ |
+| beside | it raises a whole engenho system in a machine on the same host | the system says who it is, runs a pod, and is gone | ➖ |
+| shut | the same, airgapped, and then the gap is opened on purpose | the alarm is told, and the result stops counting | ➖ |
+| simulated | the same declaration, in a cloud that loses and repeats answers | every step is stopped once, and the cloud is empty at the end | ➖ |
+| real | the same declaration, in our own account, by a person's word for that run | one engenho on spot says how long it took, and the account is empty after | 🔴 yes |
+
+## What is declared
+
+Only what it holds must be said.
+
+| part | says | starts as |
+|---|---|---|
+| place | where it stands: a namespace, a machine, or a cloud | a namespace |
+| holds | what is in it: charts, closures, or a bare engenho system | must be said |
+| seed | what it begins with: nothing, made data, or a copy | nothing |
+| ends | when it is taken down, whatever happens | 2h after it was asked for |
+| most | how much it may use and cost | one machine |
+| reaches | what outside it may call, one row each | nothing |
+| airgap | whether being closed is proven and watched, and what is carried in | off |
+| when_disturbed | what follows after a disturbed gap was told: nothing more, stop, or remove | nothing more |
+
+## Where it stands
+
+Built in this order.
+
+| place | is | closed by | ended without its maker by |
+|---|---|---|---|
+| namespace | a namespace on the engenho that makes it | rules in the kernel of each host it runs on | the engenho it stands on |
+| machine | a virtual machine on the same host, with an engenho system of its own | a network with no way out, held by the host and not by the machine | the host |
+| cloud | a system on ground its maker declared, simulated first | a network with no gateway, held by the cloud's own rules | a rule in the cloud that needs neither the maker nor the machine |
+
+## The life of an environment
+
+Every way ends in gone.
+
+```mermaid
+stateDiagram-v2
+  [*] --> wanted
+  wanted --> making
+  wanted --> removing
+  making --> proving
+  making --> removing
+  proving --> ready
+  proving --> disturbed
+  proving --> removing
+  ready --> disturbed
+  ready --> removing
+  disturbed --> removing
+  removing --> gone
+```
+
+| state | means | within |
+|---|---|---|
+| wanted | declared; what it needs is known to fit, or it is refused | 1m |
+| making | its ground is made and closed; nothing of its own has started | 30m |
+| proving | the gap is tried, then what it holds starts and says it is ready | 30m |
+| ready | in use, and tried again on a beat | its declared time |
+| disturbed | the gap opened or nobody could say it was closed; told, and never ready again | its declared time |
+| removing | all it made is ended, then looked for | 30m, then a person is told and it goes on |
+| gone | nothing with its mark was found; what it proved is kept | for good |
+
+## The airgap
+
+Off until it is asked for. The first part keeps the gap; the others are how we know.
+
+| part | does | catches |
+|---|---|---|
+| closed | the way out is never made; what must cross is carried in by hash | all of it, by there being no road |
+| proven | each road is tried from inside before anything starts | a rule that is late, or was never put in |
+| watched | the rules are read against the declared ones, and the roads tried again from both sides | a rule taken away, a road added, a host changed |
+| told | an alarm names the road, the side and the time, and the environment is disturbed for good | a result that would have been believed |
+| kept | what was declared, tried and seen is signed in one chain | a proof that was changed afterwards |
+
+| try | of | must |
+|---|---|---|
+| itself | a service inside the environment | ✅ answer |
+| names | a name that only the outside knows | 🔒 not answer |
+| world | an address outside, on both address families | 🔒 not answer |
+| host | the host it stands on, its API and its other pods | 🔒 not answer |
+| cloud | the cloud's own door that gives out keys | 🔒 not answer |
+| inward | each address inside, asked from outside | 🔒 not answer |
+
+- a try proves the roads that were tried, at the time they were tried; between two tries the rules are what is trusted
+- whoever holds the host holds the gap: a host that lies about its rules is found only by a try from another machine
+- it is about networks; what leaves by timing, by a shared processor or by a person is not seen
+- a simulated cloud says our steps are right; only a real one says the cloud does what we believe
+
 ## Inception
 
 From nothing to two systems that know each other. A step leans on nothing a later one brings.
@@ -349,14 +449,21 @@ flowchart TD
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
+  close["close · 4<br/>a pod reaches what it declared and nothing else"]
+  environment["environment · 17<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
   leave["leave · 0<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
+  abroad["abroad · 6<br/>an engenho that runs raises another in a cloud, and takes it down"]
   warm["warm · 5<br/>room is ready before it is needed"]
   renew["renew · 4<br/>a chart changes what machines are made of"]
   span["span · 21<br/>many systems answer as one, and a namespace can move between them"]
   reshape["reshape · 8<br/>a system is split, joined to another or redrawn while it serves"]
   split["split · 4<br/>one system writes faster than one log allows"]
   etcd_face["etcd_face · 1<br/>someone else's control plane keeps its state here"]
+  close --> environment
+  boot --> environment
+  breathe --> abroad
+  environment --> abroad
   boot --> warm
   breathe --> warm
   breathe --> renew
@@ -430,6 +537,33 @@ flowchart TD
 
 - ⚪ **a pod on a Mac is held to its access**. Today it runs as the daemon and sees what the daemon sees; Linux holds it already.
 
+### close: a pod reaches what it declared and nothing else
+
+- ⚪ **a pod has a network of its own**. A pod that may reach out has its own interface and address; today it shares the host's.
+- ⚪ **what a network policy forbids does not pass**. The rules are in the kernel before the pod's first program runs, and a packet is what says so.
+- ⚪ **a pod with no way out cannot ask for a name outside either**. A name is a way out: what is asked reaches whoever answers.
+- ⚪ **a pod that asks to be closed does not start where it cannot be**. A host with nothing to enforce with says so today and runs the pod; one that asks for more than that is refused.
+
+### environment: one declaration raises a whole environment, closed if it asks, and leaves nothing behind
+
+- ⚪ **an environment is one object and all of it is found from it**. One declaration, one owner, one mark on everything that was made for it.
+- ⚪ **what an environment needs next is decided in blue and touches nothing**. What is declared and what is seen go in, the next steps come out; thin hands in Rust do them.
+- ⚪ **the maker of environments is a pod and engenho runs without it**. It is installed as any chart is, and its kind comes with it. No environment code enters the binary.
+- ⚪ **a maker stopped at any step goes on where it was and makes nothing twice**. It is stopped after every step in turn, and the end is the same.
+- ⚪ **an environment that would pass its most is refused before it starts**. Machines, memory, time and money are added up from the declaration, before anything is made.
+- ⚪ **an environment ends at its time though its maker is gone**. The end is written on what was made, and the host it stands on keeps it.
+- ⚪ **an environment that was removed left nothing and says what it looked for**. It looks for its mark in every place it could have made something.
+- ⚪ **a second environment on one host meets nothing of the first**. Not its pods, not its names, not its store.
+- ⚪ **a whole system stands in a machine of its own and proves itself**. A bare engenho starts from the image, says who it is, runs a pod, and is taken down.
+- ⚪ **an airgap is off until it is asked for and then closed before anything starts**. Turned on by the declaration alone; the road out is never made, so there is nothing to shut.
+- ⚪ **nothing starts behind an airgap until the closing is proven**. A pod's first program waits until every road was tried from where it stands.
+- ⚪ **a try that could not have succeeded proves nothing**. Something inside must answer first, and each try is shown to succeed where the gap was left open.
+- ⚪ **an airgap is tried from inside and outside for as long as it lives**. The rules in place are read against the declared ones, and the roads are tried again on a beat.
+- ⚪ **a disturbed airgap is told and what was tried in it stops counting**. The alarm names the road, the side and the time. It is never ready again, even if the gap closes.
+- ⚪ **a watcher that falls silent is told like a gap that opened**. No answer is not a closed gap.
+- ⚪ **what crosses an airgap is carried by hash and named in the declaration**. Closures and data come in as files with a hash; only results go out, and each is listed.
+- ⚪ **the proof of an airgap can be checked by someone who was not there**. What was declared, tried and seen is one signed chain; a row that was changed or left out shows.
+
 ### leave: machines come and go and nothing is lost
 
 
@@ -449,6 +583,15 @@ flowchart TD
 - ⚪ **a reclaimed machine leaves no gap in any service that can move**. The default of every pool: votes and leases go first, new pods are ready, then old ones end.
 - ⚪ **room for moved pods is breathed out of the machines already here**. Breathe shrinks what is oversized in place, which is quicker than a new machine.
 - ⚪ **a pod that cannot move without a gap says so before it is placed on spot**. One copy on one disk has a gap; the owner reads it at the start, not at the reclaim.
+
+### abroad: an engenho that runs raises another in a cloud, and takes it down
+
+- ⚪ **an environment in a cloud stands on ground its maker declared**. Its network, its limit and its rules are declared, and applied by the infrastructure operator beside the maker. No key enters it.
+- ⚪ **a maker in a cloud can touch only what carries its own mark**. What it may do is held by the cloud, not by its own care.
+- ⚪ **a machine in a cloud ends at its time though everything that made it is gone**. The cloud itself ends it, by a rule made before the machine is.
+- ⚪ **one declaration is walked to an empty cloud on the simulated cloud**. Made, closed, proven, disturbed and removed, while the cloud loses and repeats answers.
+- ⚪ **no real machine starts without a person's word for that run**. The real cloud is off. Turning it on names one run, its most and its end, and is used up by it.
+- ⚪ **a system raised by another runs on when its maker is gone**. It has its own founding key and history. Its maker is a neighbour, and may be let go.
 
 ### warm: room is ready before it is needed
 
@@ -522,6 +665,7 @@ Read from the code. When the code changes, the check says so.
 | the whole state is written to disk again and again | `engenho-store/src/fjall_store.rs` | one change writes one change to disk |
 | the whole state is held in memory | `engenho-store/src/state.rs` | what is stored may be larger than memory |
 | the etcd door refuses every write | `engenho-etcd/src/server.rs` | a kube apiserver we did not write runs on engenho |
+| a network policy is worked out and never enforced | `engenho-controllers/src/network_policy.rs` | what a network policy forbids does not pass |
 
 ## Decided
 
@@ -542,6 +686,18 @@ By the operator, newest last.
 - the seats of a system order what is declared there, in one line of numbers; an object has no owner of its own
 - this spec is about the engenho system; the clusters that run today are not weighed in it
 - a tie between systems is negotiated and proven once, then proven again and watched for as long as it lasts; by default it wears away
+- a cloud is first tried from an engenho that already runs: a controller on it raises whole environments, with its decisions in blue and our own Rust under them
+- an environment may be airgapped by its declaration: closed, proven closed, and an alarm when the gap is ever disturbed
+- what environments are is written in this spec before any of it is built
+
+## For the operator
+
+Built as written until answered.
+
+| ❓ | built as | against |
+|---|---|---|
+| what does the first environment hold | a bare engenho system in a machine on the same host, since that is what is tried in a cloud next | an app in a namespace is quicker, but tries no inception |
+| what follows when a gap is disturbed | it is told, nothing in it counts any more, and it is left standing to be looked at | stopping or removing it at once is safer, and loses what would explain it |
 
 ## Rings
 
@@ -563,7 +719,7 @@ Who owns the network a system stands on. All three are valid.
 | ground | is | applied by | engenho may | starts | ends |
 |---|---|---|---|---|---|
 | given | somebody else owns the network, and we are guests in it | their own tools | read it, and start machines where it is told to | the names of the network and the role are handed in | its machines are ended; the ground is not ours to end |
-| tended | a neighbouring system owns it for us | pangea-operator on the neighbour | ask by commit; the neighbour applies | the neighbour makes the ground, then the first machines | the neighbour ends both |
+| tended | a neighbouring system owns it for us | pangea-operator on the neighbour | ask by commit; the neighbour applies | the neighbour makes the ground, then the first machines; an environment raised in a cloud starts so | the neighbour ends both, and the cloud ends the machines at their time if it does not |
 | own | the system controls the network around itself | pangea-operator inside it | add and change; to remove or replace takes a hand outside | a seed makes the ground and the first machines, then the system adopts both by import, with nothing to change as the proof | it is handed back to a seed or a neighbour first |
 
 ## The image
@@ -711,6 +867,7 @@ Kinds the world knows.
 | Offer | engenho | what a neighbour lets us use; written by engenho, never by hand |
 | Home | engenho | which system holds a namespace, under which number, and how far a handover is |
 | NodeClass | engenho | which image, network and proof a cloud's machines start with |
+| Environment | engenho | one whole environment, its end, and whether it is airgapped; it comes with its maker's chart and not with the binary |
 
 ## Kept
 

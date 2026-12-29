@@ -9,6 +9,8 @@ use("retsu", %i[first flat_map index_of is_empty last size])
 
 use("shiyou", %i[chapters claims layers promises standings])
 
+use("shiyou/environment", %i[airgap declaration places rests road states tries])
+
 use(
   "shiyou/scale",
   %i[cloud clouds ends machine owed rings rungs settings sources triggers]
@@ -306,6 +308,7 @@ def scale_drift()
     outside(rings),
     stuck(machine, ends),
     stuck(tie, tie_ends),
+    stuck(states, rests),
     retired_in(glossary, owed),
     flat_map(
       [
@@ -319,7 +322,12 @@ def scale_drift()
         ["way of knowing", reaches],
         ["step of a meeting", meeting],
         ["term", terms],
-        ["road", roads]
+        ["road", roads],
+        ["declared part", declaration],
+        ["place", places],
+        ["part of an airgap", airgap],
+        ["try", tries],
+        ["step abroad", road]
       ],
       fn(t)
         append(
@@ -357,7 +365,13 @@ def scale_drift()
           edge,
           lives,
           changes,
-          costs
+          costs,
+          declaration,
+          places,
+          states,
+          airgap,
+          tries,
+          road
         )
       )
     ),

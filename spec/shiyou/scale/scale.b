@@ -79,8 +79,8 @@ def grounds()
       is: "a neighbouring system owns it for us",
       by: "pangea-operator on the neighbour",
       may: "ask by commit; the neighbour applies",
-      starts: "the neighbour makes the ground, then the first machines",
-      ends: "the neighbour ends both"
+      starts: "the neighbour makes the ground, then the first machines; an environment raised in a cloud starts so",
+      ends: "the neighbour ends both, and the cloud ends the machines at their time if it does not"
     },
     {
       name: :own,
@@ -497,7 +497,7 @@ end
 @doc """
 faces: the kinds a person writes. They are kinds the world already knows, served by engenho itself, so a chart written for them works here unchanged. What Karpenter does not say, engenho adds in its own kind or its own annotations, never by changing what theirs mean.
 
-    map((f) -> f[:kind], faces) #=> %w[NodePool NodeClaim CapacityBuffer System Neighbour Offer Home NodeClass]
+    map((f) -> f[:kind], faces) #=> %w[NodePool NodeClaim CapacityBuffer System Neighbour Offer Home NodeClass Environment]
 """
 def faces()
   [
@@ -536,6 +536,11 @@ def faces()
       kind: "NodeClass",
       from: "engenho",
       says: "which image, network and proof a cloud's machines start with"
+    },
+    {
+      kind: "Environment",
+      from: "engenho",
+      says: "one whole environment, its end, and whether it is airgapped; it comes with its maker's chart and not with the binary"
     }
   ]
 end
@@ -543,7 +548,7 @@ end
 @doc """
 rungs: the steps in the order they are built, each with what a person can do after it. `owes` is how many debts it has, so one cannot be dropped in silence: paying it or adding one changes this number too.
 
-    length(rungs) #=> 16
+    length(rungs) #=> 19
 """
 def rungs()
   [
@@ -587,11 +592,26 @@ def rungs()
       owes: 1,
       gives: "pods on two machines are one system to each other"
     },
+    {
+      name: :close,
+      owes: 4,
+      gives: "a pod reaches what it declared and nothing else"
+    },
+    {
+      name: :environment,
+      owes: 17,
+      gives: "one declaration raises a whole environment, closed if it asks, and leaves nothing behind"
+    },
     {name: :leave, owes: 0, gives: "machines come and go and nothing is lost"},
     {
       name: :breathe,
       owes: 14,
       gives: "the system buys and returns its own machines"
+    },
+    {
+      name: :abroad,
+      owes: 6,
+      gives: "an engenho that runs raises another in a cloud, and takes it down"
     },
     {name: :warm, owes: 5, gives: "room is ready before it is needed"},
     {name: :renew, owes: 4, gives: "a chart changes what machines are made of"},
@@ -865,6 +885,146 @@ def owed()
         []
       ],
       [
+        :close,
+        "a pod has a network of its own",
+        "A pod that may reach out has its own interface and address; today it shares the host's.",
+        []
+      ],
+      [
+        :close,
+        "what a network policy forbids does not pass",
+        "The rules are in the kernel before the pod's first program runs, and a packet is what says so.",
+        ["a pod has a network of its own"]
+      ],
+      [
+        :close,
+        "a pod with no way out cannot ask for a name outside either",
+        "A name is a way out: what is asked reaches whoever answers.",
+        ["what a network policy forbids does not pass"]
+      ],
+      [
+        :close,
+        "a pod that asks to be closed does not start where it cannot be",
+        "A host with nothing to enforce with says so today and runs the pod; one that asks for more than that is refused.",
+        []
+      ],
+      [
+        :environment,
+        "an environment is one object and all of it is found from it",
+        "One declaration, one owner, one mark on everything that was made for it.",
+        []
+      ],
+      [
+        :environment,
+        "what an environment needs next is decided in blue and touches nothing",
+        "What is declared and what is seen go in, the next steps come out; thin hands in Rust do them.",
+        ["an environment is one object and all of it is found from it"]
+      ],
+      [
+        :environment,
+        "the maker of environments is a pod and engenho runs without it",
+        "It is installed as any chart is, and its kind comes with it. No environment code enters the binary.",
+        ["what an environment needs next is decided in blue and touches nothing"]
+      ],
+      [
+        :environment,
+        "a maker stopped at any step goes on where it was and makes nothing twice",
+        "It is stopped after every step in turn, and the end is the same.",
+        ["the maker of environments is a pod and engenho runs without it"]
+      ],
+      [
+        :environment,
+        "an environment that would pass its most is refused before it starts",
+        "Machines, memory, time and money are added up from the declaration, before anything is made.",
+        ["an environment is one object and all of it is found from it"]
+      ],
+      [
+        :environment,
+        "an environment ends at its time though its maker is gone",
+        "The end is written on what was made, and the host it stands on keeps it.",
+        ["an environment is one object and all of it is found from it"]
+      ],
+      [
+        :environment,
+        "an environment that was removed left nothing and says what it looked for",
+        "It looks for its mark in every place it could have made something.",
+        ["an environment is one object and all of it is found from it"]
+      ],
+      [
+        :environment,
+        "a second environment on one host meets nothing of the first",
+        "Not its pods, not its names, not its store.",
+        [
+          "an environment is one object and all of it is found from it",
+          "what a network policy forbids does not pass"
+        ]
+      ],
+      [
+        :environment,
+        "a whole system stands in a machine of its own and proves itself",
+        "A bare engenho starts from the image, says who it is, runs a pod, and is taken down.",
+        [
+          "one module renders the image of every cloud and architecture",
+          "the maker of environments is a pod and engenho runs without it"
+        ]
+      ],
+      [
+        :environment,
+        "an airgap is off until it is asked for and then closed before anything starts",
+        "Turned on by the declaration alone; the road out is never made, so there is nothing to shut.",
+        [
+          "the maker of environments is a pod and engenho runs without it",
+          "what a network policy forbids does not pass",
+          "a pod with no way out cannot ask for a name outside either",
+          "a pod that asks to be closed does not start where it cannot be"
+        ]
+      ],
+      [
+        :environment,
+        "nothing starts behind an airgap until the closing is proven",
+        "A pod's first program waits until every road was tried from where it stands.",
+        ["an airgap is off until it is asked for and then closed before anything starts"]
+      ],
+      [
+        :environment,
+        "a try that could not have succeeded proves nothing",
+        "Something inside must answer first, and each try is shown to succeed where the gap was left open.",
+        ["nothing starts behind an airgap until the closing is proven"]
+      ],
+      [
+        :environment,
+        "an airgap is tried from inside and outside for as long as it lives",
+        "The rules in place are read against the declared ones, and the roads are tried again on a beat.",
+        ["a try that could not have succeeded proves nothing"]
+      ],
+      [
+        :environment,
+        "a disturbed airgap is told and what was tried in it stops counting",
+        "The alarm names the road, the side and the time. It is never ready again, even if the gap closes.",
+        ["an airgap is tried from inside and outside for as long as it lives"]
+      ],
+      [
+        :environment,
+        "a watcher that falls silent is told like a gap that opened",
+        "No answer is not a closed gap.",
+        ["an airgap is tried from inside and outside for as long as it lives"]
+      ],
+      [
+        :environment,
+        "what crosses an airgap is carried by hash and named in the declaration",
+        "Closures and data come in as files with a hash; only results go out, and each is listed.",
+        ["an airgap is off until it is asked for and then closed before anything starts"]
+      ],
+      [
+        :environment,
+        "the proof of an airgap can be checked by someone who was not there",
+        "What was declared, tried and seen is one signed chain; a row that was changed or left out shows.",
+        [
+          "a disturbed airgap is told and what was tried in it stops counting",
+          "a watcher that falls silent is told like a gap that opened"
+        ]
+      ],
+      [
         :breathe,
         "both clouds answer the same tests",
         "The simulated cloud and AWS are held to one contract.",
@@ -947,6 +1107,56 @@ def owed()
         "a pod that cannot move without a gap says so before it is placed on spot",
         "One copy on one disk has a gap; the owner reads it at the start, not at the reclaim.",
         ["a reclaimed machine leaves no gap in any service that can move"]
+      ],
+      [
+        :abroad,
+        "an environment in a cloud stands on ground its maker declared",
+        "Its network, its limit and its rules are declared, and applied by the infrastructure operator beside the maker. No key enters it.",
+        [
+          "both clouds answer the same tests",
+          "the maker of environments is a pod and engenho runs without it"
+        ]
+      ],
+      [
+        :abroad,
+        "a maker in a cloud can touch only what carries its own mark",
+        "What it may do is held by the cloud, not by its own care.",
+        ["an environment in a cloud stands on ground its maker declared"]
+      ],
+      [
+        :abroad,
+        "a machine in a cloud ends at its time though everything that made it is gone",
+        "The cloud itself ends it, by a rule made before the machine is.",
+        ["an environment in a cloud stands on ground its maker declared"]
+      ],
+      [
+        :abroad,
+        "one declaration is walked to an empty cloud on the simulated cloud",
+        "Made, closed, proven, disturbed and removed, while the cloud loses and repeats answers.",
+        [
+          "a maker in a cloud can touch only what carries its own mark",
+          "a machine in a cloud ends at its time though everything that made it is gone",
+          "a disturbed airgap is told and what was tried in it stops counting",
+          "an environment that was removed left nothing and says what it looked for"
+        ]
+      ],
+      [
+        :abroad,
+        "no real machine starts without a person's word for that run",
+        "The real cloud is off. Turning it on names one run, its most and its end, and is used up by it.",
+        [
+          "an environment that would pass its most is refused before it starts",
+          "one declaration is walked to an empty cloud on the simulated cloud"
+        ]
+      ],
+      [
+        :abroad,
+        "a system raised by another runs on when its maker is gone",
+        "It has its own founding key and history. Its maker is a neighbour, and may be let go.",
+        [
+          "a whole system stands in a machine of its own and proves itself",
+          "one declaration is walked to an empty cloud on the simulated cloud"
+        ]
       ],
       [
         :warm,
@@ -1245,7 +1455,7 @@ end
 @doc """
 decided: what the operator has settled, newest last.
 
-    length(decided) #=> 15
+    length(decided) #=> 18
 """
 def decided()
   [
@@ -1263,15 +1473,29 @@ def decided()
     "we grow by more engenhos, and how systems form, change their edges, join and speak is designed here, locked and tested",
     "the seats of a system order what is declared there, in one line of numbers; an object has no owner of its own",
     "this spec is about the engenho system; the clusters that run today are not weighed in it",
-    "a tie between systems is negotiated and proven once, then proven again and watched for as long as it lasts; by default it wears away"
+    "a tie between systems is negotiated and proven once, then proven again and watched for as long as it lasts; by default it wears away",
+    "a cloud is first tried from an engenho that already runs: a controller on it raises whole environments, with its decisions in blue and our own Rust under them",
+    "an environment may be airgapped by its declaration: closed, proven closed, and an alarm when the gap is ever disturbed",
+    "what environments are is written in this spec before any of it is built"
   ]
 end
 
 @doc """
 questions: what the operator has not decided. `built_as` is what this spec assumes until then, `against` what else says otherwise.
 
-    questions #=> []
+    length(questions) #=> 2
 """
 def questions()
-  []
+  [
+    {
+      asks: "what does the first environment hold",
+      built_as: "a bare engenho system in a machine on the same host, since that is what is tried in a cloud next",
+      against: "an app in a namespace is quicker, but tries no inception"
+    },
+    {
+      asks: "what follows when a gap is disturbed",
+      built_as: "it is told, nothing in it counts any more, and it is left standing to be looked at",
+      against: "stopping or removing it at once is safer, and loses what would explain it"
+    }
+  ]
 end

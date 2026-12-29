@@ -41,6 +41,10 @@ The list is `claims` in the spec, checked against the source each time.
 | Proof of the image is possible | [Attestable AMIs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/attestable-ami.html) support NixOS on both architectures | 📖 |
 | Notices are hints | AWS sends the interruption notice on a best-effort basis | 📖 |
 | Ask in batches, and wait between | [RunInstances and StartInstances: 5 at once, then 2 a second](https://docs.aws.amazon.com/ec2/latest/devguide/ec2-api-throttling.html) | 📖 |
+| Environments are raised by a pod on engenho | The operator, 2026-12-29. No environment code enters the binary, and the same maker is used for a namespace, a machine and a cloud | 🟢 decided |
+| An airgap must be enforced before it can be proven | engenho works a `NetworkPolicy` out and installs nothing ([SECURITY](../docs/SECURITY.md), root 4), so in a namespace there is no gap today | 🟢 read in the code |
+| Closed by there being no road, and tried besides | A try finds only the roads it tries; a missing gateway stops the ones nobody thought of | ⚠️ our design |
+| A closed road counts only if something else answered | A dead network looks the same as a closed one | ⚠️ our design |
 | Breathe works here unchanged | It already [mints `NodeClaim`s](https://github.com/pleme-io/breathe) on Karpenter; its auction crate has the seam and no general implementation | 🟢 read in its code |
 | No gap needs spare room first | Two minutes' notice against about 45 s for a k3s node to be ready, before any pod starts; the rebalance signal may come earlier, or not at all | 📖 |
 | ⚠️ One copy on one disk has a gap | The disk must leave one machine before it joins another | 📖 |

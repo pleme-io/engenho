@@ -9,6 +9,11 @@ use("retsu", %i[first flat_map size])
 use("shiyou", %i[chapters claims law layers name promises standings])
 
 use(
+  "shiyou/environment",
+  %i[airgap declaration limits places road states tries]
+)
+
+use(
   "shiyou/scale",
   %i[
     birth
@@ -507,6 +512,65 @@ def counted_as(by)
   )
 end
 
+def environments()
+  append(
+    section(
+      "Environments",
+      "One declaration raises a whole environment on an engenho that already runs. The same steps lead to a cloud, and only the last one is real."
+    ),
+    drawn(
+      ["flowchart LR", "  #{join(map((r) -> to_s(r[:name]), road), " --> ")}"]
+    ),
+    table(
+      %w[step does proof real],
+      map(
+        fn(r)
+          [to_s(r[:name]), r[:does], r[:proof], mark(r[:real], "🔴 yes", "➖")]
+        end,
+        road
+      )
+    ),
+    section("What is declared", "Only what it holds must be said."),
+    table(
+      ["part", "says", "starts as"],
+      map((d) -> [to_s(d[:name]), d[:says], d[:starts_as]], declaration)
+    ),
+    section("Where it stands", "Built in this order."),
+    table(
+      ["place", "is", "closed by", "ended without its maker by"],
+      map((p) -> [to_s(p[:name]), p[:is], p[:closed_by], p[:ended_by]], places)
+    ),
+    section("The life of an environment", "Every way ends in gone."),
+    life_drawn(states, :wanted),
+    table(
+      %w[state means within],
+      map((s) -> [to_s(s[:name]), s[:says], s[:within]], states)
+    ),
+    section(
+      "The airgap",
+      "Off until it is asked for. The first part keeps the gap; the others are how we know."
+    ),
+    table(
+      %w[part does catches],
+      map((a) -> [to_s(a[:name]), a[:does], a[:catches]], airgap)
+    ),
+    table(
+      %w[try of must],
+      map(
+        fn(t)
+          [
+            to_s(t[:name]),
+            t[:tries],
+            mark(t[:must] == "answer", "✅ answer", "🔒 not answer")
+          ]
+        end,
+        tries
+      )
+    ),
+    bullets(limits)
+  )
+end
+
 def scaling()
   append(
     section(
@@ -688,7 +752,7 @@ page: the whole map as text.
     starts_with?(page, "# engenho") #=> true
 """
 def page()
-  "#{join(append(top, system_told, work, scaling, whole), line_break)}"
+  "#{join(append(top, system_told, environments, work, scaling, whole), line_break)}"
 end
 
 def main()

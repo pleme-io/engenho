@@ -10,7 +10,7 @@ and every row that acts names the one that holds it. `spec/model.b` runs the rul
 @doc """
 glossary: every word this design needs, each with one meaning. `kubernetes` is what the world already calls it, `instead_of` the words that are retired for it; a debt that uses a retired word is told by the check.
 
-    length(glossary) #=> 14
+    length(glossary) #=> 16
 """
 def glossary()
   map(
@@ -89,6 +89,18 @@ def glossary()
         "work that is held, so it is done by as many as it needs and no more",
         "leader election",
         ["role"]
+      ],
+      [
+        "environment",
+        "something whole that is raised from one declaration, used, and taken down",
+        "none",
+        ["sandbox"]
+      ],
+      [
+        "airgap",
+        "no road between an environment and the outside, proven before it is used and tried for as long as it lives",
+        "none",
+        []
       ]
     ]
   )

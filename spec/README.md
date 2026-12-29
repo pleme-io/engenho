@@ -17,6 +17,7 @@ flowchart LR
 | engenho as a whole | [`shiyou/shiyou.b`](shiyou/shiyou.b) |
 | The autonomous system: its words, its inside, its edge, and how any number of them are tied | [`shiyou/system/system.b`](shiyou/system/system.b) |
 | Its riskiest rules, run in every order | [`model.b`](model.b) |
+| Whole environments, their airgap, and the road to a cloud | [`shiyou/environment/environment.b`](shiyou/environment/environment.b) |
 | Growing: what is owed and in which order, and machines in a cloud | [`shiyou/scale/scale.b`](shiyou/scale/scale.b) |
 | All of it as one page | [`MAP.md`](MAP.md) |
 | Why, with numbers and sources | [`EVIDENCE.md`](EVIDENCE.md) |
@@ -43,8 +44,8 @@ flowchart LR
 | `roads` | the `StateClass` enum | a class of state has no way to travel |
 | `rungs` | `owed` | a debt is dropped, or added, and nobody counted it |
 | `glossary` | `owed` | a debt or a row uses a word that was retired |
-| `changes`, `holds`, `duties`, `edge`, `lives`, `reaches`, `roads`, `stream`, `walk` | `owed` and `promises` | a row that acts has no test to hold it |
-| `machine`, `tie`, `rings`, `sources` | each other | a state has no way out, a ring is written from inside, a verb is not declared |
+| `changes`, `holds`, `duties`, `edge`, `lives`, `reaches`, `roads`, `stream`, `walk`, `declaration`, `places`, `airgap`, `tries`, `road` | `owed` and `promises` | a row that acts has no test to hold it |
+| `machine`, `tie`, `states`, `rings`, `sources` | each other | a state has no way out, a ring is written from inside, a verb is not declared |
 
 ⚠️ Neither side wins by itself. A line from the check is a question for the operator.
 ⚠️ A held promise means a test has that name. It does not mean the test is good.

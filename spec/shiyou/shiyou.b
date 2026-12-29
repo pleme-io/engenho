@@ -736,6 +736,13 @@ def claims()
         "write_refused(\"Txn\")",
         :there,
         "a kube apiserver we did not write runs on engenho"
+      ],
+      [
+        "a network policy is worked out and never enforced",
+        "engenho-controllers/src/network_policy.rs",
+        "No backend installs kernel rules itself",
+        :there,
+        "what a network policy forbids does not pass"
       ]
     ]
   )
