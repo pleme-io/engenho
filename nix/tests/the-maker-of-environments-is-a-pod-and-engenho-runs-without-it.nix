@@ -43,6 +43,7 @@ pkgs.testers.runNixOSTest {
 
     K = "KUBECONFIG=/var/lib/engenho/kubeconfig timeout 60 kubectl "
     H = "KUBECONFIG=/var/lib/engenho/kubeconfig HOME=/root timeout 120 helm "
+    MAKER = "pgrep -f '^/nix/store/[^ ]*/bin/engenho-environment'"
 
     def web():
         pods = json.loads(host.succeed(K + "-n env-try get pods -o json"))["items"]
@@ -77,9 +78,10 @@ pkgs.testers.runNixOSTest {
         assert said.strip() == "from an environment", said
 
     with subtest("the maker goes and nothing else does"):
+        host.succeed(MAKER)
         host.succeed(H + "uninstall maker")
         host.wait_until_fails(K + "get deployment/maker", timeout=60)
-        host.wait_until_succeeds("! pgrep -f bin/engenho-environment", timeout=60)
+        host.wait_until_fails(MAKER, timeout=60)
         host.succeed("systemctl restart engenho-daemon.service")
         host.wait_until_succeeds(K + "wait --for=condition=Ready node/host --timeout=10s", timeout=180)
         assert web()[0] == uid
