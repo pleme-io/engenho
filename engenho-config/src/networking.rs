@@ -90,6 +90,49 @@ fn default_datapath_mode() -> DatapathMode {
     DatapathMode::Auto
 }
 
+/// Where the addresses of pods come from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PodNetworkMode {
+    /// Every node has its own range, and every other node routes to it.
+    #[default]
+    NodeRanges,
+    /// Somebody else sees to it: no node is given a range and no route is set.
+    Off,
+}
+
+/// Whether this daemon answers the names of the system.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsMode {
+    /// Where it runs as root and routes Services: a name leads to an address
+    /// that works.
+    #[default]
+    Auto,
+    /// Always.
+    On,
+    /// Never: somebody else does.
+    Off,
+}
+
+/// The address node-local resolvers use by custom; engenho puts it on the
+/// machine.
+fn default_dns_listen_addr() -> String {
+    "169.254.20.10:53".into()
+}
+
+fn default_cluster_domain() -> String {
+    "cluster.local".into()
+}
+
+fn default_pod_cidr() -> String {
+    "10.244.0.0/16".into()
+}
+
+const fn default_node_prefix() -> u8 {
+    24
+}
+
 /// Networking config — the Service `ClusterIP` CIDR + VIP datapath backend.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,6 +149,30 @@ pub struct NetworkingConfig {
     /// written before this field still deserializes.
     #[serde(default = "default_datapath_mode")]
     pub datapath_mode: DatapathMode,
+    /// Whether engenho sees to it that pods on different nodes reach each
+    /// other. The nodes must share a network.
+    #[serde(default)]
+    pub pod_network: PodNetworkMode,
+    /// What every node's range of pod addresses is cut from.
+    #[serde(default = "default_pod_cidr")]
+    pub pod_cidr: String,
+    /// How large a node's range is: 24 leaves room for about 250 pods.
+    #[serde(default = "default_node_prefix")]
+    pub node_prefix: u8,
+    /// Where to write the CNI file that attaches pods to this node's range,
+    /// for the container runtime to read. Absent, none is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cni_config: Option<std::path::PathBuf>,
+    /// Whether this daemon answers the names of the system.
+    #[serde(default)]
+    pub dns: DnsMode,
+    /// Where it answers. A pod is told of it only on port 53 of an address it
+    /// can reach.
+    #[serde(default = "default_dns_listen_addr")]
+    pub dns_listen_addr: String,
+    /// What every name of the system ends in.
+    #[serde(default = "default_cluster_domain")]
+    pub cluster_domain: String,
 }
 
 impl TieredConfig for NetworkingConfig {
@@ -113,6 +180,13 @@ impl TieredConfig for NetworkingConfig {
         Self {
             service_cidr: String::new(),
             datapath_mode: DatapathMode::Auto,
+            pod_network: PodNetworkMode::Off,
+            pod_cidr: String::new(),
+            node_prefix: default_node_prefix(),
+            cni_config: None,
+            dns: DnsMode::Auto,
+            dns_listen_addr: default_dns_listen_addr(),
+            cluster_domain: default_cluster_domain(),
         }
     }
 
@@ -123,6 +197,13 @@ impl TieredConfig for NetworkingConfig {
             // Platform-detect: Linux installs the kernel datapath, a
             // non-Linux dev host runs compute-only.
             datapath_mode: DatapathMode::Auto,
+            pod_network: PodNetworkMode::NodeRanges,
+            pod_cidr: default_pod_cidr(),
+            node_prefix: default_node_prefix(),
+            cni_config: None,
+            dns: DnsMode::Auto,
+            dns_listen_addr: default_dns_listen_addr(),
+            cluster_domain: default_cluster_domain(),
         }
     }
 
@@ -139,6 +220,17 @@ impl TieredConfig for NetworkingConfig {
                 self.service_cidr
             },
             datapath_mode: self.datapath_mode,
+            pod_network: self.pod_network,
+            pod_cidr: if self.pod_cidr.is_empty() {
+                base.pod_cidr.clone()
+            } else {
+                self.pod_cidr
+            },
+            node_prefix: self.node_prefix,
+            cni_config: self.cni_config.or_else(|| base.cni_config.clone()),
+            dns: self.dns,
+            dns_listen_addr: self.dns_listen_addr,
+            cluster_domain: self.cluster_domain,
         }
     }
 }
@@ -163,6 +255,46 @@ impl NetworkingConfig {
             field: "networking.service_cidr".into(),
             reason,
         })?;
+        let refused = |field: &str, reason: &str| ConfigError::InvalidField {
+            field: field.into(),
+            reason: reason.into(),
+        };
+        if self
+            .dns_listen_addr
+            .parse::<std::net::SocketAddr>()
+            .is_err()
+        {
+            return Err(refused(
+                "networking.dns_listen_addr",
+                "an address and a port, such as 169.254.20.10:53",
+            ));
+        }
+        if !self.cluster_domain.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }) {
+            return Err(refused(
+                "networking.cluster_domain",
+                "a domain in lower case, such as cluster.local",
+            ));
+        }
+        if self.pod_network == PodNetworkMode::NodeRanges {
+            let (_, all) =
+                parse_ipv4_cidr(&self.pod_cidr).map_err(|reason| ConfigError::InvalidField {
+                    field: "networking.pod_cidr".into(),
+                    reason,
+                })?;
+            if self.node_prefix < all || self.node_prefix > 30 {
+                return Err(ConfigError::InvalidField {
+                    field: "networking.node_prefix".into(),
+                    reason: "a node's range is inside networking.pod_cidr and holds a pod: \
+                             between its prefix and 30"
+                        .into(),
+                });
+            }
+        }
         Ok(())
     }
 }
@@ -225,6 +357,7 @@ mod tests {
         let overlay = NetworkingConfig {
             service_cidr: String::new(),
             datapath_mode: DatapathMode::Auto,
+            ..NetworkingConfig::prescribed_default()
         };
         let base = NetworkingConfig::prescribed_default();
         let merged = overlay.extend(&base);
@@ -232,10 +365,52 @@ mod tests {
     }
 
     #[test]
+    fn names_are_answered_at_an_address_and_under_a_domain() {
+        let said = |at: &str, domain: &str| NetworkingConfig {
+            dns_listen_addr: at.into(),
+            cluster_domain: domain.into(),
+            ..NetworkingConfig::prescribed_default()
+        };
+        assert!(said("10.0.0.1:53", "a.example").validate().is_ok());
+        for (at, domain) in [
+            ("10.0.0.1", "a"),
+            ("h:53", "a"),
+            ("10.0.0.1:53", "A"),
+            ("10.0.0.1:53", "a."),
+        ] {
+            assert!(said(at, domain).validate().is_err(), "{at} {domain}");
+        }
+    }
+
+    #[test]
+    fn a_nodes_range_is_inside_the_range_of_all() {
+        let sized = |pod_cidr: &str, node_prefix| NetworkingConfig {
+            pod_cidr: pod_cidr.into(),
+            node_prefix,
+            ..NetworkingConfig::prescribed_default()
+        };
+        assert!(sized("10.244.0.0/16", 24).validate().is_ok());
+        assert!(sized("10.244.0.0/16", 16).validate().is_ok());
+        for (all, prefix) in [
+            ("10.244.0.0/16", 15),
+            ("10.244.0.0/16", 31),
+            ("10.244.0.0", 24),
+        ] {
+            assert!(sized(all, prefix).validate().is_err(), "{all} {prefix}");
+            let off = NetworkingConfig {
+                pod_network: PodNetworkMode::Off,
+                ..sized(all, prefix)
+            };
+            assert!(off.validate().is_ok(), "nobody cuts it");
+        }
+    }
+
+    #[test]
     fn extend_keeps_override() {
         let overlay = NetworkingConfig {
             service_cidr: "10.43.0.0/16".into(),
             datapath_mode: DatapathMode::Ipvs,
+            ..NetworkingConfig::prescribed_default()
         };
         let base = NetworkingConfig::prescribed_default();
         let merged = overlay.extend(&base);
@@ -317,6 +492,7 @@ mod tests {
         let cfg = NetworkingConfig {
             service_cidr: "10.96.0.0".into(),
             datapath_mode: DatapathMode::Auto,
+            ..NetworkingConfig::prescribed_default()
         };
         assert!(cfg.validate().is_err());
     }

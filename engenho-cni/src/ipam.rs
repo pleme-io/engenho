@@ -30,7 +30,7 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 /// An IPv4 CIDR, parsed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Cidr {
     /// Network address, masked.
     pub network: Ipv4Addr,
@@ -120,6 +120,24 @@ impl Cidr {
         let first = base.saturating_add(1);
         let last = base.saturating_add(size.saturating_sub(1));
         (first..last).map(Ipv4Addr::from)
+    }
+
+    /// The `n`th range of `/prefix` in this one, counted from its start. A
+    /// prefix shorter than this range's, or an `n` past its end, leaves it.
+    #[must_use]
+    pub fn nth(self, prefix: u8, n: u64) -> Self {
+        let size = 1u64 << (32 - prefix.min(32));
+        let first = u64::from(u32::from(self.network)) + n * size;
+        Self {
+            network: Ipv4Addr::from(u32::try_from(first).unwrap_or(u32::MAX)),
+            prefix,
+        }
+    }
+
+    /// Whether any address is in both.
+    #[must_use]
+    pub fn touches(self, other: Self) -> bool {
+        self.contains(other.network) || other.contains(self.network)
     }
 
     /// Whether an address falls inside this range.

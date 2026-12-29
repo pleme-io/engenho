@@ -713,6 +713,7 @@ fn claim(
     id: &str,
     spec: &ContainerSpec,
     verdict: &Verdict,
+    pod_ip: std::net::IpAddr,
 ) -> Result<Option<ContainerStatus>, NativeError> {
     let Some(previous) = state.get_mut(id) else {
         return Ok(None);
@@ -728,7 +729,7 @@ fn claim(
             return Ok(Some(ContainerStatus {
                 container_id: id.to_string(),
                 state: RunState::Running,
-                pod_ip: Some(HOST_NETWORK_POD_IP.to_string()),
+                pod_ip: Some(pod_ip.to_string()),
             }));
         }
         tracing::info!(container = %id, pid = record.pid, "an adopted native workload runs another spec, pod or enclosure; it is replaced");
@@ -897,6 +898,7 @@ pub struct NativeBackend {
     security: NativeSecurity,
     seatbelt: NativeSeatbelt,
     slices: NativeSlices,
+    pod_ip: std::net::IpAddr,
     mounts: NativeMounts,
     fs_group: NativeFsGroup,
     isolation: Isolation,
@@ -952,7 +954,8 @@ impl Drop for NativeBackend {
 /// same case and the same answer — a `hostNetwork: true` pod takes
 /// `status.podIP = status.hostIP`, and the prober dials that. A native
 /// container is a host-network container.
-const HOST_NETWORK_POD_IP: &str = "127.0.0.1";
+pub(crate) const SHARED_LOOPBACK: std::net::IpAddr =
+    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 
 impl NativeBackend {
     /// Choose how this node treats a container's security. The default is
@@ -976,6 +979,14 @@ impl NativeBackend {
     #[must_use]
     pub fn with_seatbelt(mut self, seatbelt: NativeSeatbelt) -> Self {
         self.seatbelt = seatbelt;
+        self
+    }
+
+    /// Say where a pod is found. The default is the loopback, which is right
+    /// where nobody but this machine looks for it.
+    #[must_use]
+    pub fn with_pod_ip(mut self, pod_ip: std::net::IpAddr) -> Self {
+        self.pod_ip = pod_ip;
         self
     }
 
@@ -1154,6 +1165,7 @@ impl NativeBackend {
             security: NativeSecurity::default(),
             seatbelt: NativeSeatbelt::default(),
             slices: NativeSlices::default(),
+            pod_ip: SHARED_LOOPBACK,
             mounts: NativeMounts::default(),
             fs_group: NativeFsGroup::default(),
             isolation,
@@ -1677,7 +1689,7 @@ impl ContainerRuntime for NativeBackend {
         // start beside it is two copies of the workload. Checked before the
         // log is opened, because opening it sets that run's log aside.
         let mut state = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
-        if let Some(claimed) = claim(&mut state, &id, spec, &verdict)? {
+        if let Some(claimed) = claim(&mut state, &id, spec, &verdict, self.pod_ip)? {
             return Ok(claimed);
         }
         let outliving = self
@@ -1851,7 +1863,7 @@ impl ContainerRuntime for NativeBackend {
             } else {
                 RunState::Unknown
             },
-            pod_ip: Some(HOST_NETWORK_POD_IP.to_string()),
+            pod_ip: Some(self.pod_ip.to_string()),
         })
     }
 
@@ -1867,7 +1879,7 @@ impl ContainerRuntime for NativeBackend {
         Ok(Some(ContainerStatus {
             container_id: container_id.to_string(),
             state: c.run_state(),
-            pod_ip: Some(HOST_NETWORK_POD_IP.to_string()),
+            pod_ip: Some(self.pod_ip.to_string()),
         }))
     }
 
@@ -2574,7 +2586,8 @@ mod tests {
     #[test]
     fn a_native_container_answers_on_the_loopback() {
         assert_eq!(
-            HOST_NETWORK_POD_IP, "127.0.0.1",
+            SHARED_LOOPBACK.to_string(),
+            "127.0.0.1",
             "a host process is reachable at the host's loopback; reporting no \
              address at all makes every network probe fail forever"
         );

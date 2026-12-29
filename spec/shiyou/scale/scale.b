@@ -584,7 +584,7 @@ def rungs()
     },
     {
       name: :reach,
-      owes: 3,
+      owes: 1,
       gives: "pods on two machines are one system to each other"
     },
     {name: :leave, owes: 8, gives: "machines come and go and nothing is lost"},
@@ -1013,18 +1013,6 @@ def owed()
       ],
       [
         :reach,
-        "a pod on one machine reaches a pod on another",
-        "Each node has its own range of addresses, and the ranges are routed.",
-        []
-      ],
-      [
-        :reach,
-        "a service name resolves on every node",
-        "The system's DNS runs in the shipped binary.",
-        ["a pod on one machine reaches a pod on another"]
-      ],
-      [
-        :reach,
         "a pod on a Mac is held to its access",
         "Today it runs as the daemon and sees what the daemon sees; Linux holds it already.",
         []
@@ -1381,7 +1369,6 @@ def owed()
         "a pod reaches a service that a neighbour offers",
         "The offer is a name here and a path to there.",
         [
-          "a pod on one machine reaches a pod on another",
           "a system tells its neighbour only what its policy lets out",
           "a silent neighbour is withdrawn and nothing inside stops"
         ]

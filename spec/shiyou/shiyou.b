@@ -435,6 +435,16 @@ def promises()
         "One more is made, never one fewer, and an upgrade that stops half way is a whole system. The new machine names the one whose place it takes, and asks once."
       ],
       [
+        :engenho,
+        "a pod on one machine reaches a pod on another",
+        "Each node has its own range of addresses and routes to the others'. Nothing is wrapped, and a pod sees who asked it."
+      ],
+      [
+        :engenho,
+        "a service name resolves on every node",
+        "Every daemon answers from its own copy of the history. A name that is not the system's is asked of the machine's own resolver."
+      ],
+      [
         :truth,
         "a new rule is written only when every member can read it",
         "Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place."
@@ -528,20 +538,6 @@ def claims()
         "node.kubernetes.io/unreachable",
         :gone,
         "a machine that vanishes gives its pods back"
-      ],
-      [
-        "no node has its own range of pod addresses",
-        "engenho-runtime/src",
-        "podCIDR",
-        :gone,
-        "a pod on one machine reaches a pod on another"
-      ],
-      [
-        "a native pod says its address is loopback",
-        "engenho-kubelet/src/native_backend.rs",
-        "HOST_NETWORK_POD_IP: &str = \"127.0.0.1\"",
-        :there,
-        "a pod on one machine reaches a pod on another"
       ],
       [
         "a node cannot say which cloud machine it is",
@@ -662,6 +658,10 @@ def chapters()
     "docs/NATIVE-GITOPS.md" => [
       :current,
       "the Flux kinds served, and which are reconciled"
+    ],
+    "docs/NETWORK.md" => [
+      :current,
+      "how a pod reaches another, finds it by name, and what the network must do for it"
     ],
     "docs/PITR-READINESS.md" => [
       :record,

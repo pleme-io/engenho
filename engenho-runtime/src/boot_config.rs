@@ -113,6 +113,7 @@ pub(crate) struct BootConfig {
     pub(crate) deletion_generation: DeletionGeneration,
     pub(crate) custom_resource_schema: CustomResourceSchema,
     pub(crate) native_slices: engenho_config::NativeSlices,
+    pub(crate) native_pod_address: engenho_config::NativePodAddress,
     pub(crate) native_seatbelt: engenho_config::NativeSeatbelt,
     /// `runtime.podman_binary`, read with `kubelet_backend`.
     pub(crate) podman_binary: Option<String>,
@@ -141,11 +142,67 @@ pub(crate) struct BootConfig {
     pub(crate) service_cidr: String,
     /// `networking.datapath_mode`.
     pub(crate) datapath_mode: DatapathMode,
+    pub(crate) pods: PodAddresses,
+    /// Where and under which domain names are answered; none, and this daemon
+    /// answers no name.
+    pub(crate) names: Option<Names>,
     /// What was read and is not run, in section order.
     pub(crate) not_run: Vec<NotRun>,
 }
 
+/// Where the names of the system are answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Names {
+    pub(crate) listen_addr: String,
+    pub(crate) domain: String,
+}
+
+impl Names {
+    /// What a pod is told; nothing when it could not ask there.
+    pub(crate) fn for_pods(&self) -> Option<engenho_kubelet::pod_sandbox::SystemNames> {
+        let at: std::net::SocketAddr = self.listen_addr.parse().ok()?;
+        (at.port() == 53 && !at.ip().is_loopback() && !at.ip().is_unspecified()).then(|| {
+            engenho_kubelet::pod_sandbox::SystemNames {
+                server: at.ip(),
+                domain: self.domain.clone(),
+            }
+        })
+    }
+}
+
+/// Which addresses pods get.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PodAddresses {
+    /// What every node's range is cut from; none, and no node has one.
+    pub(crate) all: Option<engenho_cni::Cidr>,
+    pub(crate) node_prefix: u8,
+    pub(crate) cni_config: Option<PathBuf>,
+}
+
 impl BootConfig {
+    /// Where the other members of the system find this machine.
+    pub(crate) fn member_ip(&self) -> Option<std::net::IpAddr> {
+        let MeshFabric::Quic { bind } = self.fabric else {
+            return None;
+        };
+        self.membership.shared()?;
+        crate::membership::advertised(bind, &self.advertise_address).map(|at| at.ip())
+    }
+
+    /// What a native pod says its address is. It shares the network of its
+    /// machine, so it is found where the machine is.
+    pub(crate) fn native_pod_ip(&self) -> std::net::IpAddr {
+        let loopback = std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST);
+        match self.native_pod_address {
+            engenho_config::NativePodAddress::Loopback => loopback,
+            engenho_config::NativePodAddress::Auto => self.member_ip().unwrap_or(loopback),
+            engenho_config::NativePodAddress::Node => self
+                .member_ip()
+                .or_else(|| crate::runtime::advertised_ip(&self.advertise_address))
+                .unwrap_or(loopback),
+        }
+    }
+
     /// Read `config`: every field of every section, each run, refused or
     /// recorded as not run.
     ///
@@ -208,6 +265,13 @@ impl BootConfig {
         let NetworkingConfig {
             service_cidr,
             datapath_mode,
+            pod_network,
+            pod_cidr,
+            node_prefix,
+            cni_config,
+            dns,
+            dns_listen_addr,
+            cluster_domain,
         } = networking;
 
         let RuntimeConfig {
@@ -257,6 +321,7 @@ impl BootConfig {
             deletion_generation,
             custom_resource_schema,
             native_slices,
+            native_pod_address,
             native_seatbelt,
             podman_binary,
             host_path_allowlist,
@@ -317,6 +382,7 @@ impl BootConfig {
             deletion_generation: *deletion_generation,
             custom_resource_schema: *custom_resource_schema,
             native_slices: *native_slices,
+            native_pod_address: *native_pod_address,
             native_seatbelt: *native_seatbelt,
             podman_binary: podman_binary.clone(),
             host_path_allowlist: host_path_allowlist.clone(),
@@ -332,6 +398,29 @@ impl BootConfig {
             reconcilers: reconcilers.clone(),
             service_cidr: service_cidr.clone(),
             datapath_mode: *datapath_mode,
+            pods: PodAddresses {
+                all: match pod_network {
+                    engenho_config::PodNetworkMode::NodeRanges => {
+                        engenho_cni::Cidr::parse(pod_cidr).ok()
+                    }
+                    engenho_config::PodNetworkMode::Off => None,
+                },
+                node_prefix: *node_prefix,
+                cni_config: cni_config.clone(),
+            },
+            names: match dns {
+                engenho_config::DnsMode::On => true,
+                engenho_config::DnsMode::Off => false,
+                engenho_config::DnsMode::Auto => {
+                    datapath_mode.resolve(cfg!(target_os = "linux"))
+                        != engenho_config::ResolvedDatapath::ComputeOnly
+                        && crate::cluster_dns::may_serve()
+                }
+            }
+            .then(|| Names {
+                listen_addr: dns_listen_addr.clone(),
+                domain: cluster_domain.clone(),
+            }),
             not_run,
         })
     }

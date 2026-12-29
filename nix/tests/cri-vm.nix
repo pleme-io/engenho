@@ -2,34 +2,8 @@
 let
   inherit (pkgs) lib;
 
-  image = pkgs.dockerTools.buildImage {
-    name = "docker.io/library/conformance";
-    tag = "1";
-    copyToRoot = pkgs.buildEnv { name = "conformance-root"; paths = [ pkgs.busybox ]; pathsToLink = [ "/bin" ]; };
-    config = {
-      Cmd = [ "/bin/sh" ];
-      Env = [ "PATH=/bin" ];
-    };
-  };
-
-  pauseRef = "registry.k8s.io/pause:3.10.2";
-
-  pause = pkgs.dockerTools.buildImage {
-    name = "registry.k8s.io/pause";
-    tag = "3.10.2";
-    copyToRoot = pkgs.buildEnv {
-      name = "pause-root";
-      paths = [
-        pkgs.pkgsStatic.busybox
-        (pkgs.writeTextFile { name = "pause"; destination = "/bin/pause"; executable = true; text = "#!/bin/sh\nexec sleep 2147483647\n"; })
-      ];
-      pathsToLink = [ "/bin" ];
-    };
-    config = {
-      Entrypoint = [ "/bin/pause" ];
-      Env = [ "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ];
-    };
-  };
+  parts = import ../machines-under-test.nix { inherit pkgs; };
+  inherit (parts) image pause pauseRef imagesBefore;
 
   probe = lib.concatStringsSep "; " [
     "echo cfg=$(cat /cfg/key)"
@@ -161,26 +135,21 @@ let
   };
 
   containerd = {
-    virtualisation.containerd = {
-      enable = true;
-      settings.plugins."io.containerd.grpc.v1.cri".containerd.runtimes = lib.mapAttrs (_: bin: {
-        runtime_type = "io.containerd.runc.v2";
-        options.BinaryName = "${bin}";
-      }) handlers;
-    };
+    imports = [ parts.containerd ];
+    virtualisation.containerd.settings.plugins."io.containerd.grpc.v1.cri".containerd.runtimes = lib.mapAttrs (_: bin: {
+      runtime_type = "io.containerd.runc.v2";
+      options.BinaryName = "${bin}";
+    }) handlers;
     environment.etc."cni/net.d/10-engenho-cri.conflist".text = bridge;
-    systemd.services.conformance-image = {
-      wantedBy = [ "multi-user.target" ];
-      after = [ "containerd.service" ];
-      requires = [ "containerd.service" ];
-      before = [ "engenho-daemon.service" ];
-      requiredBy = [ "engenho-daemon.service" ];
-      serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
-      script = lib.concatMapStringsSep "\n" (i: "${pkgs.containerd}/bin/ctr -n k8s.io images import ${i}") [ image pause ];
-    };
   };
 
   crio = {
+    imports = [
+      (imagesBefore "crio" (lib.concatStringsSep "\n" [
+        "${pkgs.skopeo}/bin/skopeo --insecure-policy copy docker-archive:${image} containers-storage:docker.io/library/conformance:1"
+        "${pkgs.skopeo}/bin/skopeo --insecure-policy copy docker-archive:${pause} containers-storage:${pauseRef}"
+      ]))
+    ];
     virtualisation.cri-o = {
       enable = true;
       settings.crio.runtime.log_level = lib.mkForce "debug";
@@ -191,18 +160,6 @@ let
       }) handlers;
       pauseImage = pauseRef;
       pauseCommand = "/bin/pause";
-    };
-    systemd.services.conformance-image = {
-      wantedBy = [ "multi-user.target" ];
-      after = [ "crio.service" ];
-      requires = [ "crio.service" ];
-      before = [ "engenho-daemon.service" ];
-      requiredBy = [ "engenho-daemon.service" ];
-      serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
-      script = lib.concatStringsSep "\n" [
-        "${pkgs.skopeo}/bin/skopeo --insecure-policy copy docker-archive:${image} containers-storage:docker.io/library/conformance:1"
-        "${pkgs.skopeo}/bin/skopeo --insecure-policy copy docker-archive:${pause} containers-storage:${pauseRef}"
-      ];
     };
   };
 in

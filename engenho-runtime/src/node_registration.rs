@@ -205,7 +205,9 @@ impl KubeletEndpointFields {
     ///
     /// * A bind on a specific IP publishes that IP: it is the only address
     ///   the listener answers on. Loopback included — that is the truth, and
-    ///   it is what lets several nodes on one host reach each other.
+    ///   it is what lets several nodes on one host reach each other. A member
+    ///   says where the others find it instead: they reach the kubelet over
+    ///   the mesh, and its pods at that address.
     /// * A bind on every interface (`0.0.0.0`, `::`) publishes the advertised
     ///   host when it is an IP literal, and no InternalIP otherwise: an
     ///   unspecified address is not one anybody can dial.
@@ -215,9 +217,12 @@ impl KubeletEndpointFields {
         node_name: &str,
         bound: std::net::SocketAddr,
         advertise_address: &str,
+        member_ip: Option<std::net::IpAddr>,
     ) -> Self {
         let internal = if bound.ip().is_unspecified() {
-            crate::runtime::advertised_ip(advertise_address)
+            crate::runtime::advertised_ip(advertise_address).or(member_ip)
+        } else if bound.ip().is_loopback() {
+            member_ip.or(Some(bound.ip()))
         } else {
             Some(bound.ip())
         };
@@ -895,7 +900,7 @@ mod registration_tests {
         let store = boot().await;
         register_node(&store, NODE, &host()).await.expect("boot");
         let bound: std::net::SocketAddr = "10.0.0.7:10251".parse().expect("addr");
-        let reachable = host().reachable_at(KubeletEndpointFields::derive(NODE, bound, ""));
+        let reachable = host().reachable_at(KubeletEndpointFields::derive(NODE, bound, "", None));
         assert_eq!(
             register_node(&store, NODE, &reachable)
                 .await
@@ -928,7 +933,7 @@ mod registration_tests {
         register_node(
             &store,
             NODE,
-            &host().reachable_at(KubeletEndpointFields::derive(NODE, moved, "")),
+            &host().reachable_at(KubeletEndpointFields::derive(NODE, moved, "", None)),
         )
         .await
         .expect("rebind");
@@ -946,7 +951,7 @@ mod registration_tests {
         let any: std::net::SocketAddr = "0.0.0.0:10250".parse().expect("addr");
         let body = |advertise: &str| {
             host()
-                .reachable_at(KubeletEndpointFields::derive(NODE, any, advertise))
+                .reachable_at(KubeletEndpointFields::derive(NODE, any, advertise, None))
                 .merge_patch(NODE, &json!({}))
                 .expect("serializes")["status"]["addresses"]
                 .clone()
@@ -963,7 +968,7 @@ mod registration_tests {
         );
         let v6: std::net::SocketAddr = "[fd00::7]:10250".parse().expect("addr");
         let n = host()
-            .reachable_at(KubeletEndpointFields::derive(NODE, v6, ""))
+            .reachable_at(KubeletEndpointFields::derive(NODE, v6, "", None))
             .merge_patch(NODE, &json!({}))
             .expect("serializes");
         assert_eq!(

@@ -157,7 +157,7 @@ fn quiet_injected_panics() {
 struct World {
     store: Arc<StoreMesh>,
     windows: Windows,
-    /// Every child enabled, and both listen addresses `_taken`'s.
+    /// Every child enabled, and every listen address `_taken`'s.
     boot: BootConfig,
     /// Held for the whole matrix, so every bind of its address fails.
     _taken: std::net::TcpListener,
@@ -174,7 +174,9 @@ impl World {
         config.controllers.enable.hpa = true;
         config.controllers.reconcilers.flux.enabled = true;
         config.runtime.kubelet_listen_addr.clone_from(&addr);
-        config.runtime.etcd_listen_addr = addr;
+        config.runtime.etcd_listen_addr.clone_from(&addr);
+        config.networking.dns = engenho_config::DnsMode::On;
+        config.networking.dns_listen_addr = addr;
         let boot = BootConfig::read(&config).expect("the prescribed default is run");
         // Every loop, the scheduler's included, falls back every FALLBACK.
         let windows = boot

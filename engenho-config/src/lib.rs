@@ -139,7 +139,9 @@ pub use error::ConfigError;
 pub use fabric::{ConfigDeprecation, Fabric, LegacyTeiaSection};
 pub use leaf::{BadLeafPath, LeafPath};
 pub use mutability::{Anchor, InertWhy, LeafSpec, LiveEffect, Mutability, RespawnSet};
-pub use networking::{DatapathMode, NetworkingConfig, ResolvedDatapath, parse_ipv4_cidr};
+pub use networking::{
+    DatapathMode, DnsMode, NetworkingConfig, PodNetworkMode, ResolvedDatapath, parse_ipv4_cidr,
+};
 pub use node_local::{ListenerAddrRejection, LoopbackAddr, NodeLocalListener};
 pub use reconcilers::{
     DEFAULT_BOOTSTRAP_BRANCH, DEFAULT_BOOTSTRAP_INTERVAL_SECONDS, DEFAULT_BOOTSTRAP_PATH,
@@ -150,8 +152,8 @@ pub use runtime::{
     AdmissionWebhooks, Aggregation, ApiAudit, BatchProtobuf, CertRotation, ClosureLocalBuilds,
     CustomResourceSchema, CustomVersions, DEFAULT_NODE_MANIFESTS_DIR, DeletionGeneration,
     EtcdClients, HealthReasons, KeptClass, KubeconfigVisibility, KubeletAuth, KubeletBackendKind,
-    KubeletBackendRefusal, NativeCgroups, NativeFsGroup, NativeMounts, NativeSeatbelt,
-    NativeSecurity, NativeSlices, NativeWorkloads, NewestReads, OwnerCollection,
+    KubeletBackendRefusal, NativeCgroups, NativeFsGroup, NativeMounts, NativePodAddress,
+    NativeSeatbelt, NativeSecurity, NativeSlices, NativeWorkloads, NewestReads, OwnerCollection,
     RESERVED_RUNTIME_CLASSES, RuntimeClassBinding, RuntimeConfig, SecretsAtRest, StoreShape,
     StoredCrds, TokenHolders,
 };

@@ -62,6 +62,31 @@ impl PodDnsConfig {
     }
 }
 
+/// What answers the names of the system, for the pods of this node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemNames {
+    /// Who is asked.
+    pub server: std::net::IpAddr,
+    /// What every name of the system ends in, such as `cluster.local`.
+    pub domain: String,
+}
+
+impl SystemNames {
+    /// The resolver of a pod in `namespace`: this one, and after the system's
+    /// domains the node's own. `ndots:5` is upstream's.
+    #[must_use]
+    pub fn resolver(&self, namespace: &str, node: PodDnsConfig) -> PodDnsConfig {
+        let svc = ["svc.", &self.domain].concat();
+        let mut searches = vec![[namespace, ".", &svc].concat(), svc, self.domain.clone()];
+        searches.extend(node.searches.into_iter().filter(|name| name != "."));
+        PodDnsConfig {
+            nameservers: vec![self.server.to_string()],
+            searches,
+            options: vec!["ndots:5".into()],
+        }
+    }
+}
+
 /// The pod-level facts a sandbox is built from.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PodSandboxSpec {

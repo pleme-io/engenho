@@ -34,6 +34,7 @@ macro_rules! driver_names {
                 $(Child::Driver(Driver::$variant) => types::ChildName::$variant,)*
                 Child::Listener(Listener::KubeletHttp) => types::ChildName::KubeletHttp,
                 Child::Listener(Listener::EtcdFacade) => types::ChildName::EtcdFacade,
+                Child::Listener(Listener::ClusterDns) => types::ChildName::ClusterDns,
                 Child::NodeLease => types::ChildName::NodeLease,
             }
         }
@@ -45,6 +46,7 @@ macro_rules! driver_names {
                 $(types::ChildName::$variant => Child::Driver(Driver::$variant),)*
                 types::ChildName::KubeletHttp => Child::Listener(Listener::KubeletHttp),
                 types::ChildName::EtcdFacade => Child::Listener(Listener::EtcdFacade),
+                types::ChildName::ClusterDns => Child::Listener(Listener::ClusterDns),
                 types::ChildName::NodeLease => Child::NodeLease,
             }
         }
@@ -80,6 +82,8 @@ driver_names!(
     Seats,
     Standing,
     Replacing,
+    PodRanges,
+    PodNetwork,
     Kubelet,
     HorizontalPodAutoscaler,
     Flux,

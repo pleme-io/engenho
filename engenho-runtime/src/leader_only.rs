@@ -226,6 +226,7 @@ mod tests {
             Driver::CertRenewal,
             Driver::Standing,
             Driver::Replacing,
+            Driver::PodNetwork,
             Driver::NetworkPolicy,
         ] {
             assert_eq!(driver.placement(), Placement::EveryNode, "{driver:?}");

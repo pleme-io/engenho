@@ -117,6 +117,12 @@ impl StatefulSetController {
             return Ok(None);
         };
 
+        // What makes `<pod>.<serviceName>` a name; the template cannot say it.
+        pod["spec"]["hostname"] = json!(pod_name);
+        if let Some(service) = sts.pointer("/spec/serviceName").and_then(Value::as_str) {
+            pod["spec"]["subdomain"] = json!(service);
+        }
+
         // Per-pod PVC volume wiring from volumeClaimTemplates (deterministic
         // name; provisioning itself is a separate gap — see doc above).
         Self::wire_pvc_volumes(sts, &mut pod, sts_name, ordinal).map_err(|e| e.under(TEMPLATE))?;

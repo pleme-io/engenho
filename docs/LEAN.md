@@ -42,7 +42,7 @@ proved at scale.
 | **Container exec** | `engenho-kubelet` (CRI server) | **youki** (production-ready Rust OCI runtime, passes OCI conformance, drop-in for runc) | Don't reimplement runc. youki is the path. |
 | **Networking (CNI)** | `engenho-cni-config` (declarative CNI manifest renderer) | **cilium** (eBPF-based; dominant CNI in production 2026, surpassed Flannel + Calico) | eBPF is the right substrate; cilium owns it. We provide the typed cluster-config bindings. |
 | **kube-proxy** | (skip in cilium mode) | cilium's eBPF kube-proxy replacement | When CNI is cilium, kube-proxy becomes redundant. Optional `engenho-kube-proxy` (Rust iptables/ipvs) for cilium-less clusters. |
-| **DNS** | (consume) | CoreDNS as a Deployment in engenho clusters | DNS is not the runtime; it's a workload. |
+| **DNS** | `engenho-runtime::cluster_dns` | `hickory-proto` for the wire format | Every node answers names from its own copy of the store, so there is no DNS workload to keep alive ([NETWORK.md](NETWORK.md)). |
 | **Pod sandbox (microVM mode)** | `engenho-vm-runtime` | **cloud-hypervisor** (Rust VMM, ~50K LoC vs QEMU's 2M LoC) | Kata-style microVM pods become a RuntimeClass. cloud-hypervisor is the Rust VMM. firecracker for ephemeral workloads. |
 | **kasou-VM (macOS dev)** | (consume) | `kasou` (Apple Virtualization.framework wrapper) | macOS operator dev path; production goes through cloud-hypervisor. |
 | **WASI workloads** | engenho-kubelet `WasmBackend` (shipped) | `runwasi` containerd shim | runwasi runs WASI modules as pods under containerd. Engenho runs WASI preview 2 components in the kubelet on `tatara-wasm`, for `runtimeClassName: wasm`, with no shim. |

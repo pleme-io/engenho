@@ -17,6 +17,7 @@ struct Member {
     data: PathBuf,
     socket: PathBuf,
     mesh: SocketAddr,
+    names: SocketAddr,
 }
 
 impl Member {
@@ -68,11 +69,12 @@ impl Member {
         for (key, value) in keys.as_object().expect("the keys") {
             shared[key] = value.clone();
         }
-        let api = free_address();
+        let (api, names) = (free_address(), free_address());
         let (data, socket) = (home.join("data"), home.join("ctl.sock"));
         let config = serde_json::json!({
             "cluster": { "shared": shared },
             "fabric": { "quic": { "bind": mesh } },
+            "networking": { "dns": "on", "dns_listen_addr": names },
             "runtime": {
                 "listen_addr": api,
                 "kubelet_listen_addr": "127.0.0.1:0",
@@ -97,6 +99,7 @@ impl Member {
             data,
             socket,
             mesh,
+            names,
         }
     }
 
@@ -121,6 +124,33 @@ impl Member {
                 return body_of(&seen);
             }
             assert!(Instant::now() < deadline, "never seen: {seen}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The address the daemon gives a name, asked the way a pod asks.
+    fn resolves(&self, name: &str) -> std::net::Ipv4Addr {
+        let mut query = vec![0, 7, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for label in name.split('.') {
+            query.push(u8::try_from(label.len()).expect("a label"));
+            query.extend(label.bytes());
+        }
+        query.extend([0, 0, 1, 0, 1]);
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .expect("a limit");
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            socket.send_to(&query, self.names).expect("ask");
+            let mut said = [0; 512];
+            if let Ok(len) = socket.recv(&mut said)
+                && said[..8] == [0, 7, 0x85, 0x80, 0, 1, 0, 1]
+            {
+                let at: [u8; 4] = said[len - 4..len].try_into().expect("an address");
+                return at.into();
+            }
+            assert!(Instant::now() < deadline, "{name} is not resolved");
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -227,6 +257,29 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
             }
         })
         .collect()
+}
+
+#[test]
+fn a_service_name_resolves_on_every_node() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (one, two, _) = one_and_a_claimed_two(root.path());
+    let made = one.make(
+        "/api/v1/namespaces/default/services",
+        &serde_json::json!({
+            "apiVersion": "v1", "kind": "Service",
+            "metadata": { "name": "web" },
+            "spec": { "ports": [{ "name": "http", "port": 80 }] }
+        }),
+    );
+    let at = made["spec"]["clusterIP"].as_str().expect("an address");
+    for member in [&one, &two] {
+        assert_eq!(
+            member.resolves("web.default.svc.cluster.local").to_string(),
+            at
+        );
+    }
+    two.stop();
+    one.stop();
 }
 
 #[test]

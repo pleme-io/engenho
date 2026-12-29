@@ -54,3 +54,7 @@ proptest = "1"
 # the loop in milliseconds, deterministically. No new crate — a feature of
 # the tokio already in the graph.
 tokio    = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+futures.workspace = true
+rtnetlink = "0.24.0"

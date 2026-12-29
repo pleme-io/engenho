@@ -176,6 +176,7 @@ pub fn make_container_runtime_on_node(
             apiserver,
             cri_endpoint: None,
             cri_handler: None,
+            names: None,
         },
         &[],
         podman_binary,
@@ -185,6 +186,7 @@ pub fn make_container_runtime_on_node(
         native_fs_group,
         engenho_config::NativeSlices::default(),
         engenho_config::NativeSeatbelt::default(),
+        crate::native_backend::SHARED_LOOPBACK,
         native_lifetime,
         None,
     )
@@ -201,6 +203,9 @@ pub struct NodeRuntime {
     /// For `cri`, the runtime handler sandboxes run under; `None` is the
     /// runtime's default.
     pub cri_handler: Option<String>,
+    /// For `cri`, what answers the names of the system; `None` leaves a pod
+    /// with the node's resolver.
+    pub names: Option<crate::pod_sandbox::SystemNames>,
 }
 
 #[allow(missing_docs, clippy::missing_errors_doc)]
@@ -214,6 +219,7 @@ pub fn make_container_runtime_with_classes(
     native_fs_group: engenho_config::NativeFsGroup,
     native_slices: engenho_config::NativeSlices,
     native_seatbelt: engenho_config::NativeSeatbelt,
+    native_pod_ip: std::net::IpAddr,
     native_lifetime: crate::native_survival::WorkloadLifetime,
     data_dir: Option<&std::path::Path>,
 ) -> Result<Arc<dyn ContainerRuntime>, BackendRefused> {
@@ -224,12 +230,14 @@ pub fn make_container_runtime_with_classes(
             runtime.apiserver.clone(),
             runtime.cri_endpoint.as_deref(),
             runtime.cri_handler.as_deref(),
+            runtime.names.as_ref(),
             native_cgroups,
             native_security,
             native_mounts,
             native_fs_group,
             native_slices,
             native_seatbelt,
+            native_pod_ip,
             lifetime,
             data_dir,
         )
@@ -254,12 +262,14 @@ fn make_one_runtime(
     apiserver: Option<(String, u16)>,
     cri_endpoint: Option<&str>,
     cri_handler: Option<&str>,
+    names: Option<&crate::pod_sandbox::SystemNames>,
     native_cgroups: NativeCgroups,
     native_security: engenho_config::NativeSecurity,
     native_mounts: engenho_config::NativeMounts,
     native_fs_group: engenho_config::NativeFsGroup,
     native_slices: engenho_config::NativeSlices,
     native_seatbelt: engenho_config::NativeSeatbelt,
+    native_pod_ip: std::net::IpAddr,
     native_lifetime: crate::native_survival::WorkloadLifetime,
     data_dir: Option<&std::path::Path>,
 ) -> Result<Arc<dyn ContainerRuntime>, BackendRefused> {
@@ -351,7 +361,8 @@ fn make_one_runtime(
                 let b = match cri_handler {
                     Some(handler) => b.with_runtime_handler(handler),
                     None => b,
-                };
+                }
+                .with_names(names.cloned());
                 Arc::new(match apiserver {
                     Some((h, p)) => b.with_kubernetes_service(h, p),
                     None => b,
@@ -385,6 +396,7 @@ fn make_one_runtime(
             .with_fs_group(native_fs_group)
             .with_slices(native_slices)
             .with_seatbelt(native_seatbelt)
+            .with_pod_ip(native_pod_ip)
             .with_lifetime(native_lifetime)
             .map_err(|e| BackendRefused::NativeSurvival(e.to_string()))?,
         ),
@@ -480,6 +492,7 @@ mod tests {
             apiserver: None,
             cri_endpoint: None,
             cri_handler: None,
+            names: None,
         }
     }
 
@@ -500,6 +513,7 @@ mod tests {
             engenho_config::NativeFsGroup::default(),
             engenho_config::NativeSlices::default(),
             engenho_config::NativeSeatbelt::default(),
+            crate::native_backend::SHARED_LOOPBACK,
             crate::native_survival::WorkloadLifetime::Bound,
             None,
         )
@@ -534,6 +548,7 @@ mod tests {
         let runtime = with_class(NodeRuntime {
             cri_endpoint: Some("unix:///nonexistent/containerd.sock".to_string()),
             cri_handler: None,
+            names: None,
             ..node(KubeletBackendKind::Cri)
         })
         .expect("a cri class constructs");
@@ -559,6 +574,7 @@ mod tests {
         let refused = with_class(NodeRuntime {
             cri_endpoint: Some("tcp://10.0.0.1:1234".to_string()),
             cri_handler: None,
+            names: None,
             ..node(KubeletBackendKind::Cri)
         });
         assert!(

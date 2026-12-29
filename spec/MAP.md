@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 75 | 128 | 10 | 0 |
+| 77 | 126 | 8 | 0 |
 
 ```mermaid
 flowchart LR
@@ -303,7 +303,7 @@ flowchart TD
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 9<br/>a second machine joins with the binary we ship"]
-  reach["reach · 3<br/>pods on two machines are one system to each other"]
+  reach["reach · 1<br/>pods on two machines are one system to each other"]
   leave["leave · 8<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
@@ -325,7 +325,6 @@ flowchart TD
   bind --> span
   join --> span
   keep --> span
-  reach --> span
   inception --> reshape
   join --> reshape
   span --> reshape
@@ -414,8 +413,6 @@ flowchart TD
 
 ### reach: pods on two machines are one system to each other
 
-- ⚪ **a pod on one machine reaches a pod on another**. Each node has its own range of addresses, and the ranges are routed.
-- ⚪ **a service name resolves on every node**. The system's DNS runs in the shipped binary.
 - ⚪ **a pod on a Mac is held to its access**. Today it runs as the daemon and sees what the daemon sees; Linux holds it already.
 
 ### leave: machines come and go and nothing is lost
@@ -515,8 +512,6 @@ Read from the code. When the code changes, the check says so.
 | 🔴 today | where | ended by |
 |---|---|---|
 | pods on a node that died stay bound to it | `engenho-runtime/src` | a machine that vanishes gives its pods back |
-| no node has its own range of pod addresses | `engenho-runtime/src` | a pod on one machine reaches a pod on another |
-| a native pod says its address is loopback | `engenho-kubelet/src/native_backend.rs` | a pod on one machine reaches a pod on another |
 | a node cannot say which cloud machine it is | `engenho-runtime/src` | each proof of birth stops what it says it stops |
 | a volume is never attached to a machine | `engenho-runtime/src` | a volume follows its pod to another machine |
 | nothing here asks a cloud for a machine | `engenho-runtime/src` | a second try at one claim buys one machine |
@@ -778,6 +773,8 @@ Each is held by a test of the same name.
 | engenho | The API reaches the kubelet of another machine over the mesh, where each has shown its key. A kubelet's port is open to its own machine alone. |
 | engenho | One line of numbers behind every door. A member that is a moment behind the number it is given waits for it before it says anything. |
 | engenho | One more is made, never one fewer, and an upgrade that stops half way is a whole system. The new machine names the one whose place it takes, and asks once. |
+| engenho | Each node has its own range of addresses and routes to the others'. Nothing is wrapped, and a pod sees who asked it. |
+| engenho | Every daemon answers from its own copy of the history. A name that is not the system's is asked of the machine's own resolver. |
 | truth | Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place. |
 | truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |
@@ -840,6 +837,7 @@ How far to believe each one.
 | [docs/M0-ROADMAP.md](../docs/M0-ROADMAP.md) | says what was measured on its day | the kinds, generated |
 | [docs/MANY-FACES.md](../docs/MANY-FACES.md) | says what is wanted | one truth under several APIs |
 | [docs/NATIVE-GITOPS.md](../docs/NATIVE-GITOPS.md) | says what the code does | the Flux kinds served, and which are reconciled |
+| [docs/NETWORK.md](../docs/NETWORK.md) | says what the code does | how a pod reaches another, finds it by name, and what the network must do for it |
 | [docs/PITR-READINESS.md](../docs/PITR-READINESS.md) | says what was measured on its day | what a database restore needs of engenho |
 | [docs/QUALIFICATION.md](../docs/QUALIFICATION.md) | says what the code does | the gaps found by running real manifests |
 | [docs/RECOVERABLE-STATE.md](../docs/RECOVERABLE-STATE.md) | says what is wanted | votes, fencing, and what comes back |

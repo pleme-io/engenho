@@ -280,6 +280,13 @@ fn build() -> Vec<LeafSpec> {
     section!(rows, "networking", NetworkingConfig {
         service_cidr => anchored(Anchor::Allocated),
         datapath_mode => restart,
+        pod_network => restart,
+        pod_cidr => anchored(Anchor::Allocated),
+        node_prefix => restart,
+        cni_config => restart,
+        dns => restart,
+        dns_listen_addr => restart,
+        cluster_domain => restart,
     });
     section!(rows, "runtime", RuntimeConfig {
         listen_addr => restart,
@@ -330,6 +337,7 @@ fn build() -> Vec<LeafSpec> {
         deletion_generation => restart,
         custom_resource_schema => restart,
         native_slices => restart,
+        native_pod_address => restart,
         native_seatbelt => restart,
         podman_binary => restart,
         host_path_allowlist => restart,

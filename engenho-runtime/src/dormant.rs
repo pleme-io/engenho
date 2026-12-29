@@ -75,10 +75,9 @@ engenho_controllers::closed_enum! {
         /// (Traefik routes, nginx server blocks). Running one beside engenho
         /// is a sidecar, which the one-binary rule refuses.
         NoIngressDatapath,
-        /// Its only backend is an in-memory zone that no resolver serves.
-        /// The zone-file backend its docs name was never written, and the
-        /// CoreDNS path they describe is a sidecar.
-        NoDnsResolver,
+        /// It copies names into a zone somebody else serves, and its only
+        /// backend is one in memory. `cluster_dns` answers from the store.
+        AnsweredFromTheStore,
         /// It belongs to the derivation plane — substrate's cache tiers and
         /// a build backend — which no binary assembles. The only build
         /// backend is the test fake, and nothing serves the `Derivation`
@@ -137,7 +136,7 @@ impl Dormant {
     pub const fn reason(self) -> DormantReason {
         match self {
             Self::Ingress => DormantReason::NoIngressDatapath,
-            Self::Dns => DormantReason::NoDnsResolver,
+            Self::Dns => DormantReason::AnsweredFromTheStore,
             Self::Plantio => DormantReason::NoRocaPlane,
             Self::Drv | Self::DrvBuild | Self::TieredCache => DormantReason::NoDerivationPlane,
             Self::EventDriven => DormantReason::SupersededByWatchDriver,
@@ -158,7 +157,9 @@ impl fmt::Display for DormantReason {
             Self::NoIngressDatapath => {
                 "no ingress datapath: its backends configure a proxy the binary does not run"
             }
-            Self::NoDnsResolver => "no DNS resolver: its only backend is a zone nothing serves",
+            Self::AnsweredFromTheStore => {
+                "names are answered from the store: it feeds a zone served elsewhere, and none is"
+            }
             Self::NoDerivationPlane => "the derivation plane is assembled by no binary",
             Self::NoRocaPlane => {
                 "the roça plane is assembled only by PlantioPipeline, which no binary calls"

@@ -39,6 +39,7 @@ use crate::backend::{
 };
 use crate::cri::{Endpoint, RunState, v1};
 use crate::error::KubeletError;
+use crate::pod_sandbox::{PodDnsConfig, SystemNames};
 
 /// Where CRI runtimes are told to write container logs, and where this
 /// backend reads them back from.
@@ -306,6 +307,7 @@ pub struct CriBackend {
     /// in-cluster client with no service env reports "no kubeconfig", which is
     /// correct-but-useless and is exactly what pangea-operator hit.
     kubernetes_service: Option<(String, u16)>,
+    names: Option<SystemNames>,
     /// The runtime handler every sandbox is run under: the name of an OCI
     /// runtime the CRI runtime is configured with (youki, crun, runc). Empty
     /// is the runtime's default.
@@ -408,6 +410,7 @@ impl CriBackend {
             container_pod: Mutex::new(BTreeMap::new()),
             grace: Mutex::new(BTreeMap::new()),
             kubernetes_service: None,
+            names: None,
             runtime_handler: String::new(),
         }
     }
@@ -416,6 +419,13 @@ impl CriBackend {
     #[must_use]
     pub fn with_runtime_handler(mut self, handler: impl Into<String>) -> Self {
         self.runtime_handler = handler.into();
+        self
+    }
+
+    /// Builder: what answers the names of the system for this node's pods.
+    #[must_use]
+    pub fn with_names(mut self, names: Option<SystemNames>) -> Self {
+        self.names = names;
         self
     }
 
@@ -500,7 +510,7 @@ impl CriBackend {
             return Ok((key, sandbox.clone()));
         }
         let host_resolv = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
-        let cfg = sandbox_config(&key, spec, &host_resolv);
+        let cfg = sandbox_config(&key, spec, &host_resolv, self.names.as_ref());
         let mut rt = self.runtime().await?;
         let ready = rt
             .list_pod_sandbox(v1::ListPodSandboxRequest {
@@ -957,17 +967,34 @@ fn namespace_options(c: &crate::backend::Confinement) -> v1::NamespaceOption {
 
 /// The resolver a pod is given, as upstream's kubelet builds it.
 ///
-/// `None` lets the runtime copy the node's resolv.conf, which is what a pod
-/// that states nothing gets: `Default`, and `ClusterFirst` on a node with no
-/// cluster DNS server (upstream's fallback). A pod's `dnsConfig` is appended
-/// to the node's; under `dnsPolicy: None` it is the whole resolver.
-fn dns_config(spec: &ContainerSpec, host_resolv: &str) -> Option<v1::DnsConfig> {
+/// `ClusterFirst`, the default, asks `names`, what answers the names of the
+/// system. `Default`, `ClusterFirst` in the network of the node, and any
+/// policy while nothing answers get the node's own: `None` lets the runtime
+/// copy its resolv.conf. A pod's `dnsConfig` is added to either; an option it
+/// names takes the place of one that was there. Under `dnsPolicy: None` it is
+/// the whole resolver.
+fn dns_config(
+    key: &PodKey,
+    spec: &ContainerSpec,
+    host_resolv: &str,
+    names: Option<&SystemNames>,
+) -> Option<v1::DnsConfig> {
     let pod = &spec.sandbox.dns;
-    let mut out = match spec.sandbox.dns_policy.as_str() {
-        "None" => crate::pod_sandbox::PodDnsConfig::default(),
-        _ if pod.is_empty() => return None,
-        _ => crate::pod_sandbox::PodDnsConfig::from_resolv_conf(host_resolv),
+    let node = || PodDnsConfig::from_resolv_conf(host_resolv);
+    let asks_the_system = match spec.sandbox.dns_policy.as_str() {
+        "ClusterFirst" => !spec.confinement.host_network,
+        "ClusterFirstWithHostNet" => true,
+        _ => false,
     };
+    let mut out = match names.filter(|_| asks_the_system) {
+        Some(names) => names.resolver(&key.namespace, node()),
+        None if spec.sandbox.dns_policy == "None" => PodDnsConfig::default(),
+        None if pod.is_empty() => return None,
+        None => node(),
+    };
+    let word = |option: &str| option.split(':').next().unwrap_or_default().to_owned();
+    let named: Vec<String> = pod.options.iter().map(|option| word(option)).collect();
+    out.options.retain(|option| !named.contains(&word(option)));
     out.nameservers.extend(pod.nameservers.iter().cloned());
     out.searches.extend(pod.searches.iter().cloned());
     out.options.extend(pod.options.iter().cloned());
@@ -982,7 +1009,12 @@ fn dns_config(spec: &ContainerSpec, host_resolv: &str) -> Option<v1::DnsConfig> 
 /// from its first container's `spec`. Pure, so what this backend asks the
 /// runtime for is readable in a test; `host_resolv` is the node's
 /// resolv.conf text.
-fn sandbox_config(key: &PodKey, spec: &ContainerSpec, host_resolv: &str) -> v1::PodSandboxConfig {
+fn sandbox_config(
+    key: &PodKey,
+    spec: &ContainerSpec,
+    host_resolv: &str,
+    names: Option<&SystemNames>,
+) -> v1::PodSandboxConfig {
     v1::PodSandboxConfig {
         metadata: Some(v1::PodSandboxMetadata {
             name: key.name.clone(),
@@ -995,7 +1027,7 @@ fn sandbox_config(key: &PodKey, spec: &ContainerSpec, host_resolv: &str) -> v1::
             .hostname
             .clone()
             .unwrap_or_else(|| key.name.clone()),
-        dns_config: dns_config(spec, host_resolv),
+        dns_config: dns_config(key, spec, host_resolv, names),
         log_directory: key.log_directory(),
         labels: sandbox_labels(key),
         port_mappings: spec
@@ -1701,6 +1733,57 @@ mod tests {
         assert_eq!(sandbox_ip(&empty), None);
     }
 
+    #[test]
+    fn a_pod_asks_the_system_for_names_unless_it_says_otherwise() {
+        let names = SystemNames {
+            server: "169.254.20.10".parse().expect("an address"),
+            domain: "cluster.local".into(),
+        };
+        let node = "nameserver 10.0.0.2\nsearch lan .\noptions timeout:1\n";
+        let asked = |more: serde_json::Value, host_network: bool| {
+            let spec = ContainerSpec {
+                sandbox: crate::pod_sandbox::PodSandboxSpec::of_pod(
+                    &serde_json::json!({ "spec": more }),
+                ),
+                confinement: crate::backend::Confinement {
+                    host_network,
+                    ..crate::backend::Confinement::default()
+                },
+                ..declaring_spec()
+            };
+            dns_config(&PodKey::of(&ident()), &spec, node, Some(&names))
+        };
+        let namespace = PodKey::of(&ident()).namespace;
+        let system = asked(serde_json::json!({}), false).expect("a resolver");
+        assert_eq!(system.servers, ["169.254.20.10"]);
+        assert_eq!(system.options, ["ndots:5"]);
+        assert_eq!(
+            system.searches,
+            [
+                [namespace.as_str(), ".svc.cluster.local"].concat().as_str(),
+                "svc.cluster.local",
+                "cluster.local",
+                "lan"
+            ]
+        );
+        let with_host = serde_json::json!({"dnsPolicy": "ClusterFirstWithHostNet"});
+        assert_eq!(asked(with_host, true), Some(system));
+        assert_eq!(asked(serde_json::json!({}), true), None);
+        assert_eq!(
+            asked(serde_json::json!({"dnsPolicy": "Default"}), false),
+            None
+        );
+        let own = serde_json::json!({"dnsConfig": {"options": [{"name": "ndots", "value": "1"}]}});
+        assert_eq!(asked(own, false).expect("a resolver").options, ["ndots:1"]);
+        let alone = serde_json::json!({
+            "dnsPolicy": "None", "dnsConfig": {"nameservers": ["1.1.1.1"]}
+        });
+        assert_eq!(
+            asked(alone, false).expect("a resolver").servers,
+            ["1.1.1.1"]
+        );
+    }
+
     const FIXTURE_WORD: &str = "SYNTHETIC-FIXTURE";
 
     fn audit_spec() -> ContainerSpec {
@@ -1740,6 +1823,7 @@ mod tests {
             &PodKey::of(&ident()),
             &audit_spec(),
             "nameserver 10.0.0.2\n",
+            None,
         )
     }
 
@@ -1861,7 +1945,7 @@ mod tests {
     #[test]
     fn a_sandbox_runs_under_the_backends_runtime_handler() {
         let spec = audit_spec();
-        let cfg = sandbox_config(&PodKey::of(&spec.pod), &spec, "");
+        let cfg = sandbox_config(&PodKey::of(&spec.pod), &spec, "", None);
         assert_eq!(run_sandbox_request(&cfg, "").runtime_handler, "");
         assert_eq!(run_sandbox_request(&cfg, "youki").runtime_handler, "youki");
         let b = CriBackend::at("/nonexistent.sock")
@@ -1874,7 +1958,7 @@ mod tests {
     fn sandboxes_and_containers_carry_the_labels_a_restarted_kubelet_finds_them_by() {
         let spec = audit_spec();
         let key = PodKey::of(&spec.pod);
-        let cfg = sandbox_config(&key, &spec, "");
+        let cfg = sandbox_config(&key, &spec, "", None);
         assert_eq!(cfg.labels.get(POD_UID_LABEL), Some(&key.uid));
         assert_eq!(
             cfg.labels.get(MANAGED_LABEL).map(String::as_str),
@@ -1980,7 +2064,7 @@ mod tests {
         let sandbox = Sandbox {
             id: "sb".into(),
             ip: None,
-            config: sandbox_config(&key, &spec, ""),
+            config: sandbox_config(&key, &spec, "", None),
         };
         let create = create_request(&sandbox, v1::ContainerConfig::default());
         assert_eq!(create.pod_sandbox_id, "sb");

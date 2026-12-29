@@ -136,6 +136,7 @@
 mod aggregation;
 pub mod boot;
 pub mod census;
+mod cluster_dns;
 pub mod control;
 mod etcd_door;
 pub mod etcd_facade;

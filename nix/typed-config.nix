@@ -362,6 +362,11 @@ in
         slice's memory and CPU walls bound it, beside its own limits) or is
         ignored, the leaf staying in the daemon's own subtree (`ignored`).
       '';
+      nativePodAddress = optional (types.enum [ "auto" "node" "loopback" ]) ''
+        Where a native pod says it is found. `auto` (engenho's default): where
+        the other machines find this one, and the loopback on a machine that is
+        alone.
+      '';
       customResourceSchema = optional (types.enum [ "structural" "types_only" "off" ]) ''
         How a custom resource is checked against its CRD's structural schema on
         every write. `structural` (engenho's default): unknown fields pruned,
@@ -766,6 +771,16 @@ in
       datapathMode = optional
         (types.enum [ "auto" "iptables" "ipvs" "compute_only" ])
         "Service routing datapath. `compute_only` disables service routing.";
+      podNetwork = optional (types.enum [ "node_ranges" "off" ])
+        "`node_ranges` (engenho's default): every node has its own range of pod addresses, and the others route to it. `off`: somebody else sees to it.";
+      podCidr = optional types.str "What every node's range is cut from (default `10.244.0.0/16`).";
+      nodePrefix = optional types.ints.unsigned "How large a node's range is (default 24).";
+      cniConfig = optional types.str
+        "Where to write the CNI file that attaches pods to this node's range, such as `/etc/cni/net.d/10-engenho.conflist`. Unset, none is written.";
+      dns = optional (types.enum [ "auto" "on" "off" ])
+        "Whether this daemon answers the names of the system. `auto` (engenho's default): where it runs as root and routes Services.";
+      dnsListenAddr = optional types.str "Where it answers (default `169.254.20.10:53`, an address engenho puts on the machine).";
+      clusterDomain = optional types.str "What every name of the system ends in (default `cluster.local`).";
     };
 
     revoada.topology = {
@@ -997,6 +1012,7 @@ in
         deletion_generation = cfg.runtime.deletionGeneration;
         custom_resource_schema = cfg.runtime.customResourceSchema;
         native_slices = cfg.runtime.nativeSlices;
+        native_pod_address = cfg.runtime.nativePodAddress;
         native_seatbelt = cfg.runtime.nativeSeatbelt;
         host_path_allowlist = cfg.runtime.hostPathAllowlist;
         node_manifests_dir = cfg.runtime.nodeManifestsDir;
@@ -1058,6 +1074,13 @@ in
       networking = {
         service_cidr = cfg.networking.serviceCidr;
         datapath_mode = cfg.networking.datapathMode;
+        pod_network = cfg.networking.podNetwork;
+        pod_cidr = cfg.networking.podCidr;
+        node_prefix = cfg.networking.nodePrefix;
+        cni_config = cfg.networking.cniConfig;
+        dns = cfg.networking.dns;
+        dns_listen_addr = cfg.networking.dnsListenAddr;
+        cluster_domain = cfg.networking.clusterDomain;
       };
       revoada.topology = {
         strategy = cfg.revoada.topology.strategy;

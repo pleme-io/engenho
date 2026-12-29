@@ -246,7 +246,10 @@ pub(crate) async fn join(
     Ok(())
 }
 
-fn advertised(bound: std::net::SocketAddr, advertise: &str) -> Option<std::net::SocketAddr> {
+pub(crate) fn advertised(
+    bound: std::net::SocketAddr,
+    advertise: &str,
+) -> Option<std::net::SocketAddr> {
     if !bound.ip().is_unspecified() {
         return Some(bound);
     }

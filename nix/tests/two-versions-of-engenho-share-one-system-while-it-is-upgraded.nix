@@ -9,45 +9,21 @@ let
 
   daemon = engenho: engenho.packages.${pkgs.stdenv.hostPlatform.system}.default;
 
-  mesh = nodes: name: "${nodes.${name}.networking.primaryIPAddress}:7946";
-
-  ca = pkgs.runCommand "the-ca-of-the-test" { nativeBuildInputs = [ pkgs.openssl ]; } ''
-    mkdir $out
-    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out $out/ca.key
-    openssl req -x509 -new -key $out/ca.key -days 36500 -subj "/CN=engenho-ca" \
-      -addext "keyUsage=critical,keyCertSign,cRLSign" -out $out/ca.crt
-  '';
+  parts = import ../machines-under-test.nix { inherit pkgs; };
 
   member = engenho: name: { nodes, ... }: {
-    imports = [ engenho.nixosModules.engenho ];
-    networking.firewall.enable = false;
-    virtualisation = { memorySize = 1024; cores = 1; };
-    environment.systemPackages = [ pkgs.kubectl ];
-    systemd.tmpfiles.rules = [
-      "d /var/lib/shared-ca 0700 root root -"
-      "C /var/lib/shared-ca/ca.crt 0600 root root - ${ca}/ca.crt"
-      "C /var/lib/shared-ca/ca.key 0600 root root - ${ca}/ca.key"
+    imports = [
+      engenho.nixosModules.engenho
+      (parts.memberOf {
+        system = "upgraded";
+        inherit members name nodes;
+        shared = lib.optionalAttrs (replaces ? ${name}) { replaces = replaces.${name}; };
+      })
     ];
+    virtualisation = { memorySize = 1024; cores = 1; };
     services.engenho = {
-      enable = true;
       package = daemon engenho;
-      daemon.enable = true;
-      config = {
-        cluster.shared = {
-          name = "upgraded";
-          caCertPath = "/var/lib/shared-ca/ca.crt";
-          caKeyPath = "/var/lib/shared-ca/ca.key";
-          identityKeyPath = "/var/lib/engenho-mesh/node.key";
-          seeds = lib.optionals (name != "ant") (map (mesh nodes) (lib.remove name members));
-        } // lib.optionalAttrs (replaces ? ${name}) { replaces = replaces.${name}; };
-        fabric.quic.bind = mesh nodes name;
-        runtime = {
-          nodeName = name;
-          listenAddr = "0.0.0.0:6443";
-          kubeletBackend = "fake";
-          tls.extraSans = [ nodes.${name}.networking.primaryIPAddress ];
-        };
-      };
+      config.runtime.kubeletBackend = "fake";
     };
   };
 

@@ -469,6 +469,20 @@ pub enum NativeSlices {
     Ignored,
 }
 
+/// Where a native pod says it is found. `Auto`, the default: where the other
+/// machines find this one, and the loopback on a machine that is alone. A
+/// process that listens on the loopback only is then not found by its own
+/// probes, as with `hostNetwork` anywhere; `Loopback` keeps it so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum NativePodAddress {
+    #[default]
+    Auto,
+    Node,
+    Loopback,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(missing_docs)]
@@ -892,6 +906,9 @@ pub struct RuntimeConfig {
     pub native_slices: NativeSlices,
     #[allow(missing_docs)]
     #[serde(default)]
+    pub native_pod_address: NativePodAddress,
+    #[allow(missing_docs)]
+    #[serde(default)]
     pub native_seatbelt: NativeSeatbelt,
     /// Optional explicit podman binary path.
     ///
@@ -1001,6 +1018,7 @@ impl TieredConfig for RuntimeConfig {
             deletion_generation: DeletionGeneration::Bumped,
             custom_resource_schema: CustomResourceSchema::Structural,
             native_slices: NativeSlices::Placed,
+            native_pod_address: NativePodAddress::Auto,
             native_seatbelt: NativeSeatbelt::Off,
             podman_binary: None,
             host_path_allowlist: Vec::new(),
@@ -1098,6 +1116,7 @@ impl TieredConfig for RuntimeConfig {
             deletion_generation: DeletionGeneration::Bumped,
             custom_resource_schema: CustomResourceSchema::Structural,
             native_slices: NativeSlices::Placed,
+            native_pod_address: NativePodAddress::Auto,
             native_seatbelt: NativeSeatbelt::Off,
             podman_binary: None,
             host_path_allowlist: Vec::new(),
@@ -1193,6 +1212,7 @@ impl TieredConfig for RuntimeConfig {
             deletion_generation: self.deletion_generation,
             custom_resource_schema: self.custom_resource_schema,
             native_slices: self.native_slices,
+            native_pod_address: self.native_pod_address,
             native_seatbelt: self.native_seatbelt,
             // No "unset" sentinel on an enum whose safe arm is also a
             // meaningful value, so the overlay's value wins — same rule as
@@ -1558,6 +1578,7 @@ mod tests {
             deletion_generation: DeletionGeneration::Bumped,
             custom_resource_schema: CustomResourceSchema::Structural,
             native_slices: NativeSlices::Placed,
+            native_pod_address: NativePodAddress::Auto,
             native_seatbelt: NativeSeatbelt::Off,
             podman_binary: None,
             host_path_allowlist: Vec::new(),

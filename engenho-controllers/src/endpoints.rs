@@ -92,6 +92,22 @@ impl EndpointsController {
             .and_then(|i| i.as_str())
     }
 
+    /// The name a pod has under the Service its `subdomain` names.
+    fn hostname_under<'a>(pod: &'a Value, service: &str) -> Option<&'a str> {
+        let said = |path: &str| pod.pointer(path).and_then(Value::as_str);
+        said("/spec/hostname")
+            .filter(|name| !name.is_empty() && said("/spec/subdomain") == Some(service))
+    }
+
+    /// Whether a pod is told to those who ask for the Service: when it is
+    /// ready, or at once where the Service says so and the pod has not ended.
+    fn is_told(service: &Value, pod: &Value) -> bool {
+        let phase = pod.pointer("/status/phase").and_then(Value::as_str);
+        pod_is_ready(pod)
+            || (service.pointer("/spec/publishNotReadyAddresses") == Some(&Value::Bool(true))
+                && !matches!(phase, Some("Succeeded" | "Failed")))
+    }
+
     /// Resolve a Service's ports to the POD-SIDE ports an Endpoints object
     /// must publish.
     ///
@@ -155,19 +171,28 @@ impl EndpointsController {
     /// list of (ip, `target_pod_name`) pairs.
     fn build_endpoints(svc: &Value, addresses: Vec<(String, String)>, pods: &[&Value]) -> Value {
         let name = svc.name().unwrap_or("");
+        let hostname = |pod_name: &str| {
+            pods.iter()
+                .find(|pod| pod.name() == Some(pod_name))
+                .and_then(|pod| Self::hostname_under(pod, name))
+        };
         // The pod-side ports, NOT the Service's spec.ports verbatim.
         let ports = Value::Array(Self::resolve_service_ports(svc, pods));
 
         let subset_addresses: Vec<Value> = addresses
             .into_iter()
             .map(|(ip, pod_name)| {
-                json!({
+                let mut address = json!({
                     "ip": ip,
                     "targetRef": {
                         "kind": "Pod",
                         "name": pod_name
                     }
-                })
+                });
+                if let Some(hostname) = hostname(&pod_name) {
+                    address["hostname"] = json!(hostname);
+                }
+                address
             })
             .collect();
 
@@ -208,11 +233,16 @@ impl EndpointsController {
         let endpoints: Vec<Value> = addresses
             .iter()
             .map(|(ip, pod_name)| {
-                json!({
+                let mut endpoint = json!({
                     "addresses": [ip],
                     "conditions": { "ready": true },
                     "targetRef": { "kind": "Pod", "name": pod_name }
-                })
+                });
+                let pod = pods.iter().find(|pod| pod.name() == Some(pod_name));
+                if let Some(hostname) = pod.and_then(|pod| Self::hostname_under(pod, name)) {
+                    endpoint["hostname"] = json!(hostname);
+                }
+                endpoint
             })
             .collect();
 
@@ -332,7 +362,7 @@ impl EndpointsController {
         let matched_pods: Vec<&Value> = all_pods
             .iter()
             .filter(|(_, pod)| matches_labels(pod, selector))
-            .filter(|(_, pod)| pod_is_ready(pod))
+            .filter(|(_, pod)| Self::is_told(svc_value, pod))
             .map(|(_, pod)| pod)
             .collect();
 
@@ -340,7 +370,7 @@ impl EndpointsController {
         let mut addresses: Vec<(String, String)> = all_pods
             .iter()
             .filter(|(_, pod)| matches_labels(pod, selector))
-            .filter(|(_, pod)| pod_is_ready(pod))
+            .filter(|(_, pod)| Self::is_told(svc_value, pod))
             .filter_map(|(_, pod)| {
                 let ip = Self::pod_ip(pod)?.to_string();
                 let name = pod
@@ -466,6 +496,36 @@ mod tests {
     fn pod_is_ready_false_when_no_status() {
         let p = json!({"metadata": {"name": "p"}});
         assert!(!crate::status::pod_is_ready(&p));
+    }
+
+    #[test]
+    fn a_pod_is_named_under_the_service_its_subdomain_names_and_no_other() {
+        let svc = |name: &str| json!({"metadata": {"name": name}, "spec": {}});
+        let pod = json!({
+            "metadata": {"name": "db-0"},
+            "spec": {"hostname": "db-0", "subdomain": "db"}
+        });
+        let at = vec![("10.0.0.1".to_string(), "db-0".to_string())];
+        for (service, named) in [("db", json!("db-0")), ("web", Value::Null)] {
+            let svc = svc(service);
+            let ep = EndpointsController::build_endpoints(&svc, at.clone(), &[&pod]);
+            assert_eq!(ep["subsets"][0]["addresses"][0]["hostname"], named);
+            let slice = EndpointsController::build_endpoint_slice(&svc, &at, &[&pod]);
+            assert_eq!(slice["endpoints"][0]["hostname"], named);
+        }
+    }
+
+    #[test]
+    fn a_pod_that_is_not_ready_is_told_only_where_the_service_says_so() {
+        let early = json!({"spec": {"publishNotReadyAddresses": true}});
+        let starting = json!({"status": {"phase": "Running"}});
+        let ended = json!({"status": {"phase": "Failed"}});
+        assert!(EndpointsController::is_told(&early, &starting));
+        assert!(!EndpointsController::is_told(&early, &ended));
+        assert!(!EndpointsController::is_told(
+            &json!({"spec": {}}),
+            &starting
+        ));
     }
 
     #[test]

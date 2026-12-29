@@ -541,6 +541,46 @@ impl IptablesRouter {
         v
     }
 
+    /// argv for checking (`-C`) or appending (`-A`) the rule that gives a pod
+    /// this node's address when it talks to somebody who is no pod.
+    #[must_use]
+    pub fn masquerade_argv(pods: &str, verb: &str) -> Vec<String> {
+        [
+            "-t",
+            "nat",
+            verb,
+            "POSTROUTING",
+            "-s",
+            pods,
+            "!",
+            "-d",
+            pods,
+            "-m",
+            "comment",
+            "--comment",
+            "engenho pods leaving",
+            "-j",
+            "MASQUERADE",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    /// Have that rule, once.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Backend`] when iptables cannot be run or refuses it.
+    pub async fn masquerade_leaving(&self, pods: &str) -> Result<(), RouterError> {
+        if self.control(&Self::masquerade_argv(pods, "-C")).await?.0 {
+            return Ok(());
+        }
+        match self.control(&Self::masquerade_argv(pods, "-A")).await? {
+            (true, _) => Ok(()),
+            (false, why) => Err(RouterError::Backend(why)),
+        }
+    }
+
     /// Create the root chain and its two hooks if they are not already
     /// there. Idempotent by CHECKING, never by blind append — `iptables -A`
     /// happily installs a second identical hook rule, and nothing complains.

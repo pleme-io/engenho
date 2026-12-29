@@ -140,4 +140,4 @@ certificate ends, the machine keeps the old one and asks again.
 
 Up: [the spec](../spec/MAP.md) § Joining. Across:
 [EVERY-NODE-ONE-CLUSTER.md](EVERY-NODE-ONE-CLUSTER.md),
-[CONTROL-PLANE.md](CONTROL-PLANE.md).
+[CONTROL-PLANE.md](CONTROL-PLANE.md), [NETWORK.md](NETWORK.md).

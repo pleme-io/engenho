@@ -129,6 +129,8 @@ engenho_controllers::closed_enum! {
         Seats,
         Standing,
         Replacing,
+        PodRanges,
+        PodNetwork,
         Kubelet,
         HorizontalPodAutoscaler,
         Flux,
@@ -144,6 +146,8 @@ engenho_controllers::closed_enum! {
         KubeletHttp,
         /// The read-only etcd v3 façade, upstream's :2379.
         EtcdFacade,
+        /// The names of the system, on port 53 of an address of this machine.
+        ClusterDns,
     }
 }
 
@@ -190,6 +194,7 @@ impl Driver {
             | Self::NodeLifecycle
             | Self::Leaving
             | Self::Seats
+            | Self::PodRanges
             | Self::Flux
             | Self::HorizontalPodAutoscaler => Placement::Leader,
             Self::ServiceRouting
@@ -201,6 +206,7 @@ impl Driver {
             | Self::CertRenewal
             | Self::Standing
             | Self::Replacing
+            | Self::PodNetwork
             | Self::Kubelet => Placement::EveryNode,
         }
     }
@@ -239,6 +245,8 @@ impl Driver {
             Self::Seats => "seats",
             Self::Standing => "standing",
             Self::Replacing => "replacing",
+            Self::PodRanges => "pod-ranges",
+            Self::PodNetwork => "pod-network",
             Self::Kubelet => "kubelet",
             Self::HorizontalPodAutoscaler => "hpa",
             Self::Flux => "flux",
@@ -270,6 +278,8 @@ impl Driver {
             // What it learned is asked again, and the end is the runtime's.
             | Self::Standing
             | Self::Replacing
+            | Self::PodRanges
+            | Self::PodNetwork
             // Since when each quota was left alone; losing it costs a second.
             | Self::ResourceQuota
             // Its only memory is a skip cache; losing it costs one full pass.
@@ -332,6 +342,8 @@ impl Driver {
             | Self::Seats
             | Self::Standing
             | Self::Replacing
+            | Self::PodRanges
+            | Self::PodNetwork
             | Self::Flux
             | Self::Kubelet => None,
         }
@@ -485,6 +497,7 @@ impl Listener {
         match self {
             Self::KubeletHttp => "kubelet-http",
             Self::EtcdFacade => "etcd-facade",
+            Self::ClusterDns => "cluster-dns",
         }
     }
 
@@ -498,7 +511,7 @@ impl Listener {
     #[must_use]
     pub const fn supervision(self, fault: Fault) -> Supervision {
         match self {
-            Self::KubeletHttp | Self::EtcdFacade => match fault {
+            Self::KubeletHttp | Self::EtcdFacade | Self::ClusterDns => match fault {
                 Fault::Panic | Fault::Error | Fault::BindFailure => Supervision::Rebinds,
                 Fault::Hang => Supervision::Unobserved,
             },
@@ -512,6 +525,7 @@ impl Listener {
         match self {
             Self::KubeletHttp => true,
             Self::EtcdFacade => !boot.etcd_listen_addr.is_empty(),
+            Self::ClusterDns => boot.names.is_some(),
         }
     }
 
@@ -521,6 +535,7 @@ impl Listener {
         match self {
             Self::KubeletHttp => &boot.kubelet_listen_addr,
             Self::EtcdFacade => &boot.etcd_listen_addr,
+            Self::ClusterDns => boot.names.as_ref().map_or("", |names| &names.listen_addr),
         }
     }
 }
@@ -668,6 +683,8 @@ impl Child {
                 | Driver::Seats
                 | Driver::Standing
                 | Driver::Replacing
+                | Driver::PodRanges
+                | Driver::PodNetwork
                 | Driver::Scheduler
                 | Driver::NetworkPolicy
                 | Driver::Flux
@@ -679,9 +696,8 @@ impl Child {
                     Respawn::RuntimeRestartOnly
                 }
             },
-            Self::Listener(Listener::KubeletHttp | Listener::EtcdFacade) | Self::NodeLease => {
-                Respawn::Rebuild
-            }
+            Self::Listener(Listener::KubeletHttp | Listener::EtcdFacade | Listener::ClusterDns)
+            | Self::NodeLease => Respawn::Rebuild,
         }
     }
 }

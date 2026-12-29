@@ -2385,11 +2385,13 @@ fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, Runtime
             );
         }
     }
+    let resolver = boot.names.as_ref().and_then(|names| names.for_pods());
     let default = engenho_kubelet::config_bridge::NodeRuntime {
         kind,
         apiserver: reachability.injectable(),
         cri_endpoint: None,
         cri_handler: None,
+        names: resolver.clone(),
     };
     let classes: Vec<_> = boot
         .runtime_classes
@@ -2404,6 +2406,7 @@ fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, Runtime
                     apiserver,
                     cri_endpoint: binding.endpoint.clone(),
                     cri_handler: binding.handler.clone(),
+                    names: resolver.clone(),
                 },
             )
         })
@@ -2419,6 +2422,7 @@ fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, Runtime
             boot.native_fs_group,
             boot.native_slices,
             boot.native_seatbelt,
+            boot.native_pod_ip(),
             match boot.native_workloads {
                 engenho_config::NativeWorkloads::Bound => {
                     engenho_kubelet::native_survival::WorkloadLifetime::Bound
@@ -4568,6 +4572,24 @@ impl Parts {
                         .and_then(|shared| shared.replaces.clone()),
                 ),
             ),
+            Driver::PodRanges => self.watch(
+                driver,
+                engenho_controllers::pod_ranges::PodRanges::new(
+                    store.clone(),
+                    self.boot.pods.all,
+                    self.boot.pods.node_prefix,
+                ),
+            ),
+            Driver::PodNetwork => self.watch(
+                driver,
+                engenho_controllers::pod_network::PodNetwork::new(
+                    store.clone(),
+                    self.boot.node_name.clone(),
+                    self.boot.pods.all,
+                    this_machines_routes(),
+                    self.boot.pods.cni_config.clone(),
+                ),
+            ),
             // Kubelet: bound Pod → container via the backend.
             Driver::Kubelet => self.watch(
                 driver,
@@ -4614,6 +4636,7 @@ pub(crate) fn listener_task(
                 store: Arc::downgrade(store),
                 node_name: boot.node_name.clone(),
                 advertise_address: boot.advertise_address.clone(),
+                member_ip: boot.member_ip(),
             };
             let auth = boot.kubelet_auth;
             ChildTask::new(
@@ -4648,6 +4671,22 @@ pub(crate) fn listener_task(
                         tls.clone(),
                     )
                 }),
+            )
+        }
+        Listener::ClusterDns => {
+            let domain = boot.names.as_ref().map_or("", |names| &names.domain);
+            let ours = [
+                engenho_cni::Cidr::parse(&boot.service_cidr).ok(),
+                boot.pods.all,
+            ];
+            let dns = crate::cluster_dns::ClusterDns::new(
+                store,
+                domain,
+                ours.into_iter().flatten().collect(),
+            );
+            ChildTask::new(
+                beat.clone(),
+                serve_rebinding(listener, beat, move || dns.clone().serve(addr.clone())),
             )
         }
     }
@@ -4884,6 +4923,8 @@ pub(crate) struct KubeletPublish {
     store: std::sync::Weak<StoreMesh>,
     node_name: String,
     advertise_address: String,
+    /// Where the other members find this machine.
+    member_ip: Option<std::net::IpAddr>,
 }
 
 impl KubeletPublish {
@@ -4898,6 +4939,7 @@ impl KubeletPublish {
             &self.node_name,
             bound,
             &self.advertise_address,
+            self.member_ip,
         );
         let host = HostOwned::measured(&self.node_name).reachable_at(endpoint);
         if let Err(e) = register_node(&store, &self.node_name, &host).await {
@@ -5042,6 +5084,16 @@ fn make_service_router(resolved: ResolvedDatapath) -> Arc<dyn ServiceRouter> {
         ResolvedDatapath::Ipvs => Arc::new(IpvsRouter::new()),
         ResolvedDatapath::ComputeOnly => Arc::new(FakeRouter::new()),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn this_machines_routes() -> Arc<dyn engenho_controllers::pod_network::RouteTable> {
+    Arc::new(engenho_controllers::pod_network::KernelRoutes)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn this_machines_routes() -> Arc<dyn engenho_controllers::pod_network::RouteTable> {
+    Arc::new(engenho_controllers::pod_network::KnownRoutes::default())
 }
 
 #[cfg(test)]
@@ -5493,11 +5545,12 @@ mod tests {
         // node_manifests (21 → 22), node_lifecycle (22 → 23), and hpa
         // (23 → 24, LEAVES.md EH1), cert_renewal (24 → 25), flux
         // (25 → 26, NATIVE-GITOPS.md), resource_quota (26 → 27), and
-        // leaving, seats, standing and replacing (27 → 31, JOINING.md).
+        // leaving, seats, standing and replacing (27 → 31, JOINING.md),
+        // pod_ranges and pod_network (31 → 33, NETWORK.md).
         // Every driver in the catalog is on in this config, so it is also the
         // catalog's size.
-        assert_eq!(running_drivers(&rt), 31);
-        assert_eq!(Driver::ALL.len(), 31);
+        assert_eq!(running_drivers(&rt), 33);
+        assert_eq!(Driver::ALL.len(), 33);
         rt.shutdown().await.unwrap();
     }
 
@@ -5849,11 +5902,11 @@ mod tests {
     #[tokio::test]
     async fn disabling_service_routing_drops_one_driver() {
         // Gating works: turning off enable.service_routing removes exactly
-        // one spawned driver (31 → 30).
+        // one spawned driver (33 → 32).
         let mut cfg = ephemeral_test_config();
         cfg.controllers.enable.service_routing = false;
         let rt = Runtime::start(cfg).await.unwrap();
-        assert_eq!(running_drivers(&rt), 30);
+        assert_eq!(running_drivers(&rt), 32);
         assert!(
             rt.children()
                 .get(Child::Driver(Driver::ServiceRouting))
@@ -5936,6 +5989,8 @@ mod tests {
             Driver::Seats => vec![file!("engenho-runtime/src/seats.rs")],
             Driver::Standing => vec![file!("engenho-runtime/src/standing.rs")],
             Driver::Replacing => vec![file!("engenho-runtime/src/replacing.rs")],
+            Driver::PodRanges => vec![file!("engenho-controllers/src/pod_ranges.rs")],
+            Driver::PodNetwork => vec![file!("engenho-controllers/src/pod_network.rs")],
             Driver::Kubelet => vec![file!("engenho-kubelet/src/kubelet.rs")],
             Driver::HorizontalPodAutoscaler => vec![file!("engenho-controllers/src/hpa.rs")],
             Driver::Flux => vec![file!("engenho-runtime/src/flux.rs")],

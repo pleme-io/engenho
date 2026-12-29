@@ -373,6 +373,11 @@
             serviceConfig = config.systemd.services.engenho-daemon.serviceConfig;
           in
           lib.mkIf (cfg.daemon.enable or false) {
+            systemd.services.engenho-daemon.path = lib.mkIf (cfg.config.networking.datapathMode != "compute_only") [ pkgs.iptables ];
+            networking.firewall.interfaces.engenho0 = lib.mkIf (cfg.config.networking.cniConfig != null) {
+              allowedTCPPorts = [ 53 ];
+              allowedUDPPorts = [ 53 ];
+            };
             systemd.services.engenho-daemon.after = lib.mkIf cri [ "containerd.service" "crio.service" ];
             systemd.services.engenho-daemon.serviceConfig = {
               Delegate = lib.mkIf nativeDelegated "yes";
@@ -611,6 +616,11 @@
             pkgs = pkgsFor system;
             before = builtins.getFlake "github:pleme-io/engenho/96f715d80f1cecefeadb2a445a09a9a706199360";
             after = self;
+          };
+          a-pod-on-one-machine-reaches-a-pod-on-another = import ./nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
           };
           native-outlive-vm = import ./nix/tests/native-outlive-vm.nix {
             pkgs = pkgsFor system;

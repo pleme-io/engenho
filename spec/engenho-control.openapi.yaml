@@ -1036,6 +1036,8 @@ components:
         - seats
         - standing
         - replacing
+        - pod_ranges
+        - pod_network
         - kubelet
         - horizontal_pod_autoscaler
         - flux
@@ -1071,11 +1073,14 @@ components:
         - seats
         - standing
         - replacing
+        - pod_ranges
+        - pod_network
         - kubelet
         - horizontal_pod_autoscaler
         - flux
         - kubelet_http
         - etcd_facade
+        - cluster_dns
         - node_lease
     ChildKind:
       type: string
