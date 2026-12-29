@@ -386,20 +386,40 @@ kind: Neighbour
 metadata: {name: the-old-house}     # our name for it, nobody else sees it
 spec:
   foundingKey: MCowBQYDK2VwAyEA…
+  lets:                             # nothing, unless you say so
+    out: [services, nodes]          # what we may tell it
+    in: [events]                    # what we will hear from it
+```
+
+```mermaid
+flowchart LR
+  A["here<br/>out: services, nodes<br/>in: events"] --> T{{"both work out<br/>the same terms"}}
+  B["there<br/>out: events, pods<br/>in: services"] --> T
+  T --> G["here gives services<br/>there gives events"]
 ```
 
 | | |
 | --- | --- |
-| `status.hello` | our signed word for it: what we can read, a question, and the answer to its last question |
+| `status.hello` | our signed word for it: what we can read, what we let out and in, a question, and the answer to its last question |
+| `status.terms` | what both agreed: the newest shape both can read, what we give and what we take. Worked out again with every proof, and what we stop letting out ends at once |
+| Condition `Fits` | see below |
 | Carry it | put it in the other system as the `spec` of a `Hello` named by our id. A bus does this with nothing but the API; so can a person |
 | Trust in the road | none. A changed, old or foreign word opens nothing |
 | What proves a tie | an answer to our own question: it names us, holds its key and is alive |
 | Which clock counts | ours, from when we asked. No two clocks have to agree |
-| `status.tie.shape` | the newest shape that both can read. With none, the two stay apart |
 | `status.tie.why` | why it is not open |
 | Condition `Wears` | `True` once a proof is late, while the tie is still open: `kubectl wait --for=condition=Wears neighbour/the-old-house` |
 | `/metrics` | `engenho_tie_state`, and when each tie was proven, warns and closes: alert on `time() > engenho_tie_warns_timestamp_seconds` |
 | `spec.life` | how long each part lasts |
+
+| `Fits` | Reason | |
+| --- | --- | --- |
+| ✅ | `Agreed` | what is given and taken |
+| ✅ | `NothingToTell` | proven, but one side lets out nothing the other lets in |
+| ✅ | `NotProven` | its word fits, and it has not answered yet |
+| ❌ | `Refused` | its word does not fit: the id, the key, the proof or the shapes. It is told why |
+| ❌ | `RefusedThere` | it says that our word does not fit, and why |
+| ➖ | `NotHeard` | there is no word to go by |
 
 ⚠️ Nothing is told over a tie yet, and engenho carries no hello by itself.
 

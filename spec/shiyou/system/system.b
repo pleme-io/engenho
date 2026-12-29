@@ -484,7 +484,7 @@ def ties()
       closing: "its seat and duties go to others, then its pods, then its place"
     },
     neighbour: {
-      apart: "we may have named it, but it has not named us, or its shapes or policy do not fit",
+      apart: "we may have named it, but it has not named us, or its shapes do not fit",
       proving: "its id, key and shapes are compared with what we declared",
       open: "a neighbour: each asks the other anew every minute, tells its offers, and uses what it was given",
       quiet: "its offers stay, marked old",
@@ -511,7 +511,7 @@ def meeting()
       ],
       [
         :greet,
-        "each says its id, the key it signs with, what it can read, and a question; all of it signed for this one reader",
+        "each says its id, the key it signs with, what it can read, what it lets out and in, and a question; all of it signed for this one reader",
         "who speaks, and to whom",
         "apart: a word that is changed, old or for another is refused",
         [
@@ -523,7 +523,7 @@ def meeting()
         :agree,
         "each works out the terms from both words by one rule, so nobody decides for the other",
         "the two can work together",
-        "apart, and each says which term did not fit",
+        "apart, and the one refused is told why",
         ["a hello that does not fit is refused with its reason"]
       ],
       [

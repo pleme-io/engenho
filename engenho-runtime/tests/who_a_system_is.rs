@@ -251,14 +251,18 @@ impl Site {
                 "apiVersion": "engenho.io/v1", "kind": "Hello",
                 "metadata": {"name": self.id}, "spec": hello,
             });
-            let at = [HELLOS, "/", &self.id].concat();
-            let (status, said) = other.api.send(Method::PATCH, &at, Some(&object)).await;
-            if status == StatusCode::NOT_FOUND {
-                other.api.make(HELLOS, &object).await;
-            } else {
-                assert_eq!(status, StatusCode::OK, "{said}");
-            }
+            put_hello(&other.api, &self.id, &object).await;
         }
+    }
+}
+
+async fn put_hello(api: &Api, from: &str, hello: &Value) {
+    let at = [HELLOS, "/", from].concat();
+    let (status, said) = api.send(Method::PATCH, &at, Some(hello)).await;
+    if status == StatusCode::NOT_FOUND {
+        api.make(HELLOS, hello).await;
+    } else {
+        assert_eq!(status, StatusCode::OK, "{said}");
     }
 }
 
@@ -366,4 +370,221 @@ async fn a_tie_tells_how_old_its_proof_is_and_warns_before_it_closes() {
     assert!(counted.contains("engenho_tie_state{neighbour=\"the-other\",state=\"open\"} 1"));
     here.rt.shutdown().await.unwrap();
     there.rt.shutdown().await.unwrap();
+}
+
+/// Another system, played by the test: it says what it is told to say.
+struct Played {
+    id: String,
+    founding: SigningKey,
+    signs: SigningKey,
+}
+
+impl Played {
+    /// Named by `site` as `the-other`, under the id that `site` made.
+    async fn named_by(site: &Site, seed: u8, lets: &Value) -> Self {
+        let founding = SigningKey::from_bytes(&[seed; 32]);
+        let neighbour = json!({
+            "apiVersion": "engenho.io/v1", "kind": "Neighbour",
+            "metadata": {"name": "the-other"},
+            "spec": {
+                "foundingKey": line(&founding), "lets": lets,
+                "life": {"proveEvery": 1, "open": 6, "quiet": 2, "closing": 2, "proving": 600}
+            },
+        });
+        site.api.make(NEIGHBOURS, &neighbour).await;
+        let named = site
+            .api
+            .until(OTHER, |held| held["status"]["hello"].is_object())
+            .await;
+        Self {
+            id: named["status"]["id"].as_str().unwrap().into(),
+            founding,
+            signs: SigningKey::from_bytes(&[seed + 1; 32]),
+        }
+    }
+
+    async fn says(&self, site: &Site, more: &Value) {
+        let told = heard(&site.api.read(OTHER).await);
+        let grant = granted(
+            &self.founding,
+            &self.id,
+            &line(&self.signs),
+            "2999-01-01T00:00:00Z",
+        );
+        let mut word = json!({
+            "from": self.id, "to": site.id, "signer": grant, "reads": [1],
+            "question": "how are you", "answers": told["question"],
+        });
+        for (part, value) in more.as_object().unwrap() {
+            word[part] = value.clone();
+        }
+        let word = word.to_string();
+        let signed = self
+            .signs
+            .sign(["engenho.io/v1 hello\n", &word].concat().as_bytes());
+        let hello = json!({
+            "apiVersion": "engenho.io/v1", "kind": "Hello", "metadata": {"name": self.id},
+            "spec": {
+                "from": self.id, "to": site.id, "word": word,
+                "proof": B64.encode(signed.to_bytes()),
+            },
+        });
+        put_hello(&site.api, &self.id, &hello).await;
+    }
+
+    /// Keeps saying so until `seen` is.
+    async fn says_until(&self, site: &Site, more: &Value, seen: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..200 {
+            self.says(site, more).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let held = site.api.read(OTHER).await;
+            if seen(&held) {
+                return held;
+            }
+        }
+        panic!("never seen: {}", site.api.read(OTHER).await)
+    }
+}
+
+const OTHER: &str = "/apis/engenho.io/v1/neighbours/the-other";
+
+/// What `held` says to its neighbour.
+fn heard(held: &Value) -> Value {
+    serde_json::from_str(held["status"]["hello"]["word"].as_str().unwrap()).unwrap()
+}
+
+fn fits(held: &Value) -> (&str, &str) {
+    let fits = condition(held, "Fits");
+    let part = |name: &str| fits[name].as_str().unwrap_or_default();
+    (part("reason"), part("message"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hello_that_does_not_fit_is_refused_with_its_reason() {
+    let here = Site::start(25).await;
+    let other = Played::named_by(&here, 26, &json!({"out": ["services"]})).await;
+    for (more, reason) in [
+        (
+            json!({"from": "somebody else"}),
+            "between two other systems",
+        ),
+        (json!({"to": "somebody else"}), "between two other systems"),
+        (json!({"reads": [7, 9]}), "it reads 7, 9, and this system 1"),
+        (
+            json!({"signer": {"key": "", "until": "2999-01-01T00:00:00Z", "proof": ""}}),
+            "the key it signs with",
+        ),
+        (json!({"question": 5}), "can not be read"),
+    ] {
+        let held = other
+            .says_until(&here, &more, |held| fits(held).1.contains(reason))
+            .await;
+        assert_eq!(fits(&held).0, "Refused", "{held}");
+        assert_eq!(condition(&held, "Fits")["status"], "False");
+        assert_eq!(held["status"]["tie"]["state"], "apart", "{held}");
+        assert!(held["status"]["terms"].is_null(), "{held}");
+        let back = heard(&held);
+        assert!(back["refuses"].as_str().unwrap().contains(reason), "{back}");
+        assert_eq!(
+            back["answers"], "",
+            "a word that is refused proves nothing for it"
+        );
+    }
+
+    let held = other
+        .says_until(&here, &json!({"refuses": "we do not like you"}), |held| {
+            fits(held).0 == "RefusedThere"
+        })
+        .await;
+    assert!(fits(&held).1.contains("we do not like you"), "{held}");
+    assert_eq!(held["status"]["tie"]["state"], "apart", "{held}");
+    assert!(heard(&held)["refuses"].is_null(), "its word fits by itself");
+
+    let newer = json!({"a-part-nobody-knows": {"yet": true}});
+    let held = other
+        .says_until(&here, &newer, |held| fits(held).0 == "NothingToTell")
+        .await;
+    assert_eq!(held["status"]["tie"]["state"], "open", "{held}");
+    assert_eq!(fits(&held).1, "gives nothing; takes nothing");
+    here.rt.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_two_systems_agreed_is_worked_out_again_with_every_proof() {
+    let here = Site::start(27).await;
+    let lets = json!({"out": ["nodes", "services"], "in": ["events"]});
+    let other = Played::named_by(&here, 28, &lets).await;
+    let terms = |held: &Value| held["status"]["terms"].clone();
+    let open = |held: &Value| {
+        let tie = &held["status"]["tie"];
+        assert_eq!(tie["state"], "open", "{tie}");
+    };
+
+    let wide = json!({"in": ["services", "nodes", "secrets"], "out": ["events", "pods"]});
+    let agreed = json!({"shape": 1, "gives": ["nodes", "services"], "takes": ["events"]});
+    let held = other
+        .says_until(&here, &wide, |held| terms(held) == agreed)
+        .await;
+    assert_eq!(
+        fits(&held),
+        ("Agreed", "gives nodes, services; takes events")
+    );
+
+    let narrow = json!({"in": ["services"], "reads": [1, 7]});
+    let agreed = json!({"shape": 1, "gives": ["services"], "takes": []});
+    let held = other
+        .says_until(&here, &narrow, |held| {
+            open(held);
+            terms(held) == agreed
+        })
+        .await;
+    let first = held["status"]["tie"]["provenAt"].clone();
+    other
+        .says_until(&here, &narrow, |held| {
+            open(held);
+            held["status"]["tie"]["provenAt"] != first
+        })
+        .await;
+
+    let mut old = wide.clone();
+    old["answers"] = json!("a question of long ago");
+    for _ in 0..5 {
+        other.says(&here, &old).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            terms(&here.api.read(OTHER).await),
+            agreed,
+            "an old word changes nothing"
+        );
+    }
+
+    let less = json!({"spec": {"lets": {"out": []}}});
+    let (status, said) = here.api.send(Method::PATCH, OTHER, Some(&less)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    other
+        .says_until(&here, &narrow, |held| {
+            open(held);
+            terms(held)["gives"] == json!([])
+        })
+        .await;
+
+    let held = other
+        .says_until(&here, &json!({"reads": [7]}), |held| {
+            fits(held).0 == "Refused"
+        })
+        .await;
+    open(&held);
+    assert!(
+        heard(&held)["refuses"]
+            .as_str()
+            .unwrap()
+            .contains("no shape")
+    );
+    let held = here
+        .api
+        .until(OTHER, |held| held["status"]["tie"]["state"] == "apart")
+        .await;
+    let why = held["status"]["tie"]["why"].as_str().unwrap();
+    assert!(why.contains("it reads 7"), "{held}");
+    here.rt.shutdown().await.unwrap();
 }

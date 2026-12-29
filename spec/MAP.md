@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 105 | 102 | 5 | 0 |
+| 107 | 100 | 5 | 0 |
 
 ```mermaid
 flowchart LR
@@ -158,7 +158,7 @@ stateDiagram-v2
 
 | state | means | within | then | an engenho | a neighbour |
 |---|---|---|---|---|---|
-| apart | nothing is shared; why is told, and an old number is refused | for good |  | in no system; its store is emptied once the system let it go, or a person says so, and never for silence | we may have named it, but it has not named us, or its shapes or policy do not fit |
+| apart | nothing is shared; why is told, and an old number is refused | for good |  | in no system; its store is emptied once the system let it go, or a person says so, and never for silence | we may have named it, but it has not named us, or its shapes do not fit |
 | proving | each shows its key, and what it can read | 30m | apart | it shows its key and one claim, is given a certificate, and takes the history; it answers nothing | its id, key and shapes are compared with what we declared |
 | open | proven, and proven again on a beat; each gives what it promised | 3m since the last proof | quiet | a member, equal to every other | a neighbour: each asks the other anew every minute, tells its offers, and uses what it was given |
 | quiet | no fresh proof; what was given stays, marked old | 5m | closing | only the system closes this tie, and only while most seats are heard; cut off, an engenho keeps its store, seat and pods, and takes no new work | its offers stay, marked old |
@@ -188,8 +188,8 @@ sequenceDiagram
 | step | does | proves | when it fails | held by |
 |---|---|---|---|---|
 | name | each declares the other by its founding key, told by the people who run it | both want it | apart: one that is not named is not answered | two systems are neighbours only when both say so |
-| greet | each says its id, the key it signs with, what it can read, and a question; all of it signed for this one reader | who speaks, and to whom | apart: a word that is changed, old or for another is refused | a system changes its signing key and keeps its id, two systems are neighbours only when both say so |
-| agree | each works out the terms from both words by one rule, so nobody decides for the other | the two can work together | apart, and each says which term did not fit | a hello that does not fit is refused with its reason |
+| greet | each says its id, the key it signs with, what it can read, what it lets out and in, and a question; all of it signed for this one reader | who speaks, and to whom | apart: a word that is changed, old or for another is refused | a system changes its signing key and keeps its id, two systems are neighbours only when both say so |
+| agree | each works out the terms from both words by one rule, so nobody decides for the other | the two can work together | apart, and the one refused is told why | a hello that does not fit is refused with its reason |
 | prove | each answers the other's question | it holds its key, names us, and is alive now | proving, then apart when its time is up | two systems are neighbours only when both say so |
 | again | a new question every minute, and the terms are worked out anew with every answer | all of the above is still so | the last proof grows old | two systems are neighbours only when both say so, what two systems agreed is worked out again with every proof |
 | watch | each shows the state, the age of the last proof, the terms, and why | a person or a program can see it wear before it is gone | a warning while it is still open | a tie tells how old its proof is and warns before it closes |
@@ -345,7 +345,7 @@ flowchart TD
   keep["keep · 3<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 5<br/>a system starts from nothing, and a second is introduced to it"]
-  bind["bind · 27<br/>systems hear each other over packaged NATS, Vector and change capture"]
+  bind["bind · 25<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
@@ -402,8 +402,6 @@ flowchart TD
 - ⚪ **the bus can be emptied and engenho says it all again**. The bus keeps news, never truth. Its default settings can lose what it said it stored.
 - ⚪ **engenho signs and checks news and the bus never holds the key**. Neighbours and their offers are kinds of ours, and what the bus wrote is not captured again.
 - ⚪ **news is believed for its signature and not for its road**. Each system signs what it says, so any road will do.
-- ⚪ **a hello that does not fit is refused with its reason**. The id, the shapes each can read and the policy are compared before any news is told.
-- ⚪ **what two systems agreed is worked out again with every proof**. A side that changes what it reads or lets out is met anew without closing the tie, and one that fits no more is told why.
 - ⚪ **each message is held by a recorded example**. The bytes are kept, so a change of shape is seen before a neighbour sees it.
 - ⚪ **one neighbour cannot drown the rest**. Each has its own share of what may be told and what may be asked.
 - ⚪ **each system has its own bus and none is the middle of all**. Neighbours link their buses; there is nothing everyone depends on.
@@ -807,6 +805,8 @@ Each is held by a test of the same name.
 | truth | The founding key signs which key speaks for the system and until when. engenho makes that key and says only its public half. |
 | truth | Each names the other by its founding key and answers its questions, signed. The tie lasts as long as the answers come; without them it wears away. |
 | truth | A late proof is a condition and a number while the tie is still open, with the time it will close. |
+| truth | The id, the key, the proof and the shapes are looked at first, and the one refused is told why. Policies that share nothing make a tie with nothing in it, and it says so. |
+| truth | Each side says what it reads, lets out and lets in, and both find the same terms by one rule. An old word changes nothing, and what is no longer let out ends at once. |
 | truth | A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides. |
 | judgement | One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order. |
 | truth | What members say of themselves goes from one to another by chance and is kept nowhere; a reader of the API never meets it. |

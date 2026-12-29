@@ -569,7 +569,7 @@ def rungs()
     },
     {
       name: :bind,
-      owes: 27,
+      owes: 25,
       gives: "systems hear each other over packaged NATS, Vector and change capture"
     },
     {
@@ -746,18 +746,6 @@ def owed()
         "news is believed for its signature and not for its road",
         "Each system signs what it says, so any road will do.",
         ["engenho signs and checks news and the bus never holds the key"]
-      ],
-      [
-        :bind,
-        "a hello that does not fit is refused with its reason",
-        "The id, the shapes each can read and the policy are compared before any news is told.",
-        ["news is believed for its signature and not for its road"]
-      ],
-      [
-        :bind,
-        "what two systems agreed is worked out again with every proof",
-        "A side that changes what it reads or lets out is met anew without closing the tie, and one that fits no more is told why.",
-        ["a hello that does not fit is refused with its reason"]
       ],
       [
         :bind,

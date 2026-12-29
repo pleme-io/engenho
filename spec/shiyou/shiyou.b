@@ -551,6 +551,16 @@ def promises()
       ],
       [
         :truth,
+        "a hello that does not fit is refused with its reason",
+        "The id, the key, the proof and the shapes are looked at first, and the one refused is told why. Policies that share nothing make a tie with nothing in it, and it says so."
+      ],
+      [
+        :truth,
+        "what two systems agreed is worked out again with every proof",
+        "Each side says what it reads, lets out and lets in, and both find the same terms by one rule. An old word changes nothing, and what is no longer let out ends at once."
+      ],
+      [
+        :truth,
         "what is held is changed only under its newest number",
         "A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides."
       ],

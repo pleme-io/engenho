@@ -1,11 +1,13 @@
 //! Two systems are neighbours only when both say so.
 //!
 //! Each names the other by its founding key, in a `Neighbour`. Each then has
-//! a word for the other in `status.hello`: what it can read, a question, and
-//! the answer to the question the other asked last, signed with the key its
-//! founding key granted. Whoever carries it puts it in the other system as a
+//! a word for the other in `status.hello`: what it can read, what it lets out
+//! and in, a question, and the answer to the question the other asked last,
+//! signed with the key its founding key granted. Whoever carries it puts it in the other system as a
 //! `Hello` named by the id it is from. No road is trusted: a word is believed
 //! for its signature, and a tie for an answer to our own question (`tie.rs`).
+
+use std::collections::BTreeSet;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -23,145 +25,250 @@ use serde_json::{Value, json};
 use crate::known_as::{KEY_LINE, founded_by};
 use crate::own_kinds::{OWN_GROUP, OwnKind, VERSION, say};
 use crate::signing_key::{Grant, read_line, stands};
-use crate::tie::{Life, Said, State, Tie};
+use crate::tie::{Brings, Lets, Life, Said, State, Terms, Tie};
 
 const NEIGHBOUR: &str = "Neighbour";
 const HELLO: &str = "Hello";
 
 /// The shapes of what one system tells another that this engenho can read.
-const READS: &[u32] = &[1];
+pub(crate) const READS: [u32; 1] = [1];
 
 /// This system, once it can speak.
 pub(crate) struct Us {
     pub id: String,
     pub grant: Grant,
     pub key: SigningKey,
+    pub reads: BTreeSet<u32>,
 }
 
-/// What one system says to one other.
+/// What one system says to one other. A part that is not known is passed
+/// over, so an older engenho reads the word of a newer one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Word {
+    from: String,
+    to: String,
+    signer: Grant,
+    question: String,
+    /// The last question of the other. Empty while none was heard.
+    answers: String,
+    /// Why the word of the other does not fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refuses: Option<String>,
+    #[serde(flatten)]
+    brings: Brings,
+}
+
+/// A word as it is carried. What is signed is the text, byte for byte, so
+/// also a part the reader does not know is held by the proof.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Hello {
     from: String,
     to: String,
-    reads: Vec<u32>,
-    question: String,
-    /// The last question of the other. Empty while none was heard.
-    answers: String,
-    signer: Grant,
+    word: String,
     proof: String,
 }
 
+/// The longest question that is answered, since it is said back.
+const QUESTION: usize = 64;
+const HELLO_BYTES: usize = 32_768;
+
+fn statement(word: &str) -> String {
+    ["engenho.io/v1 hello\n", word].concat()
+}
+
 impl Hello {
-    fn statement(&self) -> String {
-        let reads: Vec<String> = self.reads.iter().map(u32::to_string).collect();
-        [
-            "engenho.io/v1 hello",
-            &self.from,
-            &self.to,
-            &reads.join(","),
-            &self.question,
-            &self.answers,
-            &self.signer.key,
-            "",
-        ]
-        .join("\n")
+    fn say(key: &SigningKey, word: &Word) -> Result<Self, serde_json::Error> {
+        let text = serde_json::to_string(word)?;
+        Ok(Self {
+            from: word.from.clone(),
+            to: word.to.clone(),
+            proof: B64.encode(key.sign(statement(&text).as_bytes()).to_bytes()),
+            word: text,
+        })
     }
 
-    fn say(us: &Us, to: &str, question: &str, answers: &str) -> Self {
-        let mut hello = Self {
-            from: us.id.clone(),
-            to: to.into(),
-            reads: READS.to_vec(),
-            question: question.into(),
-            answers: answers.into(),
-            signer: us.grant.clone(),
-            proof: String::new(),
-        };
-        let proof = us.key.sign(hello.statement().as_bytes());
-        hello.proof = B64.encode(proof.to_bytes());
-        hello
-    }
-
-    /// The word of the system `from` with this founding key, for us.
+    /// The word of the system `from` with this founding key, for us, or why
+    /// it does not fit.
     fn fits(
         &self,
         (founding, from): &(VerifyingKey, String),
         us: &Us,
         now: DateTime<Utc>,
-    ) -> Result<Said, String> {
-        if self.from != *from || self.to != us.id {
+    ) -> Result<Word, String> {
+        let word: Word =
+            serde_json::from_str(&self.word).map_err(|_| "its hello can not be read")?;
+        if [&self.from, &word.from] != [from; 2] || [&self.to, &word.to] != [&us.id; 2] {
             return Err("its hello is between two other systems".into());
         }
-        stands(from, founding, &self.signer, now)
+        stands(from, founding, &word.signer, now)
             .map_err(|why| ["the key it signs with: ", why].concat())?;
         let proof = B64
             .decode(&self.proof)
             .ok()
             .and_then(|bytes| Signature::from_slice(&bytes).ok())
             .ok_or("its hello is not signed")?;
-        read_line(&self.signer.key)?
-            .verify_strict(self.statement().as_bytes(), &proof)
+        read_line(&word.signer.key)?
+            .verify_strict(statement(&self.word).as_bytes(), &proof)
             .map_err(|_| "its hello was changed on the way")?;
-        let both = self.reads.iter().filter(|shape| READS.contains(shape));
-        let shape = *both.max().ok_or("there is no shape that both can read")?;
-        Ok(Said {
-            answers: self.answers.clone(),
-            shape,
-        })
+        if word.question.len() > QUESTION {
+            return Err("its question is too long".into());
+        }
+        if us.reads.is_disjoint(&word.brings.reads) {
+            return Err([
+                "there is no shape that both can read: it reads ",
+                &list(&word.brings.reads),
+                ", and this system ",
+                &list(&us.reads),
+            ]
+            .concat());
+        }
+        Ok(word)
     }
 }
 
-/// One look at one neighbour: the tie, and our word for it.
+fn list<T: ToString>(of: &BTreeSet<T>) -> String {
+    let words: Vec<String> = of.iter().map(T::to_string).collect();
+    if words.is_empty() {
+        "nothing".into()
+    } else {
+        words.join(", ")
+    }
+}
+
+/// What we declared of one neighbour.
+#[derive(Clone, Debug)]
+struct Declared {
+    founded: (VerifyingKey, String),
+    lets: Lets,
+    life: Life,
+}
+
+/// Whether two systems can work together, by the last word of the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Fits {
+    /// There is no word to go by.
+    Unheard(String),
+    Refused(String),
+    /// It says that ours does not fit.
+    RefusedThere(String),
+    Yes,
+}
+
+impl Fits {
+    fn why(&self) -> Option<&str> {
+        match self {
+            Self::Unheard(why) | Self::Refused(why) | Self::RefusedThere(why) => Some(why),
+            Self::Yes => None,
+        }
+    }
+}
+
+/// One look at one neighbour.
+struct Look {
+    tie: Tie,
+    fits: Fits,
+    terms: Option<Terms>,
+    /// Our word for it.
+    says: Option<Hello>,
+}
+
 fn look(
     us: Result<&Us, &str>,
-    founded: &(VerifyingKey, String),
+    declared: &Declared,
     before: &Tie,
     heard: Option<&Hello>,
-    life: Life,
     now: DateTime<Utc>,
     question: impl FnOnce() -> String,
-) -> (Tie, Option<Hello>) {
-    let word = us.map_err(ToOwned::to_owned).and_then(|us| {
-        if us.id == founded.1 {
-            return Err("that is this system".to_owned());
+) -> Result<Look, serde_json::Error> {
+    let id = &declared.founded.1;
+    let us = us.and_then(|us| {
+        if us.id == *id {
+            Err("that is this system")
+        } else {
+            Ok(us)
         }
-        let hello = heard.ok_or("it said nothing here yet")?;
-        hello.fits(founded, us, now)
     });
-    let answers = match (&word, heard) {
-        (Ok(_), Some(hello)) => hello.question.as_str(),
-        _ => "",
+    let (word, fits) = match (us, heard) {
+        (Err(why), _) => (None, Fits::Unheard(why.into())),
+        (Ok(_), None) => (None, Fits::Unheard("it said nothing here yet".into())),
+        (Ok(us), Some(hello)) => match hello.fits(&declared.founded, us, now) {
+            Err(why) => (None, Fits::Refused(why)),
+            Ok(word) => {
+                let fits = word.refuses.as_ref().map_or(Fits::Yes, |why| {
+                    let why: String = why.chars().take(200).collect();
+                    Fits::RefusedThere(["it refuses this system: ", &why].concat())
+                });
+                (Some(word), fits)
+            }
+        },
     };
-    let tie = before.at(word, life, now, question);
-    let ours = us
-        .ok()
-        .filter(|us| us.id != founded.1)
-        .zip(tie.asked.as_ref());
-    let hello = ours.map(|(us, asked)| Hello::say(us, &founded.1, &asked.question, answers));
-    (tie, hello)
+    // A refusal is about their word and never about their refusal, or two
+    // that once refused each other would do so for ever.
+    let refuses = match &fits {
+        Fits::Refused(why) => Some(why.clone()),
+        _ => None,
+    };
+    let said = match (&word, fits.why()) {
+        (Some(word), None) => Ok(Said {
+            answers: word.answers.clone(),
+            brings: word.brings.clone(),
+        }),
+        (_, why) => Err(why.unwrap_or_default().to_owned()),
+    };
+    let tie = before.at(said, declared.life, now, question);
+    let ours = us.ok().map(|us| Brings {
+        reads: us.reads.clone(),
+        lets: declared.lets.clone(),
+    });
+    let says = match (us, &ours, &tie.asked) {
+        (Ok(us), Some(brings), Some(asked)) => Some(Hello::say(
+            &us.key,
+            &Word {
+                from: us.id.clone(),
+                to: id.clone(),
+                signer: us.grant.clone(),
+                question: asked.question.clone(),
+                answers: word.map(|word| word.question).unwrap_or_default(),
+                refuses,
+                brings: brings.clone(),
+            },
+        )?),
+        _ => None,
+    };
+    Ok(Look {
+        terms: ours.and_then(|ours| tie.terms(&ours)),
+        tie,
+        fits,
+        says,
+    })
 }
 
 fn hello_schema() -> Value {
-    let word = |most: u32| json!({"type": "string", "maxLength": most});
+    let word = |most: usize| json!({"type": "string", "maxLength": most});
     json!({
         "type": "object",
-        "required": ["from", "to", "reads", "question", "answers", "signer", "proof"],
+        "required": ["from", "to", "word", "proof"],
         "properties": {
             "from": (word(64)),
             "to": (word(64)),
-            "reads": {
-                "type": "array", "maxItems": 64,
-                "items": {"type": "integer", "format": "int64", "minimum": 0, "maximum": u32::MAX}
-            },
-            "question": (word(64)),
-            "answers": (word(64)),
-            "signer": {
-                "type": "object",
-                "required": ["key", "until", "proof"],
-                "properties": {"key": (word(80)), "until": (word(40)), "proof": (word(100))}
+            "word": {
+                "type": "string", "maxLength": HELLO_BYTES,
+                "description": "What it says, as JSON. The proof is over this text, byte for byte."
             },
             "proof": (word(100))
         }
+    })
+}
+
+fn names(says: &str) -> Value {
+    json!({
+        "type": "array", "maxItems": 64, "default": [],
+        "x-kubernetes-list-type": "set",
+        "items": {
+            "type": "string", "maxLength": 128,
+            "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
+        },
+        "description": says
     })
 }
 
@@ -183,6 +290,7 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
                 ("Id", ".status.id"),
                 ("Proven", ".status.tie.provenAt"),
                 ("Wears", ".status.conditions[?(@.type=='Wears')].status"),
+                ("Fits", ".status.conditions[?(@.type=='Fits')].reason"),
                 ("Why", ".status.tie.why"),
             ],
             spec: json!({
@@ -197,6 +305,15 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
                             "rule": "self == oldSelf",
                             "message": "a system with another founding key is another system"
                         }]
+                    },
+                    "lets": {
+                        "type": "object",
+                        "default": {},
+                        "description": "What may be told, each by its name as in services or deployments.apps. Only what one side lets out and the other lets in is told.",
+                        "properties": {
+                            "out": (names("What this system may tell it.")),
+                            "in": (names("What this system will hear from it."))
+                        }
                     },
                     "life": {
                         "type": "object",
@@ -245,6 +362,18 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
                             }
                         }
                     },
+                    "terms": {
+                        "type": "object",
+                        "description": "What the two agreed, worked out again with every proof.",
+                        "properties": {
+                            "shape": {
+                                "type": "integer", "format": "int64",
+                                "description": "The newest shape that both can read."
+                            },
+                            "gives": {"type": "array", "items": {"type": "string"}},
+                            "takes": {"type": "array", "items": {"type": "string"}}
+                        }
+                    },
                     "tie": {
                         "type": "object",
                         "properties": {
@@ -254,9 +383,14 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
                             },
                             "since": {"type": "string"},
                             "why": {"type": "string", "description": "Why it is not open."},
-                            "shape": {
-                                "type": "integer", "format": "int64",
-                                "description": "The newest shape that both can read."
+                            "brought": {
+                                "type": "object",
+                                "description": "What it said with its last proof.",
+                                "properties": {
+                                    "reads": {"type": "array", "items": {"type": "integer", "format": "int64"}},
+                                    "out": {"type": "array", "items": {"type": "string"}},
+                                    "in": {"type": "array", "items": {"type": "string"}}
+                                }
                             },
                             "asked": {
                                 "type": "object",
@@ -291,10 +425,45 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
     ]
 }
 
-/// The two things anyone may wait for: that it is `Open`, and that it `Wears`.
+/// Whether the two can work together, and on what.
+fn fit(fits: &Fits, terms: Option<&Terms>) -> DesiredCondition {
+    use ConditionStatus::{False, True, Unknown};
+    let (status, reason) = match (fits, terms) {
+        (Fits::Unheard(_), _) => (Unknown, "NotHeard"),
+        (Fits::Refused(_), _) => (False, "Refused"),
+        (Fits::RefusedThere(_), _) => (False, "RefusedThere"),
+        (Fits::Yes, None) => (True, "NotProven"),
+        (Fits::Yes, Some(terms)) if terms.gives.is_empty() && terms.takes.is_empty() => {
+            (True, "NothingToTell")
+        }
+        (Fits::Yes, Some(_)) => (True, "Agreed"),
+    };
+    let message = match (fits.why(), terms) {
+        (Some(why), _) => why.to_owned(),
+        (None, Some(terms)) => [
+            "gives ",
+            &list(&terms.gives),
+            "; takes ",
+            &list(&terms.takes),
+        ]
+        .concat(),
+        (None, None) => String::new(),
+    };
+    DesiredCondition {
+        condition_type: "Fits",
+        status,
+        reason,
+        message,
+    }
+}
+
+/// What anyone may wait for: that it is `Open`, that it `Wears`, and that
+/// it `Fits`.
 fn conditions(
     neighbour: &Value,
-    tie: &Tie,
+    Look {
+        tie, fits, terms, ..
+    }: &Look,
     life: Life,
     now: DateTime<Utc>,
 ) -> Result<Value, ControllerError> {
@@ -334,6 +503,7 @@ fn conditions(
                 None => String::new(),
             },
         },
+        fit(fits, terms.as_ref()),
     ];
     let mut seen = json!({"status": {
         "conditions": neighbour["status"].get("conditions").cloned().unwrap_or(json!([]))
@@ -386,14 +556,19 @@ pub(crate) async fn tend(
         let founded = match founded_by(declared) {
             Ok(founded) => founded,
             Err(why) => {
-                let status = json!({"id": null, "refused": why, "hello": null, "tie": null, "conditions": null});
+                let status = json!({"id": null, "refused": why, "hello": null, "tie": null, "terms": null, "conditions": null});
                 say(store, key, &neighbour, &status, report).await?;
                 continue;
             }
         };
-        let life: Life = read(&neighbour["spec"]["life"]);
+        let declared = Declared {
+            founded,
+            lets: read(&neighbour["spec"]["lets"]),
+            life: read(&neighbour["spec"]["life"]),
+        };
+        let (id, life) = (&declared.founded.1, declared.life);
         let before: Tie = read(&neighbour["status"]["tie"]);
-        let told = ResourceKey::cluster_scoped(OWN_GROUP, VERSION, HELLO, &founded.1);
+        let told = ResourceKey::cluster_scoped(OWN_GROUP, VERSION, HELLO, id);
         let heard: Option<Hello> = store
             .get(&told)
             .await
@@ -401,28 +576,26 @@ pub(crate) async fn tend(
         let question =
             crate::entropy::random::<16>().map_err(|e| ControllerError::Internal(e.to_string()))?;
         let now = Utc::now();
-        let (tie, hello) = look(
-            us.ok_or("this system has no signer yet"),
-            &founded,
-            &before,
-            heard.as_ref(),
-            life,
-            now,
-            || B64.encode(question),
-        );
+        let us = us.ok_or("this system has no signer yet");
+        let ask = || B64.encode(question);
+        let seen = look(us, &declared, &before, heard.as_ref(), now, ask)
+            .map_err(|e| ControllerError::Internal(e.to_string()))?;
+        let conditions = conditions(&neighbour, &seen, life, now)?;
+        let Look {
+            tie, terms, says, ..
+        } = seen;
         if tie.state != before.state {
             tracing::info!(
-                neighbour = %key.name, id = %founded.1, from = ?before.state, to = ?tie.state,
+                neighbour = %key.name, id = %id, from = ?before.state, to = ?tie.state,
                 why = tie.why.as_deref().unwrap_or_default(), "a tie to another system"
             );
         }
         if tie.state == State::Open && tie.wears(life, now) {
-            tracing::warn!(neighbour = %key.name, id = %founded.1, "a tie wears: no fresh proof");
+            tracing::warn!(neighbour = %key.name, id = %id, "a tie wears: no fresh proof");
         }
-        let conditions = conditions(&neighbour, &tie, life, now)?;
         let next = tie.next_look(life, now);
         soonest = Some(soonest.map_or(next, |soonest: TimeDelta| soonest.min(next)));
-        let status = json!({"id": founded.1, "refused": null, "hello": hello, "tie": tie, "conditions": conditions});
+        let status = json!({"id": id, "refused": null, "hello": says, "tie": tie, "terms": terms, "conditions": conditions});
         say(store, key, &neighbour, &status, report).await?;
     }
     Ok(soonest)
@@ -446,8 +619,10 @@ mod tests {
     struct Side {
         us: Us,
         founding: SigningKey,
-        names: Option<(VerifyingKey, String)>,
+        names: Option<Declared>,
         tie: Tie,
+        fits: Fits,
+        terms: Option<Terms>,
         heard: Option<Hello>,
         says: Option<Hello>,
     }
@@ -470,33 +645,46 @@ mod tests {
             let id = founded_by(&line(&founding)).unwrap().1;
             let grant = Grant::signed(&founding, &id, &line(&key), "2900-01-01T00:00:00Z");
             Self {
-                us: Us { id, grant, key },
+                us: Us {
+                    id,
+                    grant,
+                    key,
+                    reads: READS.into(),
+                },
                 founding,
                 names: None,
                 tie: Tie::default(),
+                fits: Fits::Yes,
+                terms: None,
                 heard: None,
                 says: None,
             }
         }
 
         fn name(&mut self, other: &Self) {
-            self.names = Some(founded_by(&line(&other.founding)).unwrap());
+            self.names = Some(Declared {
+                founded: founded_by(&line(&other.founding)).unwrap(),
+                lets: Lets::default(),
+                life: LIFE,
+            });
         }
 
         fn look(&mut self, second: i64) {
             self.says = None;
             let Some(names) = &self.names else { return };
             let ask = || [&self.us.id, "/", &second.to_string()].concat();
-            let (tie, says) = look(
-                Ok(&self.us),
-                names,
-                &self.tie,
-                self.heard.as_ref(),
-                LIFE,
-                at(second),
-                ask,
-            );
-            (self.tie, self.says) = (tie, says);
+            let (us, heard) = (Ok(&self.us), self.heard.as_ref());
+            let seen = look(us, names, &self.tie, heard, at(second), ask).unwrap();
+            (self.tie, self.fits) = (seen.tie, seen.fits);
+            (self.terms, self.says) = (seen.terms, seen.says);
+        }
+
+        fn lets(&mut self, out: &[&str], into: &[&str]) {
+            let words = |given: &[&str]| given.iter().map(|&word| word.to_owned()).collect();
+            self.names.as_mut().unwrap().lets = Lets {
+                out: words(out),
+                into: words(into),
+            };
         }
     }
 
@@ -518,7 +706,8 @@ mod tests {
         b.name(&a);
         carry(&mut a, &mut b, 50..60);
         assert_eq!((a.tie.state, b.tie.state), (State::Open, State::Open));
-        assert_eq!(a.tie.shape, Some(1));
+        assert_eq!(a.terms.as_ref().unwrap().shape, 1);
+        assert_eq!(fit(&a.fits, a.terms.as_ref()).reason, "NothingToTell");
         carry(&mut a, &mut b, 60..500);
         assert_eq!((a.tie.state, b.tie.state), (State::Open, State::Open));
 
@@ -537,7 +726,12 @@ mod tests {
             side.look(0);
         }
         let good = b.says.clone().unwrap();
-        let names = a.names.clone().unwrap();
+        let names = a.names.clone().unwrap().founded;
+        let again = |change: &dyn Fn(&mut Word)| {
+            let mut word: Word = serde_json::from_str(&good.word).unwrap();
+            change(&mut word);
+            Hello::say(&b.us.key, &word).unwrap()
+        };
         let why = |hello: &Hello| hello.fits(&names, &a.us, at(0)).unwrap_err();
         assert!(good.fits(&names, &a.us, at(0)).is_ok());
         assert!(good.fits(&names, &c.us, at(0)).is_err(), "it is not for c");
@@ -545,26 +739,97 @@ mod tests {
         let mut from_another = c.says.clone().unwrap();
         assert!(why(&from_another).contains("two other systems"));
         from_another.from.clone_from(&good.from);
-        assert!(why(&from_another).contains("founding key"));
-        let mut changed = good.clone();
-        changed.answers = "something else".into();
+        assert!(why(&from_another).contains("two other systems"));
+        let mut changed = again(&|word| word.answers = "something else".into());
+        assert!(changed.fits(&names, &a.us, at(0)).is_ok());
+        changed.proof.clone_from(&good.proof);
         assert!(why(&changed).contains("changed on the way"));
-        let mut newer = Hello {
-            reads: vec![7],
+        let granted = c.us.grant.clone();
+        assert!(why(&again(&|word| word.signer = granted.clone())).contains("founding key"));
+        assert!(why(&again(&|word| word.brings.reads = [7].into())).contains("it reads 7"));
+        assert!(why(&again(&|word| word.question = "?".repeat(65))).contains("too long"));
+        let mut newer: Value = serde_json::from_str(&good.word).unwrap();
+        newer["never-heard-of"] = json!({"a": 1});
+        let word = newer.to_string();
+        let proof = B64.encode(b.us.key.sign(statement(&word).as_bytes()).to_bytes());
+        let newer = Hello {
+            word,
+            proof,
             ..good.clone()
         };
-        assert!(why(&newer).contains("changed on the way"));
-        let signed = b.us.key.sign(newer.statement().as_bytes());
-        newer.proof = B64.encode(signed.to_bytes());
-        assert!(why(&newer).contains("no shape that both"));
+        assert!(newer.fits(&names, &a.us, at(0)).is_ok(), "it is newer");
         let late = at(40_000_000_000);
         assert!(good.fits(&names, &a.us, late).is_err(), "its grant ended");
     }
 
     #[test]
+    fn two_that_fit_no_more_both_say_why_and_meet_again_when_they_fit() {
+        let (mut a, mut b) = (Side::new(1), Side::new(2));
+        a.name(&b);
+        b.name(&a);
+        a.lets(&["services", "nodes"], &["events"]);
+        b.lets(&["events"], &["services"]);
+        carry(&mut a, &mut b, 0..50);
+        let (here, there) = (a.terms.clone().unwrap(), b.terms.clone().unwrap());
+        assert_eq!(
+            (list(&here.gives), list(&here.takes)),
+            ("services".into(), "events".into())
+        );
+        assert_eq!((&here.gives, &here.takes), (&there.takes, &there.gives));
+
+        a.lets(&[], &["events"]);
+        a.look(50);
+        assert!(
+            a.terms.as_ref().unwrap().gives.is_empty(),
+            "no longer let out"
+        );
+        carry(&mut a, &mut b, 50..100);
+        assert_eq!((a.tie.state, b.tie.state), (State::Open, State::Open));
+        assert_eq!(list(&b.terms.as_ref().unwrap().takes), "nothing");
+
+        b.us.reads = [7].into();
+        carry(&mut a, &mut b, 100..103);
+        assert_eq!((a.tie.state, b.tie.state), (State::Open, State::Open));
+        for side in [&a, &b] {
+            assert!(matches!(side.fits, Fits::Refused(_)), "{:?}", side.fits);
+        }
+        carry(&mut a, &mut b, 103..300);
+        for side in [&a, &b] {
+            assert_eq!((side.tie.state, &side.terms), (State::Apart, &None));
+            assert!(side.tie.why.as_ref().unwrap().contains("no shape"));
+        }
+        b.us.reads = [1, 7].into();
+        carry(&mut a, &mut b, 300..320);
+        assert_eq!((a.tie.state, b.tie.state), (State::Open, State::Open));
+    }
+
+    #[test]
+    fn a_refusal_is_told_to_the_one_refused_and_not_said_back() {
+        let (mut a, mut b) = (Side::new(1), Side::new(2));
+        a.name(&b);
+        b.name(&a);
+        a.look(0);
+        b.look(0);
+        let mut broken = b.says.clone().unwrap();
+        broken.proof = String::new();
+        a.heard = Some(broken);
+        a.look(1);
+        b.heard = a.says.clone();
+        b.look(1);
+        assert!(matches!(&b.fits, Fits::RefusedThere(why) if why.contains("not signed")));
+        assert_eq!(b.tie.state, State::Apart);
+        carry(&mut a, &mut b, 2..10);
+        assert_eq!((a.tie.state, b.tie.state), (State::Open, State::Open));
+    }
+
+    #[test]
     fn a_system_is_no_neighbour_of_itself() {
         let mut a = Side::new(1);
-        a.names = Some(founded_by(&line(&a.founding)).unwrap());
+        a.names = Some(Declared {
+            founded: founded_by(&line(&a.founding)).unwrap(),
+            lets: Lets::default(),
+            life: LIFE,
+        });
         for second in 0..5 {
             a.look(second);
             a.heard = a.says.clone();

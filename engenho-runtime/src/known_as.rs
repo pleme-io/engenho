@@ -178,6 +178,7 @@ impl KnownAs {
                     id: founded.1,
                     grant,
                     key,
+                    reads: neighbours::READS.into(),
                 });
                 (status, us)
             }
