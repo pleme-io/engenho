@@ -445,6 +445,16 @@ def promises()
         "Every daemon answers from its own copy of the history. A name that is not the system's is asked of the machine's own resolver."
       ],
       [
+        :engenho,
+        "a machine that vanishes gives its pods back",
+        "Its pods leave the Services when it falls silent and are placed elsewhere after the time each allows. One that must be alone under its name waits until the machine answers, or a person deletes its Node. A machine that comes back starts nothing before it has heard what is asked of it."
+      ],
+      [
+        :engenho,
+        "a pod is held by its machine until that machine lets it go",
+        "A delete marks the pod; its record, and with it its name, is free only when its containers have stopped. `--force` waits for no machine."
+      ],
+      [
         :truth,
         "a new rule is written only when every member can read it",
         "Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place."
@@ -532,13 +542,6 @@ def claims()
   map(
     (c) -> {says: c[0], file: c[1], text: c[2], stands: c[3], ends: c[4]},
     [
-      [
-        "pods on a node that died stay bound to it",
-        "engenho-runtime/src",
-        "node.kubernetes.io/unreachable",
-        :gone,
-        "a machine that vanishes gives its pods back"
-      ],
       [
         "a node cannot say which cloud machine it is",
         "engenho-runtime/src",

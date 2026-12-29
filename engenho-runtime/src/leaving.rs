@@ -6,7 +6,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use engenho_controllers::meta::ObjectMeta;
 use engenho_controllers::placement::{DAEMONS_END, is_cordoned};
+use engenho_controllers::silent_node::is_silent;
 use engenho_controllers::{
     Controller, ControllerError, DeclaresReads, Effect, Reads, ReconcileOutcome, ReconcileReport,
     ReconcileResult, gvk,
@@ -71,18 +73,21 @@ impl Leaving {
         let (daemons, movable): (Vec<_>, Vec<_>) =
             here.into_iter().partition(|(_, pod)| is_daemon(pod));
         let mut held = Vec::new();
-        for (pod, _) in &movable {
+        for (pod, _) in movable.iter().filter(|(_, pod)| !pod.is_terminating()) {
             if let Err(why) = engenho_apiserver::eviction::evict(&self.store, pod).await {
                 held.push(format!("pod {}: {why}", pod.label()));
             }
         }
-        if !movable.is_empty() {
+        // One nobody hears can stop nothing and say nothing. Whoever deleted
+        // its Node says that it is gone, and its pods follow the Node.
+        let silent = is_silent(node);
+        if !movable.is_empty() && !silent {
             return waits(held.into_iter().next().unwrap_or_else(|| "its pods".into()));
         }
         if said(node, DAEMONS_END).is_none() {
             self.annotate(key, DAEMONS_END, "true").await?;
         }
-        if !daemons.is_empty() {
+        if !daemons.is_empty() && !silent {
             return waits("its daemons");
         }
         if members.iter().any(|(id, _, votes)| *id == member && *votes) {

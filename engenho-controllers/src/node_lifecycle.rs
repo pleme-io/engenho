@@ -5,16 +5,20 @@ use async_trait::async_trait;
 use engenho_store::StoreMesh;
 use engenho_store::resource::ResourceKey;
 
-use crate::controller::{Controller, ReconcileOutcome, ReconcileReport};
+use crate::controller::{Controller, ReconcileOutcome, ReconcileReport, ReconcileResult};
 use crate::effect::{Effect, Refusal};
 use crate::error::ControllerError;
 use crate::node_lease::{GRACE_PERIOD, heard_lease};
 use crate::node_readiness::{ReadinessPublish, publish_ready};
 use crate::reads::{DeclaresReads, Reads, gvk};
+use crate::silent_node::{PODS_MOVE_AFTER, Silent};
+
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 pub struct NodeLifecycleController {
     store: Arc<StoreMesh>,
     silence: Duration,
+    silent: Silent,
 }
 
 impl NodeLifecycleController {
@@ -23,7 +27,15 @@ impl NodeLifecycleController {
         Self {
             store,
             silence: GRACE_PERIOD,
+            silent: Silent::new(PODS_MOVE_AFTER),
         }
+    }
+
+    /// How long a pod that does not say stays on a machine nobody hears.
+    #[must_use]
+    pub fn moving_pods_after(mut self, stay: Duration) -> Self {
+        self.silent = Silent::new(stay);
+        self
     }
 
     /// How long this member must have listened to one leader before a node
@@ -71,7 +83,18 @@ impl Controller for NodeLifecycleController {
                 publish_ready(&self.store, &key, lease.as_ref(), &now, None, self.silence).await,
             );
         }
-        Ok(ReconcileOutcome::from(report))
+        let again = self
+            .silent
+            .look(&self.store, self.silence, &mut report)
+            .await?;
+        Ok(ReconcileOutcome::new(
+            report,
+            if again {
+                ReconcileResult::Requeue(LOOK_AGAIN)
+            } else {
+                ReconcileResult::Done
+            },
+        ))
     }
 }
 

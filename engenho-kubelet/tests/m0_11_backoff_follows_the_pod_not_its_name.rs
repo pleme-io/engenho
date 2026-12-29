@@ -116,7 +116,11 @@ async fn a_pod_recreated_under_the_same_name_starts_without_the_old_pods_backoff
     backend.clear_start_failure(CONTAINER).await;
     let old_uid = pod(&store).await.pointer("/metadata/uid").cloned();
     store
-        .propose(ResourceCommand::delete(pod_key(), Reason::Operator))
+        .propose(ResourceCommand::delete_now(
+            pod_key(),
+            None,
+            Reason::Operator,
+        ))
         .await
         .unwrap();
     put_pod(&store).await;

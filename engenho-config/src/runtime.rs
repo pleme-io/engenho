@@ -950,6 +950,11 @@ pub struct RuntimeConfig {
     /// How long to wait for raft leadership before the Runtime gives
     /// up at boot. Must be > 0.
     pub leadership_timeout_seconds: u32,
+    /// How long a pod that does not say stays on a machine nobody hears
+    /// before it moves. Counted from when the machine was called silent.
+    /// Zero means "not set here"; upstream's value, 300, is prescribed.
+    #[serde(default)]
+    pub pods_move_after_seconds: u32,
     /// Apiserver TLS posture (HTTPS + self-generated cluster CA). The
     /// load-bearing half of local-kubectl compatibility — real kubectl
     /// refuses a `server: https://…` cluster over plaintext.
@@ -1024,6 +1029,7 @@ impl TieredConfig for RuntimeConfig {
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::new(),
             leadership_timeout_seconds: 0,
+            pods_move_after_seconds: 0,
             tls: TlsConfig::bare(),
         }
     }
@@ -1122,6 +1128,7 @@ impl TieredConfig for RuntimeConfig {
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::from(DEFAULT_NODE_MANIFESTS_DIR),
             leadership_timeout_seconds: 10,
+            pods_move_after_seconds: 300,
             tls: TlsConfig::prescribed_default(),
         }
     }
@@ -1231,6 +1238,11 @@ impl TieredConfig for RuntimeConfig {
                 base.leadership_timeout_seconds
             } else {
                 self.leadership_timeout_seconds
+            },
+            pods_move_after_seconds: if self.pods_move_after_seconds == 0 {
+                base.pods_move_after_seconds
+            } else {
+                self.pods_move_after_seconds
             },
             tls: self.tls.extend(&base.tls),
         }
@@ -1584,6 +1596,7 @@ mod tests {
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::new(),
             leadership_timeout_seconds: 0,
+            pods_move_after_seconds: 0,
             tls: TlsConfig::bare(),
         };
         let base = RuntimeConfig::prescribed_default();

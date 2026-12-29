@@ -3451,6 +3451,7 @@ mod tests {
                     key: key_of(k),
                     expected: None,
                     deletion_timestamp: Some("2026-01-01T00:00:00Z".into()),
+                    grace_seconds: None,
                     reason: Reason::Operator,
                 },
                 Self::Both(put, delete) => ResourceCommand::Txn {

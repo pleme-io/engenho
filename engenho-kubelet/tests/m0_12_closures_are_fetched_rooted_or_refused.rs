@@ -175,7 +175,11 @@ async fn a_started_pods_closure_is_rooted_and_released_with_the_pod() {
     );
 
     store
-        .propose(ResourceCommand::delete(key("agent"), Reason::Operator))
+        .propose(ResourceCommand::delete_now(
+            key("agent"),
+            None,
+            Reason::Operator,
+        ))
         .await
         .unwrap();
     k.tick().await.unwrap();

@@ -52,8 +52,7 @@
 //! running containers' liveness and startup probes stop and hold at Success,
 //! as upstream's do: nothing restarts a pod on its way out, and a container
 //! still in its startup window reads as started. Readiness keeps probing.
-//! The kubelet does not yet stop a Terminating pod's containers itself (no
-//! graceful deletion); this is only the prober's half of it.
+//! The kubelet stops the pod's containers and then lets its record go.
 //!
 //! ## No silent wrong answers
 //!

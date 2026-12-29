@@ -31,6 +31,8 @@ pub struct Eviction {
     pub resource_version: Option<String>,
     /// `deleteOptions.dryRun` names `All`.
     pub dry_run: bool,
+    /// `deleteOptions.gracePeriodSeconds`.
+    pub grace_seconds: Option<u32>,
 }
 
 impl Eviction {
@@ -74,6 +76,10 @@ impl Eviction {
             uid: pre("uid"),
             resource_version: pre("resourceVersion"),
             dry_run,
+            grace_seconds: opts
+                .and_then(|o| o.get("gracePeriodSeconds"))
+                .and_then(Value::as_u64)
+                .and_then(|seconds| u32::try_from(seconds).ok()),
         })
     }
 }

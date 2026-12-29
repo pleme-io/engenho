@@ -107,7 +107,11 @@ async fn put_multi_pod(store: &StoreMesh, name: &str, node_name: &str, restart_p
 
 async fn delete_pod(store: &StoreMesh, name: &str) {
     store
-        .propose(ResourceCommand::delete(pod_key(name), Reason::Operator))
+        .propose(ResourceCommand::delete_now(
+            pod_key(name),
+            None,
+            Reason::Operator,
+        ))
         .await
         .unwrap();
 }

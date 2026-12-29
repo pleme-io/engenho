@@ -27,7 +27,8 @@ const ASK_AGAIN: Duration = Duration::from_secs(1);
 
 /// How much of the history's form a member can read. Each number reads all that
 /// the numbers under it read: the first four are the rules of
-/// [`ApplySemantics`], and [`Self::LIGHT`] adds the entries light writes need.
+/// [`ApplySemantics`], [`Self::LIGHT`] adds the entries light writes need, and
+/// [`Self::HELD`] the rule that a machine holds its pods.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Format(u32);
@@ -36,8 +37,9 @@ impl Format {
     /// What a member reads that does not say.
     pub const UNSAID: Self = Self(3);
     pub const LIGHT: Self = Self(4);
+    pub const HELD: Self = Self(5);
     /// What this engenho reads.
-    pub const NEWEST: Self = Self::LIGHT;
+    pub const NEWEST: Self = Self::HELD;
 
     #[must_use]
     pub const fn numbered(number: u32) -> Self {
@@ -51,7 +53,8 @@ impl Format {
             0 => ApplySemantics::V0,
             1 => ApplySemantics::V1,
             2 => ApplySemantics::V2,
-            _ => ApplySemantics::V3,
+            3 | 4 => ApplySemantics::V3,
+            _ => ApplySemantics::V4,
         }
     }
 }
@@ -240,9 +243,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_member_that_does_not_say_reads_every_rule_and_no_light_entry() {
-        assert_eq!(Format::default().rules(), ApplySemantics::CURRENT);
+    fn a_member_that_does_not_say_reads_neither_light_entries_nor_newer_rules() {
+        assert_eq!(Format::default().rules(), ApplySemantics::V3);
         assert!(Format::default() < Format::LIGHT);
+        assert_eq!(Format::LIGHT.rules(), ApplySemantics::V3);
         assert_eq!(Format::NEWEST.rules(), ApplySemantics::CURRENT);
     }
 }

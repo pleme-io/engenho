@@ -36,7 +36,11 @@ use engenho_store::{
 
 async fn delete_pod(store: &StoreMesh, name: &str) {
     store
-        .propose(ResourceCommand::delete(pod_key(name), Reason::Operator))
+        .propose(ResourceCommand::delete_now(
+            pod_key(name),
+            None,
+            Reason::Operator,
+        ))
         .await
         .unwrap();
 }

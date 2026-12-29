@@ -587,7 +587,7 @@ def rungs()
       owes: 1,
       gives: "pods on two machines are one system to each other"
     },
-    {name: :leave, owes: 8, gives: "machines come and go and nothing is lost"},
+    {name: :leave, owes: 7, gives: "machines come and go and nothing is lost"},
     {
       name: :breathe,
       owes: 14,
@@ -1019,12 +1019,6 @@ def owed()
       ],
       [
         :leave,
-        "a machine that vanishes gives its pods back",
-        "Its pods are placed elsewhere, and it cannot come back and run them twice.",
-        ["what is held is changed only under its newest number"]
-      ],
-      [
-        :leave,
         "engenhos that all lost each other keep their stores and their seats",
         "Silence never empties a store; when they hear each other again they are the same system.",
         []
@@ -1048,10 +1042,7 @@ def owed()
         :leave,
         "a volume follows its pod to another machine",
         "Attach and detach are called, and one machine at a time holds a disk.",
-        [
-          "what is held is changed only under its newest number",
-          "a machine that vanishes gives its pods back"
-        ]
+        ["what is held is changed only under its newest number"]
       ],
       [
         :leave,

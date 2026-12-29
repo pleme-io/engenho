@@ -1178,7 +1178,11 @@ impl ResourceHandler for StoreBackedHandler {
         if !ignores_budgets(&pod) {
             crate::eviction::spend_budget(&self.store, namespace, &pod, dry_run).await?;
         }
-        self.delete_with_precondition(namespace, name, &Removal::at(expected), user_info, dry_run)
+        let how = Removal {
+            grace_seconds: eviction.grace_seconds,
+            ..Removal::at(expected)
+        };
+        self.delete_with_precondition(namespace, name, &how, user_info, dry_run)
             .await
             .map(|_| ())
     }
@@ -1615,12 +1619,15 @@ impl ResourceHandler for StoreBackedHandler {
         // A finalizer-free object ignores it and is removed immediately.
         let result = self
             .store
-            .propose(ResourceCommand::delete_at(
-                key,
-                expected,
-                Reason::Operator,
-                Some(engenho_types::time::now_rfc3339_utc()),
-            ))
+            .propose(
+                ResourceCommand::delete_at(
+                    key,
+                    expected,
+                    Reason::Operator,
+                    Some(engenho_types::time::now_rfc3339_utc()),
+                )
+                .with_grace(how.grace_seconds),
+            )
             .await
             .map_err(ApiError::from)?;
         if result.op == ResourceOp::Conflict {

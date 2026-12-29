@@ -103,6 +103,9 @@ struct ProbeBlindCondition {
 /// service it. Mirrors the K8s min period.
 const MIN_PROBE_REQUEUE: Duration = Duration::from_secs(1);
 
+/// How long one pass waits to hear what the system had decided.
+const CATCH_UP_WITHIN: Duration = Duration::from_secs(1);
+
 /// The name this kubelet signs its Events with (upstream's
 /// `source.component`), shared by [`Kubelet::emit`] and the per-pod
 /// [`Sweep`] so a pod's events never come from two spellings of one source.
@@ -886,6 +889,9 @@ pub struct Kubelet {
     /// Set once this machine is no member any more: nothing is started here
     /// again, whatever its store still says.
     emptying: std::sync::atomic::AtomicBool,
+    /// Set once this process held everything the system had decided when it
+    /// asked. Until then its list of pods may be from before it stopped.
+    caught_up: std::sync::atomic::AtomicBool,
     /// Bookkeeping for every Pod we started, keyed by its typed
     /// [`ResourceKey`]. Persists for the kubelet's process lifetime; on
     /// restart we re-derive by re-creating (a managed bound Pod with no
@@ -962,6 +968,7 @@ impl Kubelet {
             node_name: node_name.into(),
             passing: Mutex::new(()),
             emptying: std::sync::atomic::AtomicBool::new(false),
+            caught_up: std::sync::atomic::AtomicBool::new(false),
             local: Mutex::new(BTreeMap::new()),
             logs_kept_for: Mutex::new(BTreeSet::new()),
             usage: crate::usage::Sampler::default(),
@@ -2741,6 +2748,7 @@ impl Controller for Kubelet {
         // renew above FAILED, and a consumer that only runs when the producer
         // succeeded can never observe that.
         self.publish_node_readiness().await;
+        let caught_up = self.catch_up().await;
 
         let pods = self.store.list("", "v1", "Pod", None).await;
         let mut report = ReconcileReport::default();
@@ -2786,8 +2794,14 @@ impl Controller for Kubelet {
                 .filter_map(|p| p.pointer("/metadata/uid").and_then(Value::as_str))
                 .map(str::to_owned)
                 .collect();
-            if let Err(e) = self.backend.release_unclaimed(&claimants).await {
-                warn!(error = %e, "adopted containers no pod claims were not released");
+            match self.backend.release_unclaimed(&claimants).await {
+                Ok(()) => {
+                    self.let_stopped_pods_go(&bound, &mut report, &mut soonest_requeue)
+                        .await;
+                }
+                Err(e) => {
+                    warn!(error = %e, "adopted containers no pod claims were not released");
+                }
             }
             self.forget_logs(&bound).await;
         }
@@ -2837,6 +2851,9 @@ impl Controller for Kubelet {
         // (`Sweep::run` awaits each before the next), so it is never
         // contended; it exists because each pod's future must own its
         // borrows.
+        if !caught_up {
+            Self::accumulate_requeue(&mut soonest_requeue, MIN_PROBE_REQUEUE);
+        }
         let pods: Vec<(ResourceKey, Value)> = bound.into_iter().collect();
         let tally = Mutex::new(TickTally {
             report,
@@ -2961,6 +2978,13 @@ impl Kubelet {
         report: &mut ReconcileReport,
         soonest_requeue: &mut Option<Duration>,
     ) -> Result<(), ControllerError> {
+        // One that is being deleted is stopped before this pass, and its
+        // record goes by `let_stopped_pods_go`. Nothing here starts or tells
+        // of it.
+        if PodLifecycle::of(value) == PodLifecycle::Terminating {
+            debug!(pod = %key.label(), "pod is being deleted; it is only stopped");
+            return Ok(());
+        }
         // Membership decides start (B) vs poll (C); compute it under a
         // short lock to avoid holding it across the backend await.
         let local_entry = self.local.lock().await.get(key).cloned();
@@ -2980,16 +3004,17 @@ impl Kubelet {
                 if Self::pod_already_terminal(value) {
                     return Ok(());
                 }
+                // The system may have given it to another machine while this
+                // one was away.
+                if !self.caught_up.load(std::sync::atomic::Ordering::Relaxed) {
+                    debug!(pod = %key.label(), "not started: this machine has not heard yet what is asked of it");
+                    report.objects_skipped += 1;
+                    return Ok(());
+                }
                 // ── ★ NO RECORD IS NOT "NEVER STARTED" — see `readopt`.
                 match self.readopt(key, value, report).await? {
                     Readopted::Start => {}
                     Readopted::Settled | Readopted::Held => return Ok(()),
-                }
-                // A pod being deleted starts nothing (upstream's first check,
-                // before the policy is read).
-                if !crate::lifecycle::starts_fresh(PodLifecycle::of(value)) {
-                    debug!(pod = %key.label(), "pod is being deleted; not starting it");
-                    return Ok(());
                 }
                 // ── ★ FETCH BEFORE SPAWN; A CLOSURE THAT CANNOT EXIST IS TERMINAL
                 if let Some((path, detail)) = self.ensure_pod_closures(key, value).await {
@@ -3239,6 +3264,21 @@ impl Kubelet {
         released.is_ok() && self.local.lock().await.is_empty()
     }
 
+    /// Whether this process ever held all the system had decided.
+    async fn catch_up(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !self.caught_up.load(Relaxed)
+            && self
+                .store
+                .linearizable_revision(CATCH_UP_WITHIN)
+                .await
+                .is_ok()
+        {
+            self.caught_up.store(true, Relaxed);
+        }
+        self.caught_up.load(Relaxed)
+    }
+
     /// (A) Delete-cleanup: local entries no longer in the bound set.
     ///
     /// A Pod we started that's absent from the freshly-listed bound set was
@@ -3255,7 +3295,11 @@ impl Kubelet {
             let local = self.local.lock().await;
             local
                 .iter()
-                .filter(|(key, lp)| bound.get(*key).is_none_or(|live| !lp.belongs_to(live)))
+                .filter(|(key, lp)| {
+                    bound.get(*key).is_none_or(|live| {
+                        !lp.belongs_to(live) || PodLifecycle::of(live) == PodLifecycle::Terminating
+                    })
+                })
                 .map(|(key, lp)| (key.clone(), lp.clone()))
                 .collect()
         };
@@ -3299,6 +3343,68 @@ impl Kubelet {
                 }
             }
         }
+    }
+
+    /// Say of every pod that is being deleted and runs nothing here any more
+    /// that this machine lets it go. Only then is its name free for another
+    /// machine.
+    ///
+    /// What an earlier process of this kubelet started is stopped by the ids
+    /// the pod's status names, so a restart in between changes nothing.
+    async fn let_stopped_pods_go(
+        &self,
+        bound: &BTreeMap<ResourceKey, Value>,
+        report: &mut ReconcileReport,
+        soonest_requeue: &mut Option<Duration>,
+    ) {
+        for (key, pod) in bound {
+            let held = pod
+                .pointer("/metadata/deletionGracePeriodSeconds")
+                .and_then(Value::as_u64)
+                != Some(0);
+            if PodLifecycle::of(pod) != PodLifecycle::Terminating
+                || !held
+                || self.local.lock().await.contains_key(key)
+            {
+                continue;
+            }
+            if let Err(why) = self.stop_what_it_names(pod).await {
+                debug!(pod = %key.label(), %why, "a pod being deleted still stops");
+                Self::accumulate_requeue(soonest_requeue, MIN_PROBE_REQUEUE);
+                report.objects_skipped += 1;
+                continue;
+            }
+            let command = engenho_store::ResourceCommand::delete_now(
+                key.clone(),
+                engenho_controllers::status::resource_version_of(pod),
+                engenho_store::Reason::Controller,
+            );
+            match self.store.propose(command).await {
+                Ok(applied) => {
+                    let effect = Effect::of(applied.op);
+                    if matches!(effect, Effect::Rejected(_)) {
+                        Self::accumulate_requeue(soonest_requeue, MIN_PROBE_REQUEUE);
+                    }
+                    report.record(effect);
+                }
+                Err(why) => {
+                    warn!(pod = %key.label(), error = %why, "it stopped, and nobody could be told yet");
+                    Self::accumulate_requeue(soonest_requeue, MIN_PROBE_REQUEUE);
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn stop_what_it_names(&self, pod: &Value) -> Result<(), KubeletError> {
+        for field in ["containerStatuses", "initContainerStatuses"] {
+            for named in Self::stored_containers(pod, field) {
+                if let Some(id) = named.run().and_then(|run| run.container_id.as_deref()) {
+                    self.cleanup_container(id).await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// stop THEN remove a container; idempotent on the backend (already

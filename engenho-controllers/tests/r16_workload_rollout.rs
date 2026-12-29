@@ -139,6 +139,23 @@ async fn images(store: &StoreMesh, names: &[&str]) -> Vec<Option<String>> {
     out
 }
 
+/// What the kubelets do: a pod that is being deleted stops, and is let go.
+async fn machines_let_go(store: &StoreMesh) {
+    for (key, pod) in store.list("", "v1", "Pod", None).await {
+        if pod["metadata"]["deletionTimestamp"].is_string() {
+            store
+                .propose(ResourceCommand::delete_now(key, None, Reason::Controller))
+                .await
+                .unwrap();
+        }
+    }
+}
+
+async fn pass(store: &StoreMesh, controller: &impl Controller) {
+    controller.tick().await.unwrap();
+    machines_let_go(store).await;
+}
+
 const DS_PODS: [&str; 3] = ["agent-n1", "agent-n2", "agent-n3"];
 
 async fn ds_at_old(tag: &str, strategy: Option<Value>) -> (Arc<StoreMesh>, DaemonSetController) {
@@ -148,7 +165,7 @@ async fn ds_at_old(tag: &str, strategy: Option<Value>) -> (Arc<StoreMesh>, Daemo
     }
     put(&store, &ds_key(), daemonset(OLD, strategy)).await;
     let c = DaemonSetController::new(store.clone(), None);
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
     assert_eq!(
         images(&store, &DS_PODS).await,
         vec![Some(OLD.to_string()); 3],
@@ -188,8 +205,8 @@ async fn out_of_date_pods_that_are_not_ready_are_replaced_at_once() {
     let (store, c) = ds_at_old("r16-ds-unready", None).await;
     roll_ds_to_new(&store, None).await;
 
-    c.tick().await.unwrap(); // deletes every out-of-date, unready pod
-    c.tick().await.unwrap(); // recreates each node's pod from the current template
+    pass(&store, &c).await; // deletes every out-of-date, unready pod
+    pass(&store, &c).await; // recreates each node's pod from the current template
     assert_eq!(
         images(&store, &DS_PODS).await,
         vec![Some(NEW.to_string()); 3],
@@ -209,13 +226,13 @@ async fn ready_pods_roll_one_at_a_time_by_default() {
 
     let mut seen_down = Vec::new();
     for _ in 0..3 {
-        c.tick().await.unwrap(); // one old pod deleted
+        pass(&store, &c).await; // one old pod deleted
         let now = images(&store, &DS_PODS).await;
         let down = now.iter().filter(|i| i.is_none()).count();
         assert_eq!(down, 1, "exactly one pod down at a time: {now:?}");
         seen_down.push(now);
-        c.tick().await.unwrap(); // its replacement created from the new template
-        c.tick().await.unwrap(); // budget exhausted: the replacement is not Ready yet
+        pass(&store, &c).await; // its replacement created from the new template
+        pass(&store, &c).await; // budget exhausted: the replacement is not Ready yet
         let now = images(&store, &DS_PODS).await;
         assert!(now.iter().all(Option::is_some), "{now:?}");
         let fresh: Vec<&str> = DS_PODS
@@ -249,7 +266,7 @@ async fn a_controller_built_after_a_restart_rolls_one_pod_at_a_time() {
     roll_ds_to_new(&store, None).await;
     for step in 1..=3 {
         let c = DaemonSetController::new(store.clone(), None);
-        c.tick().await.unwrap();
+        pass(&store, &c).await;
         let now = images(&store, &DS_PODS).await;
         assert_eq!(
             now.iter().filter(|i| i.is_none()).count(),
@@ -257,7 +274,7 @@ async fn a_controller_built_after_a_restart_rolls_one_pod_at_a_time() {
             "step {step}: {now:?}"
         );
         let c = DaemonSetController::new(store.clone(), None);
-        c.tick().await.unwrap();
+        pass(&store, &c).await;
         for (p, img) in DS_PODS.iter().zip(images(&store, &DS_PODS).await) {
             if img.as_deref() == Some(NEW) {
                 mark_ready(&store, p).await;
@@ -280,7 +297,7 @@ async fn max_unavailable_two_replaces_two_at_once() {
         mark_ready(&store, p).await;
     }
     roll_ds_to_new(&store, Some(strategy)).await;
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
     let now = images(&store, &DS_PODS).await;
     assert_eq!(now.iter().filter(|i| i.is_none()).count(), 2, "{now:?}");
 }
@@ -290,8 +307,8 @@ async fn on_delete_replaces_only_what_something_else_deleted() {
     let strategy = json!({"type": "OnDelete"});
     let (store, c) = ds_at_old("r16-ds-ondelete", Some(strategy.clone())).await;
     roll_ds_to_new(&store, Some(strategy)).await;
-    c.tick().await.unwrap();
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
+    pass(&store, &c).await;
     assert_eq!(
         images(&store, &DS_PODS).await,
         vec![Some(OLD.to_string()); 3],
@@ -304,7 +321,8 @@ async fn on_delete_replaces_only_what_something_else_deleted() {
         ))
         .await
         .unwrap();
-    c.tick().await.unwrap();
+    machines_let_go(&store).await;
+    pass(&store, &c).await;
     assert_eq!(
         images(&store, &DS_PODS).await,
         vec![
@@ -330,12 +348,12 @@ async fn a_failed_daemon_pod_is_replaced() {
         json!({"status": {"phase": "Failed", "reason": "ImageUnavailable", "conditions": []}}),
     )
     .await;
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
     assert!(
         store.get(&pod_key("agent-n1")).await.is_none(),
         "failed pod deleted"
     );
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
     let after = store.get(&pod_key("agent-n1")).await.expect("replaced");
     assert_ne!(
         after.pointer("/metadata/uid"),
@@ -354,7 +372,7 @@ async fn a_pod_with_no_revision_label_is_rolled() {
         pod["metadata"]["labels"] = json!({"app": "agent"});
         put(&store, &pod_key(p), pod).await;
     }
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
     let now = images(&store, &DS_PODS).await;
     assert_eq!(
         now.iter().filter(|i| i.is_none()).count(),
@@ -370,8 +388,8 @@ async fn status_counts_the_pods_on_the_current_revision() {
         mark_ready(&store, p).await;
     }
     roll_ds_to_new(&store, None).await;
-    c.tick().await.unwrap();
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
+    pass(&store, &c).await;
     let ds = store.get(&ds_key()).await.unwrap();
     assert_eq!(
         ds.pointer("/status/updatedNumberScheduled"),
@@ -384,7 +402,7 @@ async fn status_counts_the_pods_on_the_current_revision() {
 async fn an_unknown_update_strategy_touches_no_pod() {
     let (store, c) = ds_at_old("r16-ds-bad", None).await;
     roll_ds_to_new(&store, Some(json!({"type": "Recreate"}))).await;
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
     assert_eq!(
         images(&store, &DS_PODS).await,
         vec![Some(OLD.to_string()); 3]
@@ -399,7 +417,7 @@ async fn sts_at_old(tag: &str, strategy: Option<Value>) -> (Arc<StoreMesh>, Stat
     let store = boot(tag).await;
     put(&store, &sts_key(), statefulset(OLD, 3, strategy)).await;
     let c = StatefulSetController::new(store.clone(), None);
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
     assert_eq!(
         images(&store, &STS_PODS).await,
         vec![Some(OLD.to_string()); 3]
@@ -422,9 +440,9 @@ async fn a_statefulset_rolls_from_the_highest_ordinal_one_at_a_time() {
         &["db-2", "db-1"][..],
         &["db-2", "db-1", "db-0"][..],
     ] {
-        c.tick().await.unwrap(); // delete the next out-of-date ordinal
-        c.tick().await.unwrap(); // recreate it from the current template
-        c.tick().await.unwrap(); // the replacement is not Ready: nothing else moves
+        pass(&store, &c).await; // delete the next out-of-date ordinal
+        pass(&store, &c).await; // recreate it from the current template
+        pass(&store, &c).await; // the replacement is not Ready: nothing else moves
         for p in STS_PODS {
             let img = image_of(&store, p).await;
             let want = if expected_new.contains(&p) { NEW } else { OLD };
@@ -442,7 +460,7 @@ async fn a_statefulset_partition_holds_the_ordinals_below_it() {
     let (store, c) = sts_at_old("r16-sts-partition", Some(strategy.clone())).await;
     put(&store, &sts_key(), statefulset(NEW, 3, Some(strategy))).await;
     for _ in 0..4 {
-        c.tick().await.unwrap();
+        pass(&store, &c).await;
         if let Some(Some(img)) = images(&store, &["db-2"]).await.first()
             && img == NEW
         {
@@ -464,8 +482,8 @@ async fn a_statefulset_on_delete_replaces_nothing_by_itself() {
     let strategy = json!({"type": "OnDelete"});
     let (store, c) = sts_at_old("r16-sts-ondelete", Some(strategy.clone())).await;
     put(&store, &sts_key(), statefulset(NEW, 3, Some(strategy))).await;
-    c.tick().await.unwrap();
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
+    pass(&store, &c).await;
     assert_eq!(
         images(&store, &STS_PODS).await,
         vec![Some(OLD.to_string()); 3]
@@ -481,10 +499,10 @@ async fn a_failed_statefulset_pod_is_recreated_from_the_current_template() {
     let store = boot("r16-sts-failed").await;
     put(&store, &sts_key(), statefulset(OLD, 2, None)).await;
     let c = StatefulSetController::new(store.clone(), None);
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
     put(&store, &sts_key(), statefulset(NEW, 2, None)).await;
-    c.tick().await.unwrap(); // db-1 (highest, out of date) deleted
-    c.tick().await.unwrap(); // db-1 recreated at NEW; db-0 waits on it
+    pass(&store, &c).await; // db-1 (highest, out of date) deleted
+    pass(&store, &c).await; // db-1 recreated at NEW; db-0 waits on it
     assert_eq!(
         images(&store, &["db-0", "db-1"]).await,
         vec![Some(OLD.to_string()), Some(NEW.to_string())]
@@ -495,8 +513,8 @@ async fn a_failed_statefulset_pod_is_recreated_from_the_current_template() {
         json!({"status": {"phase": "Failed", "reason": "ImageUnavailable"}}),
     )
     .await;
-    c.tick().await.unwrap(); // the failed ordinal is deleted
-    c.tick().await.unwrap(); // and recreated
+    pass(&store, &c).await; // the failed ordinal is deleted
+    pass(&store, &c).await; // and recreated
     assert_eq!(
         images(&store, &["db-0", "db-1"]).await,
         vec![Some(NEW.to_string()); 2],
@@ -525,9 +543,9 @@ async fn gap_a_deployment_rollout_keeps_old_pods_within_max_unavailable() {
     };
     put(&store, &key, deploy(OLD)).await;
     let c = DeploymentController::new(store.clone(), None);
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
     put(&store, &key, deploy(NEW)).await;
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
     let rs = store
         .list("apps", "v1", "ReplicaSet", Some("default"))
         .await;
@@ -563,11 +581,11 @@ async fn gap_a_replicaset_replaces_a_failed_replica() {
     )
     .await;
     let c = ReplicaSetController::new(store.clone(), None);
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
     let pods = store.list("", "v1", "Pod", Some("default")).await;
     assert_eq!(pods.len(), 1, "premise");
     patch(&store, &pods[0].0, json!({"status": {"phase": "Failed"}})).await;
-    c.tick().await.unwrap();
+    pass(&store, &c).await;
     let active = store
         .list("", "v1", "Pod", Some("default"))
         .await

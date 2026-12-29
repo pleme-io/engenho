@@ -194,7 +194,9 @@ impl OnIdentical {
     const fn under(semantics: ApplySemantics) -> Self {
         match semantics {
             ApplySemantics::V0 => Self::Commit,
-            ApplySemantics::V1 | ApplySemantics::V2 | ApplySemantics::V3 => Self::Skip,
+            ApplySemantics::V1 | ApplySemantics::V2 | ApplySemantics::V3 | ApplySemantics::V4 => {
+                Self::Skip
+            }
         }
     }
 }
@@ -210,6 +212,8 @@ enum FinalizerGate {
     /// `metadata.finalizers`, and a core/v1 Namespace's `spec.finalizers`
     /// ([`ApplySemantics::V2`]), as upstream's namespace storage does.
     MetadataAndNamespaceSpec,
+    /// Those, and the machine a pod is bound to ([`ApplySemantics::V4`]).
+    AndTheMachine,
 }
 
 impl FinalizerGate {
@@ -218,15 +222,38 @@ impl FinalizerGate {
         match semantics {
             ApplySemantics::V0 | ApplySemantics::V1 => Self::Metadata,
             ApplySemantics::V2 | ApplySemantics::V3 => Self::MetadataAndNamespaceSpec,
+            ApplySemantics::V4 => Self::AndTheMachine,
         }
     }
 
     /// `true` while a finalizer this rule reads is still on `value`.
     fn holds(self, key: &ResourceKey, value: &serde_json::Value) -> bool {
         has_finalizers(value)
-            || (self == Self::MetadataAndNamespaceSpec
-                && is_namespace(key)
-                && has_namespace_spec_finalizers(value))
+            || (self != Self::Metadata && is_namespace(key) && has_namespace_spec_finalizers(value))
+            || (self == Self::AndTheMachine && is_pod(key) && held_by_its_machine(value))
+    }
+
+    /// The grace a delete of `value` is stamped with, or `None` when the rule
+    /// stamps none. Nothing waits for a pod that is on no machine or has
+    /// ended, and a second delete may shorten the wait and never lengthen it.
+    fn grace(
+        self,
+        key: &ResourceKey,
+        value: &serde_json::Value,
+        asked: Option<u32>,
+    ) -> Option<u64> {
+        if self != Self::AndTheMachine || !is_pod(key) {
+            return None;
+        }
+        if !runs_somewhere(value) {
+            return Some(0);
+        }
+        let own = value
+            .pointer("/spec/terminationGracePeriodSeconds")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(DEFAULT_GRACE_SECONDS);
+        let grace = asked.map_or(own, u64::from);
+        Some(grace_of(value).map_or(grace, |left| left.min(grace)))
     }
 
     /// `true` when `post` is Terminating with nothing left to hold it: the
@@ -254,7 +281,7 @@ impl MergeRule {
     const fn under(semantics: ApplySemantics) -> Self {
         match semantics {
             ApplySemantics::V0 | ApplySemantics::V1 | ApplySemantics::V2 => Self::Legacy,
-            ApplySemantics::V3 => Self::ListKeyDefaults,
+            ApplySemantics::V3 | ApplySemantics::V4 => Self::ListKeyDefaults,
         }
     }
 
@@ -968,11 +995,13 @@ impl ResourceCatalog {
                 key,
                 expected,
                 deletion_timestamp,
+                grace_seconds,
                 ..
             } => self.apply_delete(
                 key,
                 *expected,
                 deletion_timestamp.as_deref(),
+                *grace_seconds,
                 rules.gate,
                 deletion_generation,
                 rev,
@@ -1039,6 +1068,7 @@ impl ResourceCatalog {
                     key,
                     None,
                     deletion_timestamp.as_deref(),
+                    None,
                     Rules::ETCD_TXN.gate,
                     DeletionGeneration::Kept,
                     rev,
@@ -1485,6 +1515,7 @@ impl ResourceCatalog {
         key: &ResourceKey,
         expected: Option<Revision>,
         deletion_timestamp: Option<&str>,
+        grace_seconds: Option<u32>,
         gate: FinalizerGate,
         deletion_generation: DeletionGeneration,
         rev: Revision,
@@ -1505,8 +1536,15 @@ impl ResourceCatalog {
             return ApplyOutcome::no_change(ResourceOp::NoOp);
         };
 
+        let mut terminating = live_value.clone();
+        if let Some(grace) = gate.grace(key, &live_value, grace_seconds)
+            && let Some(meta) = metadata_mut(&mut terminating)
+        {
+            meta.insert(GRACE.to_string(), grace.into());
+        }
+
         // ── BEHAVIOR-PRESERVATION: no finalizers ⇒ remove immediately. ──
-        if !gate.holds(key, &live_value) {
+        if !gate.holds(key, &terminating) {
             let (removed_value, removed_meta) = self
                 .resources
                 .remove(key)
@@ -1525,8 +1563,10 @@ impl ResourceCatalog {
         }
 
         // ── Finalizers present. ──
-        // Idempotent: already Terminating ⇒ no churn (no revision, no event).
-        if deletion_timestamp_of(&live_value).is_some() {
+        // Idempotent: already Terminating ⇒ no churn (no revision, no event),
+        // unless this one shortens the grace.
+        let going = deletion_timestamp_of(&live_value).is_some();
+        if going && terminating == live_value {
             return ApplyOutcome::no_change(ResourceOp::NoOp);
         }
 
@@ -1545,10 +1585,11 @@ impl ResourceCatalog {
         let version_meta = live_meta.bumped_at(rev);
         // Pre-image (before the deletionTimestamp stamp) — the `prior` the
         // Modified watch event carries.
-        let prior = live_value.clone();
-        let mut terminating = live_value;
-        stamp_deletion_timestamp(&mut terminating, ts);
-        stamp_terminating_generation(&mut terminating, deletion_generation);
+        let prior = live_value;
+        if !going {
+            stamp_deletion_timestamp(&mut terminating, ts);
+            stamp_terminating_generation(&mut terminating, deletion_generation);
+        }
         stamp_resource_version(&mut terminating, rev);
 
         self.resources
@@ -2126,6 +2167,30 @@ fn is_namespace(key: &ResourceKey) -> bool {
     key.group.is_empty() && key.version == "v1" && key.kind == "Namespace"
 }
 
+const GRACE: &str = "deletionGracePeriodSeconds";
+/// What a pod that does not say gets, as upstream defaults it.
+const DEFAULT_GRACE_SECONDS: u64 = 30;
+
+fn is_pod(key: &ResourceKey) -> bool {
+    key.group.is_empty() && key.version == "v1" && key.kind == "Pod"
+}
+
+/// Whether a machine runs this pod: it is bound to one and has not ended.
+fn runs_somewhere(pod: &serde_json::Value) -> bool {
+    let text = |at| pod.pointer(at).and_then(serde_json::Value::as_str);
+    text("/spec/nodeName").is_some_and(|on| !on.is_empty())
+        && !matches!(text("/status/phase"), Some("Succeeded" | "Failed"))
+}
+
+fn grace_of(pod: &serde_json::Value) -> Option<u64> {
+    pod.pointer("/metadata/deletionGracePeriodSeconds")
+        .and_then(serde_json::Value::as_u64)
+}
+
+fn held_by_its_machine(pod: &serde_json::Value) -> bool {
+    runs_somewhere(pod) && grace_of(pod) != Some(0)
+}
+
 /// `true` iff the object carries a NON-EMPTY `spec.finalizers` array, the
 /// list a Namespace keeps its `kubernetes` finalizer in.
 fn has_namespace_spec_finalizers(value: &serde_json::Value) -> bool {
@@ -2321,6 +2386,7 @@ mod tests {
                 expected: None,
                 reason: Reason::Operator,
                 deletion_timestamp: None,
+                grace_seconds: None,
             },
             1,
             index,
@@ -2340,6 +2406,7 @@ mod tests {
                 expected: None,
                 reason: Reason::Operator,
                 deletion_timestamp: Some(ts.to_string()),
+                grace_seconds: None,
             },
             1,
             index,
@@ -4165,6 +4232,82 @@ mod a_delete_carries_its_clock {
             Some(json!(["example.com/hold"])),
             "the finalizer still holds the object"
         );
+    }
+
+    fn bound(phase: &str, finalizers: &[&str]) -> serde_json::Value {
+        let mut body = pod_body("web-0", finalizers);
+        body["spec"] = json!({"nodeName": "ant", "terminationGracePeriodSeconds": 7});
+        body["status"] = json!({"phase": phase});
+        body
+    }
+
+    fn deleted(cat: &mut ResourceCatalog, k: &ResourceKey, grace: Option<u32>) -> ResourceOp {
+        let at = Some("2026-12-28T00:00:00Z".to_string());
+        let cmd = ResourceCommand::delete_at(k.clone(), None, Reason::Controller, at);
+        let index = cat.revision().0 + 1;
+        cat.apply(&cmd.with_grace(grace), 1, index).op
+    }
+
+    #[test]
+    fn a_pod_is_held_by_its_machine_until_that_machine_lets_it_go() {
+        let k = pod("web-0");
+        let mut cat = holding(&k, bound("Running", &[]));
+        assert_eq!(deleted(&mut cat, &k, None), ResourceOp::DeletionPending);
+        let held = cat.get(&k).expect("still there").clone();
+        assert_eq!(held["metadata"]["deletionGracePeriodSeconds"], 7);
+        assert_eq!(deleted(&mut cat, &k, None), ResourceOp::NoOp);
+        assert_eq!(deleted(&mut cat, &k, Some(9)), ResourceOp::NoOp);
+        assert_eq!(deleted(&mut cat, &k, Some(3)), ResourceOp::DeletionPending);
+        let status = json!({"status": {"message": "stopping"}});
+        let index = cat.revision().0 + 1;
+        cat.apply(
+            &ResourceCommand::patch(k.clone(), status, Reason::Controller),
+            1,
+            index,
+        );
+        assert!(cat.get(&k).is_some(), "a word about it does not free it");
+        assert_eq!(deleted(&mut cat, &k, Some(0)), ResourceOp::Deleted);
+        assert!(cat.get(&k).is_none());
+    }
+
+    #[test]
+    fn nothing_waits_for_a_pod_that_runs_nowhere() {
+        let k = pod("web-0");
+        for body in [
+            bound("Succeeded", &[]),
+            bound("Failed", &[]),
+            pod_body("web-0", &[]),
+        ] {
+            let mut cat = holding(&k, body);
+            assert_eq!(deleted(&mut cat, &k, None), ResourceOp::Deleted);
+        }
+    }
+
+    #[test]
+    fn a_pod_let_go_by_its_machine_still_waits_for_its_finalizers() {
+        let k = pod("web-0");
+        let mut cat = holding(&k, bound("Running", &["example.com/hold"]));
+        assert_eq!(deleted(&mut cat, &k, None), ResourceOp::DeletionPending);
+        assert_eq!(deleted(&mut cat, &k, Some(0)), ResourceOp::DeletionPending);
+        assert_eq!(deleted(&mut cat, &k, Some(0)), ResourceOp::NoOp);
+        let free = json!({"metadata": {"finalizers": null}});
+        let index = cat.revision().0 + 1;
+        cat.apply(
+            &ResourceCommand::patch(k.clone(), free, Reason::Controller),
+            1,
+            index,
+        );
+        assert!(cat.get(&k).is_none(), "nobody holds it any more");
+    }
+
+    #[test]
+    fn a_delete_written_under_the_older_rules_removes_a_bound_pod_at_once() {
+        let k = pod("web-0");
+        let mut cat = holding(&k, bound("Running", &[]));
+        let old = LoggedCommand::proposed(ResourceCommand::delete(k.clone(), Reason::Operator))
+            .no_newer_than(ApplySemantics::V3);
+        cat.apply_logged(&old, 1, 2);
+        assert!(cat.get(&k).is_none());
     }
 
     /// Unchanged by T3.6: a finalizer-free object is removed at once.

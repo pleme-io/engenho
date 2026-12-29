@@ -343,6 +343,7 @@ fn build() -> Vec<LeafSpec> {
         host_path_allowlist => restart,
         node_manifests_dir => restart,
         leadership_timeout_seconds => M::NextBoot,
+        pods_move_after_seconds => restart,
         tls,
     });
     // The server certificate is issued in memory at every boot, so a TLS

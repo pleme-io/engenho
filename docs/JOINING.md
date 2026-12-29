@@ -88,6 +88,25 @@ sequenceDiagram
 | It cannot reach anybody | ✅ it stays as it is: silence does not mean it was let go |
 | It starts again | ❌ `this machine was let go by the system`; an empty `data_dir`, a new key and a new claim let it in |
 
+## Lose one
+
+A machine that falls silent is not asked anything. The system waits, because it
+may still run.
+
+| After | |
+| --- | --- |
+| 40 s without a word | 🔴 `node.kubernetes.io/unreachable` is put on its Node; its pods leave every Service |
+| `runtime.pods_move_after_seconds` more (300), or what a pod's `tolerationSeconds` says | its pods are marked for deletion, and what may run anywhere is started elsewhere |
+| It answers again | ✅ it stops the pods that were moved, then lets their records go |
+| It never will: `kubectl delete node <name>` | ✅ your word that it is gone; what must be alone under its name (a `StatefulSet`'s pod) starts elsewhere |
+
+❌ Do not delete the Node of a machine that still runs and cannot be reached: it
+runs its pods until it hears that it was let go.
+
+Proof: `a_machine_that_vanishes_gives_its_pods_back` and
+`whoever_deletes_a_dead_machine_frees_what_only_it_could_run` in
+`engenho/tests/joins_a_system.rs`.
+
 ## Replace one
 
 Give the new machine `cluster.shared.replaces: <node name of the old one>`. It

@@ -50,7 +50,11 @@ async fn put_pod(store: &StoreMesh) -> String {
 
 async fn delete_pod(store: &StoreMesh) {
     store
-        .propose(ResourceCommand::delete(pod_key(), Reason::Operator))
+        .propose(ResourceCommand::delete_now(
+            pod_key(),
+            None,
+            Reason::Operator,
+        ))
         .await
         .unwrap();
 }
@@ -193,4 +197,51 @@ async fn a_daemon_restart_readopts_the_running_container_of_the_same_pod_uid() {
     assert_eq!(container_id(&pod(&store).await), a);
     assert!(running(&backend, &a).await);
     assert_eq!(backend.running_count().await, 1);
+}
+
+#[tokio::test]
+async fn a_deleted_pod_keeps_its_name_until_its_process_is_gone() {
+    let store = boot_store("deleted-holds-its-name").await;
+    let backend = Arc::new(FakeBackend::new());
+    let kubelet = Kubelet::new(store.clone(), backend.clone(), "node-A");
+    put_pod(&store).await;
+    kubelet.tick().await.unwrap();
+    let a = container_id(&pod(&store).await);
+    backend.hold_unreaped(&a).await;
+
+    let command = ResourceCommand::delete(pod_key(), Reason::Operator);
+    store.propose(command).await.unwrap();
+    for _ in 0..2 {
+        kubelet.tick().await.unwrap();
+        let held = pod(&store).await;
+        assert!(held["metadata"]["deletionTimestamp"].is_string(), "{held}");
+    }
+
+    backend.reap(&a).await;
+    kubelet.tick().await.unwrap();
+    assert!(
+        store.get(&pod_key()).await.is_none(),
+        "its machine let it go"
+    );
+    assert_eq!(backend.running_count().await, 0);
+}
+
+#[tokio::test]
+async fn a_kubelet_that_starts_again_stops_what_a_deleted_pod_ran_before_it_lets_it_go() {
+    let store = boot_store("deleted-while-away").await;
+    let backend = Arc::new(FakeBackend::new().with_readoption(Readoption::AdoptsRunning));
+    put_pod(&store).await;
+    Kubelet::new(store.clone(), backend.clone(), "node-A")
+        .tick()
+        .await
+        .unwrap();
+    let a = container_id(&pod(&store).await);
+    let command = ResourceCommand::delete(pod_key(), Reason::Operator);
+    store.propose(command).await.unwrap();
+
+    let again = Kubelet::new(store.clone(), backend.clone(), "node-A");
+    again.tick().await.unwrap();
+    assert!(!running(&backend, &a).await);
+    assert!(store.get(&pod_key()).await.is_none());
+    assert_eq!(backend.start_attempts(CONTAINER).await, 1);
 }

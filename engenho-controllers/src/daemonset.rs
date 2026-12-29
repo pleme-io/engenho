@@ -692,7 +692,8 @@ mod tests {
         let on = async || -> Vec<String> {
             c.tick().await.unwrap();
             let pods = store.list("", "v1", "Pod", Some("default")).await;
-            pods.into_iter().map(|(key, _)| key.name).collect()
+            let stay = pods.into_iter().filter(|(_, pod)| !pod.is_terminating());
+            stay.map(|(key, _)| key.name).collect()
         };
         assert_eq!(on().await, ["driver-gpu"]);
         let taint = |effect: &str| json!([{ "key": "dedicated", "effect": effect }]);
@@ -720,7 +721,11 @@ mod tests {
 
         // Operator/chaos deletes the pod.
         store
-            .propose(ResourceCommand::delete(pod_key.clone(), Reason::Operator))
+            .propose(ResourceCommand::delete_now(
+                pod_key.clone(),
+                None,
+                Reason::Operator,
+            ))
             .await
             .unwrap();
         assert!(store.get(&pod_key).await.is_none(), "pod gone");
@@ -775,7 +780,7 @@ mod tests {
                     "ds-node-B"
                 ))
                 .await
-                .is_none(),
+                .is_none_or(|pod| pod.is_terminating()),
             "pod on removed node must be GC'd"
         );
         assert!(

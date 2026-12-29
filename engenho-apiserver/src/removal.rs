@@ -21,6 +21,9 @@ pub struct Removal {
     /// What becomes of what it made; `None` leaves the object's finalizers as
     /// they are, and the collector takes the rest behind it.
     pub dependents: Option<PropagationPolicy>,
+    /// How many seconds its machine has to stop a pod; `None` leaves it to the
+    /// pod, and 0 waits for no machine.
+    pub grace_seconds: Option<u32>,
 }
 
 /// A request's `DeleteOptions` as JSON, or `None` when it carries none.
@@ -54,6 +57,23 @@ fn policy(asked: &str) -> Result<PropagationPolicy, ApiError> {
     }
 }
 
+/// The `gracePeriodSeconds` of a request's options.
+///
+/// # Errors
+/// [`ApiError::Invalid`] for one below zero.
+fn grace(options: &Value) -> Result<Option<u32>, ApiError> {
+    match options.get("gracePeriodSeconds").and_then(Value::as_i64) {
+        None => Ok(None),
+        Some(seconds) => u32::try_from(seconds).map(Some).map_err(|_| {
+            ApiError::Invalid(
+                "DeleteOptions.meta.k8s.io \"\" is invalid: gracePeriodSeconds: must be greater \
+                 than or equal to 0"
+                    .to_string(),
+            )
+        }),
+    }
+}
+
 impl Removal {
     /// A delete that asks only for this revision.
     #[must_use]
@@ -64,8 +84,9 @@ impl Removal {
         }
     }
 
-    /// Read what a DELETE asks for. `expected` is the query's precondition and
-    /// `query_policy` its `propagationPolicy`; the body speaks first.
+    /// Read what a DELETE asks for. `expected` is the query's precondition,
+    /// `query_policy` its `propagationPolicy` and `query_grace` its
+    /// `gracePeriodSeconds`; the body speaks first.
     ///
     /// # Errors
     /// [`ApiError::BadRequest`] for a body or a revision that cannot be read,
@@ -73,6 +94,7 @@ impl Removal {
     pub fn asked(
         expected: Option<Revision>,
         query_policy: Option<&str>,
+        query_grace: Option<u32>,
         body: &[u8],
     ) -> Result<Self, ApiError> {
         let options = options(body)?.unwrap_or_default();
@@ -107,6 +129,7 @@ impl Removal {
             expected: revision,
             uid: text("/preconditions/uid").map(str::to_owned),
             dependents,
+            grace_seconds: grace(&options)?.or(query_grace),
         })
     }
 
@@ -150,7 +173,7 @@ mod tests {
     use serde_json::json;
 
     fn asked(query: Option<&str>, body: &Value) -> Result<Removal, ApiError> {
-        Removal::asked(None, query, &serde_json::to_vec(body).unwrap())
+        Removal::asked(None, query, None, &serde_json::to_vec(body).unwrap())
     }
 
     /// `DeleteOptions` as client-go frames it: `runtime.Unknown` around the
@@ -179,7 +202,7 @@ mod tests {
     fn options_say_the_same_in_either_form() {
         let body = framed("Orphan", "All");
         assert_eq!(
-            Removal::asked(None, None, &body).unwrap().dependents,
+            Removal::asked(None, None, None, &body).unwrap().dependents,
             Some(PropagationPolicy::Orphan)
         );
         assert!(
@@ -189,7 +212,7 @@ mod tests {
         );
         let mut broken = engenho_kube_proto::PROTOBUF_MAGIC.to_vec();
         broken.push(0xff);
-        assert!(Removal::asked(None, None, &broken).is_err());
+        assert!(Removal::asked(None, None, None, &broken).is_err());
     }
 
     #[test]

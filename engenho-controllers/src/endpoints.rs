@@ -101,8 +101,12 @@ impl EndpointsController {
 
     /// Whether a pod is told to those who ask for the Service: when it is
     /// ready, or at once where the Service says so and the pod has not ended.
+    /// One that is being deleted is told to nobody.
     fn is_told(service: &Value, pod: &Value) -> bool {
         let phase = pod.pointer("/status/phase").and_then(Value::as_str);
+        if pod.is_terminating() {
+            return false;
+        }
         pod_is_ready(pod)
             || (service.pointer("/spec/publishNotReadyAddresses") == Some(&Value::Bool(true))
                 && !matches!(phase, Some("Succeeded" | "Failed")))

@@ -151,6 +151,10 @@ pub enum ResourceCommand {
         /// so replayed pre-field log entries deserialize as `None`.
         #[serde(default = "default_deletion_timestamp")]
         deletion_timestamp: Option<String>,
+        /// How many seconds the machine that holds a pod has to stop it.
+        /// `Some(0)` waits for no machine; `None` leaves it to the pod.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grace_seconds: Option<u32>,
     },
 
     /// An ATOMIC multi-key transaction — etcd's `Txn`.
@@ -360,7 +364,26 @@ impl ResourceCommand {
             expected,
             reason,
             deletion_timestamp,
+            grace_seconds: None,
         }
+    }
+
+    /// The same delete, with `seconds` for the machine that holds a pod to
+    /// stop it. Every other command stays as it is.
+    #[must_use]
+    pub fn with_grace(mut self, seconds: Option<u32>) -> Self {
+        if let Self::Delete { grace_seconds, .. } = &mut self {
+            *grace_seconds = seconds;
+        }
+        self
+    }
+
+    /// A delete that waits for no machine: the one that held the pod says it
+    /// stopped, or is known to be gone.
+    #[must_use]
+    pub fn delete_now(key: ResourceKey, expected: Option<Revision>, reason: Reason) -> Self {
+        let now = Some(engenho_types::time::now_rfc3339_utc());
+        Self::delete_at(key, expected, reason, now).with_grace(Some(0))
     }
 }
 
@@ -403,11 +426,16 @@ pub enum ApplySemantics {
     /// kept the live object, so a Deployment re-applied with a changed
     /// template answered 200 unchanged (measured on plo 2026-11-15).
     V3,
+    /// A pod bound to a machine is held by it: a delete leaves it Terminating
+    /// until a delete with no grace, which that machine sends once the pod has
+    /// stopped. Under V0 to V3 the record went while the containers still ran,
+    /// so a pod with a fixed name could run on two machines at once.
+    V4,
 }
 
 impl ApplySemantics {
     /// The rules this binary proposes under.
-    pub const CURRENT: Self = Self::V3;
+    pub const CURRENT: Self = Self::V4;
 
     /// The rules an entry written before the marker existed was applied
     /// under (the `#[serde(default)]` for [`LoggedCommand`]).
@@ -680,6 +708,7 @@ mod tests {
                 expected: None,
                 reason: Reason::GarbageCollector,
                 deletion_timestamp: Some("2026-06-08T12:34:56Z".into()),
+                grace_seconds: Some(5),
             },
         ];
         for cmd in cases {
@@ -779,14 +808,14 @@ mod tests {
     }
 
     #[test]
-    fn this_binary_proposes_under_v3_and_the_marker_round_trips() {
-        assert_eq!(ApplySemantics::CURRENT, ApplySemantics::V3);
+    fn this_binary_proposes_under_v4_and_the_marker_round_trips() {
+        assert_eq!(ApplySemantics::CURRENT, ApplySemantics::V4);
         let entry = LoggedCommand::proposed(cm_put());
-        assert_eq!(entry.semantics(), ApplySemantics::V3);
+        assert_eq!(entry.semantics(), ApplySemantics::V4);
         let wire = serde_json::to_value(&entry).unwrap();
         // Flat: the marker sits beside the command's own fields.
         assert_eq!(wire["kind"], "put");
-        assert_eq!(wire["semantics"], "v3");
+        assert_eq!(wire["semantics"], "v4");
         let back: LoggedCommand = serde_json::from_value(wire).unwrap();
         assert_eq!(back, entry);
     }

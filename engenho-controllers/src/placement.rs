@@ -204,14 +204,16 @@ pub fn discouraging_taints(pod: &Value, node: &Value) -> usize {
 /// very nodes they must run on.
 #[must_use]
 pub fn tolerates(pod: &Value, taint: &Taint) -> bool {
-    let Some(tols) = pod
-        .get("spec")
-        .and_then(|s| s.get("tolerations"))
-        .and_then(Value::as_array)
-    else {
-        return false;
-    };
-    tols.iter().any(|t| {
+    tolerations_for(pod, taint).next().is_some()
+}
+
+/// The tolerations of `pod` that are about `taint`.
+pub(crate) fn tolerations_for<'a>(
+    pod: &'a Value,
+    taint: &'a Taint,
+) -> impl Iterator<Item = &'a Value> {
+    let all = pod.pointer("/spec/tolerations").and_then(Value::as_array);
+    all.into_iter().flatten().filter(move |t| {
         let op = t.get("operator").and_then(Value::as_str).unwrap_or("Equal");
         let key = t.get("key").and_then(Value::as_str).unwrap_or_default();
         // A toleration naming an effect only tolerates THAT effect; one

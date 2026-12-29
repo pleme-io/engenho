@@ -64,6 +64,7 @@ fn delete_with(key: ResourceKey, expected: Option<Revision>) -> ResourceCommand 
         expected,
         reason: Reason::Operator,
         deletion_timestamp: None,
+        grace_seconds: None,
     }
 }
 

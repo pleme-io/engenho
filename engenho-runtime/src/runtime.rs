@@ -4542,7 +4542,8 @@ impl Parts {
             Driver::CertRenewal => self.watch(driver, self.cert_renewal.clone()),
             Driver::NodeLifecycle => self.watch(
                 driver,
-                engenho_controllers::node_lifecycle::NodeLifecycleController::new(store.clone()),
+                engenho_controllers::node_lifecycle::NodeLifecycleController::new(store.clone())
+                    .moving_pods_after(self.boot.pods_move_after),
             ),
             Driver::Leaving => self.watch(driver, crate::leaving::Leaving::new(store.clone())),
             Driver::Seats => self.watch(
@@ -5984,7 +5985,10 @@ mod tests {
             Driver::CniStatus => vec![file!("engenho-controllers/src/cni_status.rs")],
             Driver::NodeManifests => vec![file!("engenho-runtime/src/node_manifests.rs")],
             Driver::CertRenewal => vec![file!("engenho-runtime/src/cert_renewal.rs")],
-            Driver::NodeLifecycle => vec![file!("engenho-controllers/src/node_lifecycle.rs")],
+            Driver::NodeLifecycle => vec![
+                file!("engenho-controllers/src/node_lifecycle.rs"),
+                file!("engenho-controllers/src/silent_node.rs"),
+            ],
             Driver::Leaving => vec![file!("engenho-runtime/src/leaving.rs")],
             Driver::Seats => vec![file!("engenho-runtime/src/seats.rs")],
             Driver::Standing => vec![file!("engenho-runtime/src/standing.rs")],

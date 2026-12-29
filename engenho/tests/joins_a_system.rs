@@ -77,6 +77,7 @@ impl Member {
             "networking": { "dns": "on", "dns_listen_addr": names },
             "runtime": {
                 "listen_addr": api,
+                "pods_move_after_seconds": 2,
                 "kubelet_listen_addr": "127.0.0.1:0",
                 "etcd_listen_addr": "127.0.0.1:0",
                 "data_dir": data,
@@ -948,4 +949,121 @@ fn a_new_machine_is_ready_before_the_one_it_replaces_is_asked_to_go() {
     for member in [again, two, three] {
         member.stop();
     }
+}
+
+/// A pod that may run anywhere, called `web`, and one of its name, `db-0`; both
+/// run on `on`, and every machine of `all` may take them afterwards.
+fn two_kinds_of_pods(through: &Member, on: &str, all: &[&str]) {
+    for other in all.iter().filter(|other| **other != on) {
+        cordon(through, other, true);
+    }
+    for (kind, name) in [("ReplicaSet", "web"), ("StatefulSet", "db")] {
+        let path = [
+            "/apis/apps/v1/namespaces/default/",
+            &kind.to_lowercase(),
+            "s",
+        ]
+        .concat();
+        through.make(
+            &path,
+            &serde_json::json!({
+                "apiVersion": "apps/v1", "kind": kind, "metadata": { "name": name },
+                "spec": {
+                    "replicas": 1, "serviceName": name,
+                    "selector": { "matchLabels": { "app": name } },
+                    "template": {
+                        "metadata": { "labels": { "app": name } },
+                        "spec": { "containers": [{ "name": "c", "image": "nix:/nix/store/a-c" }] }
+                    }
+                }
+            }),
+        );
+        until("it runs where it was put", || {
+            pods_of(through, name)
+                .iter()
+                .any(|pod| pod["spec"]["nodeName"] == on && pod["status"]["phase"] == "Running")
+        });
+    }
+    for other in all.iter().filter(|other| **other != on) {
+        cordon(through, other, false);
+    }
+}
+
+fn pods_of(member: &Member, app: &str) -> Vec<serde_json::Value> {
+    let list = member.sees(&[PODS, "?labelSelector=app%3D", app].concat());
+    list["items"].as_array().expect("items").clone()
+}
+
+fn runs_off(member: &Member, app: &str, machine: &str) -> bool {
+    pods_of(member, app)
+        .iter()
+        .any(|pod| pod["spec"]["nodeName"] != machine && pod["status"]["phase"] == "Running")
+}
+
+fn is_held_by(member: &Member, app: &str, machine: &str) -> bool {
+    matches!(pods_of(member, app).as_slice(), [pod]
+        if pod["spec"]["nodeName"] == machine && !pod["metadata"]["deletionTimestamp"].is_null())
+}
+
+#[test]
+fn a_machine_that_vanishes_gives_its_pods_back() {
+    let root = tempfile::tempdir().expect("tempdir");
+    engenho_apiserver::load_or_generate_ca(root.path()).expect("the system's CA");
+    let at = free_address();
+    let one = Member::start(root.path(), "one", at, &[]);
+    let two = Member::start(root.path(), "two", free_address(), &[at]);
+    let three = Member::start(root.path(), "three", free_address(), &[at]);
+    until_seats(&one, &[("one", true), ("two", true), ("three", true)]);
+    two_kinds_of_pods(&one, "three", &["one", "two", "three"]);
+
+    let mesh = three.mesh;
+    drop(three);
+    until("what may run anywhere runs elsewhere", || {
+        runs_off(&one, "web", "three")
+    });
+    until("the one of its name is asked for", || {
+        is_held_by(&one, "db", "three")
+    });
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(
+        is_held_by(&one, "db", "three"),
+        "nobody else starts it while the silent machine may run it: {:?}",
+        pods_of(&one, "db")
+    );
+
+    let three = Member::start(root.path(), "three", mesh, &[at]);
+    until("the machine that came back let both go", || {
+        let web = pods_of(&two, "web");
+        let db = pods_of(&two, "db");
+        web.len() == 1
+            && web[0]["spec"]["nodeName"] != "three"
+            && matches!(db.as_slice(), [pod] if pod["status"]["phase"] == "Running"
+                && pod["metadata"]["deletionTimestamp"].is_null())
+    });
+    until("it is heard again", || {
+        let node = two.sees(&[NODES, "/three"].concat());
+        !node["spec"]["taints"].to_string().contains("unreachable")
+    });
+    for member in [three, two, one] {
+        member.stop();
+    }
+}
+
+#[test]
+fn whoever_deletes_a_dead_machine_frees_what_only_it_could_run() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (one, two, _) = one_and_a_claimed_two(root.path());
+    until_seats(&one, &[("one", true), ("two", false)]);
+    two_kinds_of_pods(&one, "two", &["one", "two"]);
+
+    drop(two);
+    until("the one of its name is asked for", || {
+        is_held_by(&one, "db", "two")
+    });
+    let_go(&one, "two");
+    until_gone(&one, "two");
+    until("it runs on the machine that is left", || {
+        runs_off(&one, "db", "two")
+    });
+    one.stop();
 }

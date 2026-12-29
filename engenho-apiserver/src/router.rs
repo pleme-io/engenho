@@ -3016,6 +3016,9 @@ pub struct WriteParams {
     /// `?propagationPolicy=`, read on DELETE alone.
     #[serde(rename = "propagationPolicy")]
     pub propagation_policy: Option<String>,
+    /// `?gracePeriodSeconds=`, read on DELETE alone.
+    #[serde(rename = "gracePeriodSeconds")]
+    pub grace_seconds: Option<u32>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3334,7 +3337,7 @@ async fn resource_delete(
                 &h,
                 coords.namespace.as_deref(),
                 &p,
-                &crate::removal::Removal::asked(None, policy, &raw)?,
+                &crate::removal::Removal::asked(None, policy, write.grace_seconds, &raw)?,
                 &user_info.0,
                 dry_run,
             )
@@ -3349,7 +3352,7 @@ async fn resource_delete(
         coords.namespace.as_deref(),
         name,
         &headers,
-        &crate::removal::Removal::asked(p.precondition()?, policy, &raw)?,
+        &crate::removal::Removal::asked(p.precondition()?, policy, write.grace_seconds, &raw)?,
         &user_info.0,
         dry_run,
     )

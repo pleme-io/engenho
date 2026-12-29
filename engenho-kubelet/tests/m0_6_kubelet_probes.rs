@@ -1156,61 +1156,32 @@ async fn a_pod_being_deleted_is_not_restarted_by_its_liveness_probe() {
     teardown(store, kubelet).await;
 }
 
-// ── 16 — a pod being deleted reads as started; readiness keeps deciding ──
-//
-// Upstream sets a Terminating pod's startup result to Success, so a container
-// still in its startup window counts as started and its readiness probe runs.
+// ── 16 — a pod being deleted is stopped, and a finalizer keeps only its record
 
 #[tokio::test]
-async fn a_pod_being_deleted_reads_as_started_and_readiness_keeps_probing() {
-    let store = boot_store("probes-deleting-startup").await;
+async fn a_pod_being_deleted_is_stopped_while_a_finalizer_keeps_its_record() {
+    let store = boot_store("probes-deleting-stops").await;
     let backend = Arc::new(FakeBackend::new());
-    let net = Arc::new(FakeNetProber::new());
     let clock = TestClock::new();
-    let kubelet = Kubelet::new(store.clone(), backend.clone(), "node-A")
-        .with_net_prober(net.clone())
-        .with_clock(clock.as_clock());
-
-    let container = json!({
-        "name": "main",
-        "image": "busybox",
-        // Never passes: the fake answers 503 by default.
-        "startupProbe": {
-            "httpGet": { "path": "/started", "port": 8080 },
-            "periodSeconds": 1,
-            "failureThreshold": 30
-        },
-        "readinessProbe": {
-            "exec": { "command": ["sh", "-c", "true"] },
-            "periodSeconds": 1
-        }
-    });
-    put_held_pod(&store, "p1", container).await;
-    backend.set_default_exec(ExecOutcome::success()).await;
-
+    let kubelet =
+        Kubelet::new(store.clone(), backend.clone(), "node-A").with_clock(clock.as_clock());
+    put_held_pod(&store, "p1", json!({ "name": "main", "image": "busybox" })).await;
     kubelet.tick().await.unwrap();
-    clock.advance(Duration::from_millis(1100));
-    kubelet.tick().await.unwrap();
-    let pod = store.get(&pod_key("p1")).await.unwrap();
-    assert_eq!(
-        container_ready(&pod, 0),
-        Some(false),
-        "before the delete, the startup window holds readiness off: {pod}"
-    );
+    assert_eq!(backend.running_count().await, 1);
 
     delete_held_pod(&store, "p1").await;
-    clock.advance(Duration::from_millis(1100));
     kubelet.tick().await.unwrap();
+    assert_eq!(backend.running_count().await, 0);
     let pod = store.get(&pod_key("p1")).await.unwrap();
+    assert_eq!(pod["metadata"]["deletionGracePeriodSeconds"], 0, "{pod}");
+    let settled = store.current_revision().await;
+    kubelet.tick().await.unwrap();
+    assert_eq!(count_starts(&backend.events().await), 1);
     assert_eq!(
-        container_ready(&pod, 0),
-        Some(true),
-        "once deleting, the container reads as started and readiness runs: {pod}"
-    );
-    assert_eq!(
-        count_starts(&backend.events().await),
-        1,
-        "nothing restarted"
+        store.current_revision().await,
+        settled,
+        "it says so once: {:?}",
+        store.get(&pod_key("p1")).await
     );
 
     teardown(store, kubelet).await;

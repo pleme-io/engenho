@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 77 | 126 | 8 | 0 |
+| 79 | 125 | 7 | 0 |
 
 ```mermaid
 flowchart LR
@@ -304,7 +304,7 @@ flowchart TD
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 9<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
-  leave["leave · 8<br/>machines come and go and nothing is lost"]
+  leave["leave · 7<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
   renew["renew · 5<br/>a chart changes what machines are made of"]
@@ -417,7 +417,6 @@ flowchart TD
 
 ### leave: machines come and go and nothing is lost
 
-- ⚪ **a machine that vanishes gives its pods back**. Its pods are placed elsewhere, and it cannot come back and run them twice.
 - ⚪ **engenhos that all lost each other keep their stores and their seats**. Silence never empties a store; when they hear each other again they are the same system.
 - ⚪ **any member can be elected a voter and none is named one**. Members are scored on what is seen of them; a short life counts against.
 - ⚪ **every duty is taken up by any engenho and none is given by name**. When one goes quiet, another holds its duties within a declared time.
@@ -511,7 +510,6 @@ Read from the code. When the code changes, the check says so.
 
 | 🔴 today | where | ended by |
 |---|---|---|
-| pods on a node that died stay bound to it | `engenho-runtime/src` | a machine that vanishes gives its pods back |
 | a node cannot say which cloud machine it is | `engenho-runtime/src` | each proof of birth stops what it says it stops |
 | a volume is never attached to a machine | `engenho-runtime/src` | a volume follows its pod to another machine |
 | nothing here asks a cloud for a machine | `engenho-runtime/src` | a second try at one claim buys one machine |
@@ -775,6 +773,8 @@ Each is held by a test of the same name.
 | engenho | One more is made, never one fewer, and an upgrade that stops half way is a whole system. The new machine names the one whose place it takes, and asks once. |
 | engenho | Each node has its own range of addresses and routes to the others'. Nothing is wrapped, and a pod sees who asked it. |
 | engenho | Every daemon answers from its own copy of the history. A name that is not the system's is asked of the machine's own resolver. |
+| engenho | Its pods leave the Services when it falls silent and are placed elsewhere after the time each allows. One that must be alone under its name waits until the machine answers, or a person deletes its Node. A machine that comes back starts nothing before it has heard what is asked of it. |
+| engenho | A delete marks the pod; its record, and with it its name, is free only when its containers have stopped. `--force` waits for no machine. |
 | truth | Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place. |
 | truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |
