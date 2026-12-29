@@ -347,6 +347,12 @@ are real processes speaking the real wire — but they are still ours. Until
 a third-party driver registers and a third-party plugin assigns an address,
 the claim is "the contract is implemented", not "the contract is proven".
 
+**Calls carry a number.** Every CSI controller call shows `engenho-duty` and
+`engenho-duty-number` in its metadata (`engenho-csi/src/fence.rs`). A driver
+that keeps the newest number refuses what a replaced controller still sends;
+ours do. A driver that ignores them is protected only by the question engenho
+asks a majority right before the call.
+
 **Attach and detach, two limits.** engenho calls a driver itself only on the
 machine that has the duty, so that machine must run the driver's controller
 half; otherwise the driver's own attacher answers the `VolumeAttachment`. Of

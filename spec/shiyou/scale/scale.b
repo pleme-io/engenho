@@ -587,7 +587,7 @@ def rungs()
       owes: 1,
       gives: "pods on two machines are one system to each other"
     },
-    {name: :leave, owes: 1, gives: "machines come and go and nothing is lost"},
+    {name: :leave, owes: 0, gives: "machines come and go and nothing is lost"},
     {
       name: :breathe,
       owes: 14,
@@ -961,12 +961,6 @@ def owed()
         :reach,
         "a pod on a Mac is held to its access",
         "Today it runs as the daemon and sees what the daemon sees; Linux holds it already.",
-        []
-      ],
-      [
-        :leave,
-        "a leader that was replaced can change nothing outside",
-        "What it asks of a cloud or a disk carries a number the newer leader has passed.",
         []
       ],
       [

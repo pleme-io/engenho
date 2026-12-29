@@ -7,6 +7,7 @@
 //! there. No clock decides.
 
 use std::future::Future;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -17,6 +18,9 @@ use crate::resource::{ResourceKey, ResourceValue};
 use crate::revision::Revision;
 use crate::state::ResourceCatalog;
 use crate::type_config::RaftNodeId;
+
+/// How long a majority has to say that a hold is still the newest.
+const CONFIRMED_WITHIN: Duration = Duration::from_secs(5);
 
 /// On a `Node`, the member it is; on the `Lease` of a duty, the one that has it.
 pub const MEMBER: &str = "engenho.io/member";
@@ -57,6 +61,17 @@ impl Under {
     }
 }
 
+impl Under {
+    /// What an outside side is shown: the name of what is held, and its number.
+    #[must_use]
+    pub fn shown(&self) -> (&str, u64) {
+        match self {
+            Self::Order(number) => ("order", *number),
+            Self::Duty { duty, number } => (duty, *number),
+        }
+    }
+}
+
 impl std::fmt::Display for Under {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -92,6 +107,38 @@ fn number_of(lease: &ResourceValue) -> u64 {
 }
 
 impl StoreMesh {
+    /// The hold this work is done under, once a majority said that it is still
+    /// the newest. Asked right before something outside the store is changed:
+    /// there no order of writes refuses an older number. `None` when the work
+    /// is done under no hold.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Unheld`] when somebody else was given it since, and
+    /// [`StoreError::NotLinearizable`] when no majority answers in time.
+    pub async fn still_held(&self) -> Result<Option<Under>, StoreError> {
+        let Some(hold) = now() else {
+            return Ok(None);
+        };
+        self.linearizable_revision(CONFIRMED_WITHIN)
+            .await
+            .map_err(|_| StoreError::NotLinearizable {
+                leader: self.leader_known().0,
+            })?;
+        let stands = match &hold {
+            Under::Order(term) => self.leads_in() == Some(*term),
+            Under::Duty { duty, number } => self
+                .duty(duty)
+                .await
+                .is_some_and(|given| given.number == *number),
+        };
+        if stands {
+            Ok(Some(hold))
+        } else {
+            Err(StoreError::Unheld(hold))
+        }
+    }
+
     /// Who has `duty`. `None` when it was never given.
     pub async fn duty(&self, duty: &str) -> Option<Duty> {
         let (lease, meta) = self.get_with_meta(&place(duty)).await?;

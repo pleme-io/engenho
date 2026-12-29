@@ -15,8 +15,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Channel, Endpoint, Uri};
 
+use crate::fence::Shown;
 use crate::pb::controller_client::ControllerClient;
 use crate::pb::identity_client::IdentityClient;
 use crate::pb::node_client::NodeClient;
@@ -156,6 +158,7 @@ pub struct CsiClient {
     channel: Channel,
     /// The socket, kept for error messages.
     path: String,
+    shown: Shown,
 }
 
 impl std::fmt::Debug for CsiClient {
@@ -187,7 +190,20 @@ impl CsiClient {
         Ok(Self {
             channel,
             path: path.display().to_string(),
+            shown: Shown::default(),
         })
+    }
+
+    /// The same driver, shown the number of a duty with every call that
+    /// changes something ([`crate::fence`]).
+    #[must_use]
+    pub fn showing(mut self, shown: Shown) -> Self {
+        self.shown = shown;
+        self
+    }
+
+    fn controller(&self) -> ControllerClient<InterceptedService<Channel, Shown>> {
+        ControllerClient::with_interceptor(self.channel.clone(), self.shown.clone())
     }
 
     /// The socket this client is bound to.
@@ -373,7 +389,8 @@ impl CsiClient {
         &self,
         req: crate::pb::CreateVolumeRequest,
     ) -> Result<crate::pb::Volume, CsiError> {
-        let resp = ControllerClient::new(self.channel.clone())
+        let resp = self
+            .controller()
             .create_volume(req)
             .await
             .map_err(rpc_err("CreateVolume"))?
@@ -396,7 +413,7 @@ impl CsiClient {
     /// # Errors
     /// [`CsiError::Rpc`] if the driver refuses.
     pub async fn delete_volume(&self, req: crate::pb::DeleteVolumeRequest) -> Result<(), CsiError> {
-        ControllerClient::new(self.channel.clone())
+        self.controller()
             .delete_volume(req)
             .await
             .map_err(rpc_err("DeleteVolume"))?;
@@ -411,7 +428,8 @@ impl CsiClient {
         &self,
         req: crate::pb::ControllerPublishVolumeRequest,
     ) -> Result<std::collections::HashMap<String, String>, CsiError> {
-        let resp = ControllerClient::new(self.channel.clone())
+        let resp = self
+            .controller()
             .controller_publish_volume(req)
             .await
             .map_err(rpc_err("ControllerPublishVolume"))?
@@ -427,7 +445,7 @@ impl CsiClient {
         &self,
         req: crate::pb::ControllerUnpublishVolumeRequest,
     ) -> Result<(), CsiError> {
-        ControllerClient::new(self.channel.clone())
+        self.controller()
             .controller_unpublish_volume(req)
             .await
             .map_err(rpc_err("ControllerUnpublishVolume"))?;

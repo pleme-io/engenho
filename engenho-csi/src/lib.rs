@@ -13,6 +13,7 @@
 #![warn(missing_docs)]
 
 pub mod client;
+pub mod fence;
 pub mod localpath;
 pub mod registry;
 

@@ -47,7 +47,7 @@ const OUT_OF_SERVICE: &str = "node.kubernetes.io/out-of-service";
 /// How long a machine that mounts a volume no pod needs may keep it.
 pub const LET_GO_WITHIN: Duration = Duration::from_secs(360);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AttachRequest {
     pub driver: String,
     pub volume_handle: String,

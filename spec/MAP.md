@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 95 | 110 | 6 | 0 |
+| 96 | 109 | 6 | 0 |
 
 ```mermaid
 flowchart LR
@@ -304,7 +304,7 @@ flowchart TD
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
-  leave["leave · 1<br/>machines come and go and nothing is lost"]
+  leave["leave · 0<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
   renew["renew · 4<br/>a chart changes what machines are made of"]
@@ -406,7 +406,6 @@ flowchart TD
 
 ### leave: machines come and go and nothing is lost
 
-- ⚪ **a leader that was replaced can change nothing outside**. What it asks of a cloud or a disk carries a number the newer leader has passed.
 
 ### breathe: the system buys and returns its own machines
 
@@ -765,6 +764,7 @@ Each is held by a test of the same name.
 | engenho | Its store, its pods, its key and what its old system signed are set aside and kept, so nothing of one system is ever read as another's. |
 | engenho | The key that service account tokens are signed with is changed before it goes, and the old one ends; its certificates end with its membership, and so does what it still reads. |
 | engenho | Attach and detach are called. A disk that one machine may hold is given to the next only after the last says that nothing there mounts it, or is said to be off. |
+| truth | Before each change outside the store a majority says that the number of the duty is still the newest, and the call carries it. Our own drivers refuse an older number; a driver we did not write cannot be made to. |
 | truth | A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides. |
 | judgement | One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order. |
 | truth | What members say of themselves goes from one to another by chance and is kept nowhere; a reader of the API never meets it. |

@@ -84,6 +84,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let driver = LocalPathDriver::new(&root, &node_id);
     std::fs::create_dir_all(&root)?;
+    let fence = engenho_csi::fence::Fence::kept_at(PathBuf::from(&root).join("numbers.json"))?;
 
     // A stale socket from a previous run blocks bind with EADDRINUSE, and
     // the resulting error names the address rather than the cause. Removing
@@ -110,7 +111,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let driver_server = tonic::transport::Server::builder()
         .add_service(pb::identity_server::IdentityServer::new(driver.clone()))
-        .add_service(pb::controller_server::ControllerServer::new(driver.clone()))
+        .add_service(pb::controller_server::ControllerServer::with_interceptor(
+            driver.clone(),
+            fence,
+        ))
         .add_service(pb::node_server::NodeServer::new(driver))
         .serve_with_incoming(tokio_stream::wrappers::UnixListenerStream::new(
             driver_listener,

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use engenho_store::command::{Reason, ResourceCommand, ResourceOp};
+use engenho_store::hold::{Under, under};
 use engenho_store::testing::judge::{
     Act, Broken, Did, Event, History, Registers, Version, Watched, Write,
 };
@@ -952,6 +953,41 @@ async fn a_leader_that_no_quorum_answers_takes_no_light_write() {
     let answer = tokio::time::timeout(PATIENCE, led.propose(seen(2))).await;
     assert!(!matches!(answer, Ok(Ok(_))), "it said yes: {answer:?}");
     assert_eq!(led.get(&key).await.unwrap()["status"]["readyReplicas"], 1);
+}
+
+/// It cannot know that it was replaced, so it does nothing outside the store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_holder_that_no_quorum_answers_asks_nobody_outside() {
+    const DUTY: &str = "outside";
+    let world = World::start(Shape::default(), 0).await;
+    let members = world.members();
+    let mut led = None;
+    for member in &members {
+        if member.mesh.is_leader().await {
+            led = Some(Arc::clone(&member.mesh));
+        }
+    }
+    let led = led.unwrap();
+    let order = Under::Order(led.leads_in().unwrap());
+    let given = under(order.clone(), led.give_duty(DUTY, None, Some("it")));
+    assert!(given.await.unwrap());
+    let duty = Under::Duty {
+        duty: DUTY.into(),
+        number: led.duty(DUTY).await.unwrap().number,
+    };
+    let both = [order, duty];
+    for hold in &both {
+        let still = under(hold.clone(), led.still_held()).await.unwrap();
+        assert_eq!(still.as_ref(), Some(hold));
+    }
+
+    let me = led.node_id();
+    let rest: Vec<u64> = (1..=MEMBERS).filter(|id| *id != me).collect();
+    world.net.partition(&[me], &rest);
+    for hold in both {
+        let still = under(hold, led.still_held()).await;
+        assert!(still.is_err(), "it said yes: {still:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

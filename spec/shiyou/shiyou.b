@@ -501,6 +501,11 @@ def promises()
       ],
       [
         :truth,
+        "a leader that was replaced can change nothing outside",
+        "Before each change outside the store a majority says that the number of the duty is still the newest, and the call carries it. Our own drivers refuse an older number; a driver we did not write cannot be made to."
+      ],
+      [
+        :truth,
         "what is held is changed only under its newest number",
         "A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides."
       ],

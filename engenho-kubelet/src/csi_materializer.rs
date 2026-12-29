@@ -42,6 +42,7 @@ use engenho_controllers::effect::Effect;
 use engenho_controllers::error::ControllerError;
 use engenho_controllers::meta::ObjectMeta;
 use engenho_csi::client::CsiClient;
+use engenho_csi::fence::Shown;
 use engenho_csi::pb;
 use engenho_store::command::{Reason, ResourceCommand};
 use engenho_store::{ResourceKey, Revision, StoreMesh};
@@ -798,23 +799,44 @@ mod path_tests {
 /// not depend on `engenho-csi` — `engenho-kubelet` already depends on
 /// `engenho-controllers`, so the arrow cannot be reversed. The controller
 /// declares the verbs; this supplies the transport.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DriverCsiProvisioner {
     drivers: DriverTable,
+    store: Option<Arc<StoreMesh>>,
 }
 
 impl DriverCsiProvisioner {
     /// New provisioner over `drivers`.
     #[must_use]
     pub fn new(drivers: DriverTable) -> Self {
-        Self { drivers }
+        Self {
+            drivers,
+            store: None,
+        }
     }
 
+    /// Ask a driver for a change only while the hold the work is done under is
+    /// the newest, and show the driver its number.
+    #[must_use]
+    pub fn held_in(mut self, store: Arc<StoreMesh>) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    /// The driver, ready to be asked for a change.
     async fn registered(&self, driver: &str) -> Result<RegisteredDriver, String> {
-        self.drivers
+        let mut registered = self
+            .drivers
             .get(driver)
             .await
-            .ok_or_else(|| format!("CSI driver {driver} is not registered"))
+            .ok_or_else(|| format!("CSI driver {driver} is not registered"))?;
+        if let Some(store) = &self.store
+            && let Some(hold) = store.still_held().await.map_err(|e| e.to_string())?
+        {
+            let (what, number) = hold.shown();
+            registered.client = registered.client.showing(Shown::new(what, number));
+        }
+        Ok(registered)
     }
 }
 

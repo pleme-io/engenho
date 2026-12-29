@@ -103,6 +103,7 @@ each; `kubectl get leases -n kube-system` shows who (`engenho-<duty>`).
 | Its member leaves | ✅ it gives the duty back at once |
 | Its member is not heard for `runtime.duties_quiet_seconds` (15) | ✅ the leader takes it |
 | That member is back and still works on | ❌ each of its writes says an older number and is refused |
+| It asks a disk or a cloud for a change | ❌ a majority is asked first, and our drivers refuse an older number |
 | `duties_quiet_seconds` is 0 | the leader has every duty |
 | A member still runs an older engenho | the leader has every duty until all are new |
 

@@ -1286,7 +1286,7 @@ impl StoreMesh {
             })
     }
 
-    fn leader_known(&self) -> (Option<RaftNodeId>, Option<String>) {
+    pub(crate) fn leader_known(&self) -> (Option<RaftNodeId>, Option<String>) {
         let metrics = self.raft.metrics();
         let metrics = metrics.borrow();
         let leader = metrics.current_leader;

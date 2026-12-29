@@ -504,14 +504,19 @@ impl TestDriver {
         let joined = tokio::spawn(async move {
             let mut shutdown = rx;
             let mut servers = Vec::new();
+            let fence = crate::fence::Fence::default();
             for listener in listeners {
+                let fence = fence.clone();
                 let svc = svc.clone();
                 servers.push(tokio::spawn(async move {
                     let incoming = tokio_stream::wrappers::UnixListenerStream::new(listener);
                     let _ = tonic::transport::Server::builder()
                         .add_service(pb::identity_server::IdentityServer::new(svc.clone()))
                         .add_service(pb::node_server::NodeServer::new(svc.clone()))
-                        .add_service(pb::controller_server::ControllerServer::new(svc.clone()))
+                        .add_service(pb::controller_server::ControllerServer::with_interceptor(
+                            svc.clone(),
+                            fence,
+                        ))
                         .add_service(reg::registration_server::RegistrationServer::new(svc))
                         .serve_with_incoming(incoming)
                         .await;

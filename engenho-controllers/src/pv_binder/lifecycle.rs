@@ -354,6 +354,7 @@ impl PvBinderController {
         if live.as_ref().and_then(resource_version_of) != Some(revision) {
             return Ok(ObjectOutcome::skipped_because(VOLUME_MOVED));
         }
+        self.store.still_held().await?;
         match self.remove_backing(pv_key, pv, claim).await? {
             Removal::External => Ok(ObjectOutcome::skipped_because(EXTERNAL_DELETER)),
             Removal::Unreclaimable(why) => self.fail(pv_key, pv, why).await,

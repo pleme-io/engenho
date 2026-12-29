@@ -4491,9 +4491,10 @@ impl Parts {
                 self.watch(
                     driver,
                     PvBinderController::new(store.clone(), ns(), local_path_root)
-                        .with_csi(Arc::new(engenho_kubelet::DriverCsiProvisioner::new(
-                            self.csi_drivers.clone(),
-                        )))
+                        .with_csi(Arc::new(
+                            engenho_kubelet::DriverCsiProvisioner::new(self.csi_drivers.clone())
+                                .held_in(store.clone()),
+                        ))
                         .with_event_sink(events()),
                 )
             }
@@ -4502,9 +4503,10 @@ impl Parts {
                 driver,
                 engenho_controllers::attach::AttachController::new(
                     store.clone(),
-                    Arc::new(engenho_kubelet::DriverCsiProvisioner::new(
-                        self.csi_drivers.clone(),
-                    )),
+                    Arc::new(
+                        engenho_kubelet::DriverCsiProvisioner::new(self.csi_drivers.clone())
+                            .held_in(store.clone()),
+                    ),
                 )
                 .with_event_sink(events()),
             ),

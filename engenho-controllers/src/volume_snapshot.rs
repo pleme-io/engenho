@@ -297,6 +297,7 @@ impl Controller for VolumeSnapshotController {
 
             // ── Copy ─────────────────────────────────────────────────────
             let dst = self.snapshot_path(ns, name);
+            self.store.still_held().await?;
             self.env
                 .copy_tree(src, &dst)
                 .map_err(|e| ControllerError::Internal(["snapshot copy failed: ", &e].concat()))?;

@@ -1090,6 +1090,7 @@ impl PvBinderController {
         if name_taken {
             return Ok(ObjectOutcome::skipped_because(PV_NAME_TAKEN));
         }
+        self.store.still_held().await?;
         // The ONE host effect — create the backing dir before the PV is
         // visible so the kubelet can bind-mount it. A failure is this
         // claim's alone: the claims after it in the list still bind.
