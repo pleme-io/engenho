@@ -2484,6 +2484,21 @@ pub(crate) async fn boot_store(
     }
 }
 
+/// How this machine keeps its store.
+pub(crate) const fn store_options(boot: &BootConfig) -> engenho_store::StoreOptions {
+    engenho_store::StoreOptions {
+        writes: match boot.secrets_at_rest {
+            engenho_config::SecretsAtRest::Encrypt => engenho_store::SealWrites::Seal,
+            engenho_config::SecretsAtRest::Off => engenho_store::SealWrites::Plain,
+        },
+        shape: match boot.store_shape {
+            engenho_config::StoreShape::Image => engenho_store::StoreShape::Image,
+            engenho_config::StoreShape::Records => engenho_store::StoreShape::Records,
+        },
+        room: boot.store_room,
+    }
+}
+
 async fn open_store(
     boot: &BootConfig,
     node_id: engenho_store::RaftNodeId,
@@ -2498,19 +2513,7 @@ async fn open_store(
     };
     if boot.durable {
         let store_path = boot.data_dir.join(STORE_DIR);
-        let writes = match boot.secrets_at_rest {
-            engenho_config::SecretsAtRest::Encrypt => engenho_store::SealWrites::Seal,
-            engenho_config::SecretsAtRest::Off => engenho_store::SealWrites::Plain,
-        };
-        let shape = match boot.store_shape {
-            engenho_config::StoreShape::Image => engenho_store::StoreShape::Image,
-            engenho_config::StoreShape::Records => engenho_store::StoreShape::Records,
-        };
-        let options = engenho_store::StoreOptions {
-            writes,
-            shape,
-            room: boot.store_room,
-        };
+        let options = store_options(boot);
         let mesh = StoreMesh::start_durable_with(node_id, listen, router, cfg, store_path, options)
             .await?
             .with_deletion_generation(deletion_generation)

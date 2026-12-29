@@ -1113,6 +1113,10 @@ impl FjallStore {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    pub(crate) async fn last_applied(&self) -> Option<LogId<RNodeId>> {
+        self.inner.state.lock().await.last_applied
+    }
+
     pub async fn is_initialized(&self) -> bool {
         let s = self.inner.state.lock().await;
         s.vote.is_some() || s.last_applied.is_some()
@@ -1357,7 +1361,7 @@ impl FjallStore {
     /// openraft `append` trait method (which acks the flush callback
     /// after this returns) and unit tests (which can't construct the
     /// crate-private `LogFlushed`).
-    fn append_entries_durable(
+    pub(crate) fn append_entries_durable(
         &self,
         entries: impl IntoIterator<Item = Entry<TypeConfig>>,
     ) -> Result<(), StorageError<RNodeId>> {

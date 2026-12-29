@@ -237,13 +237,14 @@ happens to die while others are being stopped is still reported as
 
 ## Destructive re-initialization (P7)
 
-Four operations replace state a running cluster depends on:
+Five operations replace state a running cluster depends on:
 
 | Operation | Replaces | Needs the runtime stopped |
 |---|---|---|
 | `reinit rotate-admin-token` | `pki/admin.token` (a new one is written at once; the running apiserver keeps the old until it boots again) | no |
 | `reinit reseed-pki --sa-key keep\|rotate` | the cluster seed, and the CA and admin credential derived from it (`PkiFile::seed_derived`); `sa.key` with `rotate` | yes |
 | `reinit wipe-store --scope store_only\|store_and_node_local` | the store; with `store_and_node_local`, every node-local area (`Area::node_local`) | yes |
+| `reinit stand-alone --gone '["b","c"]'` | the list of members: this voter alone. Every other voter is named by a person as gone for good; one that answers makes it `precondition_failed`. The attic gets a copy of the store | yes |
 | `control rotate-identity` | the control identity's key; the remote listener presents the new one from the next handshake, with no restart | no |
 
 **The handshake** (`engenho-runtime/src/control/confirm.rs`). `engenho ctl`

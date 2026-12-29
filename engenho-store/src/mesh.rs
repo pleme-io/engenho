@@ -149,6 +149,7 @@ impl StoreBackend {
         Standing {
             named: known.membership().get_node(&node).is_some(),
             as_of: known.log_id().map(|at| at.index),
+            in_term: known.log_id().map(|at| at.leader_id.term),
         }
     }
 
@@ -508,7 +509,7 @@ pub struct StoreMesh {
     listening: std::sync::Mutex<Option<Listening>>,
     heard: std::sync::Mutex<Looks>,
     /// Where the newest list that named this member stands.
-    named: std::sync::Mutex<Option<u64>>,
+    named: std::sync::Mutex<Option<Standing>>,
     guard: std::sync::OnceLock<Arc<dyn Guard>>,
 }
 
@@ -686,7 +687,7 @@ impl StoreMesh {
                 Some(comeback::mark_of(&path)),
             )
         } else {
-            let known = store.membership().await;
+            let known = store.newest_members().await?;
             let voters: std::collections::BTreeSet<_> = known.voter_ids().collect();
             let others: BTreeMap<_, _> = known
                 .nodes()
@@ -1157,25 +1158,30 @@ impl StoreMesh {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if mine.named {
-                *named = mine.as_of;
+                *named = Some(mine);
             }
             *named
         };
         let Some(named) = named else {
             return false;
         };
-        let without_me =
-            |said: Standing| !said.named && said.as_of.is_some_and(|as_of| as_of > named);
+        let without_me = |said: Standing| !said.named && said.newer_than(named);
         if without_me(mine) {
             return true;
         }
-        for (node, addr) in light_road::members_but(&self.raft, self.node_id) {
-            let asked = self.router.standing(node, addr, self.node_id);
-            if let Ok(Ok(said)) = tokio::time::timeout(ANSWERED_WITHIN, asked).await {
-                return without_me(said);
-            }
-        }
-        false
+        // One may know what the others do not: a system that was made whole
+        // again from one member left all of them behind.
+        let asked = light_road::members_but(&self.raft, self.node_id)
+            .into_iter()
+            .map(|(node, addr)| {
+                let asked = self.router.standing(node, addr, self.node_id);
+                tokio::time::timeout(ANSWERED_WITHIN, asked)
+            });
+        futures::future::join_all(asked)
+            .await
+            .into_iter()
+            .filter_map(|said| said.ok()?.ok())
+            .any(without_me)
     }
 
     /// Replicate `cmd` and return what the state machine did with it.

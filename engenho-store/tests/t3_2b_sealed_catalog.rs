@@ -72,6 +72,9 @@ const DECLARED: &[(&str, &str, Bound)] = &[
     ("InMemoryStore", "list_page_at_revision", Bound::Page),
     ("FjallStore", "list_at_revision", Bound::Scope),
     ("FjallStore", "list_page_at_revision", Bound::Page),
+    // Who the members are, and how far the log goes.
+    ("FjallStore", "alone", Bound::NotTheCatalog),
+    ("FjallStore", "stand_alone", Bound::NotTheCatalog),
     // Hit counts per `ImageInconsistency` kind: bounded by that enum.
     ("StoreMesh", "image_tripwire", Bound::NotTheCatalog),
     ("FjallStore", "image_tripwire", Bound::NotTheCatalog),

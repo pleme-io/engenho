@@ -587,7 +587,7 @@ def rungs()
       owes: 1,
       gives: "pods on two machines are one system to each other"
     },
-    {name: :leave, owes: 5, gives: "machines come and go and nothing is lost"},
+    {name: :leave, owes: 4, gives: "machines come and go and nothing is lost"},
     {
       name: :breathe,
       owes: 14,
@@ -1028,12 +1028,6 @@ def owed()
         "a volume follows its pod to another machine",
         "Attach and detach are called, and one machine at a time holds a disk.",
         ["what is held is changed only under its newest number"]
-      ],
-      [
-        :leave,
-        "one surviving voter is made the whole by a person's word",
-        "The others are shut out first, and what may be lost is told.",
-        []
       ],
       [
         :leave,

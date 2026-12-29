@@ -49,7 +49,9 @@ use super::machine::{
     DaemonLifecycle, ExitIntent, FailureReport, Lifecycle, LifecycleEffect, LifecycleEvent,
     LifecycleState, PendingApply, Refused, RefusedBecause, RetryClass, StoreOutcome,
 };
+use crate::alone::Told;
 use crate::boot::{BootKind, BootPhase, BootProgress, BootRecorder, FailureClass, Timestamp};
+use crate::boot_config::BootConfig;
 use crate::child::{Child, ChildState, DeadChild, Death, DeathCause, RespawnError, Respawned};
 use crate::control::apply::ApplyEffect;
 use crate::control::overrides::OverrideStore;
@@ -281,6 +283,13 @@ enum Request {
         epoch: Option<u64>,
         reply: oneshot::Sender<Result<MovedAside, ReinitRefused>>,
     },
+    StandAlone {
+        boot: Box<BootConfig>,
+        gone: Vec<String>,
+        epoch: u64,
+        go: bool,
+        reply: oneshot::Sender<Result<Told, ReinitRefused>>,
+    },
 }
 
 /// Why the supervisor did not re-initialize ([`SupervisorHandle::reinit`]).
@@ -300,6 +309,9 @@ pub enum ReinitRefused {
     /// Something still holds the store.
     #[error("the store is held: {0}")]
     StoreHeld(String),
+    /// What the person said is not so.
+    #[error("{0}")]
+    NotTrue(String),
     /// It ran and failed; the data directory is as the reason says.
     #[error("{0}")]
     Failed(String),
@@ -624,6 +636,33 @@ impl SupervisorHandle {
         answer.await.map_err(|_| RestartChildError::Gone)?
     }
 
+    /// Tell what it costs to make this machine the whole system once the
+    /// voters in `gone` are gone for good, and with `go` do it.
+    ///
+    /// # Errors
+    ///
+    /// [`ReinitRefused`].
+    pub(crate) async fn stand_alone(
+        &self,
+        boot: BootConfig,
+        gone: Vec<String>,
+        epoch: u64,
+        go: bool,
+    ) -> Result<Told, ReinitRefused> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::StandAlone {
+                boot: Box::new(boot),
+                gone,
+                epoch,
+                go,
+                reply,
+            })
+            .await
+            .map_err(|_| ReinitRefused::Gone)?;
+        answer.await.map_err(|_| ReinitRefused::Gone)?
+    }
+
     /// Re-initialize the data directory ([`Reinit`]): only while the runtime
     /// is stopped in `epoch` when the operation needs it stopped, with the
     /// store's lock held throughout. The caller has checked the confirmation.
@@ -892,6 +931,9 @@ impl Supervisor {
                     Some(Request::RestartChild { child, reply }) => {
                         let _ = reply.send(self.restart_child(child).await);
                     }
+                    Some(Request::StandAlone { boot, gone, epoch, go, reply }) => {
+                        let _ = reply.send(self.stand_alone(&boot, &gone, epoch, go).await);
+                    }
                     Some(request) => self.on_request(request),
                     None => requests_open = false,
                 },
@@ -952,7 +994,10 @@ impl Supervisor {
                 let _ = reply.send(self.reinit(reinit, epoch, at));
             }
             // Answered by the loop, which awaits the runtime.
-            Request::Inspect(_) | Request::Reconfigure { .. } | Request::RestartChild { .. } => {}
+            Request::Inspect(_)
+            | Request::Reconfigure { .. }
+            | Request::RestartChild { .. }
+            | Request::StandAlone { .. } => {}
         }
     }
 
@@ -1092,6 +1137,32 @@ impl Supervisor {
             operation: reinit.op(),
         });
         Ok(moved)
+    }
+
+    /// Tell what it costs to make this machine the whole system, and with
+    /// `go` do it: in the loop, as [`Self::reinit`].
+    async fn stand_alone(
+        &self,
+        boot: &BootConfig,
+        gone: &[String],
+        epoch: u64,
+        go: bool,
+    ) -> Result<Told, ReinitRefused> {
+        // Opening the store takes its lock; this one only asks if it is free.
+        drop(self.resting_in(Some(epoch))?);
+        if !go {
+            return crate::alone::told(boot, gone)
+                .await
+                .map_err(ReinitRefused::NotTrue);
+        }
+        let done = crate::alone::make_whole(boot, gone, Timestamp::now())
+            .await
+            .map_err(ReinitRefused::NotTrue)?;
+        warn!(costs = ?done.costs, "this machine is the whole system now, by a person's word");
+        self.events.push(DaemonEvent::ReinitExecuted {
+            operation: ReinitOp::StandAlone,
+        });
+        Ok(done)
     }
 
     /// The runtime rests — stopped, or its boot failed, with nothing booting

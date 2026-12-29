@@ -116,7 +116,12 @@ impl SnapshotEnv for HostSnapshotEnv {
 
 /// Recursive directory copy. `std::fs` has no recursive copy, and shelling out
 /// to `cp -r` is banned (★ NO SHELL) — this is the typed equivalent.
-fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+/// Copy a directory with everything in it.
+///
+/// # Errors
+///
+/// The first entry that is not read or written.
+pub fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;

@@ -23,8 +23,8 @@ use engenho_apiserver::PkiFile;
 use crate::boot::Timestamp;
 use crate::layout::Area;
 
-/// Every confirm-gated operation, by name: the three here, and rotating the
-/// control identity, which the control server runs.
+/// Every confirm-gated operation, by name: the three here, rotating the
+/// control identity, which the control server runs, and standing alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReinitOp {
     /// [`Reinit::RotateAdminToken`].
@@ -35,6 +35,8 @@ pub enum ReinitOp {
     WipeStore,
     /// A new control identity key.
     RotateControlIdentity,
+    /// One voter made the whole system ([`crate::alone`]).
+    StandAlone,
 }
 
 impl ReinitOp {
@@ -46,6 +48,7 @@ impl ReinitOp {
             Self::ReseedPki => "reseed_pki",
             Self::WipeStore => "wipe_store",
             Self::RotateControlIdentity => "rotate_control_identity",
+            Self::StandAlone => "stand_alone",
         }
     }
 }
@@ -236,7 +239,7 @@ fn put_back(data_dir: &Path, attic: &Path, moved: &[PathBuf]) -> bool {
     failed == 0
 }
 
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)?;
     #[cfg(unix)]
     {

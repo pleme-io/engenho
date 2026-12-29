@@ -744,6 +744,33 @@ paths:
         "422": {$ref: "#/components/responses/Refused"}
         "503": {$ref: "#/components/responses/Blind"}
 
+  /v1/reinit/membership:
+    post:
+      operationId: standAlone
+      tags: [reinit]
+      summary: Make this voter the whole system once every other voter is gone for good.
+      x-engenho-authority: destructive
+      x-engenho-sensitive: false
+      x-engenho-confirm: stand_alone
+      x-engenho-cli: {resource: reinit, verb: stand-alone}
+      parameters:
+        - $ref: "#/components/parameters/ConfirmationHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/StandAloneExecute"}
+      responses:
+        "200":
+          description: The re-initialization.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ReinitReport"}
+        "403": {$ref: "#/components/responses/Refused"}
+        "409": {$ref: "#/components/responses/Refused"}
+        "422": {$ref: "#/components/responses/Refused"}
+        "503": {$ref: "#/components/responses/Blind"}
+
   # ── stream ────────────────────────────────────────────────────────────────
   /v1/events:
     get:
@@ -1112,7 +1139,7 @@ components:
     ReinitOp:
       type: string
       description: Every confirm-gated operation.
-      enum: [rotate_admin_token, reseed_pki, wipe_store, rotate_control_identity]
+      enum: [rotate_admin_token, reseed_pki, wipe_store, rotate_control_identity, stand_alone]
     SaKeyAction:
       type: string
       enum: [keep, rotate]
@@ -2016,6 +2043,14 @@ components:
           required: [operation]
           properties:
             operation: {type: string, enum: [rotate_control_identity]}
+        - type: object
+          required: [operation, gone]
+          properties:
+            operation: {type: string, enum: [stand_alone]}
+            gone:
+              description: Every other voter, by its node's name.
+              type: array
+              items: {type: string}
     ConfirmationRequest:
       type: object
       required: [request]
@@ -2097,6 +2132,15 @@ components:
       properties:
         confirm_phrase: {type: string}
         scope: {$ref: "#/components/schemas/WipeScope"}
+    StandAloneExecute:
+      type: object
+      required: [confirm_phrase, gone]
+      properties:
+        confirm_phrase: {type: string}
+        gone:
+          description: Every other voter, by its node's name. None may ever run again.
+          type: array
+          items: {type: string}
     RotateControlIdentityExecute:
       type: object
       required: [confirm_phrase]

@@ -134,6 +134,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 mod aggregation;
+pub(crate) mod alone;
 pub mod boot;
 pub mod census;
 mod cluster_dns;

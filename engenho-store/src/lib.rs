@@ -95,6 +95,7 @@
 // than a quiet way to hand the whole catalog and its replay ring back out.
 #![deny(private_interfaces)]
 
+mod alone;
 pub mod at_rest;
 mod clock;
 mod comeback;
@@ -143,7 +144,9 @@ mod watch_history;
 #[cfg(test)]
 mod catalog_tests;
 
+pub use alone::Alone;
 pub use at_rest::{KEY_FILE, KEYS_DIR_SUFFIX, KeyId, SealFault, SealWrites, keys_dir_for};
+pub use comeback::is_being_filled;
 pub use command::{
     ApplySemantics, DeletionGeneration, LoggedCommand, Reason, ResourceCommand, ResourceOp,
 };
@@ -169,7 +172,7 @@ pub use patch_apply::{
     list_element_key, strategic_merge,
 };
 pub use peer_table::{Peer, PeerTable, PeerTableError};
-pub use quic_network::{MeshAddr, QuicMeshError, QuicRouter};
+pub use quic_network::{MeshAddr, QuicMeshError, QuicRouter, up_among};
 pub use read::{ReadConsistency, ReadRefused};
 pub use records::{StoreOptions, StoreShape};
 pub use resource::{ListScope, ResourceKey, ResourceValue};

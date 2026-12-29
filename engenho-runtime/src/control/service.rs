@@ -28,8 +28,8 @@ use engenho_control_types::ops::{
     ListConfigLeavesRequest, ListConfigOverridesRequest, ListEventsRequest, ListKubeconfigsRequest,
     ListLogsRequest, PublishKubeconfigRequest, ReloadConfigRequest, ReseedPkiRequest,
     RestartChildRequest, RestartRuntimeRequest, RetryBootRequest, RotateAdminTokenRequest,
-    RotateControlIdentityRequest, SetConfigLeafRequest, StartRuntimeRequest, StopRuntimeRequest,
-    UnsetConfigLeafRequest, WipeStoreRequest,
+    RotateControlIdentityRequest, SetConfigLeafRequest, StandAloneRequest, StartRuntimeRequest,
+    StopRuntimeRequest, UnsetConfigLeafRequest, WipeStoreRequest,
 };
 use engenho_control_types::types::{self, BlindReason, RefusalReason};
 use engenho_control_types::{
@@ -195,7 +195,8 @@ impl DaemonControl {
             | O::RotateAdminToken
             | O::ReseedPki
             | O::WipeStore
-            | O::RotateControlIdentity => true,
+            | O::RotateControlIdentity
+            | O::StandAlone => true,
         }
     }
 
@@ -1260,7 +1261,7 @@ impl EngenhoControl for DaemonControl {
         by: &Principal,
         req: CreateConfirmationRequest,
     ) -> Result<types::Challenge, ControlError> {
-        self.prepare(by, &req.body.request)
+        self.prepare(by, &req.body.request).await
     }
 
     async fn cancel_confirmation(
@@ -1310,6 +1311,23 @@ impl EngenhoControl for DaemonControl {
     ) -> Result<types::ReinitReport, ControlError> {
         let request = types::ReinitRequest::WipeStore {
             scope: req.body.scope,
+        };
+        self.execute(
+            by,
+            &req.engenho_confirmation,
+            &request,
+            &req.body.confirm_phrase,
+        )
+        .await
+    }
+
+    async fn stand_alone(
+        &self,
+        by: &Principal,
+        req: StandAloneRequest,
+    ) -> Result<types::ReinitReport, ControlError> {
+        let request = types::ReinitRequest::StandAlone {
+            gone: req.body.gone,
         };
         self.execute(
             by,

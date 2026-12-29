@@ -475,6 +475,11 @@ def promises()
         "The leader chooses on what is seen of each: in another place first, then no machine its cloud may take back, then the one longest ready."
       ],
       [
+        :engenho,
+        "one surviving voter is made the whole when a person says so",
+        "The person names every other voter as gone for good, and one that answers makes it no. The others are shut out first, what may be lost is told, and one that comes back is told it was let go."
+      ],
+      [
         :truth,
         "a new rule is written only when every member can read it",
         "Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place."

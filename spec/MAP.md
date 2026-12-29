@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 83 | 122 | 7 | 0 |
+| 84 | 121 | 7 | 0 |
 
 ```mermaid
 flowchart LR
@@ -304,7 +304,7 @@ flowchart TD
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 9<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
-  leave["leave · 5<br/>machines come and go and nothing is lost"]
+  leave["leave · 4<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   warm["warm · 5<br/>room is ready before it is needed"]
   renew["renew · 4<br/>a chart changes what machines are made of"]
@@ -419,7 +419,6 @@ flowchart TD
 
 - ⚪ **every duty is taken up by any engenho and none is given by name**. When one goes quiet, another holds its duties within a declared time.
 - ⚪ **a volume follows its pod to another machine**. Attach and detach are called, and one machine at a time holds a disk.
-- ⚪ **one surviving voter is made the whole by a person's word**. The others are shut out first, and what may be lost is told.
 - ⚪ **a leader that was replaced can change nothing outside**. What it asks of a cloud or a disk carries a number the newer leader has passed.
 - ⚪ **a machine that left can open no new secret**. The key is changed when it goes.
 
@@ -776,6 +775,7 @@ Each is held by a test of the same name.
 | engenho | Every machine of three is replaced in turn; reads, writes, a watch and requests to a Service from every machine go on through all of it, and the record of each is read at the end. |
 | engenho | Three machines hear nothing of each other for longer than any lease lasts: none writes, none takes the silence for a goodbye, and afterwards they are the same members with the same seats. |
 | engenho | The leader chooses on what is seen of each: in another place first, then no machine its cloud may take back, then the one longest ready. |
+| engenho | The person names every other voter as gone for good, and one that answers makes it no. The others are shut out first, what may be lost is told, and one that comes back is told it was let go. |
 | truth | Members say how much of the history they read; a leader writes no more than the oldest does, and once more is written an older one is given no place. |
 | truth | A read of the newest asks the majority; any other carries its age, and says so in words once it is old. |
 | hands | It shows every object, so only a certificate of this system whose holder may read everything comes through. |

@@ -220,6 +220,12 @@ pub(crate) fn mark_of(store: &Path) -> PathBuf {
     beside(store, ".filling")
 }
 
+/// Whether the store at this path lost what it held and waits to be filled.
+#[must_use]
+pub fn is_being_filled(store: &Path) -> bool {
+    mark_of(store).exists()
+}
+
 pub(crate) fn read_mark(store: &Path) -> std::io::Result<Option<Others>> {
     match std::fs::read(mark_of(store)) {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),

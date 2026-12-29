@@ -517,6 +517,56 @@ impl QuicRouter {
     }
 }
 
+/// Which of the members at these addresses still answer under their key.
+///
+/// # Errors
+///
+/// An address or this member's own key is not usable.
+pub async fn up_among(
+    identity: &KeyMaterial,
+    members: &std::collections::BTreeMap<RaftNodeId, String>,
+) -> Result<Vec<RaftNodeId>, QuicMeshError> {
+    let asked = members.iter().map(async |(member, addr)| {
+        let up = is_up(identity, addr).await?;
+        Ok::<_, QuicMeshError>(up.then_some(*member))
+    });
+    let said: Result<Vec<_>, _> = futures::future::join_all(asked).await.into_iter().collect();
+    Ok(said?.into_iter().flatten().collect())
+}
+
+/// Whether something at the pinned address `addr` still shows its key.
+///
+/// # Errors
+///
+/// The address or this member's own key is not usable.
+async fn is_up(identity: &KeyMaterial, addr: &str) -> Result<bool, QuicMeshError> {
+    let at: MeshAddr = addr
+        .parse()
+        .map_err(|e| QuicMeshError::Join(format!("{addr}: {e}")))?;
+    let mut tls = pin::client_config_admitting(identity, Arc::new(Anyone))?;
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    let crypto = QuicClientConfig::try_from(tls).map_err(|e| QuicMeshError::Tls(e.to_string()))?;
+    let from = match at.socket {
+        SocketAddr::V4(_) => SocketAddr::from(([0, 0, 0, 0], 0)),
+        SocketAddr::V6(_) => SocketAddr::from(([0u16; 8], 0)),
+    };
+    let endpoint = quinn::Endpoint::client(from)
+        .map_err(|source| QuicMeshError::Bind { addr: from, source })?;
+    let dialled = endpoint
+        .connect_with(
+            quinn::ClientConfig::new(Arc::new(crypto)),
+            at.socket,
+            pin::CERT_NAME,
+        )
+        .map_err(|e| QuicMeshError::Join(e.to_string()))?;
+    let up = match tokio::time::timeout(ASK_TTL, dialled).await {
+        Ok(Ok(conn)) => at.pin.is_none() || presented(&conn) == at.pin,
+        Ok(Err(_)) | Err(_) => false,
+    };
+    endpoint.close(0u32.into(), b"asked");
+    Ok(up)
+}
+
 fn peer_of(node_id: RaftNodeId, addr: &str) -> Option<Peer> {
     let addr: MeshAddr = addr.parse().ok()?;
     Some(Peer {

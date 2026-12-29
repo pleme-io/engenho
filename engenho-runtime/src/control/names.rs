@@ -126,6 +126,7 @@ pub const fn reinit_op_to_wire(op: ReinitOp) -> types::ReinitOp {
         ReinitOp::ReseedPki => types::ReinitOp::ReseedPki,
         ReinitOp::WipeStore => types::ReinitOp::WipeStore,
         ReinitOp::RotateControlIdentity => types::ReinitOp::RotateControlIdentity,
+        ReinitOp::StandAlone => types::ReinitOp::StandAlone,
     }
 }
 

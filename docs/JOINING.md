@@ -110,6 +110,30 @@ Proof: `a_machine_that_vanishes_gives_its_pods_back` and
 `whoever_deletes_a_dead_machine_frees_what_only_it_could_run` in
 `engenho/tests/joins_a_system.rs`.
 
+## Lose most
+
+Fewer than half of the voters are left, and the others are gone for good. The
+system takes no write until a person says so, on one voter that is left:
+
+```bash
+engenho ctl runtime stop
+engenho ctl reinit stand-alone --gone '["two","three"]'
+engenho ctl runtime start
+```
+
+| | |
+| --- | --- |
+| Before it asks for your word | it tells what may be lost: everything the others agreed on after the revision it holds |
+| A voter you did not name | ❌ refused, and it lists them |
+| A voter that still answers | ❌ refused: stop it for good first |
+| A voter that runs and cannot be reached | 🔴 nothing here can see it. Two systems go on until it hears this one |
+| One that comes back later | ✅ it is told it was let go, stops its pods and ends |
+| The old store | ✅ copied to `control/attic/stand_alone-<time>/` |
+| After it | delete the Nodes of the others, then let new machines join |
+
+Proof: `one_surviving_voter_is_made_the_whole_when_a_person_says_so` in
+`engenho/tests/joins_a_system.rs`.
+
 ## Replace one
 
 Give the new machine `cluster.shared.replaces: <node name of the old one>`. It

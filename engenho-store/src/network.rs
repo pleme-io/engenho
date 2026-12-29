@@ -55,6 +55,20 @@ pub struct Standing {
     pub named: bool,
     /// Where in the history that list stands. `None` when it knows no list.
     pub as_of: Option<u64>,
+    /// The term that list was made in. A member older than this says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_term: Option<u64>,
+}
+
+impl Standing {
+    /// Whether its list is newer than the one `other` speaks of.
+    #[must_use]
+    pub fn newer_than(self, other: Self) -> bool {
+        match (self.in_term, other.in_term) {
+            (Some(mine), Some(theirs)) if mine != theirs => self.as_of.is_some() && mine > theirs,
+            _ => self.as_of > other.as_of,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

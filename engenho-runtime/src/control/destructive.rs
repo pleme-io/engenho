@@ -17,6 +17,7 @@ use super::confirm::{
 };
 use super::reinit::{self, Reinit, SaKey, WipeScope};
 use super::service::{DaemonControl, internal};
+use crate::alone::Told;
 use crate::boot::Timestamp;
 use crate::boot_config::BootConfig;
 use crate::layout::Area;
@@ -31,17 +32,24 @@ const NEXT_RESEED: &str = "start the runtime (`engenho ctl runtime start`): it m
      old CA needs the new kubeconfig";
 const NEXT_WIPE: &str = "start the runtime (`engenho ctl runtime start`): its next boot is a \
      first boot, over an empty store";
+const NEXT_ALONE: &str = "start the runtime (`engenho ctl runtime start`): it leads alone; then \
+     delete the Nodes of the machines that are gone, and let new ones join";
 
 impl DaemonControl {
     /// `reinit prepare`: bind a challenge to `request` as things are now.
-    pub(super) fn prepare(
+    pub(super) async fn prepare(
         &self,
         by: &Principal,
         request: &types::ReinitRequest,
     ) -> Result<types::Challenge, ControlError> {
         let binding = self.binding(by, request)?;
         let bound = binding.to_wire().map_err(internal)?;
-        let blast_radius = self.blast_radius(request);
+        let blast_radius = match (request, binding.epoch) {
+            (types::ReinitRequest::StandAlone { gone }, EpochBound::Stopped(epoch)) => {
+                self.alone(gone, epoch, false).await?.costs
+            }
+            _ => self.blast_radius(request),
+        };
         let issued = self
             .confirmations
             .issue(binding, Utc::now())
@@ -93,9 +101,14 @@ impl DaemonControl {
         let at = Timestamp::now();
         // Each announces itself on the event stream: the supervisor the
         // data-directory operations it runs, this the identity rotation.
-        let (attic, stale, next) = match to_domain(request) {
-            Some(op) => self.reinitialize(op, now.epoch).await?,
-            None => self.rotate_identity(at)?,
+        let (attic, stale, next) = match (request, to_domain(request), now.epoch) {
+            (_, Some(op), epoch) => self.reinitialize(op, epoch).await?,
+            (types::ReinitRequest::StandAlone { gone }, None, EpochBound::Stopped(epoch)) => {
+                let done = self.alone(gone, epoch, true).await?;
+                let attic = done.attic.unwrap_or_default();
+                (attic, Vec::new(), NEXT_ALONE.to_owned())
+            }
+            _ => self.rotate_identity(at)?,
         };
         Ok(types::ReinitReport {
             operation: bound.operation,
@@ -104,6 +117,16 @@ impl DaemonControl {
             stale_kubeconfigs: stale,
             next,
         })
+    }
+
+    async fn alone(&self, gone: &[String], epoch: u64, go: bool) -> Result<Told, ControlError> {
+        let boot = BootConfig::read(&self.effective()?.config)
+            .map_err(|e| ControlError::refused(RefusalReason::ConfigRejected, e.to_string()))?;
+        self.p
+            .supervisor
+            .stand_alone(boot, gone.to_vec(), epoch, go)
+            .await
+            .map_err(|err| reinit_refusal(&err))
     }
 
     async fn reinitialize(
@@ -181,7 +204,8 @@ impl DaemonControl {
     ) -> Result<Binding, ControlError> {
         let snapshot = self.snapshot();
         let (cluster_name, node_name) = self.names(&snapshot)?;
-        let needs_stopped = to_domain(request).is_some_and(Reinit::needs_stopped);
+        let needs_stopped = matches!(request, types::ReinitRequest::StandAlone { .. })
+            || to_domain(request).is_some_and(Reinit::needs_stopped);
         let epoch = if needs_stopped {
             if !resting(&snapshot.lifecycle) {
                 return Err(ControlError::refused_with(
@@ -285,6 +309,7 @@ impl DaemonControl {
                 }
                 lines
             }
+            types::ReinitRequest::StandAlone { .. } => Vec::new(),
             types::ReinitRequest::RotateControlIdentity => {
                 let pin = self
                     .p
@@ -316,8 +341,8 @@ const fn resting(lifecycle: &LifecycleState) -> bool {
     )
 }
 
-/// The data-directory operation `request` names; `None` for the control
-/// identity, which is not one.
+/// The data-directory operation `request` names; `None` for one that moves
+/// nothing out of it.
 const fn to_domain(request: &types::ReinitRequest) -> Option<Reinit> {
     match request {
         types::ReinitRequest::RotateAdminToken => Some(Reinit::RotateAdminToken),
@@ -333,7 +358,9 @@ const fn to_domain(request: &types::ReinitRequest) -> Option<Reinit> {
                 types::WipeScope::StoreAndNodeLocal => WipeScope::StoreAndNodeLocal,
             },
         }),
-        types::ReinitRequest::RotateControlIdentity => None,
+        types::ReinitRequest::RotateControlIdentity | types::ReinitRequest::StandAlone { .. } => {
+            None
+        }
     }
 }
 
@@ -344,6 +371,7 @@ pub(super) const fn op_of(request: &types::ReinitRequest) -> types::ReinitOp {
         types::ReinitRequest::ReseedPki { .. } => types::ReinitOp::ReseedPki,
         types::ReinitRequest::WipeStore { .. } => types::ReinitOp::WipeStore,
         types::ReinitRequest::RotateControlIdentity => types::ReinitOp::RotateControlIdentity,
+        types::ReinitRequest::StandAlone { .. } => types::ReinitOp::StandAlone,
     }
 }
 
@@ -389,6 +417,9 @@ fn reinit_refusal(err: &ReinitRefused) -> ControlError {
             because,
             vec![PREPARE.to_owned()],
         ),
+        ReinitRefused::NotTrue(_) => {
+            ControlError::refused(RefusalReason::PreconditionFailed, because)
+        }
         ReinitRefused::StoreHeld(_) => ControlError::refused(RefusalReason::LifecycleBusy, because),
         ReinitRefused::Failed(_) => ControlError::blind(BlindReason::IoError, because),
         ReinitRefused::Gone => ControlError::blind(BlindReason::Internal, because),

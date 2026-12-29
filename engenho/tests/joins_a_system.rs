@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod common;
-use common::{Daemon, ctl_json, ctl_until, free_address};
+use common::{Daemon, ctl, ctl_json, ctl_until, free_address};
 
 const PATIENCE: Duration = Duration::from_secs(90);
 const MAPS: &str = "/api/v1/namespaces/default/configmaps";
@@ -547,24 +547,26 @@ fn a_machine_that_leaves_is_drained_first_and_forgotten_after() {
         placed(&one) == [daemons[0].clone(), on_one.clone(), on_one]
     });
 
-    let left = |member: &Member| {
-        let shown = ctl_until(&member.socket, &["runtime", "show"], PATIENCE, |shown| {
-            shown["lifecycle"]["state"] == "failed"
-        });
-        assert!(
-            shown.to_string().contains("let go by the system"),
-            "{shown}"
-        );
-    };
-    left(&two);
+    until_it_left(&two);
     let mesh = two.mesh;
     two.stop();
     let keys = serde_json::json!({ "claim_path": root.path().join("two").join("claim") });
     let again = Member::spawn(root.path(), "two", mesh, &[at], &keys);
-    left(&again);
+    until_it_left(&again);
     drop(again);
     one.make(MAPS, &config_map("one-serves-on"));
     one.stop();
+}
+
+/// Its daemon stays and says that the machine was let go.
+fn until_it_left(member: &Member) {
+    let shown = ctl_until(&member.socket, &["runtime", "show"], PATIENCE, |shown| {
+        shown["lifecycle"]["state"] == "failed"
+    });
+    assert!(
+        shown.to_string().contains("let go by the system"),
+        "{shown}"
+    );
 }
 
 /// Which machines vote, as `member` reads it off their Nodes. One that nothing
@@ -707,6 +709,95 @@ fn the_last_machine_that_holds_the_systems_key_stays() {
     for member in [one, two, three] {
         member.stop();
     }
+}
+
+fn stand_alone(member: &Member, gone: &[&str]) -> Result<serde_json::Value, String> {
+    let gone = serde_json::json!(gone).to_string();
+    let phrase = "two-of-the-shipped";
+    let args = [
+        "--json",
+        "reinit",
+        "stand-alone",
+        "--gone",
+        &gone,
+        "--confirm-phrase",
+        phrase,
+    ];
+    let out = ctl(&member.socket, &args);
+    if out.status.success() {
+        return Ok(serde_json::from_slice(&out.stdout).expect("a report"));
+    }
+    Err(String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn one_surviving_voter_is_made_the_whole_when_a_person_says_so() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let root = root.path();
+    engenho_apiserver::load_or_generate_ca(root).expect("the system's CA");
+    let at = free_address();
+    let one = Member::start(root, "one", at, &[]);
+    let two = Member::start(root, "two", free_address(), &[at]);
+    let three = Member::start(root, "three", free_address(), &[at]);
+    until_seats(&one, &[("one", true), ("two", true), ("three", true)]);
+    one.make(MAPS, &config_map("all-agreed"));
+    let (at_two, at_three) = (two.mesh, three.mesh);
+    drop((two, three));
+
+    let rests = |member: &Member, state: &str| {
+        ctl_until(&member.socket, &["runtime", "show"], PATIENCE, |shown| {
+            shown["lifecycle"]["state"] == state
+        });
+    };
+    ctl_json(&one.socket, &["runtime", "stop"]);
+    rests(&one, "stopped");
+    let refused = stand_alone(&one, &["two"]).expect_err("three was not named");
+    assert!(refused.contains("every other voter"), "{refused}");
+
+    let pki = engenho_apiserver::PkiFile::dir(root);
+    let keys = serde_json::json!({
+        "ca_cert_path": pki.join("ca.crt"),
+        "ca_key_path": pki.join("ca.key"),
+    });
+    let two = Member::spawn(root, "two", at_two, &[at], &keys);
+    until("two is seen to be up", || {
+        stand_alone(&one, &["two", "three"])
+            .expect_err("nothing is done while one of them may answer")
+            .contains("two answers")
+    });
+    drop(two);
+
+    let shown = ctl_json(
+        &one.socket,
+        &[
+            "reinit",
+            "prepare",
+            "--request",
+            &serde_json::json!({"operation": "stand_alone", "gone": ["two", "three"]}).to_string(),
+        ],
+    );
+    let told = shown["blast_radius"].to_string();
+    assert!(told.contains("is lost"), "{told}");
+    let done = stand_alone(&one, &["three", "two"]).expect("nobody answers");
+    let kept = PathBuf::from(done["attic_path"].as_str().expect("a copy"));
+    assert!(kept.join("store").exists(), "{done}");
+
+    ctl_json(&one.socket, &["runtime", "start"]);
+    rests(&one, "running");
+    until_writes(&one, "it-goes-on-alone");
+    one.sees(&[MAPS, "/all-agreed"].concat());
+    assert_eq!(seats(&one).get("one"), Some(&true));
+
+    let back = [("two", at_two), ("three", at_three)]
+        .map(|(name, mesh)| Member::spawn(root, name, mesh, &[at], &keys));
+    back.iter().for_each(until_it_left);
+    one.make(MAPS, &config_map("and-stays-so"));
+    for name in ["two", "three"] {
+        let_go(&one, name);
+        until_gone(&one, name);
+    }
+    until_seats(&one, &[("one", true)]);
+    one.stop();
 }
 
 /// Everything the far side sends once a request for `path` was upgraded.
