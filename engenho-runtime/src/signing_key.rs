@@ -28,6 +28,21 @@ pub(crate) struct Grant {
     pub proof: String,
 }
 
+#[cfg(test)]
+impl Grant {
+    pub(crate) fn signed(founding: &SigningKey, id: &str, key: &str, until: &str) -> Self {
+        use ed25519_dalek::Signer as _;
+        let mut grant = Self {
+            key: key.into(),
+            until: until.into(),
+            proof: String::new(),
+        };
+        let proof = founding.sign(statement(id, &grant).as_bytes());
+        grant.proof = B64.encode(proof.to_bytes());
+        grant
+    }
+}
+
 /// What the founding key signs.
 fn statement(id: &str, grant: &Grant) -> String {
     ["engenho.io/v1 signer", id, &grant.key, &grant.until, ""].join("\n")
@@ -50,6 +65,22 @@ fn ended(grant: &Grant, now: DateTime<Utc>) -> bool {
     DateTime::parse_from_rfc3339(&grant.until).map_or(true, |until| until <= now)
 }
 
+/// Whether the system `id` signs under this grant, or why not.
+pub(crate) fn stands(
+    id: &str,
+    founding: &VerifyingKey,
+    grant: &Grant,
+    now: DateTime<Utc>,
+) -> Result<(), &'static str> {
+    if !proven(id, founding, grant) {
+        return Err("the founding key did not sign this");
+    }
+    if ended(grant, now) {
+        return Err("it ended");
+    }
+    Ok(())
+}
+
 /// The key on the one line `openssl pkey -pubout` prints.
 pub(crate) fn read_line(line: &str) -> Result<VerifyingKey, String> {
     let der = B64.decode(line).map_err(|e| e.to_string())?;
@@ -69,6 +100,10 @@ pub(crate) struct Held {
 }
 
 impl Held {
+    pub(crate) fn into_current(self) -> Option<SigningKey> {
+        self.current
+    }
+
     pub(crate) fn place() -> ResourceKey {
         ResourceKey::namespaced("", "v1", "Secret", "kube-system", "system-signer")
     }
@@ -138,7 +173,7 @@ pub(crate) fn decide(
 ) -> Result<Decided, String> {
     let current = held.current.as_ref().map(line).transpose()?;
     let next = line(&held.next)?;
-    let good = |grant: &Grant| proven(id, founding, grant) && !ended(grant, now);
+    let good = |grant: &Grant| stands(id, founding, grant, now).is_ok();
     let in_use = |grant: &Grant| Some(&grant.key) == current.as_ref();
     let Some(declared) = declared else {
         return Ok(Decided {
@@ -198,15 +233,7 @@ mod tests {
     }
 
     fn sign(founding: &SigningKey, key: &str, until: &str) -> Grant {
-        use ed25519_dalek::Signer as _;
-        let mut grant = Grant {
-            key: key.into(),
-            until: until.into(),
-            proof: String::new(),
-        };
-        let proof = founding.sign(statement(ID, &grant).as_bytes());
-        grant.proof = B64.encode(proof.to_bytes());
-        grant
+        Grant::signed(founding, ID, key, until)
     }
 
     #[test]

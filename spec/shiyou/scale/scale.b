@@ -564,7 +564,7 @@ def rungs()
     },
     {
       name: :inception,
-      owes: 6,
+      owes: 5,
       gives: "a system starts from nothing, and a second is introduced to it"
     },
     {
@@ -683,12 +683,6 @@ def owed()
       ],
       [
         :inception,
-        "two systems are neighbours only when both say so",
-        "Each names the other and knows it by its key.",
-        []
-      ],
-      [
-        :inception,
         "a store that came back never gives a number or a uid twice",
         "It starts above every number it may have given, and a uid names the system that made it.",
         []
@@ -697,7 +691,7 @@ def owed()
         :inception,
         "a system taken out leaves nothing behind in the others",
         "Its offers, its key and its place are withdrawn.",
-        ["two systems are neighbours only when both say so"]
+        []
       ],
       [
         :bind,
@@ -751,10 +745,7 @@ def owed()
         :bind,
         "news is believed for its signature and not for its road",
         "Each system signs what it says, so any road will do.",
-        [
-          "engenho signs and checks news and the bus never holds the key",
-          "two systems are neighbours only when both say so"
-        ]
+        ["engenho signs and checks news and the bus never holds the key"]
       ],
       [
         :bind,
@@ -778,10 +769,7 @@ def owed()
         :bind,
         "each system has its own bus and none is the middle of all",
         "Neighbours link their buses; there is nothing everyone depends on.",
-        [
-          "the bus hears engenho only through its api",
-          "two systems are neighbours only when both say so"
-        ]
+        ["the bus hears engenho only through its api"]
       ],
       [
         :bind,
@@ -793,7 +781,7 @@ def owed()
         :bind,
         "a system tells its neighbour only what its policy lets out",
         "What is let in is chosen the same way, on the other side.",
-        ["two systems are neighbours only when both say so"]
+        []
       ],
       [
         :bind,
@@ -823,13 +811,13 @@ def owed()
         :bind,
         "news is told by its maker alone and never passed on",
         "So nothing can go round, and nothing held grows with systems that are far away.",
-        ["two systems are neighbours only when both say so"]
+        []
       ],
       [
         :bind,
         "what a neighbour costs does not grow with how many systems there are",
         "A system holds its own neighbours and what they offer, never a list of every system, so there may be any number.",
-        ["two systems are neighbours only when both say so"]
+        []
       ],
       [
         :bind,
@@ -844,7 +832,7 @@ def owed()
         :bind,
         "a silent neighbour is withdrawn and nothing inside stops",
         "No vote is ever held between two systems.",
-        ["two systems are neighbours only when both say so"]
+        []
       ],
       [
         :bind,
@@ -862,10 +850,7 @@ def owed()
         :bind,
         "systems all started cold at once find each other in any order",
         "None waits for another to be first.",
-        [
-          "news that was missed is noticed and asked for",
-          "two systems are neighbours only when both say so"
-        ]
+        ["news that was missed is noticed and asked for"]
       ],
       [
         :boot,
@@ -895,7 +880,7 @@ def owed()
         :join,
         "one life of a tie is tried for engenhos and for systems",
         "Joining a system and becoming a neighbour are the same five states in one piece of code.",
-        ["two systems are neighbours only when both say so"]
+        []
       ],
       [
         :join,
@@ -1057,16 +1042,13 @@ def owed()
         :span,
         "every namespace has one home and any system can name it",
         "It is known by the system that made it and its name, so no two systems ever have to agree on a name.",
-        [
-          "two systems are neighbours only when both say so",
-          "what a neighbour costs does not grow with how many systems there are"
-        ]
+        ["what a neighbour costs does not grow with how many systems there are"]
       ],
       [
         :span,
         "a person is the same person in every system",
         "One source of names, and each system still decides what the name may do.",
-        ["two systems are neighbours only when both say so"]
+        []
       ],
       [
         :span,
@@ -1099,7 +1081,7 @@ def owed()
         :span,
         "a handover goes by its own sealed line, opened by both sides",
         "A move carries secrets and what was declared, which no news does.",
-        ["two systems are neighbours only when both say so"]
+        []
       ],
       [
         :span,
@@ -1164,7 +1146,7 @@ def owed()
         :span,
         "two systems may use the same addresses and still meet",
         "They meet at a gate that each side owns, so nobody hands out ranges.",
-        ["two systems are neighbours only when both say so"]
+        []
       ],
       [
         :span,
@@ -1176,7 +1158,7 @@ def owed()
         :span,
         "what is declared for all systems says which ones have it",
         "One commit, and a list of who is behind.",
-        ["two systems are neighbours only when both say so"]
+        []
       ],
       [
         :span,
@@ -1296,7 +1278,7 @@ end
 @doc """
 decided: what the operator has settled, newest last.
 
-    length(decided) #=> 13
+    length(decided) #=> 14
 """
 def decided()
   [
@@ -1312,7 +1294,8 @@ def decided()
     "an engenho is one machine that runs the software; what shares one history is an autonomous system",
     "we grow by more engenhos, and how systems form, change their edges, join and speak is designed here, locked and tested",
     "the seats of a system order what is declared there, in one line of numbers; an object has no owner of its own",
-    "this spec is about the engenho system; the clusters that run today are not weighed in it"
+    "this spec is about the engenho system; the clusters that run today are not weighed in it",
+    "an association between systems is negotiated and proven once, then proven again and watched for as long as it lasts; by default it wears away"
   ]
 end
 

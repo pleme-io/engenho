@@ -541,6 +541,11 @@ def promises()
       ],
       [
         :truth,
+        "two systems are neighbours only when both say so",
+        "Each names the other by its founding key and answers its questions, signed. The tie lasts as long as the answers come; without them it wears away."
+      ],
+      [
+        :truth,
         "what is held is changed only under its newest number",
         "A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides."
       ],

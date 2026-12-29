@@ -183,3 +183,132 @@ async fn a_system_changes_its_signing_key_and_keeps_its_id() {
     }
     rt.shutdown().await.unwrap();
 }
+
+struct Site {
+    rt: Runtime,
+    api: Api,
+    founding: String,
+    id: String,
+    _home: tempfile::TempDir,
+}
+
+impl Site {
+    async fn start(seed: u8) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let key = SigningKey::from_bytes(&[seed; 32]);
+        let founding = line(&key);
+        let (rt, api) = started(home.path()).await;
+        made(&api, &system("this", &founding, "site")).await;
+        let told = api
+            .until(THIS, |this| this["status"]["next"].is_string())
+            .await;
+        let id = told["status"]["id"].as_str().unwrap().to_owned();
+        let next = told["status"]["next"].as_str().unwrap();
+        let grant = json!({"spec": {"signer": granted(&key, &id, next, "2999-01-01T00:00:00Z")}});
+        let (status, said) = api.send(Method::PATCH, THIS, Some(&grant)).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        Self {
+            rt,
+            api,
+            founding,
+            id,
+            _home: home,
+        }
+    }
+
+    async fn name(&self, name: &str, other: &Self) {
+        let neighbour = json!({
+            "apiVersion": "engenho.io/v1", "kind": "Neighbour",
+            "metadata": {"name": name},
+            "spec": {
+                "foundingKey": other.founding,
+                "life": {"proveEvery": 1, "open": 3, "quiet": 2, "closing": 2, "proving": 600}
+            },
+        });
+        self.api.make(NEIGHBOURS, &neighbour).await;
+    }
+
+    async fn tie(&self, name: &str) -> Value {
+        self.api.read(&[NEIGHBOURS, "/", name].concat()).await["status"]["tie"].clone()
+    }
+
+    async fn comes_to(&self, name: &str, state: &str) -> Value {
+        let path = [NEIGHBOURS, "/", name].concat();
+        self.api
+            .until(&path, |held| held["status"]["tie"]["state"] == state)
+            .await
+    }
+
+    /// As a bus does, with nothing but the API: our word for `other`.
+    async fn carry_to(&self, other: &Self) {
+        let named = self.api.read(NEIGHBOURS).await;
+        for one in named["items"].as_array().unwrap() {
+            let hello = &one["status"]["hello"];
+            if hello["to"] != *other.id {
+                continue;
+            }
+            let object = json!({
+                "apiVersion": "engenho.io/v1", "kind": "Hello",
+                "metadata": {"name": self.id}, "spec": hello,
+            });
+            let at = [HELLOS, "/", &self.id].concat();
+            let (status, said) = other.api.send(Method::PATCH, &at, Some(&object)).await;
+            if status == StatusCode::NOT_FOUND {
+                other.api.make(HELLOS, &object).await;
+            } else {
+                assert_eq!(status, StatusCode::OK, "{said}");
+            }
+        }
+    }
+}
+
+const NEIGHBOURS: &str = "/apis/engenho.io/v1/neighbours";
+const HELLOS: &str = "/apis/engenho.io/v1/hellos";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_systems_are_neighbours_only_when_both_say_so() {
+    let (here, there) = tokio::join!(Site::start(21), Site::start(22));
+    let carrying = async {
+        loop {
+            here.carry_to(&there).await;
+            there.carry_to(&here).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let told = async {
+        here.name("our-friend", &there).await;
+        there
+            .api
+            .until(&[HELLOS, "/", &here.id].concat(), |_| true)
+            .await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let alone = here.tie("our-friend").await;
+        assert_eq!(alone["state"], "apart", "only one says so: {alone}");
+        assert!(alone["why"].is_string(), "{alone}");
+
+        there.name("the-old-house", &here).await;
+        here.comes_to("our-friend", "open").await;
+        there.comes_to("the-old-house", "open").await;
+        let first = here.tie("our-friend").await["provenAt"].clone();
+        here.api
+            .until(&[NEIGHBOURS, "/our-friend"].concat(), |held| {
+                let tie = &held["status"]["tie"];
+                assert_eq!(tie["state"], "open", "{tie}");
+                tie["provenAt"] != first
+            })
+            .await;
+
+        let at = [NEIGHBOURS, "/the-old-house"].concat();
+        let (status, said) = there.api.send(Method::DELETE, &at, None).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        for state in ["quiet", "closing", "apart"] {
+            here.comes_to("our-friend", state).await;
+        }
+    };
+    tokio::select! {
+        () = carrying => {}
+        () = told => {}
+    }
+    here.rt.shutdown().await.unwrap();
+    there.rt.shutdown().await.unwrap();
+}

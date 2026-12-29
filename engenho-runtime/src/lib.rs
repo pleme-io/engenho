@@ -145,7 +145,10 @@ pub mod etcd_facade;
 pub mod known_as;
 mod layout;
 pub mod lifecycle;
+mod neighbours;
+mod own_kinds;
 mod signing_key;
+mod tie;
 
 mod apply_router;
 mod belongs;

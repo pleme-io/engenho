@@ -17,24 +17,21 @@ use engenho_controllers::{
 use engenho_store::{Reason, ResourceCommand, ResourceKey, ResourceOp, StoreMesh};
 use serde_json::{Value, json};
 
+use crate::neighbours::{self, Us};
+use crate::own_kinds::{OWN_GROUP, OwnKind, VERSION, say};
 use crate::signing_key::{self, Grant, Held};
 
-const GROUP: &str = "engenho.io";
-const VERSION: &str = "v1";
 const KIND: &str = "System";
 /// The one `System` that is the system it is stored in.
 const THIS: &str = "this";
 
-/// On the definition, how new its shape is. While a system is upgraded an
-/// older engenho may hold the duty, and it leaves a newer shape alone.
-const SHAPE: &str = "engenho.io/shape";
 const SHAPE_HERE: u32 = 2;
 
 /// The one line between the first and the last of
 /// `openssl pkey -in founding.pem -pubout`, for an ed25519 key. The last sign
 /// carries four bits of the key and two that are nothing, which are zero: one
 /// key has one spelling.
-const KEY_LINE: &str = "^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$";
+pub(crate) const KEY_LINE: &str = "^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$";
 
 /// 160 bits, so an id is also a name and a label.
 const ID_SIGNS: usize = 40;
@@ -44,7 +41,7 @@ const ID_SIGNS: usize = 40;
 /// # Errors
 ///
 /// It is no ed25519 key on one line.
-fn founded_by(founding_key: &str) -> Result<(VerifyingKey, String), String> {
+pub(crate) fn founded_by(founding_key: &str) -> Result<(VerifyingKey, String), String> {
     let refused = |why: &dyn std::fmt::Display| format!("spec.foundingKey: {why}");
     let key = signing_key::read_line(founding_key).map_err(|e| refused(&e))?;
     let der = B64.decode(founding_key).map_err(|e| refused(&e))?;
@@ -56,20 +53,11 @@ fn founded_by(founding_key: &str) -> Result<(VerifyingKey, String), String> {
     Ok((key, digest.chars().take(ID_SIGNS).collect()))
 }
 
-fn definition_key() -> ResourceKey {
-    ResourceKey::cluster_scoped(
-        "apiextensions.k8s.io",
-        "v1",
-        "CustomResourceDefinition",
-        ["systems.", GROUP].concat(),
-    )
-}
-
 pub(crate) fn place() -> ResourceKey {
-    ResourceKey::cluster_scoped(GROUP, VERSION, KIND, THIS)
+    ResourceKey::cluster_scoped(OWN_GROUP, VERSION, KIND, THIS)
 }
 
-fn definition() -> Value {
+fn kind() -> OwnKind {
     let spec = json!({
         "type": "object",
         "required": ["foundingKey", "type"],
@@ -144,56 +132,22 @@ fn definition() -> Value {
             }
         }
     });
-    let column = |name: &str, path: &str| json!({"name": name, "type": "string", "jsonPath": path});
-    json!({
-        "apiVersion": "apiextensions.k8s.io/v1",
-        "kind": "CustomResourceDefinition",
-        "metadata": {
-            "name": definition_key().name,
-            "annotations": { SHAPE: SHAPE_HERE.to_string() }
-        },
-        "spec": {
-            "group": GROUP,
-            "scope": "Cluster",
-            "names": {
-                "kind": KIND, "listKind": "SystemList", "plural": "systems", "singular": "system"
-            },
-            "versions": [{
-                "name": VERSION,
-                "served": true,
-                "storage": true,
-                "subresources": { "status": {} },
-                "additionalPrinterColumns": [
-                    (column("Id", ".status.id")),
-                    (column("Type", ".spec.type")),
-                    {"name": "Age", "type": "date", "jsonPath": ".metadata.creationTimestamp"}
-                ],
-                "schema": { "openAPIV3Schema": {
-                    "type": "object",
-                    "required": ["spec"],
-                    "properties": {
-                        "metadata": {"type": "object"},
-                        "spec": spec,
-                        "status": status
-                    },
-                    "x-kubernetes-validations": [{
-                        "rule": (["self.metadata.name == '", THIS, "'"].concat()),
-                        "message": (["the system this is stored in is named ", THIS].concat())
-                    }]
-                } }
-            }]
-        }
-    })
+    OwnKind {
+        kind: KIND,
+        plural: "systems",
+        shape: SHAPE_HERE,
+        columns: &[("Id", ".status.id"), ("Type", ".spec.type")],
+        spec,
+        status,
+        rules: json!([{
+            "rule": (["self.metadata.name == '", THIS, "'"].concat()),
+            "message": (["the system this is stored in is named ", THIS].concat())
+        }]),
+    }
 }
 
-fn shape_of(definition: &Value) -> u32 {
-    definition["metadata"]["annotations"][SHAPE]
-        .as_str()
-        .and_then(|shape| shape.parse().ok())
-        .unwrap_or_default()
-}
-
-/// Serves the kind and gives the declared system its id.
+/// Serves the kinds, gives the declared system its id and its key, and tends
+/// its ties to others.
 pub(crate) struct KnownAs {
     store: Arc<StoreMesh>,
 }
@@ -203,55 +157,42 @@ impl KnownAs {
         Self { store }
     }
 
-    async fn define(&self, report: &mut ReconcileReport) -> Result<(), ControllerError> {
-        let key = definition_key();
-        let command = match self.store.get(&key).await {
-            Some(held) if shape_of(&held) >= SHAPE_HERE => return Ok(()),
-            Some(_) => {
-                let ours = definition();
-                let part = json!({
-                    "metadata": { "annotations": ours["metadata"]["annotations"] },
-                    "spec": ours["spec"]
-                });
-                ResourceCommand::patch(key, part, Reason::Controller)
-            }
-            None => ResourceCommand::put(key, definition(), Reason::Controller),
-        };
-        report.record(Effect::of(self.store.propose(command).await?.op));
-        Ok(())
-    }
-
-    async fn name(&self, report: &mut ReconcileReport) -> Result<(), ControllerError> {
+    /// This system, once it has a key to speak with.
+    async fn name(&self, report: &mut ReconcileReport) -> Result<Option<Us>, ControllerError> {
         let Some(system) = self.store.get(&place()).await else {
-            return Ok(());
+            return Ok(None);
         };
         report.objects_examined += 1;
         let declared = system["spec"]["foundingKey"].as_str().unwrap_or_default();
-        let status = match founded_by(declared) {
+        let (status, us) = match founded_by(declared) {
             Ok(founded) => {
-                let Some(signs) = self.signs(&founded, &system, report).await? else {
-                    return Ok(());
+                let Some((signs, held)) = self.signs(&founded, &system, report).await? else {
+                    return Ok(None);
                 };
-                json!({
+                let status = json!({
                     "id": founded.1, "refused": null,
                     "signer": signs.signer, "signerRefused": signs.refused, "next": signs.next
-                })
+                });
+                let with = signs.signer.zip(held.into_current());
+                let us = with.map(|(grant, key)| Us {
+                    id: founded.1,
+                    grant,
+                    key,
+                });
+                (status, us)
             }
-            Err(why) => json!({
-                "id": null, "refused": why,
-                "signer": null, "signerRefused": null, "next": null
-            }),
+            Err(why) => (
+                json!({
+                    "id": null, "refused": why,
+                    "signer": null, "signerRefused": null, "next": null
+                }),
+                None,
+            ),
         };
-        let says = |field: &str| system["status"].get(field).cloned().unwrap_or_default();
-        let told = status.as_object().into_iter().flatten();
-        if told.clone().all(|(field, value)| says(field) == *value) {
-            return Ok(());
+        if say(&self.store, place(), &system, &status, report).await? {
+            tracing::info!(id = %status["id"], refused = %status["refused"], "who this system is");
         }
-        tracing::info!(id = %status["id"], refused = %status["refused"], "who this system is");
-        let command =
-            ResourceCommand::patch(place(), json!({"status": status}), Reason::Controller);
-        report.record(Effect::of(self.store.propose(command).await?.op));
-        Ok(())
+        Ok(us)
     }
 }
 
@@ -263,7 +204,7 @@ impl KnownAs {
         (founding, id): &(VerifyingKey, String),
         system: &Value,
         report: &mut ReconcileReport,
-    ) -> Result<Option<signing_key::Decided>, ControllerError> {
+    ) -> Result<Option<(signing_key::Decided, Held)>, ControllerError> {
         let grant = |at: &Value| serde_json::from_value::<Grant>(at.clone()).ok();
         let kept = self.store.get_with_meta(&Held::place()).await;
         let at = kept.as_ref().map(|(_, meta)| meta.mod_revision);
@@ -291,7 +232,7 @@ impl KnownAs {
                 return Ok(None);
             }
         }
-        Ok(Some(decided))
+        Ok(Some((decided, held)))
     }
 }
 
@@ -303,7 +244,9 @@ impl DeclaresReads for KnownAs {
     fn reads(&self) -> Reads {
         Reads::of(&[
             gvk("apiextensions.k8s.io", "v1", "CustomResourceDefinition"),
-            gvk(GROUP, VERSION, KIND),
+            gvk(OWN_GROUP, VERSION, KIND),
+            gvk(OWN_GROUP, VERSION, "Neighbour"),
+            gvk(OWN_GROUP, VERSION, "Hello"),
             gvk("", "v1", "Secret"),
         ])
     }
@@ -317,9 +260,14 @@ impl Controller for KnownAs {
 
     async fn tick(&self) -> Result<ReconcileOutcome, ControllerError> {
         let mut report = ReconcileReport::default();
-        self.define(&mut report).await?;
-        self.name(&mut report).await?;
-        Ok(ReconcileOutcome::new(report, ReconcileResult::Done))
+        for kind in neighbours::kinds().iter().chain([&kind()]) {
+            kind.serve(&self.store, &mut report).await?;
+        }
+        let us = self.name(&mut report).await?;
+        let next = neighbours::tend(&self.store, us.as_ref(), &mut report).await?;
+        let again = next.and_then(|next| next.to_std().ok());
+        let result = again.map_or(ReconcileResult::Done, ReconcileResult::Requeue);
+        Ok(ReconcileOutcome::new(report, result))
     }
 }
 
@@ -343,11 +291,5 @@ mod tests {
         for not_a_key in ["", "site", &PUBLIC[..40], &nobody] {
             assert!(founded_by(not_a_key).is_err(), "{not_a_key}");
         }
-    }
-
-    #[test]
-    fn an_older_engenho_leaves_a_newer_shape_alone() {
-        assert_eq!(shape_of(&definition()), SHAPE_HERE);
-        assert_eq!(shape_of(&json!({"metadata": {}})), 0);
     }
 }

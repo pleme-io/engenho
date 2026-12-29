@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 103 | 102 | 5 | 0 |
+| 104 | 101 | 5 | 0 |
 
 ```mermaid
 flowchart LR
@@ -299,7 +299,7 @@ flowchart TD
   trial["trial · 3<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 3<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
-  inception["inception · 6<br/>a system starts from nothing, and a second is introduced to it"]
+  inception["inception · 5<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 26<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
@@ -312,14 +312,12 @@ flowchart TD
   reshape["reshape · 8<br/>a system is split, joined to another or redrawn while it serves"]
   split["split · 4<br/>one system writes faster than one log allows"]
   etcd_face["etcd_face · 1<br/>someone else's control plane keeps its state here"]
-  inception --> bind
-  inception --> join
   boot --> warm
   breathe --> warm
   breathe --> renew
   boot --> renew
-  inception --> span
   bind --> span
+  inception --> span
   inception --> reshape
   span --> reshape
   bind --> reshape
@@ -345,7 +343,6 @@ flowchart TD
 - ⚪ **what binds systems is carried and needs no network to start**. The bus comes by hash, its charts already rendered, since engenho has no Helm engine of its own yet.
 - ⚪ **a system is made again from git and one sealed key**. Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.
 - ⚪ **where a system ends is declared and never guessed**. Two systems may share a site, and one may span several.
-- ⚪ **two systems are neighbours only when both say so**. Each names the other and knows it by its key.
 - ⚪ **a store that came back never gives a number or a uid twice**. It starts above every number it may have given, and a uid names the system that made it.
 - ⚪ **a system taken out leaves nothing behind in the others**. Its offers, its key and its place are withdrawn.
 
@@ -504,6 +501,7 @@ By the operator, newest last.
 - we grow by more engenhos, and how systems form, change their edges, join and speak is designed here, locked and tested
 - the seats of a system order what is declared there, in one line of numbers; an object has no owner of its own
 - this spec is about the engenho system; the clusters that run today are not weighed in it
+- an association between systems is negotiated and proven once, then proven again and watched for as long as it lasts; by default it wears away
 
 ## Rings
 
@@ -761,6 +759,7 @@ Each is held by a test of the same name.
 | truth | A machine with no network and one daemon serves the API and answers from its first pod, whose closure it carries. |
 | truth | The public half of the founding key is declared once in the System named this and cannot be changed; the id is made from it alone. Any word is a type. |
 | truth | The founding key signs which key speaks for the system and until when. engenho makes that key and says only its public half. |
+| truth | Each names the other by its founding key and answers its questions, signed. The tie lasts as long as the answers come; without them it wears away. |
 | truth | A write for a duty, or for the order of writes, says the number that was given with it, and is refused where writes are put in order once a newer one was given. No clock decides. |
 | judgement | One that leaves gives its duties back and any other takes them; one that is not heard for a declared time loses them. Who is a member stays with whoever puts the writes in order. |
 | truth | What members say of themselves goes from one to another by chance and is kept nowhere; a reader of the API never meets it. |

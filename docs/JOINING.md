@@ -360,6 +360,51 @@ Proof: `a_system_is_known_by_an_id_made_from_its_founding_key_and_a_type_it_decl
 and `a_system_changes_its_signing_key_and_keeps_its_id` in
 `engenho-runtime/tests/who_a_system_is.rs`.
 
+## Become neighbours with another system
+
+Two systems share no history. They are neighbours only when each names the
+other, and only as long as each keeps proving it.
+
+```mermaid
+stateDiagram-v2
+  [*] --> apart
+  apart --> proving: its word fits what we declared
+  proving --> open: it answered our question
+  proving --> apart: no answer in 30 min
+  open --> open: a new question every minute
+  open --> quiet: no proof for 3 min
+  quiet --> open: it answers again
+  quiet --> closing: 5 min more
+  closing --> apart: 15 min more
+```
+
+Each side declares the other, by the founding key its people gave you:
+
+```yaml
+apiVersion: engenho.io/v1
+kind: Neighbour
+metadata: {name: the-old-house}     # our name for it, nobody else sees it
+spec:
+  foundingKey: MCowBQYDK2VwAyEA…
+```
+
+| | |
+| --- | --- |
+| `status.hello` | our signed word for it: what we can read, a question, and the answer to its last question |
+| Carry it | put it in the other system as the `spec` of a `Hello` named by our id. A bus does this with nothing but the API; so can a person |
+| Trust in the road | none. A changed, old or foreign word opens nothing |
+| What proves a tie | an answer to our own question: it names us, holds its key and is alive |
+| Which clock counts | ours, from when we asked. No two clocks have to agree |
+| `status.tie.shape` | the newest shape that both can read. With none, the two stay apart |
+| `status.tie.why` | why it is not open |
+| `spec.life` | how long each part lasts |
+
+⚠️ Nothing is told over a tie yet, and engenho carries no hello by itself.
+
+Proof: `two_systems_are_neighbours_only_when_both_say_so` in
+`engenho-runtime/tests/who_a_system_is.rs`, and the rules of a tie in
+`engenho-runtime/src/tie.rs`.
+
 ## Who votes
 
 Nobody is named a voter. The leader gives the seats out and moves them.

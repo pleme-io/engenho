@@ -6166,6 +6166,8 @@ mod tests {
             Driver::StoreCopy => vec![file!("engenho-runtime/src/copying.rs")],
             Driver::SystemIdentity => vec![
                 file!("engenho-runtime/src/known_as.rs"),
+                file!("engenho-runtime/src/neighbours.rs"),
+                file!("engenho-runtime/src/own_kinds.rs"),
                 file!("engenho-runtime/src/signing_key.rs"),
             ],
         }
