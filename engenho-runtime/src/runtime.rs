@@ -20,11 +20,12 @@ use engenho_config::{
 use engenho_controllers::{
     Controller, ControllerError, ControllerType, CrdController, CronJobController,
     DaemonSetController, DeclaresReads, DeploymentController, DynamicHandlerSink,
-    EndpointsController, FakeRouter, GcController, Heartbeat, HorizontalPodAutoscalerController,
-    IptablesRouter, IpvsRouter, JobController, NamespaceController, PANGEA_LEAF_PENDING_WORK,
-    PodDisruptionBudgetController, PvBinderController, PvcProtectionController, Reads,
-    ReconcileOutcome, ReplicaSetController, Rollouts, ServiceRouter, ServiceRoutingController,
-    StatefulSetController, StatusMetricsProvider, WallClock, WatchDriver, WatchDriverConfig,
+    EndpointsController, FakeRouter, FirstTick, GcController, Heartbeat,
+    HorizontalPodAutoscalerController, IptablesRouter, IpvsRouter, JobController,
+    NamespaceController, PANGEA_LEAF_PENDING_WORK, PodDisruptionBudgetController,
+    PvBinderController, PvcProtectionController, Reads, ReconcileOutcome, ReplicaSetController,
+    Rollouts, ServiceRouter, ServiceRoutingController, StatefulSetController,
+    StatusMetricsProvider, WallClock, WatchDriver, WatchDriverConfig,
     admission::{AdmissionChain, AdmissionMode, AdmissionWebhook},
     cluster_ip::{ClusterIpDefaultingWebhook, StoreServiceIpSource},
     event_recorder::EventSink,
@@ -4544,8 +4545,8 @@ impl Parts {
             }
             // CRD: registers a StoreBackedHandler per served CRD version into
             // the shared RouterState via `handler_sink`, so CR instances
-            // become routable + discoverable with no parallel codepath. The
-            // fallback tick covers a CRD installed before the driver
+            // become routable + discoverable with no parallel codepath. Its
+            // first tick, at start, covers a CRD installed before the driver
             // subscribed.
             Driver::Crd => {
                 let crds = CrdController::new(store.clone(), self.handler_sink.clone());
@@ -4865,7 +4866,7 @@ pub(crate) fn drive<C: Controller + DeclaresReads + 'static>(
         fallback_interval: windows.fallback(),
         stuck_tick_after: windows.stuck_tick_after(),
         tick_state: tick_loop.tick_state(),
-        first_tick: tick_loop.tick_state().into(),
+        first_tick: FirstTick::AtStart,
     };
     let controller_type = controller.controller_type();
     // Named by the catalog, like its liveness row and its last-tick gauge,
@@ -5829,6 +5830,37 @@ mod tests {
         });
         assert_eq!(children.len(), 1, "precondition: {driver:?} is spawned");
         (children, store)
+    }
+
+    /// No event tells of what was written before a driver subscribed, and here
+    /// none comes and the fallback is an hour away.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_driver_sees_what_was_there_before_it() {
+        const HOUR: Duration = Duration::from_secs(3600);
+        let boot = read(&ephemeral_test_config());
+        let (store, _, _) = boot_store(&boot).await.unwrap();
+        assert!(store.wait_for_leadership(Duration::from_secs(5)).await);
+        for driver in [Driver::Crd, Driver::SystemIdentity] {
+            let looks = crate::leader_only::tests::Counting::default();
+            let child = Child::Driver(driver);
+            let _children = Children::spawn_catalog(&boot, |asked, _| {
+                (asked == child).then(|| {
+                    drive(
+                        TickLoop::Driver(driver),
+                        DeclaredHere::new(looks.clone(), Reads::of(&[gvk("", "v1", "Nothing")])),
+                        &store,
+                        boot.windows(HOUR).with_fallback(HOUR),
+                    )
+                })
+            });
+            let looked = async {
+                while looks.count() == 0 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            let looked = tokio::time::timeout(Duration::from_secs(10), looked).await;
+            assert!(looked.is_ok(), "{driver:?} waits to be woken");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

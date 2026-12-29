@@ -25,8 +25,10 @@ const FOUNDING: &str = "MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAx
 const ANOTHER: &str = "MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
 
 async fn made(api: &Api, body: &Value) {
+    let mut asked = 0;
     let served = async {
         loop {
+            asked += 1;
             let (status, said) = api.send(Method::POST, SYSTEMS, Some(body)).await;
             if status != StatusCode::NOT_FOUND {
                 assert_eq!(status, StatusCode::CREATED, "{said}");
@@ -35,9 +37,8 @@ async fn made(api: &Api, body: &Value) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    tokio::time::timeout(BOUND, served)
-        .await
-        .expect("the kind is served");
+    let served = tokio::time::timeout(BOUND, served).await;
+    assert!(served.is_ok(), "not served, asked {asked} times");
 }
 
 async fn id(api: &Api) -> String {
@@ -658,12 +659,17 @@ async fn a_silent_neighbour_is_withdrawn_and_nothing_inside_stops() {
                 here.api.make(deployments, &work).await;
             }
         }
-        if state == "apart" {
+        if states.len() > 3 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(states, ["open", "quiet", "closing", "apart"]);
+    assert_eq!(states[..3], ["open", "quiet", "closing"]);
+    // Its last word is still there, so it is asked anew the moment it is apart.
+    assert!(
+        ["apart", "proving"].contains(&states[3].as_str()),
+        "{states:?}"
+    );
     let placed = [deployments, "/goes-on"].concat();
     here.api
         .until(&placed, |held| held["status"]["readyReplicas"] == 2)

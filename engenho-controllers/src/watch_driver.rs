@@ -178,10 +178,10 @@ pub struct WatchDriverConfig {
     /// in the other costs correctness. The runtime sets it from its child
     /// catalog.
     pub tick_state: TickState,
-    /// When the driver's first tick runs. A controller whose memory a
-    /// restart emptied ([`TickState::Stateful`]) rebuilds it at start: no
-    /// event announces an object that was there before the subscription.
-    /// Upstream's informer lists before it watches for the same reason.
+    /// When the driver's first tick runs. No event announces an object that
+    /// was there before the subscription, so the runtime starts every driver
+    /// with a look at what is there. Upstream's informer lists before it
+    /// watches for the same reason.
     pub first_tick: FirstTick,
 }
 
@@ -194,15 +194,6 @@ pub enum FirstTick {
     OnWake,
     /// As soon as the driver has subscribed.
     AtStart,
-}
-
-impl From<TickState> for FirstTick {
-    fn from(state: TickState) -> Self {
-        match state {
-            TickState::Stateful => Self::AtStart,
-            TickState::Stateless => Self::OnWake,
-        }
-    }
 }
 
 impl Default for WatchDriverConfig {
@@ -1244,8 +1235,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_driver_told_to_tick_at_start_does_not_wait_for_an_event() {
-        assert_eq!(FirstTick::from(TickState::Stateful), FirstTick::AtStart);
-        assert_eq!(FirstTick::from(TickState::Stateless), FirstTick::OnWake);
         assert_eq!(
             ticks_before_the_fallback(KindFilter::kind("Pod"), FirstTick::AtStart).await,
             1,
