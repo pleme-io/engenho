@@ -19,7 +19,7 @@ use engenho_types::time::{epoch_to_rfc3339_utc, parse_rfc3339_system_time};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use kinds::{Environment, Found, Thing};
+pub use kinds::{Environment, Found, Pod, Thing};
 
 const FILES: &[(&str, &str)] = &[(
     "environment/environment.b",

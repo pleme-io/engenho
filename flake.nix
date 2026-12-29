@@ -241,12 +241,24 @@
         inherit prose memberSource;
         member = "engenho-cluster-config-render";
       };
+      # The maker of environments: a pod like any other, in no daemon.
+      environmentBase = substrate.rust.workspace {
+        src = ./.;
+        inherit prose memberSource;
+        member = "engenho-environment";
+      };
+      environmentChart = system: import ./nix/environment-chart.nix {
+        pkgs = pkgsFor system;
+        maker = environmentBase.packages.${system}.default;
+      };
       mcpSystems = builtins.attrNames base.packages;
       # The secondary members only; `mergeOutputs` below lays them over
       # base's packages per system.
       memberPackages = lib.genAttrs mcpSystems (system: {
         engenho-mcp = mcpBase.packages.${system}.default;
         engenho-cluster-config-render = renderBase.packages.${system}.default;
+        engenho-environment = environmentBase.packages.${system}.default;
+        engenho-environment-chart = environmentChart system;
       });
 
       # ============================================================
@@ -650,6 +662,13 @@
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
+          };
+          the-maker-of-environments-is-a-pod-and-engenho-runs-without-it = import ./nix/tests/the-maker-of-environments-is-a-pod-and-engenho-runs-without-it.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            maker = environmentBase.packages.${system}.default;
+            chart = environmentChart system;
           };
           native-outlive-vm = import ./nix/tests/native-outlive-vm.nix {
             pkgs = pkgsFor system;

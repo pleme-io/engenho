@@ -19,15 +19,17 @@ engenho-kube-client = { workspace = true }
 serde               = { workspace = true }
 serde_json          = { workspace = true }
 thiserror           = { workspace = true }
+tokio               = { workspace = true }
 
 [dev-dependencies]
+async-trait       = { workspace = true }
+engenho-kube-client = { workspace = true, features = ["mock"] }
 engenho-apiserver = { workspace = true }
 engenho-config    = { workspace = true }
 engenho-runtime   = { workspace = true }
 reqwest           = { workspace = true }
 shikumi           = "0.1.0"
 tempfile          = "3"
-tokio             = { workspace = true }
 
 [lints]
 workspace = true

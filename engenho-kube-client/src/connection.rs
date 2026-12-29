@@ -11,6 +11,7 @@
 //!   * the resolved [`KubeAuth`] (re-read every request when it's a
 //!     file-backed bearer token so SA-token rotation just works).
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,9 @@ pub struct Connection {
 /// strictly required.
 const EXEC_CREDENTIAL_TTL: Duration = Duration::from_secs(600);
 
+/// Where a pod finds its service account.
+const ACCOUNT: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
+
 impl Connection {
     /// Construct a connection.
     ///
@@ -83,6 +87,45 @@ impl Connection {
             auth: Arc::new(auth),
             exec_cache: Arc::new(Mutex::new(None)),
         })
+    }
+
+    /// The connection of a program that runs in a pod: the address every
+    /// container is told, and the files of its service account. The token is
+    /// read again for each request, since it is replaced while the pod lives.
+    ///
+    /// # Errors
+    ///
+    /// [`KubeError::Auth`] outside a pod, or where no service account is
+    /// mounted.
+    pub fn in_pod() -> Result<Self, KubeError> {
+        let told = |name: &str| {
+            std::env::var(name)
+                .map_err(|_| KubeError::Auth([name, " is not set: this is no pod"].concat()))
+        };
+        let (host, port) = (
+            told("KUBERNETES_SERVICE_HOST")?,
+            told("KUBERNETES_SERVICE_PORT")?,
+        );
+        Self::of_account(&host, &port, Path::new(ACCOUNT))
+    }
+
+    fn of_account(host: &str, port: &str, account: &Path) -> Result<Self, KubeError> {
+        let ca = account.join("ca.crt");
+        let ca = std::fs::read(&ca)
+            .map_err(|e| KubeError::Auth(format!("read {}: {e}", ca.display())))?;
+        let host = if host.contains(':') {
+            ["[", host, "]"].concat()
+        } else {
+            host.to_owned()
+        };
+        let token = TokenSource::File {
+            path: account.join("token"),
+        };
+        Self::new(
+            &["https://", &host, ":", port].concat(),
+            KubeAuth::BearerToken(token),
+            Some(&ca),
+        )
     }
 
     /// Base URL (without trailing slash).
@@ -244,6 +287,14 @@ mod tests {
             env: vec![],
             api_version: "client.authentication.k8s.io/v1beta1".to_string(),
         }
+    }
+
+    #[test]
+    fn a_pod_without_an_account_is_told_which_file_is_missing() {
+        let Err(why) = Connection::of_account("10.43.0.1", "443", Path::new("/no/account")) else {
+            panic!("there is no account");
+        };
+        assert!(why.to_string().contains("/no/account/ca.crt"), "{why}");
     }
 
     #[test]

@@ -2199,6 +2199,7 @@ dependencies = [
 name = "engenho-environment"
 version = "0.53.197"
 dependencies = [
+ "async-trait",
  "engenho-apiserver",
  "engenho-blue",
  "engenho-config",

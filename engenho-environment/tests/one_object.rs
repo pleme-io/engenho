@@ -80,7 +80,7 @@ async fn an_environment_is_one_object_and_all_of_it_is_found_from_it() {
         "apiVersion": "v1", "kind": "Namespace", "metadata": { "name": "env-other" }
     });
     api.make("/api/v1/namespaces", &not_ours).await;
-    let closure = |name: &str| json!({ "name": name, "path": ["/nix/store/x-", name].concat() });
+    let closure = |name: &str| json!({ "name": name, "path": (["/nix/store/x-", name].concat()) });
     let one = |name: &str| {
         json!({
             "apiVersion": "engenho.io/v1", "kind": "Environment",

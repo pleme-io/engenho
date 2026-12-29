@@ -1,0 +1,8 @@
+# The maker's own closure, as `nix:<store path>`. The chart that nix builds
+# carries it; a chart taken from the source has to be told.
+image: ""
+# How many seconds pass between two looks.
+beatSeconds: 5
+resources:
+  requests:
+    memory: 64Mi

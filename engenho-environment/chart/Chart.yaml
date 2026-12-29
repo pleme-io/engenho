@@ -1,0 +1,6 @@
+apiVersion: v2
+name: engenho-environment
+description: The maker of environments. One Environment raises a namespace with its limits and its programs, and takes it down at its time.
+type: application
+version: 0.1.0
+home: https://github.com/pleme-io/engenho
