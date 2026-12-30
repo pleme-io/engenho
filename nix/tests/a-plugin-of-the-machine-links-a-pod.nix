@@ -114,7 +114,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("without a file that says how, a pod does not start and says why"):
         ant.succeed(K + "apply -f ${objects}")
-        until(K + "get pod one -o yaml | grep 'networking.pod_link is cni'")
+        until(K + "get events --field-selector involvedObject.name=one -o yaml | grep 'networking.pod_link is cni'")
         ant.fail("pgrep -x httpd")
         ant.fail("ip netns list | grep engenho-")
 
