@@ -56,6 +56,8 @@ pub struct PodFacts {
     pub image: String,
     /// The pod's annotations.
     pub annotations: BTreeMap<String, String>,
+    /// What the pod asks of its network.
+    pub closed: Option<String>,
     /// The container's declared ports.
     pub ports: Vec<u16>,
     /// The container's resolved mounts.
@@ -90,6 +92,7 @@ impl PodFacts {
         Self {
             image: spec.image.clone(),
             annotations: request.annotations.clone(),
+            closed: spec.confinement.closed.clone(),
             ports: request.ports.clone(),
             mounts: spec
                 .mounts
@@ -245,7 +248,7 @@ struct ProbeAnswer {
 #[derive(Clone)]
 pub struct Kidou(BlueWorker);
 
-const KIDOU_FILES: &[(&str, &str)] = &[("kidou/kidou.b", PROGRAM)];
+const KIDOU_FILES: &[(&str, &str)] = &[crate::kakoi::CLOSED_FILE, ("kidou/kidou.b", PROGRAM)];
 
 impl Kidou {
     /// Load the program under an empty posture.

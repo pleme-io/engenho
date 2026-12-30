@@ -33,6 +33,18 @@ A pod may carry blue's `access` value as the annotation `kakoi.pleme.io/access`.
 
 `kakoi::capability_rendering` holds a row for each host effect, and a test fails on an effect with none. `haibi` does not yet render this annotation from a Bluefile.
 
+## A pod that asks to be closed
+
+A node holds no `NetworkPolicy` yet: it says so in an event and runs the pod. A pod that must not run open carries `kakoi.pleme.io/closed: required`, and starts only where its network is held shut, in every mode of the node.
+
+| The pod | It starts |
+|---|---|
+| native, its access without `network`, on a node that encloses, or a Mac whose sandbox holds it | ✅ |
+| wasm, its access naming no peer and no port | ✅ |
+| its access has `network`, or it states none | ❌ until a policy is held in the kernel |
+| on a container runtime, or with a root grant, or under `audit` or `off` | ❌ |
+| another value than `required` | ❌ |
+
 ## Root is a grant
 
 `runAsUser: 0`, `privileged`, `allowPrivilegeEscalation: true` and a `capabilities.add` other than `NET_BIND_SERVICE` need the pod annotation `kakoi.pleme.io/root`, whose value is the reason. With no grant that one pod is refused, by name. A grant keeps the daemon's identity and no enclosure.

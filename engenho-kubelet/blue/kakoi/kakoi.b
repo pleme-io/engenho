@@ -6,6 +6,7 @@ Secure is what a pod gets by saying nothing: a non-root account, no new privileg
     default_uid #=> 65532
 """
 
+use("closed", [:reason])
 use("retsu", %i[last without])
 
 @doc """
@@ -1150,6 +1151,30 @@ def network_conflict(facts)
 end
 
 @doc """
+open_reason: What leaves this container's network open on this node, or nil where it gets an empty one. No node holds a network policy yet, so a pod that may use the network is open.
+
+    open_reason({"can_enforce" => true, "access" => {"effects" => ["clock"]}}) #=> nil
+    open_reason({"can_enforce" => true}) #=> "its access may use the network, and this node holds no network policy"
+    open_reason({"mode" => "audit", "can_enforce" => true, "access" => {"effects" => []}}) #=> "this node's native_security is audit, which holds nothing"
+"""
+def open_reason(facts)
+  mode = field(facts, "mode", "enforce")
+  if field(facts, "runtime_gate", false)
+    "the container runtime that runs it is not told to cut it off"
+  elsif effect?(field(facts, "access", nil), "network")
+    "its access may use the network, and this node holds no network policy"
+  elsif mode != "enforce"
+    "this node's native_security is #{mode}, which holds nothing"
+  elsif seatbelt_held?(facts)
+    nil
+  elsif not field(facts, "can_enforce", false)
+    "this node's daemon cannot enclose a pod"
+  elsif granted?(facts)
+    "its root grant keeps no enclosure"
+  end
+end
+
+@doc """
 refusal: Why this container may not start under an enforcing node, or nil.
 
     refusal({"declared" => {"run_as_user" => 0}}) #=> "this pod asks for runAsUser 0 and names no grant: add the annotation kakoi.pleme.io/root with its reason"
@@ -1424,8 +1449,11 @@ def enclose(facts_text)
     refusal(facts)
   end
   outside = outside_range(field(facts, "declared", {}))
+  unclosed = reason(field(facts, "closed", nil), open_reason(facts))
   if outside != nil
     verdict_text(outside, [nil, nil], false, [])
+  elsif unclosed != nil
+    verdict_text(unclosed, [nil, nil], false, [])
   elsif mode == "off"
     verdict_text(nil, declared_only(facts), false, [], facts)
   elsif seatbelt_held?(facts)
@@ -1598,8 +1626,10 @@ end
 
 def enforced(extra)
   {
-    "mode" => "enforce",
-    "can_enforce" => true,
+    "mode" => field(extra, "mode", "enforce"),
+    "can_enforce" => extra["can_enforce"] != false,
+    "runtime_gate" => field(extra, "runtime_gate", false),
+    "closed" => field(extra, "closed", nil),
     "declared" => field(extra, "declared", {}),
     "volumes" => field(extra, "volumes", []),
     "access" => field(extra, "access", nil),
@@ -1609,6 +1639,53 @@ def enforced(extra)
     "read_only_volumes" => field(extra, "read_only_volumes", []),
     "grant" => field(extra, "grant", nil)
   }
+end
+
+test "a pod that asks to be closed starts only where its network is held shut"
+  shut = {"effects" => ["clock"]}
+  held = answer(enforced({"closed" => "required", "access" => shut}))
+  assert held.refused.nil?
+  assert last(held.namespaces) == "net"
+  open = [
+    [{"closed" => "required"}, "no network policy"],
+    [
+      {"closed" => "required", "access" => shut, "mode" => "off"},
+      "native_security is off"
+    ],
+    [
+      {"closed" => "required", "access" => shut, "mode" => "audit"},
+      "native_security is audit"
+    ],
+    [
+      {"closed" => "required", "access" => shut, "can_enforce" => false},
+      "cannot enclose"
+    ],
+    [
+      {"closed" => "required", "access" => shut, "grant" => "why"},
+      "root grant"
+    ],
+    [
+      {"closed" => "required", "access" => shut, "runtime_gate" => true},
+      "container runtime"
+    ],
+    [{"closed" => "please", "access" => shut}, "takes the value required"]
+  ]
+  assert every?(
+    (row) -> contains?(answer(enforced(row[0])).refused, row[1]),
+    open
+  )
+end
+
+test "a pod that does not ask to be closed runs where nothing holds its network"
+  assert answer(enforced({})).refused.nil?
+  assert answer(enforced({"mode" => "off"})).refused.nil?
+  assert answer(enforced({"runtime_gate" => true})).refused.nil?
+end
+
+test "a Mac that holds a pod's network holds a pod that asks to be closed"
+  asks = {"closed" => "required", "access" => {"effects" => ["clock"]}}
+  assert answer(on_a_mac("declared", asks)).refused.nil?
+  assert contains?(answer(on_a_mac("off", asks)).refused, "cannot enclose")
 end
 
 test "an access narrows the enclosure and never widens it"
@@ -2341,6 +2418,7 @@ def on_a_mac(held, extra)
   {
     "mode" => field(extra, "mode", "enforce"),
     "can_enforce" => false,
+    "closed" => field(extra, "closed", nil),
     "seatbelt" => {"held" => held, "ready" => field(extra, "ready", true)},
     "volumes" => field(extra, "volumes", []),
     "read_only_volumes" => field(extra, "read_only_volumes", []),

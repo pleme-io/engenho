@@ -287,6 +287,11 @@ def promises()
       ],
       [
         :judgement,
+        "a pod that asks to be closed does not start where it cannot be",
+        "A node that holds no network policy says so and runs the pod. One that carries `kakoi.pleme.io/closed` starts only where its network is held shut, whatever the node enforces otherwise."
+      ],
+      [
+        :judgement,
         "a nix image needs the native runtime and any other image needs oci",
         "What a pod needs is read from its image, never written by hand."
       ],

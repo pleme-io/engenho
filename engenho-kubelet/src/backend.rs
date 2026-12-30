@@ -80,6 +80,10 @@ pub struct Confinement {
     /// The blue `access` value a pod carries, as its annotation states it.
     #[serde(default)]
     pub access: Option<String>,
+    /// What a pod asks of its network, as its annotation
+    /// [`crate::kakoi::CLOSED_ANNOTATION`] states it.
+    #[serde(default)]
+    pub closed: Option<String>,
     /// What a native pod asks of its mounts, as its annotation
     /// [`crate::private_mounts::MOUNTS_ANNOTATION`] states it.
     #[serde(default)]
@@ -228,6 +232,7 @@ impl Confinement {
             .filter(|reason| !reason.trim().is_empty())
             .map(str::to_string);
         self.access = annotation(crate::kakoi::ACCESS_ANNOTATION).map(str::to_string);
+        self.closed = annotation(crate::kakoi::CLOSED_ANNOTATION).map(str::to_string);
         self.mounts = annotation(crate::private_mounts::MOUNTS_ANNOTATION).map(str::to_string);
         self.slice = annotation(crate::cgroup::SLICE_ANNOTATION).map(str::to_string);
         let spec = pod.get("spec");

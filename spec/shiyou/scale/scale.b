@@ -594,7 +594,7 @@ def rungs()
     },
     {
       name: :close,
-      owes: 4,
+      owes: 3,
       gives: "a pod reaches what it declared and nothing else"
     },
     {
@@ -903,12 +903,6 @@ def owed()
         ["what a network policy forbids does not pass"]
       ],
       [
-        :close,
-        "a pod that asks to be closed does not start where it cannot be",
-        "A host with nothing to enforce with says so today and runs the pod; one that asks for more than that is refused.",
-        []
-      ],
-      [
         :environment,
         "a second environment on one host meets nothing of the first",
         "Not its pods, not its names, not its store.",
@@ -926,8 +920,7 @@ def owed()
         "Turned on by the declaration alone; the road out is never made, so there is nothing to shut.",
         [
           "what a network policy forbids does not pass",
-          "a pod with no way out cannot ask for a name outside either",
-          "a pod that asks to be closed does not start where it cannot be"
+          "a pod with no way out cannot ask for a name outside either"
         ]
       ],
       [

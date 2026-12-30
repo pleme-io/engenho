@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 119 | 117 | 6 | 2 |
+| 120 | 116 | 6 | 2 |
 
 ```mermaid
 flowchart LR
@@ -33,7 +33,7 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 |  | wave | owes | gives | tried on | what you see at the end |
 |---|---|---|---|---|---|
 | ⚪ | raise | 0 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
-| ⚪ | close | 5 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
+| ⚪ | close | 4 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
 | ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
 | ⚪ | airgap | 9 | an environment is closed, proven closed, and told when it is not | the same builder | the gap is opened on purpose in every way we know, and each one is told |
 | ⚪ | rehearse | 11 | the whole way to a cloud and back, on the simulated one | the simulated cloud | every step is cut once, and the cloud is empty after each |
@@ -587,7 +587,7 @@ flowchart TD
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
-  close["close · 4<br/>a pod reaches what it declared and nothing else"]
+  close["close · 3<br/>a pod reaches what it declared and nothing else"]
   environment["environment · 11<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
   leave["leave · 0<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
@@ -680,7 +680,6 @@ flowchart TD
 - ⚪ **a pod has a network of its own**. A pod that may reach out has its own interface and address; today it shares the host's.
 - ⚪ **what a network policy forbids does not pass**. The rules are in the kernel before the pod's first program runs, and a packet is what says so.
 - ⚪ **a pod with no way out cannot ask for a name outside either**. A name is a way out: what is asked reaches whoever answers.
-- ⚪ **a pod that asks to be closed does not start where it cannot be**. A host with nothing to enforce with says so today and runs the pod; one that asks for more than that is refused.
 
 ### environment: one declaration raises a whole environment, closed if it asks, and leaves nothing behind
 
@@ -1036,6 +1035,7 @@ Each is held by a test of the same name.
 | judgement | One copy of each cluster loop acts at a time. |
 | judgement | A pod no node can take says so, in the condition a scaler reads. |
 | judgement | A cordoned node takes no new pod, and the reason is the true one. |
+| judgement | A node that holds no network policy says so and runs the pod. One that carries `kakoi.pleme.io/closed` starts only where its network is held shut, whatever the node enforces otherwise. |
 | judgement | What a pod needs is read from its image, never written by hand. |
 | judgement | A silent node is told as unknown, once, where everyone can see it. |
 | faces | A disruption budget stops an eviction and is named in the refusal. |

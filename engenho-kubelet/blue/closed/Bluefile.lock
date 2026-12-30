@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "bluefile_b3": "b3:c536f062c816d794cd24891139a9c6a55fc1e8e587b11459c044ccb3a1c364ed",
+  "manifest": {
+    "schema": 1,
+    "name": "closed",
+    "version": "0.1.0",
+    "needs": {},
+    "when": "anytime",
+    "sources": {},
+    "packages": [],
+    "runs": {},
+    "tools": [],
+    "checks": {},
+    "apps": {},
+    "catalog": null
+  },
+  "sources": {}
+}
