@@ -1764,6 +1764,12 @@ impl crate::backend::ContainerRuntime for PodmanApiBackend {
             self.api.remove(&existing.id).await?;
         }
 
+        // Last before it is used, and until the container runs.
+        let (mounts, _pinned) = crate::pins::pin(&spec.mounts)?;
+        let req = CreateRequest {
+            mounts: mounts.iter().map(to_libpod_mount).collect(),
+            ..req
+        };
         let created = self.api.create(&req).await?;
         self.api.start(&created.id).await?;
 

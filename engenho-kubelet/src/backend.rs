@@ -2864,7 +2864,11 @@ impl ContainerRuntime for PodmanBackend {
         // PodmanNetwork::Default backend makes this a no-op.
         self.ensure_network().await?;
 
-        let argv = self.run_argv(spec);
+        let (mounts, _pinned) = crate::pins::pin(&spec.mounts)?;
+        let argv = self.run_argv(&ContainerSpec {
+            mounts,
+            ..spec.clone()
+        });
         let mut out = self
             .command(&argv)
             .output()

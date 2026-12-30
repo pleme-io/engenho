@@ -1142,10 +1142,17 @@ impl NativeBackend {
         {
             return Ok(None);
         }
-        let binds = pm::plan(&spec.mounts).map_err(NativeError::PrivateMounts)?;
+        pm::plan(&spec.mounts).map_err(NativeError::PrivateMounts)?;
         pm::can_mount().map_err(NativeError::PrivateMounts)?;
+        let (mounts, pinned) = crate::pins::pin(&spec.mounts).map_err(|e| {
+            NativeError::PrivateMounts(pm::Refusal::Source {
+                path: PathBuf::from(&spec.name),
+                detail: e.to_string(),
+            })
+        })?;
+        let binds = pm::plan(&mounts).map_err(NativeError::PrivateMounts)?;
         pm::prepare(&binds)
-            .map(Some)
+            .map(|prepared| Some(prepared.holding(pinned)))
             .map_err(NativeError::PrivateMounts)
     }
 

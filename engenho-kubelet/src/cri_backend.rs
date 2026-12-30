@@ -1294,7 +1294,12 @@ impl ContainerRuntime for CriBackend {
         let (key, sandbox) = self.sandbox_for(spec).await?;
         let (image_ref, image) = self.ensure_image(spec, &sandbox).await?;
         verify_non_root(&spec.confinement, image.as_ref())?;
-        let cfg = self.container_config(spec, image_ref)?;
+        let (mounts, _pinned) = crate::pins::pin(&spec.mounts)?;
+        let pinned = ContainerSpec {
+            mounts,
+            ..spec.clone()
+        };
+        let cfg = self.container_config(&pinned, image_ref)?;
         ensure_log_dir(&sandbox.config, &cfg).map_err(|e| {
             KubeletError::Backend(format!(
                 "cannot create the log directory under {}: {e}",

@@ -623,6 +623,11 @@
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
           };
+          a-sub-path-stays-in-its-volume = import ./nix/tests/a-sub-path-stays-in-its-volume.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
           native-cgroups-vm = import ./nix/tests/native-cgroups-vm.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
