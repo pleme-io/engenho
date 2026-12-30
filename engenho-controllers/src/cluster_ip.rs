@@ -167,6 +167,12 @@ impl ClusterIpAllocator {
         }
     }
 
+    /// Whether `ip` is an address this pool gives to a Service.
+    #[must_use]
+    pub fn assigns(&self, ip: &str) -> bool {
+        ip_to_u32(ip).is_some_and(|v| (self.first..=self.last).contains(&v))
+    }
+
     /// Release `ip` back to the pool (reclaim on Service delete).
     pub fn release(&mut self, ip: &str) {
         if let Some(v) = ip_to_u32(ip) {
@@ -277,6 +283,52 @@ pub fn classify_service(svc: &Value) -> ServiceVipDisposition {
         None | Some("") => ServiceVipDisposition::NeedsAllocation,
         Some(_concrete) => ServiceVipDisposition::AlreadyAssigned,
     }
+}
+
+/// Whether the addresses `svc` names are one Service's own: `clusterIPs` says
+/// what `clusterIP` says, an `ExternalName` has none, and what it `had` stays
+/// as long as it is no `ExternalName`. The field at fault and what is wrong.
+fn addresses_are_its_own(svc: &Value, had: Option<&Value>) -> Result<(), (&'static str, String)> {
+    let one = |of: &Value| {
+        let ip = of.pointer("/spec/clusterIP").and_then(Value::as_str);
+        ip.unwrap_or_default().to_owned()
+    };
+    let all = |of: &Value| of.pointer("/spec/clusterIPs").cloned().unwrap_or_default();
+    let is_external = |of: &Value| classify_service(of) == ServiceVipDisposition::ExternalName;
+    let asked = one(svc);
+    let kept = had.is_some_and(|had| one(had) == asked && all(had) == all(svc));
+    if kept {
+        return Ok(());
+    }
+    if is_external(svc) {
+        let gives_back = had.is_some_and(|had| one(had) == asked);
+        return if asked.is_empty() || gives_back {
+            Ok(())
+        } else {
+            let why = [&asked, ": may not be set for ExternalName services"].concat();
+            Err(("spec.clusterIPs", why))
+        };
+    }
+    if let Some(had) = had.filter(|had| !is_external(had)) {
+        let had = one(had);
+        if !had.is_empty() && !asked.is_empty() && had != asked {
+            return Err(("spec.clusterIP", [&asked, ": field is immutable"].concat()));
+        }
+    }
+    let differs = all(svc).as_array().is_some_and(|all| {
+        !all.is_empty() && !asked.is_empty() && *all != [Value::String(asked.clone())]
+    }) || (asked.is_empty()
+        && had.is_none()
+        && all(svc).as_array().is_some_and(|all| !all.is_empty()));
+    if differs {
+        let why = [
+            &all(svc).to_string(),
+            ": must be the one address of 'clusterIP'",
+        ]
+        .concat();
+        return Err(("spec.clusterIPs", why));
+    }
+    Ok(())
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -504,13 +556,24 @@ impl AdmissionWebhook for ClusterIpDefaultingWebhook {
         &self,
         request: &AdmissionRequest,
     ) -> Result<AdmissionDecision, AdmissionError> {
-        // Only CREATE of a Service is in scope; everything else passes.
-        if request.action != AdmissionAction::Put || !Self::is_service(&request.key) {
+        // A Service that is made, or changed into one that has an address.
+        if !matches!(
+            request.action,
+            AdmissionAction::Put | AdmissionAction::Patch
+        ) || !Self::is_service(&request.key)
+            || request.under.is_some()
+        {
             return Ok(AdmissionDecision::Allow);
         }
         let Some(svc) = &request.value else {
             return Ok(AdmissionDecision::Allow);
         };
+        if let Err((field, why)) = addresses_are_its_own(svc, request.current.as_ref()) {
+            return Ok(AdmissionDecision::Refused(
+                Refusal::Invalid,
+                [field, ": Invalid value: ", &why].concat(),
+            ));
+        }
 
         let named = |of: &Value| {
             let ip = of.pointer("/spec/clusterIP").and_then(Value::as_str);
@@ -525,7 +588,21 @@ impl AdmissionWebhook for ClusterIpDefaultingWebhook {
             }
             ServiceVipDisposition::AlreadyAssigned => {
                 let asked = named(svc);
-                let ours = allocator.reserve(&asked) && asked != had && !request.dry_run;
+                if asked == had {
+                    return Ok(AdmissionDecision::Allow);
+                }
+                if !allocator.assigns(&asked) {
+                    let why = [
+                        "spec.clusterIPs: Invalid value: [\"",
+                        &asked,
+                        "\"]: failed to allocate IP ",
+                        &asked,
+                        ": the provided IP is not in the valid range. The range of valid IPs is ",
+                        &self.cidr,
+                    ];
+                    return Ok(AdmissionDecision::Refused(Refusal::Invalid, why.concat()));
+                }
+                let ours = !request.dry_run;
                 if ours {
                     // Lets go what no Service has any more, this one with it.
                     let _ = self.source.held_cluster_ips().await;
@@ -946,6 +1023,104 @@ mod tests {
         );
         req.current = Some(pinned);
         assert_eq!(wh.review(&req).await.unwrap(), AdmissionDecision::Allow);
+    }
+
+    #[tokio::test]
+    async fn an_address_that_is_not_the_services_own_is_refused_on_every_write() {
+        let held = "10.96.0.9";
+        let service = |spec: Value| json!({ "spec": spec });
+        let mine = service(json!({ "clusterIP": "10.96.0.4", "clusterIPs": ["10.96.0.4"] }));
+        let was_outside = service(json!({ "clusterIP": "203.0.113.7" }));
+        let external = service(json!({ "type": "ExternalName", "externalName": "e" }));
+        for (what, current, spec, good) in [
+            (
+                "outside",
+                None,
+                json!({ "clusterIP": "169.254.169.254" }),
+                false,
+            ),
+            (
+                "the network",
+                None,
+                json!({ "clusterIP": "10.96.0.0" }),
+                false,
+            ),
+            ("no address", None, json!({ "clusterIP": "x" }), false),
+            ("another's", None, json!({ "clusterIP": held }), false),
+            (
+                "one more",
+                None,
+                json!({ "clusterIP": "10.96.0.5", "clusterIPs": ["10.96.0.5", held] }),
+                false,
+            ),
+            (
+                "only in the list",
+                None,
+                json!({ "clusterIPs": [held] }),
+                false,
+            ),
+            (
+                "headless with one",
+                None,
+                json!({ "clusterIP": "None", "clusterIPs": [held] }),
+                false,
+            ),
+            (
+                "external with one",
+                None,
+                json!({ "type": "ExternalName", "clusterIP": held }),
+                false,
+            ),
+            (
+                "changed",
+                Some(&mine),
+                json!({ "clusterIP": held, "clusterIPs": [held] }),
+                false,
+            ),
+            (
+                "changed to a free one",
+                Some(&mine),
+                json!({ "clusterIP": "10.96.0.5", "clusterIPs": ["10.96.0.5"] }),
+                false,
+            ),
+            (
+                "the list changed",
+                Some(&mine),
+                json!({ "clusterIP": "10.96.0.4", "clusterIPs": [held] }),
+                false,
+            ),
+            (
+                "made one of another's",
+                Some(&external),
+                json!({ "clusterIP": held }),
+                false,
+            ),
+            ("free", None, json!({ "clusterIP": "10.96.0.6" }), true),
+            (
+                "headless",
+                None,
+                json!({ "clusterIP": "None", "clusterIPs": ["None"] }),
+                true,
+            ),
+            ("unchanged", Some(&mine), mine["spec"].clone(), true),
+            (
+                "stored outside",
+                Some(&was_outside),
+                was_outside["spec"].clone(),
+                true,
+            ),
+        ] {
+            let source = Arc::new(StaticServiceIpSource::new(vec![held.into()]));
+            let wh = ClusterIpDefaultingWebhook::new("10.96.0.0/12", source);
+            let mut request = svc_request(service(spec));
+            if let Some(current) = current {
+                request.action = AdmissionAction::Patch;
+                request.current = Some(current.clone());
+            }
+            let answer = wh.review(&request).await.unwrap();
+            let refused = matches!(answer, AdmissionDecision::Refused(Refusal::Invalid, _));
+            assert_eq!(refused, !good, "{what}: {answer:?}");
+        }
     }
 
     #[tokio::test]
