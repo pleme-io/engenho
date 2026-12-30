@@ -125,7 +125,6 @@ pkgs.testers.runNixOSTest {
       (parts.memberOf { system = "two"; inherit members name; nodes = nodes // containers; })
     ];
     system.extraDependencies = [ pkgs.busybox pkgs.getent asksFirst site ];
-    specialisation = lib.mkIf (inside == "machines") { off.configuration.services.engenho.config.networking.policy = lib.mkForce "computed"; };
     networking.firewall.allowedTCPPorts = [ 8099 53 ];
     networking.firewall.allowedUDPPorts = [ 53 ];
     # The one resolver outside the system that both machines ask.
@@ -289,10 +288,13 @@ pkgs.testers.runNixOSTest {
         stops("friend", f"{at}:8080")
         stops("held", f"{server}:8080")
 
-  '' + lib.optionalString (inside == "machines") ''
     with subtest("turned off, it is all taken away"):
         ant.succeed("iptables -S INPUT | grep ENGENHO-POLICY", "iptables -S FORWARD | grep ENGENHO-POLICY")
-        ant.succeed("/run/current-system/specialisation/off/bin/switch-to-configuration test")
+        ant.succeed("sed 's/^\\( *\\)policy: enforce$/\\1policy: computed/' /etc/engenho/engenho.yaml > /run/off.yaml")
+        ant.succeed("grep 'policy: computed' /run/off.yaml")
+        ant.succeed("mkdir -p /run/systemd/system/engenho-daemon.service.d")
+        ant.succeed("printf '[Service]\\nEnvironment=ENGENHO_CONFIG=/run/off.yaml\\n' > /run/systemd/system/engenho-daemon.service.d/off.conf")
+        ant.succeed("systemctl daemon-reload && systemctl restart engenho-daemon.service")
         until(ant, "iptables -S > /tmp/rules && ! grep ENGENHO /tmp/rules")
         passes("stranger", f"{server}:8080")
   '';
