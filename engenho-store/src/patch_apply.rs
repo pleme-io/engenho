@@ -250,6 +250,13 @@ pub trait PatchSchemaEnv: Send + Sync {
     fn is_granular_map(&self, _gvk: &Gvk, _json_path: &JsonPath) -> bool {
         false
     }
+
+    /// Whether a strategic merge patch orders a list as upstream's does and
+    /// reads what `kubectl apply` says of one. Not so in a store log entry
+    /// written before [`crate::command::ApplySemantics::V5`].
+    fn orders_lists(&self) -> bool {
+        true
+    }
 }
 
 /// `env`'s strategies, with its list-key defaults only when `enabled`: off
@@ -260,6 +267,8 @@ pub struct ListKeyDefaults<'a> {
     pub env: &'a dyn PatchSchemaEnv,
     /// Whether `env`'s list-key defaults are read.
     pub enabled: bool,
+    /// What [`PatchSchemaEnv::orders_lists`] answers.
+    pub orders: bool,
 }
 
 impl PatchSchemaEnv for ListKeyDefaults<'_> {
@@ -275,6 +284,10 @@ impl PatchSchemaEnv for ListKeyDefaults<'_> {
 
     fn is_granular_map(&self, gvk: &Gvk, json_path: &JsonPath) -> bool {
         self.env.is_granular_map(gvk, json_path)
+    }
+
+    fn orders_lists(&self) -> bool {
+        self.orders
     }
 }
 
@@ -379,7 +392,12 @@ pub fn apply(
         }
         (PatchType::Json, PatchBody::Json(ops)) => apply_json_patch(current, ops),
         (PatchType::Strategic, PatchBody::Strategic(p)) => {
-            strategic_merge(current, p, env, gvk, &JsonPath::root())
+            let new_items = if env.orders_lists() {
+                NewItems::AsPatched
+            } else {
+                NewItems::Last
+            };
+            merge_object(current, p, env, gvk, &JsonPath::root(), new_items)
         }
         (PatchType::Apply, _) => Err(PatchError::Unsupported {
             what: "server-side apply".to_string(),
@@ -660,6 +678,63 @@ pub fn strategic_merge(
     gvk: &Gvk,
     path: &JsonPath,
 ) -> Result<Value, PatchError> {
+    merge_object(current, patch, env, gvk, path, NewItems::Last)
+}
+
+/// Where an item that only the patch has comes to stand in a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewItems {
+    /// After the ones that are there (server-side apply).
+    Last,
+    /// Where upstream's strategic merge patch puts them: the patch's items in
+    /// the patch's order, before those only the server has.
+    AsPatched,
+}
+
+/// `$setElementOrder/<list>`: the order `kubectl apply` wants a list in.
+const ORDER_SENTINEL: &str = "$setElementOrder/";
+/// `$deleteFromPrimitiveList/<list>`: what it wants out of one.
+const DELETE_SENTINEL: &str = "$deleteFromPrimitiveList/";
+
+/// `merged` in the order upstream's `normalizeElementOrder` gives it: what
+/// `wanted` names in its order, and the rest where the server had it.
+fn in_order<K: PartialEq>(
+    merged: Vec<Value>,
+    wanted: &[K],
+    server: &[K],
+    key_of: &dyn Fn(&Value) -> K,
+) -> Vec<Value> {
+    let place = |of: &[K], key: &K| of.iter().position(|k| k == key);
+    let (mut named, rest): (Vec<Value>, Vec<Value>) = merged
+        .into_iter()
+        .partition(|item| wanted.contains(&key_of(item)));
+    named.sort_by_key(|item| place(wanted, &key_of(item)));
+    let (mut named, mut rest) = (named.into_iter().peekable(), rest.into_iter().peekable());
+    let mut out = Vec::new();
+    while let Some(next) = match (rest.peek(), named.peek()) {
+        (Some(left), Some(right)) => {
+            let (left, right) = (key_of(left), key_of(right));
+            match (place(server, &left), place(server, &right)) {
+                (Some(left), Some(right)) if left < right => rest.next(),
+                _ => named.next(),
+            }
+        }
+        (Some(_), None) => rest.next(),
+        (None, _) => named.next(),
+    } {
+        out.push(next);
+    }
+    out
+}
+
+fn merge_object(
+    current: &Value,
+    patch: &Value,
+    env: &dyn PatchSchemaEnv,
+    gvk: &Gvk,
+    path: &JsonPath,
+    new_items: NewItems,
+) -> Result<Value, PatchError> {
     // A non-object patch replaces wholesale (same as RFC7396 leaf).
     let Some(patch_obj) = patch.as_object() else {
         return Ok(patch.clone());
@@ -700,7 +775,18 @@ pub fn strategic_merge(
     }
 
     for (k, pv) in patch_obj {
-        if k == PATCH_SENTINEL || k == RETAIN_KEYS_SENTINEL {
+        let reads = new_items == NewItems::AsPatched;
+        if k == PATCH_SENTINEL
+            || k == RETAIN_KEYS_SENTINEL
+            || (reads && k.starts_with(ORDER_SENTINEL))
+        {
+            continue;
+        }
+        if let Some(list) = k.strip_prefix(DELETE_SENTINEL).filter(|_| reads) {
+            let gone = pv.as_array().map(Vec::as_slice).unwrap_or_default();
+            if let Some(held) = out.get_mut(list).and_then(Value::as_array_mut) {
+                held.retain(|item| !gone.contains(item));
+            }
             continue;
         }
         let field_path = path.child(k);
@@ -718,18 +804,50 @@ pub fn strategic_merge(
                 .cloned()
                 .unwrap_or_default();
             let patch_list = pv.as_array().expect("checked is_array");
-            let merged = merge_list(&existing_list, patch_list, &strat, env, gvk, &field_path)?;
+            let merged = merge_list(
+                &existing_list,
+                patch_list,
+                &strat,
+                env,
+                gvk,
+                &field_path,
+                new_items,
+            )?;
             out.insert(k.clone(), Value::Array(merged));
         } else if pv.is_object() {
             let base = existing
                 .cloned()
                 .unwrap_or(Value::Object(serde_json::Map::new()));
-            let merged = strategic_merge(&base, pv, env, gvk, &field_path)?;
+            let merged = merge_object(&base, pv, env, gvk, &field_path, new_items)?;
             out.insert(k.clone(), merged);
         } else {
             // Scalar — overwrite.
             out.insert(k.clone(), pv.clone());
         }
+    }
+    for (k, wanted) in patch_obj {
+        let reads = new_items == NewItems::AsPatched;
+        let Some(list) = k.strip_prefix(ORDER_SENTINEL).filter(|_| reads) else {
+            continue;
+        };
+        let Some(held) = out.get(list).and_then(Value::as_array).cloned() else {
+            continue;
+        };
+        let wanted = wanted.as_array().map(Vec::as_slice).unwrap_or_default();
+        let field_path = path.child(list);
+        let ordered = match env.merge_strategy(gvk, &field_path) {
+            ListMergeStrategy::Replace => held,
+            ListMergeStrategy::Set => {
+                in_order(held.clone(), wanted, &held, &|item: &Value| item.clone())
+            }
+            ListMergeStrategy::MergeByKey(keys) | ListMergeStrategy::MergeByKeyRetainKeys(keys) => {
+                let key_of = |item: &Value| list_element_key(item, &keys, env, gvk, &field_path);
+                let wanted: Vec<_> = wanted.iter().map(key_of).collect();
+                let server: Vec<_> = held.iter().map(key_of).collect();
+                in_order(held, &wanted, &server, &key_of)
+            }
+        };
+        out.insert(list.to_string(), Value::Array(ordered));
     }
     Ok(Value::Object(out))
 }
@@ -742,12 +860,13 @@ fn merge_list(
     env: &dyn PatchSchemaEnv,
     gvk: &Gvk,
     path: &JsonPath,
+    new_items: NewItems,
 ) -> Result<Vec<Value>, PatchError> {
     match strat {
         ListMergeStrategy::Replace => Ok(patch.to_vec()),
         ListMergeStrategy::Set => Ok(set_union(existing, patch)),
         ListMergeStrategy::MergeByKey(keys) | ListMergeStrategy::MergeByKeyRetainKeys(keys) => {
-            merge_list_by_key(existing, patch, keys, env, gvk, path)
+            merge_list_by_key(existing, patch, keys, env, gvk, path, new_items)
         }
     }
 }
@@ -777,6 +896,7 @@ fn merge_list_by_key(
     env: &dyn PatchSchemaEnv,
     gvk: &Gvk,
     path: &JsonPath,
+    new_items: NewItems,
 ) -> Result<Vec<Value>, PatchError> {
     let key_of = |el: &Value| list_element_key(el, keys, env, gvk, path);
 
@@ -826,7 +946,7 @@ fn merge_list_by_key(
             (_, Some(idx)) => {
                 // Strategic-merge the patch element INTO the matched existing
                 // element (recurse — only the named element changes).
-                let merged = strategic_merge(&out[idx], pel, env, gvk, path)?;
+                let merged = merge_object(&out[idx], pel, env, gvk, path, new_items)?;
                 out[idx] = merged;
             }
             (_, None) => {
@@ -838,6 +958,11 @@ fn merge_list_by_key(
                 out.push(cloned);
             }
         }
+    }
+    if new_items == NewItems::AsPatched {
+        let wanted: Vec<_> = patch.iter().map(key_of).collect();
+        let server: Vec<_> = existing.iter().map(key_of).collect();
+        out = in_order(out, &wanted, &server, &key_of);
     }
     Ok(out)
 }
@@ -1825,5 +1950,45 @@ mod tests {
                 ListMergeStrategy::Replace
             );
         }
+    }
+
+    fn containers(of: &[&str]) -> Vec<Value> {
+        of.iter().map(|name| json!({ "name": name })).collect()
+    }
+
+    fn patched(current: &Value, patch: Value) -> Value {
+        let env = MockPatchEnv::with_default(ListMergeStrategy::MergeByKey(vec!["name".into()]));
+        let gvk = Gvk::new("", "v1", "Pod");
+        apply(
+            PatchType::Strategic,
+            current,
+            &PatchBody::Strategic(patch),
+            &env,
+            &gvk,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_strategic_patch_leaves_a_list_in_upstreams_order() {
+        let current = json!({ "containers": containers(&["a", "b"]) });
+        let first = patched(&current, json!({ "containers": containers(&["c"]) }));
+        assert_eq!(first["containers"], json!(containers(&["c", "a", "b"])));
+        let kept = patched(&current, json!({ "containers": containers(&["b"]) }));
+        assert_eq!(kept["containers"], json!(containers(&["a", "b"])));
+    }
+
+    #[test]
+    fn what_kubectl_apply_says_of_a_list_is_done_and_not_stored() {
+        let current = json!({ "containers": containers(&["a", "b"]), "finalizers": ["x", "y"] });
+        let after = patched(
+            &current,
+            json!({ "$setElementOrder/containers": containers(&["b", "a"]),
+                "$deleteFromPrimitiveList/finalizers": ["x"] }),
+        );
+        assert_eq!(
+            after,
+            json!({ "containers": containers(&["b", "a"]), "finalizers": ["y"] })
+        );
     }
 }

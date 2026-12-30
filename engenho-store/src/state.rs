@@ -194,9 +194,11 @@ impl OnIdentical {
     const fn under(semantics: ApplySemantics) -> Self {
         match semantics {
             ApplySemantics::V0 => Self::Commit,
-            ApplySemantics::V1 | ApplySemantics::V2 | ApplySemantics::V3 | ApplySemantics::V4 => {
-                Self::Skip
-            }
+            ApplySemantics::V1
+            | ApplySemantics::V2
+            | ApplySemantics::V3
+            | ApplySemantics::V4
+            | ApplySemantics::V5 => Self::Skip,
         }
     }
 }
@@ -222,7 +224,7 @@ impl FinalizerGate {
         match semantics {
             ApplySemantics::V0 | ApplySemantics::V1 => Self::Metadata,
             ApplySemantics::V2 | ApplySemantics::V3 => Self::MetadataAndNamespaceSpec,
-            ApplySemantics::V4 => Self::AndTheMachine,
+            ApplySemantics::V4 | ApplySemantics::V5 => Self::AndTheMachine,
         }
     }
 
@@ -274,6 +276,9 @@ enum MergeRule {
     /// A missing key is matched by its schema default, and an unmergeable
     /// apply is refused ([`ApplySemantics::V3`]).
     ListKeyDefaults,
+    /// That, and a strategic merge patch orders lists as upstream's does
+    /// ([`ApplySemantics::V5`]).
+    InOrder,
 }
 
 impl MergeRule {
@@ -282,20 +287,22 @@ impl MergeRule {
         match semantics {
             ApplySemantics::V0 | ApplySemantics::V1 | ApplySemantics::V2 => Self::Legacy,
             ApplySemantics::V3 | ApplySemantics::V4 => Self::ListKeyDefaults,
+            ApplySemantics::V5 => Self::InOrder,
         }
     }
 
     fn env(self, env: &dyn PatchSchemaEnv) -> patch_apply::ListKeyDefaults<'_> {
         patch_apply::ListKeyDefaults {
             env,
-            enabled: self == Self::ListKeyDefaults,
+            enabled: self != Self::Legacy,
+            orders: self == Self::InOrder,
         }
     }
 
     fn on_unmergeable(self) -> ssa::OnUnmergeable {
         match self {
             Self::Legacy => ssa::OnUnmergeable::KeepCurrent,
-            Self::ListKeyDefaults => ssa::OnUnmergeable::Refuse,
+            Self::ListKeyDefaults | Self::InOrder => ssa::OnUnmergeable::Refuse,
         }
     }
 }
@@ -306,6 +313,58 @@ struct Rules {
     on_identical: OnIdentical,
     gate: FinalizerGate,
     merge: MergeRule,
+    binding: Binding,
+}
+
+/// Whether giving a pod its machine counts as a change of its spec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Binding {
+    /// It does ([`ApplySemantics::V0`] to `V4`).
+    Counts,
+    /// It does not, as upstream's binding does not ([`ApplySemantics::V5`]).
+    Free,
+}
+
+impl Binding {
+    /// The rule `semantics` names. Exhaustive on purpose.
+    const fn under(semantics: ApplySemantics) -> Self {
+        match semantics {
+            ApplySemantics::V0
+            | ApplySemantics::V1
+            | ApplySemantics::V2
+            | ApplySemantics::V3
+            | ApplySemantics::V4 => Self::Counts,
+            ApplySemantics::V5 => Self::Free,
+        }
+    }
+
+    /// Whether `next` differs from `prior` only by the machine it was given.
+    fn is_all(
+        self,
+        key: &ResourceKey,
+        prior: &serde_json::Value,
+        next: &serde_json::Value,
+    ) -> bool {
+        if self == Self::Counts || !is_pod(key) || runs_somewhere(prior) || !runs_somewhere(next) {
+            return false;
+        }
+        let mut was = prior["spec"].clone();
+        was["nodeName"] = next["spec"]["nodeName"].clone();
+        was == next["spec"]
+    }
+
+    /// The generation of `next`: see [`compute_generation_on_put`].
+    fn generation(
+        self,
+        key: &ResourceKey,
+        prior: Option<&serde_json::Value>,
+        next: &serde_json::Value,
+    ) -> i64 {
+        match prior {
+            Some(prior) if self.is_all(key, prior, next) => generation_of(prior).max(1),
+            _ => compute_generation_on_put(prior, next),
+        }
+    }
 }
 
 impl Rules {
@@ -314,6 +373,7 @@ impl Rules {
         on_identical: OnIdentical::Commit,
         gate: FinalizerGate::Metadata,
         merge: MergeRule::Legacy,
+        binding: Binding::Counts,
     };
 
     const fn under(semantics: ApplySemantics) -> Self {
@@ -321,6 +381,7 @@ impl Rules {
             on_identical: OnIdentical::under(semantics),
             gate: FinalizerGate::under(semantics),
             merge: MergeRule::under(semantics),
+            binding: Binding::under(semantics),
         }
     }
 
@@ -1170,7 +1231,7 @@ impl ResourceCatalog {
         // common via Patch) thus leaves generation untouched. Computed in
         // the deterministic apply path so every Raft node stamps the
         // identical value.
-        let next_generation = compute_generation_on_put(prior_value.as_ref(), value);
+        let next_generation = rules.binding.generation(key, prior_value.as_ref(), value);
         stamp_revision(&mut new_value, rev, next_generation);
 
         // Finalizer release: a Put that empties `metadata.finalizers` on a
@@ -1307,7 +1368,7 @@ impl ResourceCatalog {
         // load-bearing invariant the controllers' observedGeneration
         // convergence relies on: a status-only write never advances the
         // generation it is meant to be catching up to.
-        let next_generation = compute_generation_on_put(Some(&prior_value), &merged);
+        let next_generation = rules.binding.generation(key, Some(&prior_value), &merged);
         stamp_revision(&mut merged, rev, next_generation);
 
         // Finalizer release (same rule as apply_put): a patch that empties
@@ -1420,7 +1481,7 @@ impl ResourceCatalog {
             return ApplyOutcome::no_change(ResourceOp::Unchanged);
         }
 
-        let next_generation = compute_generation_on_put(prior_value.as_ref(), &merged);
+        let next_generation = rules.binding.generation(key, prior_value.as_ref(), &merged);
         stamp_revision(&mut merged, rev, next_generation);
 
         // Finalizer release (same rule as apply_put/apply_patch): an apply
@@ -1650,13 +1711,6 @@ impl ResourceCatalog {
     /// rewinding would promise history that has already been dropped.
     /// A target above `current_revision` is clamped to it: you cannot
     /// compact away revisions that do not exist yet.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no Compact command reaches the catalog yet: the etcd façade is read-only (sealed by T3.2b, so dead code is now visible)"
-        )
-    )]
     pub fn compact(&mut self, target: Revision) -> Revision {
         self.history.compact(target)
     }
@@ -3834,6 +3888,41 @@ mod a_revision_means_a_change {
         let mut wire = serde_json::to_value(cmd).unwrap();
         wire["semantics"] = json!(semantics);
         serde_json::from_value(wire).unwrap()
+    }
+
+    /// Two rules an old entry must not replay under: where a strategic merge
+    /// puts a new item, and what a binding does to the generation.
+    #[test]
+    fn a_list_and_a_binding_follow_upstream_from_v5_on() {
+        let key = ResourceKey::namespaced("", "v1", "Pod", "default", "p");
+        let made = ResourceCommand::put(
+            key.clone(),
+            json!({ "metadata": { "name": "p" }, "spec": { "containers": [{ "name": "a" }] } }),
+            Reason::Operator,
+        );
+        let bound = ResourceCommand::patch(
+            key.clone(),
+            json!({ "spec": { "nodeName": "m" } }),
+            Reason::Scheduler,
+        );
+        let more = ResourceCommand::Patch {
+            key: key.clone(),
+            patch: json!({ "spec": { "containers": [{ "name": "b" }] } }),
+            patch_type: PatchType::Strategic,
+            apply: None,
+            expected: None,
+            reason: Reason::Operator,
+        };
+        for (rules, generation, first) in [("v4", 2, "a"), ("v5", 1, "b")] {
+            let mut catalog = ResourceCatalog::default();
+            catalog.apply_logged(&under(&made, rules), 1, 1);
+            catalog.apply_logged(&under(&bound, rules), 1, 2);
+            let pod = catalog.get(&key).unwrap();
+            assert_eq!(pod["metadata"]["generation"], generation, "{rules}");
+            catalog.apply_logged(&under(&more, rules), 1, 3);
+            let pod = catalog.get(&key).unwrap();
+            assert_eq!(pod["spec"]["containers"][0]["name"], first, "{rules}");
+        }
     }
 
     #[test]

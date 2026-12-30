@@ -174,7 +174,7 @@ mod tests {
     #[test]
     fn an_entry_needs_what_its_parts_need() {
         let plain = || LoggedCommand::proposed(put("a"));
-        assert_eq!(plain().needs(), Format::HELD);
+        assert_eq!(plain().needs(), Format::ORDER);
         assert_eq!(
             plain().no_newer_than(Format::LIGHT.rules()).needs(),
             Format::UNSAID
@@ -188,10 +188,13 @@ mod tests {
             .stands_upon(upon);
         assert_eq!(light.needs(), Format::LIGHT);
         assert_eq!(
-            plain().made_under(Some(Under::Order(1))).needs(),
+            plain()
+                .no_newer_than(Format::HOLDS.rules())
+                .made_under(Some(Under::Order(1)))
+                .needs(),
             Format::HOLDS
         );
-        assert_eq!(plain().made_under(None).needs(), Format::HELD);
+        assert_eq!(plain().made_under(None).needs(), Format::ORDER);
     }
 
     #[test]
@@ -203,13 +206,20 @@ mod tests {
         )]));
         assert_eq!(forms.beyond(Format::UNSAID, None), None);
 
-        assert!(forms.add(&[
-            at(
-                2,
-                LoggedCommand::proposed(put("a")).made_under(Some(Under::Order(1)))
-            ),
-            at(3, LoggedCommand::proposed(put("b"))),
-        ]));
+        assert!(
+            forms.add(&[
+                at(
+                    2,
+                    LoggedCommand::proposed(put("a"))
+                        .no_newer_than(Format::HOLDS.rules())
+                        .made_under(Some(Under::Order(1)))
+                ),
+                at(
+                    3,
+                    LoggedCommand::proposed(put("b")).no_newer_than(Format::HOLDS.rules())
+                ),
+            ])
+        );
         assert_eq!(forms.by, THIS);
         assert_eq!(forms.beyond(Format::HOLDS, None), None);
         assert_eq!(forms.beyond(Format::KEYS, None), Some(Format::HOLDS));
@@ -247,7 +257,7 @@ mod tests {
         let forms = forms_on(&dir).unwrap();
         assert_eq!(
             (forms.by.as_str(), forms.newest()),
-            (THIS, Some(Format::HELD))
+            (THIS, Some(Format::ORDER))
         );
 
         let next = Format::numbered(99);

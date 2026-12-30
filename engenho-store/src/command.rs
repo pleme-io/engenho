@@ -432,11 +432,17 @@ pub enum ApplySemantics {
     /// stopped. Under V0 to V3 the record went while the containers still ran,
     /// so a pod with a fixed name could run on two machines at once.
     V4,
+    /// A strategic merge patch leaves a list in upstream's order (the patch's
+    /// new items before those only the server has) and reads `kubectl apply`'s
+    /// `$setElementOrder` and `$deleteFromPrimitiveList`, which were stored as
+    /// fields before; and giving a pod its machine is no change of what is
+    /// wanted of it, so its generation stays.
+    V5,
 }
 
 impl ApplySemantics {
     /// The rules this binary proposes under.
-    pub const CURRENT: Self = Self::V4;
+    pub const CURRENT: Self = Self::V5;
 
     /// The rules an entry written before the marker existed was applied
     /// under (the `#[serde(default)]` for [`LoggedCommand`]).
@@ -576,6 +582,7 @@ impl LoggedCommand {
             ApplySemantics::V2 => Format::numbered(2),
             ApplySemantics::V3 => Format::UNSAID,
             ApplySemantics::V4 => Format::HELD,
+            ApplySemantics::V5 => Format::ORDER,
         };
         let ceiling = matches!(self.command, ResourceCommand::Ceiling { .. });
         let light = (ceiling || self.upon.is_some()).then_some(Format::LIGHT);
@@ -843,13 +850,13 @@ mod tests {
 
     #[test]
     fn this_binary_proposes_under_v4_and_the_marker_round_trips() {
-        assert_eq!(ApplySemantics::CURRENT, ApplySemantics::V4);
+        assert_eq!(ApplySemantics::CURRENT, ApplySemantics::V5);
         let entry = LoggedCommand::proposed(cm_put());
-        assert_eq!(entry.semantics(), ApplySemantics::V4);
+        assert_eq!(entry.semantics(), ApplySemantics::V5);
         let wire = serde_json::to_value(&entry).unwrap();
         // Flat: the marker sits beside the command's own fields.
         assert_eq!(wire["kind"], "put");
-        assert_eq!(wire["semantics"], "v4");
+        assert_eq!(wire["semantics"], "v5");
         let back: LoggedCommand = serde_json::from_value(wire).unwrap();
         assert_eq!(back, entry);
     }
