@@ -1523,17 +1523,47 @@ impl ResourceHandler for StoreBackedHandler {
             .get("metadata")
             .and_then(|m| m.get("name"))
             .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string);
+        if let Some(name) = name {
+            return self
+                .write(
+                    namespace,
+                    &name,
+                    WriteRequest::Create(body),
+                    user_info,
+                    dry_run,
+                    &mut PatchFields::unasked(),
+                )
+                .await;
+        }
+        let prefix = body
+            .as_value()
+            .pointer("/metadata/generateName")
+            .and_then(Value::as_str)
+            .filter(|prefix| !prefix.is_empty())
             .ok_or_else(|| ApiError::BadRequest("missing metadata.name in request body".into()))?
             .to_string();
-        self.write(
-            namespace,
-            &name,
-            WriteRequest::Create(body),
-            user_info,
-            dry_run,
-            &mut PatchFields::unasked(),
-        )
-        .await
+        // A name that is taken is made again, as upstream does.
+        let mut taken = ApiError::Internal("no name was tried".into());
+        for _ in 0..8 {
+            let name = engenho_types::name::generated(&prefix);
+            let tried = self
+                .write(
+                    namespace,
+                    &name,
+                    WriteRequest::Create(body.clone()),
+                    user_info,
+                    dry_run,
+                    &mut PatchFields::unasked(),
+                )
+                .await;
+            match tried {
+                Err(e @ ApiError::Conflict(_, _)) => taken = e,
+                done => return done,
+            }
+        }
+        Err(taken)
     }
 
     async fn replace(

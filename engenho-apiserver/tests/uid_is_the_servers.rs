@@ -224,3 +224,18 @@ async fn no_write_that_creates_brings_a_status_or_a_deletion() {
     pod_server.shutdown().await.unwrap();
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_create_that_says_how_its_name_begins_is_given_the_rest() {
+    let (_s, server) = boot().await;
+    let addr = server.local_addr().to_string();
+    let client = reqwest::Client::new();
+    let mut body = deployment("x", None);
+    body["metadata"] = json!({ "generateName": "web-", "namespace": "default" });
+    let one = create(&addr, &client, &body).await;
+    let other = create(&addr, &client, &body).await;
+    let name = |of: &Value| of["metadata"]["name"].as_str().unwrap().to_owned();
+    assert!(name(&one).starts_with("web-") && name(&one).len() == 9);
+    assert_ne!(name(&one), name(&other));
+    server.shutdown().await.unwrap();
+}
