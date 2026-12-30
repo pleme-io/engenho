@@ -66,6 +66,12 @@ rec {
     containers.containers = nodes;
   }.${inside};
 
+  # The account of the pods. A container inside a build knows 65536 accounts, and
+  # those engenho gives a namespace begin above them, so there the pod names one.
+  account = inside: lib.optionalAttrs (inside == "containers") {
+    securityContext = { runAsUser = 1000; runAsGroup = 1000; };
+  };
+
   containerd = {
     imports = [
       (imagesBefore "containerd" (lib.concatMapStringsSep "\n" (i: "${pkgs.containerd}/bin/ctr -n k8s.io images import ${i}") [ image pause ]))

@@ -13,7 +13,7 @@ let
     apiVersion = "v1";
     kind = "Pod";
     metadata = { inherit name; namespace = "default"; labels.app = name; };
-    spec = {
+    spec = parts.account inside // {
       nodeName = "ant";
       terminationGracePeriodSeconds = 1;
       automountServiceAccountToken = false;
