@@ -236,7 +236,7 @@ clears? Reproduce by leaving a controller attached for hours, then plot
 | CRD conversion | multi-version CRDs | **SHIPPED** — `None` strategy relabels; a webhook strategy fails the read rather than falling back |
 | Audit logging | compliance, incident response | **SHIPPED** — upstream's four levels; secrets capped at `Metadata` by a first-match rule |
 | API validation (core kinds) | every client, every controller below it | **SHIPPED** — Pod + Service |
-| Scheduler placement rules | HA guarantees an operator writes | **PARTIAL** — cordon, `nodeSelector`, `nodeName`, taints/tolerations. Pod affinity, anti-affinity, topology spread and preemption are written and tested, and the scheduler does not call them: such a rule is ignored in silence (owed in [the spec](spec/MAP.md)). Corrected 2026-12-25 — this row read SHIPPED |
+| Scheduler placement rules | HA guarantees an operator writes | **SHIPPED** — cordon, `nodeSelector`, `nodeName`, taints with their `NoExecute` end, node and pod affinity, topology spread, host ports, extended resources, priority and preemption |
 | DNS SRV | port-discovering clients (StatefulSet peers, etcd, Kafka) | **SHIPPED** — derived from a Service's named ports |
 | `CrashLoopBackOff` | `kubectl get pods`, every alerting rule | **SHIPPED** (decision function; not yet called from the sync loop) |
 | Node lease heartbeats | NotReady detection, autoscalers | **SHIPPED** — the lease is renewed while the kubelet is alive, and a stale one turns the node to Unknown |
@@ -259,9 +259,10 @@ contracts; only the first is realised.**
 
 ## CNCF Certified Kubernetes target — M4
 
-The certified-conformance e2e suite (~300 `[Conformance]` tests, zero
-skips) is the M4 release gate. Engenho aims to be the first non-Go
-distribution to pass.
+The certified-conformance suite (424 `[Conformance]` tests of v1.34, zero
+skips) is the M4 release gate. How many pass today, what the others wait for and
+how to measure it again: [docs/conformance](docs/conformance/README.md). Engenho
+aims to be the first non-Go distribution to pass.
 
 ## Substrate integration (no escape hatches)
 

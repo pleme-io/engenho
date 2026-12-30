@@ -1193,3 +1193,4 @@ How far to believe each one.
 | [docs/TESTING-A-RUNTIME.md](../docs/TESTING-A-RUNTIME.md) | says what the code does | how a container runtime is proven |
 | [docs/TYPESCAPE.md](../docs/TYPESCAPE.md) | says what the code does | the typed universe, by source |
 | [docs/WHY-ENGENHO.md](../docs/WHY-ENGENHO.md) | says what the code does | the case for it |
+| [docs/conformance/README.md](../docs/conformance/README.md) | says what the code does | how many of upstream's conformance tests pass, and what the others wait for |

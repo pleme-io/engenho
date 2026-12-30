@@ -859,6 +859,10 @@ def chapters()
       "a tier for each resource; only the strong one runs"
     ],
     "docs/CONTROL-PLANE.md" => [:current, "managing the daemon itself"],
+    "docs/conformance/README.md" => [
+      :current,
+      "how many of upstream's conformance tests pass, and what the others wait for"
+    ],
     "docs/DEVELOPMENT.md" => [
       :current,
       "how a change is made, tried and landed"
