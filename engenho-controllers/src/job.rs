@@ -286,6 +286,15 @@ impl OwnedChildrenReconciler for JobController {
         job_value: &Value,
         owned: &[(ResourceKey, Value)],
     ) -> Result<ReconcileDelta, ControllerError> {
+        if expired(job_value, WallClock.unix_secs())
+            && let Some(key) = Self::job_key(
+                job_value,
+                &crate::owned_children::child_namespace(job_value, self.namespace.as_deref()),
+            )
+        {
+            let gone = ResourceCommand::delete(key, Reason::Controller);
+            return Ok(ReconcileDelta::from_commands(vec![gone]));
+        }
         // A count that is not an integer fails this Job (an Event on it)
         // with no pod created — never the default's count. Read before
         // any early return, so `compute_status` never meets one.
@@ -411,10 +420,21 @@ impl OwnedChildrenReconciler for JobController {
             "failed": i64::try_from(failed_now).unwrap_or(i64::MAX),
             "observedGeneration": observed_generation,
         });
+        if let Some(began) = job_value.pointer("/metadata/creationTimestamp") {
+            desired_status["startTime"] = began.clone();
+        }
+        let ended = || {
+            finished(job_value)
+                .or_else(|| owned_now.iter().filter_map(|(_, pod)| pod_ended(pod)).max())
+                .map_or_else(engenho_types::time::now_rfc3339_utc, unix_to_rfc3339)
+        };
         if succeeded_now >= completions {
+            let at = ended();
+            desired_status["completionTime"] = json!(at);
             desired_status["conditions"] = json!([{
                 "type": "Complete",
                 "status": "True",
+                "lastTransitionTime": at,
             }]);
         } else if failed_now > backoff_limit {
             desired_status["conditions"] = json!([{
@@ -422,6 +442,7 @@ impl OwnedChildrenReconciler for JobController {
                 "status": "True",
                 "reason": "BackoffLimitExceeded",
                 "message": "Job has reached the specified backoff limit",
+                "lastTransitionTime": ended(),
             }]);
         }
         Some(desired_status)
@@ -894,6 +915,33 @@ fn job_condition_is_true(job: &Value, condition: &str) -> bool {
         })
 }
 
+/// When a Job that is over ended, as its status says.
+fn finished(job: &Value) -> Option<u64> {
+    job.pointer("/status/conditions")?
+        .as_array()?
+        .iter()
+        .filter(|c| c["status"] == "True" && (c["type"] == "Complete" || c["type"] == "Failed"))
+        .find_map(|c| parse_rfc3339_unix(c["lastTransitionTime"].as_str()?))
+}
+
+/// When the last container of a pod ended.
+fn pod_ended(pod: &Value) -> Option<u64> {
+    pod.pointer("/status/containerStatuses")?
+        .as_array()?
+        .iter()
+        .filter_map(|c| parse_rfc3339_unix(c.pointer("/state/terminated/finishedAt")?.as_str()?))
+        .max()
+}
+
+/// Whether a Job that is over has stood as long as its
+/// `ttlSecondsAfterFinished` says. One that names none stays.
+fn expired(job: &Value, now: u64) -> bool {
+    let stays = job
+        .pointer("/spec/ttlSecondsAfterFinished")
+        .and_then(Value::as_u64);
+    matches!((stays, finished(job)), (Some(stays), Some(at)) if now >= at.saturating_add(stays))
+}
+
 fn creation_unix(object: &Value) -> Option<u64> {
     object
         .get("metadata")
@@ -1073,6 +1121,25 @@ mod tests {
         assert!(job_is_terminal(&failed));
         assert!(!job_is_terminal(&running));
         assert!(!job_is_terminal(&complete_false));
+    }
+
+    #[test]
+    fn a_job_that_is_over_stays_as_long_as_it_says() {
+        let job = |ttl: Value, kind: &str| {
+            json!({ "spec": { "ttlSecondsAfterFinished": ttl }, "status": { "conditions": [
+                { "type": kind, "status": "True", "lastTransitionTime": "1970-01-01T00:01:40Z" }] } })
+        };
+        for kind in ["Complete", "Failed"] {
+            assert!(!expired(&job(json!(10), kind), 109));
+            assert!(expired(&job(json!(10), kind), 110));
+            assert!(expired(&job(json!(0), kind), 100));
+            assert!(!expired(&job(Value::Null, kind), u64::MAX));
+        }
+        assert!(!expired(&job(json!(0), "Suspended"), u64::MAX));
+        assert!(!expired(
+            &json!({ "spec": { "ttlSecondsAfterFinished": 0 } }),
+            u64::MAX
+        ));
     }
 
     #[test]
