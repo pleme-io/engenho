@@ -317,7 +317,7 @@ impl Kakoi {
             allow_escalation,
             root_grant,
             access,
-            closed,
+            network,
             mounts: _,
             slice: _,
             host_pid,
