@@ -39,6 +39,15 @@ pub fn to_rfc3339_utc(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+/// The second that `nanos` after the epoch falls in; `None` for no time.
+#[must_use]
+pub fn rfc3339_of_unix_nanos(nanos: i64) -> Option<String> {
+    (nanos > 0)
+        .then(|| DateTime::from_timestamp(nanos / 1_000_000_000, 0))
+        .flatten()
+        .map(to_rfc3339_utc)
+}
+
 /// Render a [`DateTime<Utc>`] to the Kubernetes `MicroTime` wire form:
 /// microsecond precision, Zulu suffix, e.g. `2026-06-08T12:34:56.123456Z`.
 ///

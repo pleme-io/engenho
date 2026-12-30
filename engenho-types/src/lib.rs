@@ -64,6 +64,7 @@ pub mod birth;
 pub mod client;
 pub mod consistency_tier;
 pub mod curated_enums;
+pub mod defaulting;
 pub mod egress;
 pub mod error;
 #[allow(

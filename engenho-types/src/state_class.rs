@@ -69,6 +69,7 @@ pub const STORED_KINDS: &[StoredKind] = stored_kinds! {
     "networking.k8s.io" "IngressClass" => Declared,
     "networking.k8s.io" "NetworkPolicy" => Declared,
     "networking.k8s.io" "IPAddress" => Derived,
+    "networking.k8s.io" "ServiceCIDR" => Declared,
     "storage.k8s.io" "StorageClass" => Declared,
     "storage.k8s.io" "CSINode" => Observed,
     "storage.k8s.io" "CSIDriver" => Declared,

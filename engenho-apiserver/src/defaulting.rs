@@ -38,35 +38,21 @@
 //! wrong — travels through untouched, and it is validation's job, not this
 //! module's, to reject it. A defaulter that overwrites is indistinguishable
 //! from a mutating admission controller the client never asked for.
+//!
+//! The rules of every kind are [`engenho_types::defaulting`], which the
+//! controllers use too: a pod made from a template is as complete as one a
+//! client sent. Only a Secret's are here, since only a client sends
+//! `stringData`.
 
 use serde_json::{Map, Value};
 
-/// Apply the defaults for `kind` to `body`, in place.
-///
-/// A kind with no registered defaults is left byte-identical — this is the
-/// common case and must stay free, since it runs on every create of every
-/// resource including CRs.
+/// Apply the defaults for `kind` to `body`, in place. A kind with no rules is
+/// left as it came.
 pub fn apply(group: &str, version: &str, kind: &str, body: &mut Value) {
-    // Core-group `v1` only, for now. A group-qualified kind (`apps/v1`
-    // Deployment) defaults its embedded PodTemplateSpec upstream; that is a
-    // separate arm and is NOT silently approximated here — see the module
-    // ledger in the tests below for what is and is not covered.
-    if !(group.is_empty() && version == "v1") {
-        return;
-    }
-    match kind {
-        "Pod" => {
-            if let Some(spec) = body.get_mut("spec").and_then(Value::as_object_mut) {
-                default_pod_spec(spec);
-            }
-        }
-        "Secret" => default_secret(body),
-        "Service" => {
-            if let Some(spec) = body.get_mut("spec").and_then(Value::as_object_mut) {
-                default_service_spec(spec);
-            }
-        }
-        _ => {}
+    if (group, version, kind) == ("", "v1", "Secret") {
+        default_secret(body);
+    } else {
+        engenho_types::defaulting::apply(group, version, kind, body);
     }
 }
 
@@ -112,97 +98,12 @@ fn fold_string_data(obj: &mut Map<String, Value>) {
     }
 }
 
-/// `SetDefaults_Service` — the two fields upstream fills unconditionally.
-///
-/// Deliberately NOT defaulted here: `ipFamilies` / `ipFamilyPolicy` /
-/// `clusterIP`, because upstream derives those from cluster configuration and
-/// allocation rather than from a constant. A wrong constant would be worse
-/// than the absence — it diverges only for the clients that omit the field,
-/// which is precisely the population that cannot notice.
-fn default_service_spec(spec: &mut Map<String, Value>) {
-    fill_str(spec, "type", "ClusterIP");
-    fill_str(spec, "sessionAffinity", "None");
-    // Per-port protocol, upstream's `SetDefaults_ServicePort`.
-    if let Some(ports) = spec.get_mut("ports").and_then(Value::as_array_mut) {
-        for port in ports.iter_mut() {
-            if let Some(p) = port.as_object_mut() {
-                fill_str(p, "protocol", "TCP");
-            }
-        }
-    }
-}
-
-/// The PodSpec defaults upstream applies in `SetDefaults_PodSpec` plus the
-/// per-container ones from `SetDefaults_Container`. Values are upstream's,
-/// not ours — a "sensible" value that disagrees with upstream is worse than
-/// no default, because it silently diverges only for clients that omit the
-/// field.
-fn default_pod_spec(spec: &mut Map<String, Value>) {
-    fill_str(spec, "restartPolicy", "Always");
-    fill_str(spec, "dnsPolicy", "ClusterFirst");
-    fill_str(spec, "schedulerName", "default-scheduler");
-    spec.entry("terminationGracePeriodSeconds")
-        .or_insert_with(|| Value::from(30));
-    // An absent securityContext is an EMPTY OBJECT upstream, not null — a
-    // client doing `spec.securityContext.runAsUser` gets undefined rather
-    // than a type error.
-    spec.entry("securityContext")
-        .or_insert_with(|| Value::Object(Map::new()));
-
-    for field in ["containers", "initContainers"] {
-        if let Some(list) = spec.get_mut(field).and_then(Value::as_array_mut) {
-            for container in list.iter_mut() {
-                engenho_types::pod_resources::name_requests(container);
-                if let Some(c) = container.as_object_mut() {
-                    default_container(c);
-                }
-            }
-        }
-    }
-}
-
-fn default_container(c: &mut Map<String, Value>) {
-    fill_str(c, "terminationMessagePath", "/dev/termination-log");
-    fill_str(c, "terminationMessagePolicy", "File");
-
-    // imagePullPolicy is the one default that READS another field: upstream
-    // is `Always` for a `:latest` (or untagged, which resolves to latest)
-    // image and `IfNotPresent` otherwise. Getting this wrong is invisible
-    // until a pod silently runs a stale image.
-    if !c.contains_key("imagePullPolicy") {
-        let image = c.get("image").and_then(Value::as_str).unwrap_or_default();
-        let policy = if pulls_always(image) {
-            "Always"
-        } else {
-            "IfNotPresent"
-        };
-        c.insert("imagePullPolicy".into(), Value::from(policy));
-    }
-
-    if let Some(ports) = c.get_mut("ports").and_then(Value::as_array_mut) {
-        for p in ports.iter_mut().filter_map(Value::as_object_mut) {
-            fill_str(p, "protocol", "TCP");
-        }
-    }
-}
-
-/// `:latest` or no tag at all ⇒ `Always`.
-///
-/// The tag is the segment after the LAST `:` that contains no `/` — a
-/// registry port (`localhost:5000/img`) is not a tag, and reading it as one
-/// would flip the policy for every private-registry image.
-fn pulls_always(image: &str) -> bool {
-    match image.rsplit_once(':') {
-        Some((_, tag)) if !tag.contains('/') => tag == "latest",
-        // No colon at all, or the colon belonged to a registry port and the
-        // remainder has no tag: untagged ⇒ latest ⇒ Always.
-        _ => true,
-    }
-}
-
 fn fill_str(m: &mut Map<String, Value>, key: &str, value: &str) {
-    m.entry(key.to_string())
-        .or_insert_with(|| Value::from(value));
+    if m.get(key)
+        .is_none_or(|held| held.is_null() || held.as_str() == Some(""))
+    {
+        m.insert(key.to_string(), Value::from(value));
+    }
 }
 
 #[cfg(test)]

@@ -48,6 +48,15 @@ pub fn stamp_creation_timestamp(body: &mut Value, now: &str) -> bool {
 }
 
 pub fn stamp_claim_phase(body: &mut Value) {
+    stamp_phase(body, "Pending");
+}
+
+/// A volume no claim holds may be claimed from its first moment on.
+pub fn stamp_volume_phase(body: &mut Value) {
+    stamp_phase(body, "Available");
+}
+
+fn stamp_phase(body: &mut Value, phase: &str) {
     let Some(obj) = body.as_object_mut() else {
         return;
     };
@@ -62,7 +71,7 @@ pub fn stamp_claim_phase(body: &mut Value) {
             .get("phase")
             .is_none_or(|p| p.is_null() || p.as_str() == Some(""))
     {
-        status.insert("phase".to_string(), Value::String("Pending".to_string()));
+        status.insert("phase".to_string(), Value::String(phase.to_string()));
     }
 }
 
@@ -138,6 +147,7 @@ pub fn stamp_born(
             "Pod" => crate::pod::stamp_birth_status(body),
             "Namespace" => stamp_namespace_defaults(body),
             "PersistentVolumeClaim" => stamp_claim_phase(body),
+            "PersistentVolume" => stamp_volume_phase(body),
             _ => {}
         }
     }
