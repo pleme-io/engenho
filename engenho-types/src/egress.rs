@@ -438,6 +438,74 @@ impl IptablesScript {
         self
     }
 
+    fn rule(&mut self, chain: &str, words: &[&str]) -> &mut Self {
+        let mut line = ["-A ", chain].concat();
+        for word in words {
+            line.push(' ');
+            line.push_str(word);
+        }
+        self.lines.push(IptablesLine::Rule(line));
+        self
+    }
+
+    /// Append a jump from one chain to another.
+    pub fn jump(&mut self, from: &str, to: &str) -> &mut Self {
+        self.rule(from, &["-j", to])
+    }
+
+    /// Append the rule that marks all that passes `chain`.
+    pub fn mark_all(&mut self, chain: &str, mark: &str) -> &mut Self {
+        self.rule(chain, &["-j", "MARK", "--or-mark", mark])
+    }
+
+    /// Append the jump of what is asked of this machine itself at `port`.
+    pub fn jump_on_this_machine(&mut self, protocol: &str, port: u16, to: &str) -> &mut Self {
+        let port = port.to_string();
+        self.rule(
+            "KUBE-SERVICES",
+            &[
+                "-m",
+                "addrtype",
+                "--dst-type",
+                "LOCAL",
+                "-p",
+                protocol,
+                "--dport",
+                &port,
+                "-j",
+                to,
+            ],
+        )
+    }
+
+    /// Append the jump of a client that `chain_ep` saw in the last `seconds`.
+    pub fn jump_when_seen(&mut self, chain_svc: &str, seconds: u64, chain_ep: &str) -> &mut Self {
+        let seconds = seconds.to_string();
+        self.rule(
+            chain_svc,
+            &[
+                "-m",
+                "recent",
+                "--name",
+                chain_ep,
+                "--rcheck",
+                "--seconds",
+                &seconds,
+                "--reap",
+                "-j",
+                chain_ep,
+            ],
+        )
+    }
+
+    /// Append the rule by which `chain_ep` remembers a client.
+    pub fn see(&mut self, chain_ep: &str, protocol: &str) -> &mut Self {
+        self.rule(
+            chain_ep,
+            &["-p", protocol, "-m", "recent", "--name", chain_ep, "--set"],
+        )
+    }
+
     /// Append a probabilistic `-A <chain_svc> -m statistic …` jump to
     /// a per-endpoint chain.
     pub fn statistic_jump(

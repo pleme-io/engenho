@@ -157,8 +157,8 @@ pub use runtime::{
     EtcdClients, HealthReasons, Impersonation, KeptClass, KubeconfigVisibility, KubeletAuth,
     KubeletBackendKind, KubeletBackendRefusal, LocalVolumes, NativeCgroups, NativeFsGroup,
     NativeMounts, NativePodAddress, NativeSeatbelt, NativeSecurity, NativeSlices, NativeWorkloads,
-    NewestReads, OwnerCollection, RESERVED_RUNTIME_CLASSES, RuntimeClassBinding, RuntimeConfig,
-    SecretsAtRest, StoreShape, StoredCrds, TokenHolders,
+    NewestReads, OwnerCollection, PodProxy, RESERVED_RUNTIME_CLASSES, RuntimeClassBinding,
+    RuntimeConfig, SecretsAtRest, StoreShape, StoredCrds, TokenHolders,
 };
 pub use scheduler::{SchedulerConfig, SchedulerStrategyKind};
 pub use teia::TeiaConfig;

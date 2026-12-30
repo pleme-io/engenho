@@ -170,6 +170,9 @@ const fn segment(sub: Subresource) -> &'static str {
         Subresource::Attach => "attach",
         Subresource::PortForward => "portforward",
         Subresource::Eviction => "eviction",
+        Subresource::Proxy => "proxy",
+        Subresource::Approval => "approval",
+        Subresource::Finalize => "finalize",
         Subresource::EphemeralContainers => "ephemeralcontainers",
     }
 }
@@ -177,7 +180,13 @@ const fn segment(sub: Subresource) -> &'static str {
 /// Whether `sub` was served while a bare parent still granted it. One that
 /// came later took no grant away.
 fn was_there(sub: Subresource) -> bool {
-    sub != Subresource::EphemeralContainers
+    !matches!(
+        sub,
+        Subresource::Proxy
+            | Subresource::Approval
+            | Subresource::Finalize
+            | Subresource::EphemeralContainers
+    )
 }
 
 /// Every subresource engenho serves, by parent resource: `(group,

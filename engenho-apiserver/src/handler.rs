@@ -33,8 +33,8 @@ mod write_plan;
 use write_plan::WriteRequest;
 mod parts;
 mod presented;
+pub use parts::Door;
 use parts::Part;
-pub use parts::{Added, Door};
 use presented::Presented;
 
 /// Bookmark cadence handed to `watch_from` when the client opted into
@@ -193,6 +193,19 @@ pub trait ResourceHandler: Send + Sync + 'static {
     /// Default typed 404 (this kind is not scalable). `StoreBackedHandler`
     /// projects `spec.replicas` / `status.replicas` / selector off the
     /// live parent.
+    /// Write the part of an object that `sub` names.
+    async fn write_under(
+        &self,
+        _namespace: Option<&str>,
+        name: &str,
+        sub: Subresource,
+        _sent: Sent,
+        _user_info: &UserInfo,
+        _dry_run: DryRun,
+    ) -> Result<Value, ApiError> {
+        Err(self.no_subresource(&format!("{sub:?}").to_lowercase(), name))
+    }
+
     async fn get_scale(&self, _namespace: Option<&str>, name: &str) -> Result<Value, ApiError> {
         Err(self.no_subresource("scale", name))
     }
@@ -1054,37 +1067,45 @@ impl ResourceHandler for StoreBackedHandler {
         .await
     }
 
-    async fn put_ephemeral_containers(
+    async fn write_under(
         &self,
         namespace: Option<&str>,
         name: &str,
-        added: Added,
+        sub: Subresource,
+        sent: Sent,
         user_info: &UserInfo,
         dry_run: DryRun,
     ) -> Result<Value, ApiError> {
-        if !self
-            .subresources()
-            .contains(&engenho_types::generated_v1_34::Subresource::EphemeralContainers)
-        {
-            return Err(self.no_subresource("ephemeralcontainers", name));
-        }
+        let part = match sub {
+            Subresource::Approval => Part::Approval,
+            Subresource::Finalize => Part::Finalize,
+            Subresource::EphemeralContainers => Part::EphemeralContainers,
+            Subresource::Status
+            | Subresource::Scale
+            | Subresource::Log
+            | Subresource::Token
+            | Subresource::Exec
+            | Subresource::Attach
+            | Subresource::PortForward
+            | Subresource::Eviction
+            | Subresource::Proxy => {
+                return Err(self.no_subresource(&format!("{sub:?}").to_lowercase(), name));
+            }
+        };
         let key = self.key(namespace, name)?;
-        let pinned = body_precondition(added.body())?;
+        let (Sent::Whole(body) | Sent::Patch(body, _)) = &sent;
+        let pinned = body_precondition(body)?;
         let gvk = engenho_store::Gvk::from(&self.asked_key(&key));
-        self.write_part(
-            &key,
-            Part::EphemeralContainers,
-            pinned,
-            (user_info, dry_run),
-            |shown| {
-                let next = match &added {
-                    Added::Whole(pod) => pod.clone(),
-                    Added::Patch(patch, kind) => write_plan::patched(*kind, shown, patch, &gvk)?,
-                };
+        self.write_part(&key, part, pinned, (user_info, dry_run), |shown| {
+            let next = match &sent {
+                Sent::Whole(body) => body.clone(),
+                Sent::Patch(patch, kind) => write_plan::patched(*kind, shown, patch, &gvk)?,
+            };
+            if part == Part::EphemeralContainers {
                 parts::only_added(name, shown, &next)?;
-                Ok(next)
-            },
-        )
+            }
+            Ok(next)
+        })
         .await
     }
 
@@ -1848,6 +1869,15 @@ impl StoreBackedHandler {
     }
 }
 
+/// What is sent to a part of an object: the whole object, or a patch of it.
+#[derive(Clone, Debug)]
+pub enum Sent {
+    #[allow(missing_docs)]
+    Whole(Value),
+    #[allow(missing_docs)]
+    Patch(Value, engenho_types::patch::PatchType),
+}
+
 fn unreadable_secret(key: &ResourceKey, fault: SealFault, count: usize) -> ApiError {
     ApiError::StorageError(format!(
         "{count} stored object(s) cannot be read, first {}: {fault}",
@@ -1902,7 +1932,11 @@ fn scope_status_patch(
             })?;
             for op in ops {
                 let path = op.get("path").and_then(Value::as_str).unwrap_or("");
-                if !(path == "/status" || path.starts_with("/status/")) {
+                if !(path == "/status"
+                    || path.starts_with("/status/")
+                    || path.starts_with("/metadata/annotations")
+                    || path.starts_with("/metadata/labels"))
+                {
                     return Err(ApiError::BadRequest(format!(
                         "the status subresource patch may only target /status; got op path {path:?}"
                     )));

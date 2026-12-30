@@ -60,7 +60,7 @@ use crate::error::ApiError;
 use crate::field_validation::{
     Directive, KindRef, PatchBytes, PatchFields, Warnings, WriteOptions, subresource_directive,
 };
-use crate::handler::{Added, Door, ResourceHandler};
+use crate::handler::{Door, ResourceHandler, Sent};
 use crate::health;
 use crate::object_body::ObjectBody;
 use crate::openapi::ApiDoc;
@@ -154,6 +154,9 @@ pub struct RouterState {
     /// Sends the groups other servers serve to them; `None` ⇒ only what
     /// engenho serves itself is served.
     pub aggregator: Option<Arc<crate::aggregated::Aggregator>>,
+    /// Sends `pods/<name>/proxy` and `services/<name>/proxy` on. `None` serves
+    /// neither.
+    pub through_proxy: Option<Arc<crate::proxied::ThroughProxy>>,
     /// Makes requests take turns; `None` ⇒ each runs at once.
     pub fairness: Option<Arc<crate::fairness::Fairness>>,
     /// The API audit log, wrapped around every route by [`build`].
@@ -264,6 +267,7 @@ impl RouterState {
             health_reasons: crate::health::FailureReasons::default(),
             metrics_source: None,
             aggregator: None,
+            through_proxy: None,
             fairness: None,
             audit_log: None,
             cert_renewals: None,
@@ -375,6 +379,12 @@ impl RouterState {
 
     /// Reach the groups other servers serve. Builder style, before any clone
     /// of this state, because [`build`] reads it once.
+    #[must_use]
+    pub fn with_proxy(mut self, proxy: Arc<crate::proxied::ThroughProxy>) -> Self {
+        self.through_proxy = Some(proxy);
+        self
+    }
+
     #[must_use]
     pub fn with_aggregator(mut self, aggregator: Arc<crate::aggregated::Aggregator>) -> Self {
         self.aggregator = Some(aggregator);
@@ -536,12 +546,21 @@ pub fn build(state: RouterState) -> Router {
     let audit_log = state.audit_log.clone();
     let batch_protobuf = state.batch_protobuf;
     let aggregator = state.aggregator.clone();
+    let through_proxy = state.through_proxy.clone();
     let fairness = state.fairness.clone();
     let router = build_routes(state).layer(axum::middleware::from_fn(tell_what_was_said));
     let router = match aggregator {
         Some(aggregator) => router.layer(axum::middleware::from_fn(
             move |req: axum::http::Request<Body>, next: axum::middleware::Next| {
                 crate::aggregated::aggregate(aggregator.clone(), req, next)
+            },
+        )),
+        None => router,
+    };
+    let router = match through_proxy {
+        Some(proxy) => router.layer(axum::middleware::from_fn(
+            move |req: axum::http::Request<Body>, next: axum::middleware::Next| {
+                crate::proxied::proxy(proxy.clone(), req, next)
             },
         )),
         None => router,
@@ -2358,6 +2377,11 @@ fn resolve_subresource<'a>(
             Subresource::EphemeralContainers
         }
         "eviction" if h.subresources().contains(&Subresource::Eviction) => Subresource::Eviction,
+        "approval" if h.subresources().contains(&Subresource::Approval) => Subresource::Approval,
+        "finalize" if h.subresources().contains(&Subresource::Finalize) => Subresource::Finalize,
+        "ephemeralcontainers" if h.subresources().contains(&Subresource::EphemeralContainers) => {
+            Subresource::EphemeralContainers
+        }
         other => {
             return Err(ApiError::NotFound(format!(
                 "the server could not find the requested resource: {} does not serve subresource {:?}",
@@ -3212,6 +3236,30 @@ async fn resource_put(
             Ok(warnings.attach(answer))
         }
         Some(Subresource::Eviction) => Err(eviction_verb_refusal("PUT")),
+        Some(Subresource::Proxy) => Err(ApiError::NotFound("this server proxies nothing".into())),
+        Some(
+            sub
+            @ (Subresource::Approval | Subresource::Finalize | Subresource::EphemeralContainers),
+        ) => {
+            subresource_directive(
+                raw_directive,
+                WriteOptions::Update,
+                segment_of(sub),
+                &mut warnings,
+            )?;
+            let result = do_put_under(
+                &h,
+                coords.namespace.as_deref(),
+                name,
+                sub,
+                &headers,
+                &raw,
+                &user_info.0,
+                dry_run,
+            )
+            .await;
+            Ok(warnings.attach(result))
+        }
         // PUT on the main object (no subresource) — the kubectl `replace` /
         // update verb. Store-backed handlers do a real optimistic-concurrency
         // replace; handlers that don't override `replace` keep the typed 400.
@@ -3313,6 +3361,30 @@ async fn resource_patch(
             Ok(warnings.attach(answer))
         }
         Some(Subresource::Eviction) => Err(eviction_verb_refusal("PATCH")),
+        Some(Subresource::Proxy) => Err(ApiError::NotFound("this server proxies nothing".into())),
+        Some(
+            sub
+            @ (Subresource::Approval | Subresource::Finalize | Subresource::EphemeralContainers),
+        ) => {
+            subresource_directive(
+                raw_directive,
+                WriteOptions::Patch,
+                segment_of(sub),
+                &mut warnings,
+            )?;
+            let result = do_patch_under(
+                &h,
+                coords.namespace.as_deref(),
+                name,
+                sub,
+                &headers,
+                &raw,
+                &user_info.0,
+                dry_run,
+            )
+            .await;
+            Ok(warnings.attach(result))
+        }
         None => {
             let mut border = Border::new(
                 Directive::parse(raw_directive, WriteOptions::Patch)?,

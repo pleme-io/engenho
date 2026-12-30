@@ -51,8 +51,15 @@ pub enum Subresource {
     /// `/eviction` — POST a policy/v1 `Eviction`: delete the pod unless a
     /// PodDisruptionBudget forbids it (429). Create-only, Pod-only.
     Eviction,
-    /// `/ephemeralcontainers` — GET/PUT/PATCH the containers added to a
-    /// running pod (`kubectl debug`). Pod-only.
+    /// `/proxy` — any method, sent on to the pod or the Service.
+    Proxy,
+    /// `/approval` — PUT/PATCH the conditions of a
+    /// `CertificateSigningRequest`'s status and nothing else.
+    Approval,
+    /// `/finalize` — PUT a Namespace's `spec.finalizers` and nothing else.
+    Finalize,
+    /// `/ephemeralcontainers` — GET/PUT/PATCH a pod's
+    /// `spec.ephemeralContainers` and nothing else.
     EphemeralContainers,
 }
 
@@ -136,6 +143,7 @@ pub const KIND_CATALOG: &[KindEntry] = &[
             Subresource::Attach,
             Subresource::PortForward,
             Subresource::Eviction,
+            Subresource::Proxy,
             Subresource::EphemeralContainers,
         ],
     },
@@ -151,7 +159,7 @@ pub const KIND_CATALOG: &[KindEntry] = &[
         singular: "service",
         categories: &["all"],
         opaque: false,
-        subresources: &[Subresource::Status],
+        subresources: &[Subresource::Status, Subresource::Proxy],
     },
     KindEntry {
         kind: "ConfigMap",
@@ -193,7 +201,7 @@ pub const KIND_CATALOG: &[KindEntry] = &[
         singular: "namespace",
         categories: &[],
         opaque: false,
-        subresources: &[Subresource::Status],
+        subresources: &[Subresource::Status, Subresource::Finalize],
     },
     KindEntry {
         kind: "ServiceAccount",
@@ -241,7 +249,7 @@ pub const KIND_CATALOG: &[KindEntry] = &[
         singular: "persistentvolume",
         categories: &[],
         opaque: false,
-        subresources: &[],
+        subresources: &[Subresource::Status],
     },
     KindEntry {
         kind: "PersistentVolumeClaim",
@@ -433,7 +441,7 @@ pub const KIND_CATALOG: &[KindEntry] = &[
         singular: "customresourcedefinition",
         categories: &["api-extensions"],
         opaque: true,
-        subresources: &[],
+        subresources: &[Subresource::Status],
     },
     // ── admissionregistration.k8s.io/v1 — dynamic admission config ──────
     //
@@ -751,6 +759,20 @@ pub const KIND_CATALOG: &[KindEntry] = &[
         opaque: true,
         subresources: &[],
     },
+    KindEntry {
+        kind: "ServiceCIDR",
+        openapi_key: "",
+        group: "networking.k8s.io",
+        version: "v1",
+        resource: "servicecidrs",
+        cluster_scoped: true,
+        module: "",
+        short_names: &[],
+        singular: "servicecidr",
+        categories: &[],
+        opaque: true,
+        subresources: &[Subresource::Status],
+    },
     // ── storage.k8s.io/v1 — StorageClass / CSI* / VolumeAttachment ──────
     // PV/PVC binder + CSI plumbing are separate bricks; serving the kinds
     // is this brick's scope.
@@ -954,7 +976,7 @@ pub const KIND_CATALOG: &[KindEntry] = &[
         singular: "certificatesigningrequest",
         categories: &[],
         opaque: true,
-        subresources: &[Subresource::Status],
+        subresources: &[Subresource::Status, Subresource::Approval],
     },
     // ── apiregistration.k8s.io/v1 — APIService (aggregation registry) ───
     // Aggregated-API PROXYING needs a real backend (deferred); SERVING the

@@ -22,8 +22,17 @@ const ATTEMPTS: usize = 5;
 pub(super) enum Part {
     Status,
     Scale,
+    /// The conditions of a status, which is what an approver may say.
+    Approval,
+    /// A Namespace's `spec.finalizers`.
+    Finalize,
+    /// A pod's `spec.ephemeralContainers`.
     EphemeralContainers,
 }
+
+/// What of an object's metadata a write of its status may change, as upstream
+/// lets it.
+const SAID_WITH_A_STATUS: [&str; 3] = ["annotations", "labels", "finalizers"];
 
 impl Part {
     fn under(self) -> Under {
@@ -40,13 +49,27 @@ impl Part {
                 subresource: "scale",
                 sends: Some(gvk("autoscaling", "v1", "Scale")),
             },
+            Self::Approval => Under {
+                subresource: "approval",
+                sends: None,
+            },
+            Self::Finalize => Under {
+                subresource: "finalize",
+                sends: None,
+            },
+            Self::EphemeralContainers => Under {
+                subresource: "ephemeralcontainers",
+                sends: None,
+            },
         }
     }
 
     /// `object` as it is sent to and from this part.
     fn view(self, object: &Value) -> Result<Value, ApiError> {
         match self {
-            Self::Status | Self::EphemeralContainers => Ok(object.clone()),
+            Self::Status | Self::Approval | Self::Finalize | Self::EphemeralContainers => {
+                Ok(object.clone())
+            }
             Self::Scale => {
                 let mut scale = serde_json::to_value(project_scale(object)?)
                     .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -62,21 +85,23 @@ impl Part {
     /// `object` with this part, and nothing else, taken from `from`.
     fn taken(self, from: &Value, object: &Value) -> Value {
         let mut object = object.clone();
-        let (at, name) = match self {
-            Self::Status => (object.as_object_mut(), "status"),
-            Self::EphemeralContainers => (
-                object.get_mut("spec").and_then(Value::as_object_mut),
-                "ephemeralContainers",
-            ),
-            Self::Scale => (
-                object.get_mut("spec").and_then(Value::as_object_mut),
-                "replicas",
-            ),
+        let (section, name) = match self {
+            Self::Status => (None, "status"),
+            Self::Scale => (Some("spec"), "replicas"),
+            Self::Approval => (Some("status"), "conditions"),
+            Self::Finalize => (Some("spec"), "finalizers"),
+            Self::EphemeralContainers => (Some("spec"), "ephemeralContainers"),
         };
-        let part = match self {
-            Self::Status => from.get("status"),
-            Self::EphemeralContainers => from.pointer("/spec/ephemeralContainers"),
-            Self::Scale => from.pointer("/spec/replicas"),
+        let part = section
+            .map_or(Some(from), |s| from.get(s))
+            .and_then(|s| s.get(name));
+        let at = match section {
+            None => object.as_object_mut(),
+            Some(section) => object.as_object_mut().and_then(|o| {
+                o.entry(section)
+                    .or_insert_with(|| Value::Object(serde_json::Map::new()))
+                    .as_object_mut()
+            }),
         };
         if let Some(at) = at {
             match part.filter(|p| !p.is_null()) {
@@ -90,22 +115,18 @@ impl Part {
         }
         object
     }
-}
 
-/// What is sent to a pod's `/ephemeralcontainers`.
-#[derive(Clone, Debug)]
-pub enum Added {
-    /// The pod, with what is added.
-    Whole(Value),
-    /// A patch of the pod.
-    Patch(Value, engenho_types::patch::PatchType),
-}
-
-impl Added {
-    pub(super) fn body(&self) -> &Value {
-        match self {
-            Self::Whole(body) | Self::Patch(body, _) => body,
+    /// The labels, annotations and finalizers that came with a status.
+    fn with_what_was_said_of_it(from: &Value, mut object: Value) -> Value {
+        if let Some(meta) = object.get_mut("metadata").and_then(Value::as_object_mut) {
+            for name in SAID_WITH_A_STATUS {
+                match from.pointer(&["/metadata/", name].concat()) {
+                    Some(said) if !said.is_null() => meta.insert(name.into(), said.clone()),
+                    _ => meta.remove(name),
+                };
+            }
         }
+        object
     }
 }
 
@@ -249,7 +270,11 @@ impl StoreBackedHandler {
             let shown = self.one_shown(live).await?;
             // A parent that has no such part to show is not written to.
             let was = part.view(&shown)?;
-            let mut next = part.taken(&edit(&shown)?, &shown);
+            let edited = edit(&shown)?;
+            let mut next = part.taken(&edited, &shown);
+            if matches!(part, Part::Status | Part::Approval) && self.crd_schema.is_none() {
+                next = Part::with_what_was_said_of_it(&edited, next);
+            }
             if let Some(chain) = &self.admission {
                 let mut request = admission_request(
                     AdmissionAction::Patch,

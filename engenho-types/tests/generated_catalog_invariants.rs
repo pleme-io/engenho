@@ -237,34 +237,13 @@ fn all_category_is_on_the_workload_kinds() {
 
 #[test]
 fn every_subresources_slice_is_a_subset_of_known_subresources() {
-    // The typed enum makes a bad value unrepresentable, but pin that no row
-    // somehow carries a duplicate or an unexpected combination — every slice
-    // is a subset of {Status, Scale, Log, Token}.
+    // The typed enum makes a bad value unrepresentable; pin that no row says
+    // one twice.
     for d in RESOURCE_CATALOG {
-        for s in d.subresources {
+        for (at, s) in d.subresources.iter().enumerate() {
             assert!(
-                matches!(
-                    s,
-                    Subresource::Status
-                        | Subresource::Scale
-                        | Subresource::Log
-                        | Subresource::Token
-                        | Subresource::Exec
-                        | Subresource::Attach
-                        | Subresource::PortForward
-                        | Subresource::Eviction
-                        | Subresource::EphemeralContainers
-                ),
-                "{}: subresource must be a known variant",
-                d.kind
-            );
-        }
-        // No duplicates within a row.
-        let mut seen = std::collections::HashSet::new();
-        for s in d.subresources {
-            assert!(
-                seen.insert(*s),
-                "{}: duplicate subresource in slice",
+                !d.subresources[..at].contains(s),
+                "{}: {s:?} is said twice",
                 d.kind
             );
         }
@@ -293,7 +272,6 @@ fn pod_only_subresources_are_only_on_pod() {
             Subresource::Attach,
             Subresource::PortForward,
             Subresource::Eviction,
-            Subresource::EphemeralContainers,
         ] {
             let has = d.subresources.contains(&sub);
             if d.kind == "Pod" {
@@ -345,29 +323,29 @@ fn scale_bearing_kinds_also_bear_status() {
 fn status_is_on_the_expected_kinds() {
     // The status-subresource kinds we declare: the workloads + Pod / PVC /
     // Node / Namespace / Service. ConfigMap / Secret / Endpoints / RBAC /
-    // ServiceAccount / PersistentVolume / CRD have NO status subresource.
+    // ServiceAccount have NO status subresource.
     let want_status = [
         "Pod",
         "Service",
         "Namespace",
         "Node",
         "PersistentVolumeClaim",
+        "PersistentVolume",
         "Deployment",
         "ReplicaSet",
         "StatefulSet",
         "DaemonSet",
+        "CustomResourceDefinition",
     ];
     let no_status = [
         "ConfigMap",
         "Secret",
         "Endpoints",
         "ServiceAccount",
-        "PersistentVolume",
         "Role",
         "ClusterRole",
         "RoleBinding",
         "ClusterRoleBinding",
-        "CustomResourceDefinition",
     ];
     for kind in want_status {
         assert!(row(kind).has_status(), "{kind} must serve /status");

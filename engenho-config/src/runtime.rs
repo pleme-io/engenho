@@ -623,6 +623,20 @@ pub enum Aggregation {
     Off,
 }
 
+/// Whether a request may go through the API server to a pod or a Service
+/// (`pods/<name>/proxy`, `services/<name>/proxy`).
+///
+/// `Served` is the default and upstream's behaviour, for who RBAC lets. `Off`
+/// is how engenho was before: the path does not exist.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum PodProxy {
+    #[default]
+    Served,
+    Off,
+}
+
 /// Where a node's declared manifests live unless its config says otherwise
 /// (`runtime.node_manifests_dir`).
 pub const DEFAULT_NODE_MANIFESTS_DIR: &str = "/etc/engenho/manifests.d";
@@ -924,6 +938,9 @@ pub struct RuntimeConfig {
     #[allow(missing_docs)]
     #[serde(default)]
     pub aggregation: Aggregation,
+    #[allow(missing_docs)]
+    #[serde(default)]
+    pub pod_proxy: PodProxy,
     /// How many API requests this member runs at once. They are shared out
     /// among the priority levels, and a request with no seat waits its turn.
     /// An open watch, a log and an exec take none. Zero: every request runs
@@ -1155,6 +1172,7 @@ impl TieredConfig for RuntimeConfig {
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
+            pod_proxy: PodProxy::Served,
             requests_at_once: requests_at_once(),
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
@@ -1270,6 +1288,7 @@ impl TieredConfig for RuntimeConfig {
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
+            pod_proxy: PodProxy::Served,
             requests_at_once: requests_at_once(),
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
@@ -1385,6 +1404,7 @@ impl TieredConfig for RuntimeConfig {
             owner_collection: self.owner_collection,
             custom_versions: self.custom_versions,
             aggregation: self.aggregation,
+            pod_proxy: self.pod_proxy,
             requests_at_once: self.requests_at_once,
             admission_webhooks: self.admission_webhooks,
             admission_policies: self.admission_policies,
@@ -1772,6 +1792,7 @@ mod tests {
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
+            pod_proxy: PodProxy::Served,
             requests_at_once: requests_at_once(),
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,

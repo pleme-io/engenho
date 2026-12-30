@@ -1093,6 +1093,7 @@ in
         owner_collection = cfg.runtime.ownerCollection;
         custom_versions = cfg.runtime.customVersions;
         aggregation = cfg.runtime.aggregation;
+        pod_proxy = cfg.runtime.podProxy;
         admission_webhooks = cfg.runtime.admissionWebhooks;
         requests_at_once = cfg.runtime.requestsAtOnce;
         admission_policies = cfg.runtime.admissionPolicies;

@@ -70,6 +70,8 @@ impl NameRule {
                 "rbac.authorization.k8s.io",
                 "Role" | "ClusterRole" | "RoleBinding" | "ClusterRoleBinding",
             ) => Self::PathSegment,
+            // Its name is the address itself, and one of them has colons.
+            ("networking.k8s.io", "IPAddress") => Self::PathSegment,
             _ => Self::Subdomain,
         }
     }
@@ -233,9 +235,69 @@ impl fmt::Display for ResourceName {
     }
 }
 
+/// The letters a generated name ends in: upstream's, with no vowel and nothing
+/// that is read for another.
+const ENDS_IN: &[u8; 27] = b"bcdfghjklmnpqrstvwxz2456789";
+/// The longest prefix that is kept, so that the whole stays a label.
+const LONGEST_PREFIX: usize = 58;
+
+/// An id nobody else has: a random UUID, version 4.
+#[must_use]
+pub fn by_chance() -> String {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let part = || RandomState::new().build_hasher().finish();
+    let (high, low) = (part(), part());
+    let high = high & 0xffff_ffff_ffff_0fff | 0x4000;
+    let low = low & 0x3fff_ffff_ffff_ffff | 0x8000_0000_0000_0000;
+    let hex = format!("{high:016x}{low:016x}");
+    [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ]
+    .join("-")
+}
+
+/// A name for an object that only says how its name begins
+/// (`metadata.generateName`): the prefix and five letters by chance.
+#[must_use]
+pub fn generated(prefix: &str) -> String {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let mut end = prefix.len().min(LONGEST_PREFIX);
+    while !prefix.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut chance = RandomState::new().build_hasher().finish();
+    let mut name = prefix[..end].to_string();
+    for _ in 0..5 {
+        let at = usize::try_from(chance % ENDS_IN.len() as u64).unwrap_or(0);
+        name.push(char::from(ENDS_IN[at]));
+        chance /= ENDS_IN.len() as u64;
+    }
+    name
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_id_by_chance_is_a_uuid_and_another_each_time() {
+        let id = by_chance();
+        assert_eq!((id.len(), &id[14..15]), (36, "4"));
+        assert_ne!(id, by_chance());
+    }
+
+    #[test]
+    fn a_generated_name_begins_as_asked_and_is_new_each_time() {
+        let names: std::collections::BTreeSet<String> =
+            (0..64).map(|_| generated("web-")).collect();
+        assert!(names.len() > 60);
+        assert!(names.iter().all(|n| n.starts_with("web-") && n.len() == 9));
+        assert_eq!(generated(&"a".repeat(80)).len(), 63);
+    }
 
     /// Every name the live daemon wrongly accepted on 2026-08-28.
     #[test]

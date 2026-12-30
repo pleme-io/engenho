@@ -578,6 +578,12 @@ impl Runtime {
             Some(aggregator) => router_state.with_aggregator(aggregator.clone()),
             None => router_state,
         };
+        let router_state = match boot.pod_proxy {
+            engenho_config::PodProxy::Served => router_state.with_proxy(Arc::new(
+                engenho_apiserver::proxied::ThroughProxy::new(store.clone()),
+            )),
+            engenho_config::PodProxy::Off => router_state,
+        };
         let router_state = match boot.requests_at_once {
             0 => router_state,
             seats => router_state.with_fairness(Arc::new(
