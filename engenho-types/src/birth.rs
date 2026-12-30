@@ -66,13 +66,27 @@ pub fn stamp_claim_phase(body: &mut Value) {
     }
 }
 
+/// Put its own name in a Namespace's `kubernetes.io/metadata.name`, whatever
+/// is there. Rules select a namespace by this label, so nobody chooses it.
+pub fn stamp_namespace_name(body: &mut Value) {
+    const NAME_LABEL: &str = "kubernetes.io/metadata.name";
+    let Some(name) = body.pointer("/metadata/name").cloned() else {
+        return;
+    };
+    let Some(meta) = metadata_mut(body) else {
+        return;
+    };
+    let labels = meta.entry("labels".to_string()).or_insert(Value::Null);
+    if !labels.is_object() {
+        *labels = Value::Object(Map::new());
+    }
+    if let Some(labels) = labels.as_object_mut() {
+        labels.insert(NAME_LABEL.to_string(), name);
+    }
+}
+
 pub fn stamp_namespace_defaults(body: &mut Value) {
     const KUBERNETES_FINALIZER: &str = "kubernetes";
-    const NAME_LABEL: &str = "kubernetes.io/metadata.name";
-    let name = body
-        .pointer("/metadata/name")
-        .and_then(Value::as_str)
-        .map(str::to_string);
     let Some(obj) = body.as_object_mut() else {
         return;
     };
@@ -100,21 +114,7 @@ pub fn stamp_namespace_defaults(body: &mut Value) {
     {
         finalizers.push(Value::String(KUBERNETES_FINALIZER.to_string()));
     }
-    if let Some(name) = name
-        && let Some(labels) = obj
-            .entry("metadata".to_string())
-            .or_insert_with(|| Value::Object(Map::new()))
-            .as_object_mut()
-            .and_then(|meta| {
-                meta.entry("labels".to_string())
-                    .or_insert_with(|| Value::Object(Map::new()))
-                    .as_object_mut()
-            })
-    {
-        labels
-            .entry(NAME_LABEL.to_string())
-            .or_insert_with(|| Value::String(name));
-    }
+    stamp_namespace_name(body);
 }
 
 /// Take out of a new object what only the server may say of it: which object
@@ -175,6 +175,22 @@ mod tests {
     use serde_json::json;
 
     const NOW: &str = "2026-10-15T12:00:00Z";
+
+    #[test]
+    fn a_namespace_is_labelled_with_its_own_name_whatever_was_written() {
+        const LABEL: &str = "kubernetes.io/metadata.name";
+        for labels in [
+            json!({LABEL: "kube-system", "a": "b"}),
+            json!({"a": "b"}),
+            Value::Null,
+        ] {
+            let kept = labels["a"].clone();
+            let mut ns = json!({"metadata": {"name": "mine", "labels": labels}});
+            stamp_namespace_defaults(&mut ns);
+            assert_eq!(ns["metadata"]["labels"][LABEL], "mine");
+            assert_eq!(ns["metadata"]["labels"]["a"], kept);
+        }
+    }
 
     #[test]
     fn a_client_says_nothing_of_what_the_server_keeps() {

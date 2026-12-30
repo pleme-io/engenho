@@ -923,6 +923,9 @@ impl StoreBackedHandler {
                     preserve_status(candidate, prior);
                 }
                 self.carry_allocated_values(candidate, prior);
+                if self.group.is_empty() && self.kind == "Namespace" {
+                    engenho_types::birth::stamp_namespace_name(candidate);
+                }
             }
         }
     }
