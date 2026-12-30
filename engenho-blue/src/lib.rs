@@ -5,8 +5,47 @@
 //! handed and reaches nothing, and Rust applies its verdict.
 
 pub use blue_lang_host::Capability;
-use blue_lang_host::{Embedded, Entry, Program};
+use blue_lang_host::{Entry, Loader, Program, Standard};
 use tokio::sync::oneshot;
+
+/// The packages an engenho crate carries, each in the folder of its name,
+/// beside the standard distribution.
+struct Shipped(&'static [(&'static str, &'static str)]);
+
+impl Loader for Shipped {
+    fn load(&self, name: &str) -> Result<Vec<(String, String)>, String> {
+        let own: Vec<(String, String)> = self
+            .0
+            .iter()
+            .filter(|(path, _)| {
+                path.rsplit_once('/')
+                    .is_some_and(|(folder, _)| folder == name)
+            })
+            .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+            .collect();
+        if own.is_empty() {
+            Standard.load(name)
+        } else {
+            Ok(own)
+        }
+    }
+
+    fn needs(
+        &self,
+        package: &str,
+        entry_dir: Option<&std::path::Path>,
+    ) -> Option<std::collections::BTreeSet<String>> {
+        Standard.needs(package, entry_dir)
+    }
+
+    fn version(&self, package: &str, entry_dir: Option<&std::path::Path>) -> Option<String> {
+        Standard.version(package, entry_dir)
+    }
+
+    fn children(&self, name: &str) -> Vec<String> {
+        Standard.children(name)
+    }
+}
 
 struct Job {
     word: &'static str,
@@ -22,7 +61,8 @@ pub struct BlueWorker {
 }
 
 impl BlueWorker {
-    /// Load `files` under an empty posture and start the program's thread.
+    /// Load `files`, each a package's folder and file name with its text,
+    /// under an empty posture and start the program's thread.
     ///
     /// # Errors
     /// The load error, as text, when the program does not load.
@@ -36,10 +76,10 @@ impl BlueWorker {
         std::thread::Builder::new()
             .name(name.to_string())
             .spawn(move || {
-                let embedded = Embedded { name, files };
+                let shipped = Shipped(files);
                 let mut host = ();
                 let loaded = Program::builder(Entry::anonymous(entry))
-                    .loader(&embedded)
+                    .loader(&shipped)
                     .posture(&[])
                     .load(&mut host);
                 let mut program = match loaded {
@@ -80,5 +120,25 @@ impl BlueWorker {
             .map_err(|_| stopped())?;
         let text = answer.await.map_err(|_| stopped())??;
         serde_json::from_str(&text).map_err(|e| format!("{} answered {text}: {e}", self.name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ONE: (&str, &str) = ("one/one.b", "def one()\n  1\nend\n");
+    const TWO: (&str, &str) = (
+        "two/two.b",
+        "use(\"one\", [:one])\n\ndef two()\n  one + one\nend\n",
+    );
+
+    #[test]
+    fn a_program_uses_another_that_is_shipped_beside_it() {
+        BlueWorker::start("two", "use(\"two\")\n", &[ONE, TWO]).expect("both are shipped");
+        let Err(why) = BlueWorker::start("two", "use(\"two\")\n", &[TWO]) else {
+            panic!("the other one is missing");
+        };
+        assert!(why.contains("one"), "{why}");
     }
 }
