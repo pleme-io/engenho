@@ -806,8 +806,12 @@ impl StoreBackedHandler {
         prior: Option<&Value>,
     ) -> Result<(), ApiError> {
         crate::defaulting::apply(&self.group, &self.version, &self.kind, candidate);
-        let violations =
+        let mut violations =
             crate::validation::validate(&self.group, &self.version, &self.kind, candidate);
+        if let Some(prior) = prior.filter(|_| !violations.is_empty()) {
+            let held = crate::validation::what_leads_out(&self.group, &self.kind, prior);
+            violations.retain(|violation| !held.contains(violation));
+        }
         if !violations.is_empty() {
             return Err(self
                 .invalid(name, violations.into_iter().map(InvalidCause::Field))

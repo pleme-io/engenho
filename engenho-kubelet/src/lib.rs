@@ -62,6 +62,7 @@ pub mod exec_channel;
 pub mod exec_session;
 mod farewell;
 pub mod image_source;
+mod inside;
 pub mod kubelet;
 pub mod lifecycle;
 mod log_file;

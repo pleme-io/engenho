@@ -28,6 +28,7 @@
 //! "invalid pod" does not, and an error nobody can act on is close to no
 //! error at all.
 
+use engenho_types::name::{NameRule, ResourceName};
 use serde_json::Value;
 
 /// One validation failure, in upstream's `Status.details.causes` shape.
@@ -63,6 +64,119 @@ impl Violation {
 /// returns them together and so does this.
 #[must_use]
 pub fn validate(group: &str, version: &str, kind: &str, body: &Value) -> Vec<Violation> {
+    let mut found = shape(group, version, kind, body);
+    found.extend(what_leads_out(group, kind, body));
+    found
+}
+
+/// The strings of `body` that become a name or a path on a machine and would
+/// lead out of the directory they belong in.
+///
+/// Apart from the rest, so that a stored object which has one already can
+/// still be changed: an update answers for what it brings.
+#[must_use]
+pub fn what_leads_out(group: &str, kind: &str, body: &Value) -> Vec<Violation> {
+    let mut found = Vec::new();
+    if group.is_empty() && ["ConfigMap", "Secret"].contains(&kind) {
+        for field in ["data", "binaryData", "stringData"] {
+            let keys = body.get(field).and_then(Value::as_object);
+            for key in keys.into_iter().flat_map(serde_json::Map::keys) {
+                if !engenho_types::inside::is_a_key(key) {
+                    found.push(Violation::new(
+                        format!("{field}[{key}]"),
+                        format!(
+                            "Invalid value: {key:?}: a valid config key must consist of \
+                             alphanumeric characters, '-', '_' or '.'"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    for path in crate::object_body::pod_spec_paths(group, kind) {
+        let at = path.join(".");
+        let spec = path.iter().try_fold(body, |v, part| v.get(*part));
+        if let Some(spec) = spec {
+            paths_of_a_pod(&at, spec, &mut found);
+        }
+    }
+    found
+}
+
+fn list<'a>(of: &'a Value, field: &str) -> impl Iterator<Item = (usize, &'a Value)> {
+    of.get(field)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+}
+
+fn paths_of_a_pod(at: &str, spec: &Value, found: &mut Vec<Violation>) {
+    let mut label = |at: String, name: Option<&str>| {
+        if let Some(name) = name.filter(|n| !n.is_empty())
+            && ResourceName::parse(name, NameRule::Label).is_err()
+        {
+            found.push(Violation::new(
+                at,
+                format!(
+                    "Invalid value: {name:?}: a lowercase RFC 1123 label must consist of lower \
+                     case alphanumeric characters or '-', and must start and end with an \
+                     alphanumeric character"
+                ),
+            ));
+        }
+    };
+    let mut paths: Vec<(String, &Value)> = Vec::new();
+    for (i, volume) in list(spec, "volumes") {
+        let at = format!("{at}.volumes[{i}]");
+        label(format!("{at}.name"), volume["name"].as_str());
+        for source in ["configMap", "secret", "downwardAPI"] {
+            for (n, item) in list(&volume[source], "items") {
+                paths.push((format!("{at}.{source}.items[{n}].path"), &item["path"]));
+            }
+        }
+        for (s, source) in list(&volume["projected"], "sources") {
+            let at = format!("{at}.projected.sources[{s}]");
+            for arm in ["configMap", "secret", "downwardAPI"] {
+                for (n, item) in list(&source[arm], "items") {
+                    paths.push((format!("{at}.{arm}.items[{n}].path"), &item["path"]));
+                }
+            }
+            for arm in ["serviceAccountToken", "clusterTrustBundle"] {
+                paths.push((format!("{at}.{arm}.path"), &source[arm]["path"]));
+            }
+        }
+    }
+    for containers in crate::object_body::POD_CONTAINER_LISTS {
+        for (i, container) in list(spec, containers) {
+            let at = format!("{at}.{containers}[{i}]");
+            label(format!("{at}.name"), container["name"].as_str());
+            for (n, mount) in list(container, "volumeMounts") {
+                let sub = &mount["subPath"];
+                let climbs = |sub: &str| sub.split('/').any(|part| part == "..");
+                if sub.as_str().is_some_and(climbs) {
+                    paths.push((format!("{at}.volumeMounts[{n}].subPath"), sub));
+                }
+            }
+        }
+    }
+    for (at, path) in paths {
+        let said = path.as_str().unwrap_or_default();
+        if !said.is_empty()
+            && (said.starts_with("..") || !engenho_types::inside::stays_inside(said))
+        {
+            found.push(Violation::new(
+                at,
+                format!(
+                    "Invalid value: {said:?}: must be a relative path, must not contain '..' and \
+                     must not start with '..'"
+                ),
+            ));
+        }
+    }
+}
+
+fn shape(group: &str, version: &str, kind: &str, body: &Value) -> Vec<Violation> {
     if group == "admissionregistration.k8s.io"
         && ["ValidatingAdmissionPolicy", "MutatingAdmissionPolicy"].contains(&kind)
     {
@@ -281,6 +395,71 @@ mod tests {
                 "ports": [{ "containerPort": 80, "protocol": "TCP" }]
             }]
         }))
+    }
+
+    #[test]
+    fn what_would_lead_out_on_a_machine_is_refused_in_every_pod_spec() {
+        let volumes = json!([
+            {"name": "/etc/cron.d", "emptyDir": {}},
+            {"name": "../..", "emptyDir": {}},
+            {"name": "ok", "configMap": {"items": [{"key": "a", "path": "../../x"}]}},
+            {"name": "s", "secret": {"items": [{"key": "a", "path": "/etc/x"}]}},
+            {"name": "d", "downwardAPI": {"items": [{"path": "a/../b"}]}},
+            {"name": "p", "projected": {"sources": [
+                {"configMap": {"items": [{"key": "a", "path": "..x"}]}},
+                {"serviceAccountToken": {"path": "/t"}},
+                {"secret": {"items": [{"key": "a", "path": "fine/./x"}]}}
+            ]}}
+        ]);
+        let spec = json!({
+            "volumes": volumes,
+            "initContainers": [{"name": "../../i", "image": "i"}],
+            "containers": [{"name": "a/b", "image": "i",
+                "volumeMounts": [{"name": "ok", "mountPath": "/m", "subPath": "a/../../b"}]}]
+        });
+        for (group, kind, body, at) in [
+            ("", "Pod", json!({"spec": spec}), "spec"),
+            (
+                "apps",
+                "Deployment",
+                json!({"spec": {"template": {"spec": spec}}}),
+                "spec.template.spec",
+            ),
+            (
+                "batch",
+                "CronJob",
+                json!({"spec": {"jobTemplate": {"spec": {"template": {"spec": spec}}}}}),
+                "spec.jobTemplate.spec.template.spec",
+            ),
+        ] {
+            let found = what_leads_out(group, kind, &body);
+            let want: Vec<String> = [
+                "volumes[0].name",
+                "volumes[1].name",
+                "initContainers[0].name",
+                "containers[0].name",
+            ]
+            .into_iter()
+            .chain([
+                "volumes[2].configMap.items[0].path",
+                "volumes[3].secret.items[0].path",
+                "volumes[4].downwardAPI.items[0].path",
+                "volumes[5].projected.sources[0].configMap.items[0].path",
+                "volumes[5].projected.sources[1].serviceAccountToken.path",
+                "containers[0].volumeMounts[0].subPath",
+            ])
+            .map(|field| format!("{at}.{field}"))
+            .collect();
+            let mut got = fields(&found);
+            let mut want: Vec<&str> = want.iter().map(String::as_str).collect();
+            got.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(got, want, "{kind}");
+        }
+        let keys = json!({"data": {"../../etc/x": "", "a.b-c_D": ""}});
+        for kind in ["ConfigMap", "Secret"] {
+            assert_eq!(validate("", "v1", kind, &keys).len(), 1, "{kind}");
+        }
     }
 
     #[test]

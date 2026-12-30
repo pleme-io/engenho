@@ -316,7 +316,7 @@ fn embedded_meta_parents(group: &str, kind: &str) -> &'static [&'static [&'stati
     }
 }
 
-fn pod_spec_paths(group: &str, kind: &str) -> &'static [&'static [&'static str]] {
+pub(crate) fn pod_spec_paths(group: &str, kind: &str) -> &'static [&'static [&'static str]] {
     match (group, kind) {
         ("", "Pod") => &[&["spec"]],
         ("apps", "Deployment" | "ReplicaSet" | "DaemonSet" | "StatefulSet")
@@ -328,7 +328,8 @@ fn pod_spec_paths(group: &str, kind: &str) -> &'static [&'static [&'static str]]
     }
 }
 
-const POD_CONTAINER_LISTS: [&str; 3] = ["containers", "initContainers", "ephemeralContainers"];
+pub(crate) const POD_CONTAINER_LISTS: [&str; 3] =
+    ["containers", "initContainers", "ephemeralContainers"];
 
 fn drop_null_env_values(pod_spec: &mut Map<String, Value>) {
     for list in POD_CONTAINER_LISTS {

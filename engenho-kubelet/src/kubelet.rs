@@ -1817,6 +1817,12 @@ impl Kubelet {
             // fallback (matches the "main"/index shape so status names
             // round-trip).
             let cname = logical_container_name(i, c);
+            if !engenho_types::inside::is_one_name(&cname) {
+                return Err(KubeletError::InvalidPod {
+                    pod: format!("{namespace}/{name}"),
+                    reason: format!("spec.{spec_key}[{i}].name {cname:?} is no name of a file"),
+                });
+            }
             let image = c
                 .get("image")
                 .and_then(|im| im.as_str())
@@ -4445,7 +4451,7 @@ impl Kubelet {
             // → identical argv to before this brick.
             if let Some(cjson) = Self::container_json(value, &cname) {
                 match container_mounts(cjson, &resolved)
-                    .and_then(|mounts| prepare_sub_paths(&mounts).map(|()| mounts))
+                    .and_then(|mounts| prepare_sub_paths(mounts))
                 {
                     Ok(mut mounts) => {
                         // Append the projected ServiceAccount credentials.
@@ -5616,7 +5622,7 @@ impl Kubelet {
         spec.host_add = cluster_ip_hosts.to_vec();
         if let Some(cjson) = Self::container_json_in(value, "initContainers", cname) {
             spec.mounts = container_mounts(cjson, resolved)
-                .and_then(|mounts| prepare_sub_paths(&mounts).map(|()| mounts))
+                .and_then(|mounts| prepare_sub_paths(mounts))
                 .map_err(|e| KubeletError::InvalidPod {
                     pod: cname.to_string(),
                     reason: format!("init container volume: {e}"),
