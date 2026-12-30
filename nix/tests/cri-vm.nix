@@ -264,6 +264,19 @@ pkgs.testers.runNixOSTest {
         assert kubectl(machine, "get pod conf -o jsonpath='{.status.containerStatuses[0].restartCount}'").strip() == restarts
         assert machine.succeed(stream + " conf -- id -u").strip() == "1000"
 
+        machine.succeed("systemctl stop engenho-daemon.service")
+        dead = machine.succeed(f"{crictl} pods --name conf -q").split()
+        assert len(dead) == 1, f"the pod has the sandboxes {dead}, it needs one"
+        machine.succeed(f"{crictl} stopp {dead[0]}")
+        machine.succeed("systemctl start engenho-daemon.service")
+        machine.wait_for_unit("engenho-daemon.service")
+        machine.wait_until_succeeds(
+            f"{crictl} pods --name conf --state ready -q | grep -q . && " + stream + " conf -- id -u | grep -qx 1000",
+            timeout=300,
+        )
+        now = machine.succeed(f"{crictl} pods --name conf --state ready -q").split()
+        assert len(now) == 1 and now != dead, f"after its sandbox died the pod runs in {now}, it ran in {dead}"
+
     start_all()
     conform(${runtime}, "${sockets.${runtime}}")
   '';
