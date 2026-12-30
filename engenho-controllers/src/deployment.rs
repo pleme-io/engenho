@@ -130,6 +130,12 @@ fn rollout(d: &Value, desired: i64, new: Option<Part>, old: &[Part]) -> (Option<
     (Some(next), counts)
 }
 
+/// Annotations of a Deployment its ReplicaSets do not get.
+const NOT_HANDED_ON: [&str; 2] = [
+    "kubectl.kubernetes.io/last-applied-configuration",
+    "deployment.kubernetes.io/revision",
+];
+
 pub struct DeploymentController {
     store: Arc<StoreMesh>,
     namespace: Option<String>,
@@ -183,22 +189,53 @@ impl DeploymentController {
         let d_namespace = d
             .namespace()
             .map_or_else(|| "default".to_string(), std::borrow::ToOwned::to_owned);
-        let template = d.get("spec").and_then(|s| s.get("template"))?.clone();
+        let mut template = d.get("spec").and_then(|s| s.get("template"))?.clone();
         let rs_name = format!("{d_name}-{hash}");
+        // What a client finds a ReplicaSet and its pods by, as upstream marks
+        // them: `helm --wait` lists the sets of a Deployment by its selector.
+        let marked = |of: Option<&Value>| {
+            let mut labels = of.and_then(Value::as_object).cloned().unwrap_or_default();
+            labels.insert(POD_TEMPLATE_HASH_LABEL.into(), json!(hash.to_string()));
+            labels
+        };
+        let of_pods = marked(template.pointer("/metadata/labels"));
+        let mut labels = of_pods.clone();
+        labels.insert(
+            "app.kubernetes.io/managed-by".into(),
+            json!("engenho-deployment-controller"),
+        );
+        if let Some(template) = template.as_object_mut() {
+            let metadata = template.entry("metadata").or_insert_with(|| json!({}));
+            if metadata.is_null() {
+                *metadata = json!({});
+            }
+            if let Some(metadata) = metadata.as_object_mut() {
+                metadata.insert("labels".into(), Value::Object(of_pods));
+            }
+        }
+        let mut selector = d.pointer("/spec/selector").cloned().unwrap_or(json!({}));
+        if let Some(selector) = selector.as_object_mut() {
+            let exact = marked(selector.get("matchLabels"));
+            selector.insert("matchLabels".into(), Value::Object(exact));
+        }
+        let mut notes = d
+            .pointer("/metadata/annotations")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        notes.retain(|name, _| !NOT_HANDED_ON.contains(&name.as_str()));
         let value = json!({
             "kind": "ReplicaSet",
             "apiVersion": "apps/v1",
             "metadata": {
                 "name": rs_name,
                 "namespace": d_namespace,
-                "labels": {
-                    "app.kubernetes.io/managed-by": "engenho-deployment-controller",
-                    POD_TEMPLATE_HASH_LABEL: hash.to_string()
-                }
+                "labels": labels,
+                "annotations": notes
             },
             "spec": {
                 "replicas": replicas,
-                "selector": d.get("spec").and_then(|s| s.get("selector")).cloned(),
+                "selector": selector,
                 "template": template
             }
         });
@@ -812,6 +849,20 @@ mod tests {
         assert_eq!(
             labels.get("pod-template-hash").unwrap(),
             &json!(hash.to_string())
+        );
+        assert_eq!(
+            labels["app"], "podinfo",
+            "a client lists it by the selector"
+        );
+        for at in [
+            "/spec/selector/matchLabels",
+            "/spec/template/metadata/labels",
+        ] {
+            let marked = json!({ "app": "podinfo", "pod-template-hash": hash.to_string() });
+            assert_eq!(rs.pointer(at), Some(&marked), "{at}");
+        }
+        assert!(
+            NormalizedTemplate::of_spec_template(&rs) == NormalizedTemplate::of_spec_template(&d)
         );
     }
 
