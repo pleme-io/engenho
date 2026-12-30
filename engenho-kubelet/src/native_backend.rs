@@ -114,9 +114,10 @@ use crate::image_source::ImageSource;
 use crate::kakoi::{Asked, DefaultLimits, Kakoi, NativeSecurity, Node, Verdict};
 use crate::log_file::{LogFile, MOST_BYTES};
 use crate::native_survival::{Handle, Projection, Record, Store, WorkloadLifetime};
-use crate::pod_volume::BindSource;
+use crate::pod_volume::BoundSource;
 use crate::private_mounts::NativeMounts;
 use engenho_config::{NativeFsGroup, NativeSeatbelt, NativeSlices};
+use engenho_substrate::held::Held;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -426,61 +427,46 @@ enum Admission {
     Bounded(Arc<CgroupTree>, CgroupPlan, Option<SliceName>),
 }
 
-/// Give `path` itself away, never what a link there points to: the tree is one
-/// a workload writes.
-fn chown_here(
-    path: &Path,
-    owner: Option<rustix::fs::Uid>,
-    group: Option<rustix::fs::Gid>,
-) -> std::io::Result<()> {
-    let itself = rustix::fs::AtFlags::SYMLINK_NOFOLLOW;
-    Ok(rustix::fs::chownat(
-        rustix::fs::CWD,
-        path,
-        owner,
-        group,
-        itself,
-    )?)
-}
-
+/// Give a volume and everything in it to an account. The pod may be writing
+/// it meanwhile, so it is walked held.
 fn chown_tree(path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
-    #[allow(unsafe_code)]
-    let (owner, group) = unsafe {
-        (
-            rustix::fs::Uid::from_raw(uid),
-            rustix::fs::Gid::from_raw(gid),
-        )
-    };
-    chown_here(path, Some(owner), Some(group))?;
-    if path.is_dir() && !path.is_symlink() {
-        for entry in std::fs::read_dir(path)? {
-            chown_tree(&entry?.path(), uid, gid)?;
-        }
-    }
-    Ok(())
+    Held::directory(path)?.give(Some(uid), Some(gid))
 }
 
 fn give_to_group(path: &Path, gid: u32, read_only: bool) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let meta = std::fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() {
+    let of_a_file = if read_only { 0o440 } else { 0o660 };
+    let wanted = |mode: u32, is_dir: bool| {
+        let mask = if is_dir {
+            of_a_file | 0o2110
+        } else {
+            of_a_file
+        };
+        lacks_bits(mode, mask).then_some(mode | mask)
+    };
+    let mode = meta.permissions().mode() & 0o7777;
+    if !meta.is_dir() {
+        if meta.is_file() {
+            std::os::unix::fs::lchown(path, None, Some(gid))?;
+            if let Some(mode) = wanted(mode, false) {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+            }
+        }
         return Ok(());
     }
-    chown_here(path, None, Some(rustix::fs::Gid::from_raw(gid)))?;
-    let mut mask = if read_only { 0o440 } else { 0o660 };
-    if meta.is_dir() {
-        mask |= 0o2110;
+    let held = Held::directory(path)?;
+    held.give_itself(None, Some(gid))?;
+    if let Some(mode) = wanted(mode, true) {
+        held.open_to(mode)?;
     }
-    let mode = meta.permissions().mode() & 0o7777;
-    if lacks_bits(mode, mask) {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | mask))?;
-    }
-    if meta.is_dir() {
-        for entry in std::fs::read_dir(path)? {
-            give_to_group(&entry?.path(), gid, read_only)?;
+    held.walk(&mut |_, entry| {
+        if entry.is_link() {
+            return Ok(());
         }
-    }
-    Ok(())
+        entry.give(None, Some(gid))?;
+        wanted(entry.mode, entry.is_dir()).map_or(Ok(()), |mode| entry.open_to(mode))
+    })
 }
 
 fn lacks_bits(mode: u32, mask: u32) -> bool {
@@ -1144,7 +1130,7 @@ impl NativeBackend {
         }
         pm::plan(&spec.mounts).map_err(NativeError::PrivateMounts)?;
         pm::can_mount().map_err(NativeError::PrivateMounts)?;
-        let (mounts, pinned) = crate::pins::pin(&spec.mounts).map_err(|e| {
+        let (mounts, pinned) = crate::pins::pin(spec).map_err(|e| {
             NativeError::PrivateMounts(pm::Refusal::Source {
                 path: PathBuf::from(&spec.name),
                 detail: e.to_string(),
@@ -1623,12 +1609,10 @@ impl NativeBackend {
     /// come up empty, and report success either way.
     fn verify_mounts(spec: &ContainerSpec) -> Result<(), NativeError> {
         for m in &spec.mounts {
-            let host = match m.source.bind_source() {
-                BindSource::Path(p) => p.to_path_buf(),
-                BindSource::Volume(name) => {
-                    return Err(NativeError::NamedVolume {
-                        volume: name.to_string(),
-                    });
+            let host = match m.bound_source() {
+                BoundSource::Path(p) => PathBuf::from(p),
+                BoundSource::Volume(volume) => {
+                    return Err(NativeError::NamedVolume { volume });
                 }
             };
             if host != Path::new(&m.mount_path) {

@@ -515,6 +515,21 @@ pub enum HealthReasons {
     Withheld,
 }
 
+/// What an engenho that cannot hold a path still does with a mount of one that
+/// a pod may change before it is mounted: a `subPath` of a volume pods write,
+/// and a permitted `hostPath`. Only a root engenho on Linux can hold one.
+///
+/// `Refuse` is the default: the container is not started, and its pod says
+/// why. `ByPath` mounts what is there by then, a link the pod put there too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum UnheldMounts {
+    #[default]
+    Refuse,
+    ByPath,
+}
+
 /// What happens to a request whose `ServiceAccount` token was made for an
 /// account or a pod that is no longer there.
 ///
@@ -893,6 +908,9 @@ pub struct RuntimeConfig {
     pub token_holders: TokenHolders,
     #[allow(missing_docs)]
     #[serde(default)]
+    pub unheld_mounts: UnheldMounts,
+    #[allow(missing_docs)]
+    #[serde(default)]
     pub owner_collection: OwnerCollection,
     #[allow(missing_docs)]
     #[serde(default)]
@@ -1117,6 +1135,7 @@ impl TieredConfig for RuntimeConfig {
             workload_stop_seconds: workload_stop_seconds(),
             health_reasons: HealthReasons::Withheld,
             token_holders: TokenHolders::Enforce,
+            unheld_mounts: UnheldMounts::Refuse,
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
@@ -1228,6 +1247,7 @@ impl TieredConfig for RuntimeConfig {
             workload_stop_seconds: workload_stop_seconds(),
             health_reasons: HealthReasons::Named,
             token_holders: TokenHolders::Enforce,
+            unheld_mounts: UnheldMounts::Refuse,
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
@@ -1339,6 +1359,7 @@ impl TieredConfig for RuntimeConfig {
             workload_stop_seconds: self.workload_stop_seconds,
             health_reasons: self.health_reasons,
             token_holders: self.token_holders,
+            unheld_mounts: self.unheld_mounts,
             owner_collection: self.owner_collection,
             custom_versions: self.custom_versions,
             aggregation: self.aggregation,
@@ -1722,6 +1743,7 @@ mod tests {
             workload_stop_seconds: workload_stop_seconds(),
             health_reasons: HealthReasons::Withheld,
             token_holders: TokenHolders::Enforce,
+            unheld_mounts: UnheldMounts::Refuse,
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
@@ -2334,6 +2356,24 @@ mod owner_collection_tests {
         assert!(
             EngenhoConfig::from_yaml_with_defaults("runtime:\n  owner_collection: some\n").is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod unheld_mounts_tests {
+    use super::UnheldMounts;
+    use crate::EngenhoConfig;
+
+    #[test]
+    fn a_mount_that_cannot_be_held_is_refused_unless_the_node_says_otherwise() {
+        let read = |yaml: &str| EngenhoConfig::from_yaml_with_defaults(yaml);
+        assert_eq!(
+            read("").unwrap().runtime.unheld_mounts,
+            UnheldMounts::Refuse
+        );
+        let by_path = read("runtime:\n  unheld_mounts: by_path\n").unwrap();
+        assert_eq!(by_path.runtime.unheld_mounts, UnheldMounts::ByPath);
+        assert!(read("runtime:\n  unheld_mounts: maybe\n").is_err());
     }
 }
 

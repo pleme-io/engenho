@@ -334,6 +334,7 @@ fn build() -> Vec<LeafSpec> {
         workload_stop_seconds => restart,
         health_reasons => restart,
         token_holders => restart,
+        unheld_mounts => restart,
         owner_collection => restart,
         custom_versions => restart,
         aggregation => restart,

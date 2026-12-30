@@ -441,6 +441,13 @@ in
         default): refused, as upstream does. `audit`: let through and logged
         once for each case. `off`: not looked at.
       '';
+      unheldMounts = optional (types.enum [ "refuse" "by_path" ]) ''
+        What an engenho that cannot hold a path still does with a mount of one
+        that a pod may change before it is mounted: a `subPath` of a volume pods
+        write, and a permitted `hostPath`. Only a root engenho on Linux can hold
+        one. `refuse` (engenho's default): the container is not started.
+        `by_path`: what is there by then is mounted, a link of the pod's too.
+      '';
       nativeMounts = optional (types.enum [ "off" "per_pod" "every_pod" ]) ''
         Whether a native pod gets a mount namespace of its own, where each
         `volumeMount` is bind-mounted at its `mountPath` and seen by that pod
@@ -1065,6 +1072,7 @@ in
         workload_stop_seconds = cfg.runtime.workloadStopSeconds;
         health_reasons = cfg.runtime.healthReasons;
         token_holders = cfg.runtime.tokenHolders;
+        unheld_mounts = cfg.runtime.unheldMounts;
         owner_collection = cfg.runtime.ownerCollection;
         custom_versions = cfg.runtime.customVersions;
         aggregation = cfg.runtime.aggregation;

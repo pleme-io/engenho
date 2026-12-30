@@ -1765,7 +1765,7 @@ impl crate::backend::ContainerRuntime for PodmanApiBackend {
         }
 
         // Last before it is used, and until the container runs.
-        let (mounts, _pinned) = crate::pins::pin(&spec.mounts)?;
+        let (mounts, _pinned) = crate::pins::pin(spec)?;
         let req = CreateRequest {
             mounts: mounts.iter().map(to_libpod_mount).collect(),
             ..req
@@ -2026,6 +2026,7 @@ mod tests {
         let mut env = BTreeMap::new();
         env.insert("KUBECONFIG".to_string(), "/etc/kube/config".to_string());
         let spec = ContainerSpec {
+            paths: crate::pins::Paths::default(),
             name: "operator-0".to_string(),
             image: "ghcr.io/pleme-io/pangea-operator:x".to_string(),
             env,

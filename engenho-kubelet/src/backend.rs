@@ -668,6 +668,10 @@ pub struct ContainerSpec {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub entrypoint: Option<Vec<String>>,
+    /// What the node permits of its paths, and what it does with a mount it
+    /// cannot hold still.
+    #[serde(default)]
+    pub paths: crate::pins::Paths,
     pub command: Vec<String>,
     /// This container's effective image-pull policy, resolved from its
     /// `imagePullPolicy` and image reference by [`PullPolicy::resolve`].
@@ -2864,7 +2868,7 @@ impl ContainerRuntime for PodmanBackend {
         // PodmanNetwork::Default backend makes this a no-op.
         self.ensure_network().await?;
 
-        let (mounts, _pinned) = crate::pins::pin(&spec.mounts)?;
+        let (mounts, _pinned) = crate::pins::pin(spec)?;
         let argv = self.run_argv(&ContainerSpec {
             mounts,
             ..spec.clone()
@@ -3806,6 +3810,7 @@ mod tests {
         aliases: &[&str],
     ) -> ContainerSpec {
         ContainerSpec {
+            paths: crate::pins::Paths::default(),
             name: name.into(),
             image: image.into(),
             env: BTreeMap::new(),

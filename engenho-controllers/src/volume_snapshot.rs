@@ -44,6 +44,7 @@
 //! Every host effect sits behind [`SnapshotEnv`], so the controller is
 //! unit-testable without touching a disk ([`FakeSnapshotEnv`]).
 
+use engenho_substrate::held::Held;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -123,37 +124,16 @@ impl SnapshotEnv for HostSnapshotEnv {
 /// The first entry that is not read or written.
 pub fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let target = dst.join(entry.file_name());
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
-        } else if kind.is_symlink() {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, &target)?;
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), &target)?;
-        }
-    }
-    Ok(())
+    // A pod may be writing `src`, so it is walked held.
+    Held::root(src)?.copy_into(&Held::root(dst)?)
 }
 
 /// Recursive byte count, the size half of the same walk.
 fn dir_size(path: &std::path::Path) -> std::io::Result<u64> {
-    let mut total = 0;
     if path.is_file() {
         return Ok(path.metadata()?.len());
     }
-    for entry in std::fs::read_dir(path)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            total += dir_size(&entry.path())?;
-        } else {
-            total += entry.metadata()?.len();
-        }
-    }
-    Ok(total)
+    Held::root(path)?.bytes()
 }
 
 /// The snapshot controller.

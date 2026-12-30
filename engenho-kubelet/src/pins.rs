@@ -1,17 +1,31 @@
-//! What a `subPath` names, held still while a runtime mounts it.
+//! What a pod's mount names, held still while a runtime mounts it.
 //!
 //! A runtime is told a path and opens it later. Between the two, a pod that
-//! writes the volume can put a link where a directory was. So the path is
-//! opened here, one name at a time and never through a link, and the open
-//! handle is bound to a place only this node writes: the runtime mounts that.
-//! A runtime keeps a mount of its own, so the place is given up once the
-//! container is started.
+//! writes the volume of a `subPath`, or below a permitted `hostPath`, can put
+//! a link where a directory was. So the path is opened here, one name at a
+//! time and never through a link, and the open handle is bound to a place
+//! only this node writes: the runtime mounts that. A runtime keeps a mount of
+//! its own, so the place is given up once the container is started.
 //!
-//! Only a root engenho on Linux can bind. Any other leaves the path as it is,
-//! and reaches with it no more than its own account may.
+//! Only a root engenho on Linux can bind. Any other refuses such a mount,
+//! unless `runtime.unheld_mounts` says that the path will do.
 
+use engenho_config::UnheldMounts;
+use serde::{Deserialize, Serialize};
+
+use crate::backend::ContainerSpec;
 use crate::error::KubeletError;
-use crate::pod_volume::ResolvedMount;
+use crate::pod_volume::{HostPathPolicy, MountSource, ResolvedMount};
+
+/// What a node permits of the host's paths, and what it does with a mount it
+/// cannot hold still.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paths {
+    /// The host paths a pod may name.
+    pub host: HostPathPolicy,
+    /// A mount that a pod could move meanwhile.
+    pub unheld: UnheldMounts,
+}
 
 /// The places held for one start. They go with this value.
 #[derive(Debug, Default)]
@@ -20,20 +34,50 @@ pub struct Pinned {
     at: Vec<std::path::PathBuf>,
 }
 
-/// `mounts` with every `subPath` bound to a place of this node, and those
-/// places.
+fn sub_of(mount: &ResolvedMount) -> Option<&str> {
+    let sub = mount.sub_path.as_deref()?.trim_start_matches('/');
+    (!sub.is_empty()).then_some(sub)
+}
+
+/// Whether a pod could have moved what `mount` names since it was looked at.
+/// The files the kubelet writes are read-only to every pod, and where any
+/// path of the host is permitted a link leads to nothing else.
+fn may_have_moved(mount: &ResolvedMount, paths: &Paths) -> bool {
+    match &mount.source {
+        MountSource::Materialized(_) | MountSource::NamedVolume(_) => false,
+        MountSource::UserHostPath(_) if !paths.host.is_unconfined() => true,
+        _ => sub_of(mount).is_some(),
+    }
+}
+
+/// The mounts of `spec`, those a pod could move bound to a place of this
+/// node, and those places.
 ///
 /// # Errors
 ///
-/// [`KubeletError::Backend`] when what a `subPath` names is not there, is or
-/// lies behind a link by now, or cannot be bound. The container is not
-/// started, and the next try looks again.
-pub fn pin(mounts: &[ResolvedMount]) -> Result<(Vec<ResolvedMount>, Pinned), KubeletError> {
+/// [`KubeletError::Backend`] when what a mount names is not there, is or lies
+/// behind a link by now, or cannot be bound. The container is not started,
+/// and the next try looks again.
+pub fn pin(spec: &ContainerSpec) -> Result<(Vec<ResolvedMount>, Pinned), KubeletError> {
     #[cfg(target_os = "linux")]
     if rustix::process::geteuid().is_root() {
-        return linux::pin(mounts);
+        return linux::pin(&spec.mounts, &spec.paths);
     }
-    Ok((mounts.to_vec(), Pinned::default()))
+    let moved = spec
+        .mounts
+        .iter()
+        .find(|mount| may_have_moved(mount, &spec.paths));
+    match moved {
+        Some(mount) if spec.paths.unheld == UnheldMounts::Refuse => {
+            Err(KubeletError::Backend(format!(
+                "the mount at {} names a path that a pod may change before it is mounted, and only \
+                 an engenho that is root on Linux can hold it; runtime.unheld_mounts: by_path \
+                 mounts it as it is",
+                mount.mount_path
+            )))
+        }
+        _ => Ok((spec.mounts.clone(), Pinned::default())),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -41,13 +85,13 @@ mod linux {
     use std::io::{Error, ErrorKind, Result};
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::path::{Component, Path, PathBuf};
-    use std::sync::Once;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use rustix::fs::{FileType, Mode, OFlags};
-    use rustix::mount::UnmountFlags;
+    use rustix::mount::{MountFlags, MountPropagationFlags, UnmountFlags};
 
-    use super::Pinned;
+    use super::{Paths, Pinned, may_have_moved, sub_of};
     use crate::error::KubeletError;
     use crate::pod_volume::{BindSource, MountSource, ResolvedMount};
 
@@ -81,7 +125,15 @@ mod linux {
         Ok(FileType::from_raw_mode(rustix::fs::fstat(of)?.st_mode) == FileType::Directory)
     }
 
-    /// Bind what `handle` holds to a new place.
+    /// Take the mounts at `place` out of the group of those they were bound
+    /// from. They still hear of what the host lets go; what is let go here is
+    /// never let go there.
+    fn alone(place: &Path) -> Result<()> {
+        let how = MountPropagationFlags::DOWNSTREAM | MountPropagationFlags::REC;
+        Ok(rustix::mount::mount_change(place, how)?)
+    }
+
+    /// Bind what `handle` holds to a new place, with what is mounted in it.
     fn bind(handle: &OwnedFd, pinned: &mut Pinned) -> Result<PathBuf> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = [
@@ -97,14 +149,19 @@ mod linux {
         }
         pinned.at.push(place.clone());
         let from = format!("/proc/self/fd/{}", handle.as_raw_fd());
-        rustix::mount::mount_bind(from.as_str(), &place)?;
+        rustix::mount::mount_bind_recursive(from.as_str(), &place)?;
+        alone(&place)?;
         Ok(place)
     }
 
     /// Give a place up. What is mounted there goes first: a place is never
     /// emptied, only let go.
     fn give_up(place: &Path) {
-        let _ = rustix::mount::unmount(place, UnmountFlags::DETACH | UnmountFlags::NOFOLLOW);
+        // Never the other way round: a mount in a group takes the host's own
+        // mounts below it along.
+        if alone(place).is_ok() {
+            let _ = rustix::mount::unmount(place, UnmountFlags::DETACH | UnmountFlags::NOFOLLOW);
+        }
         let gone = match std::fs::symlink_metadata(place) {
             Ok(meta) if meta.is_dir() => std::fs::remove_dir(place),
             Ok(_) => std::fs::remove_file(place),
@@ -137,42 +194,67 @@ mod linux {
         }
     }
 
+    /// The places are a small file system of their own, which a recursive
+    /// bind passes over: one of `/` would hold every place, and each of those
+    /// every other.
     fn places() -> Result<()> {
-        use std::os::unix::fs::DirBuilderExt;
-        static SWEPT: Once = Once::new();
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        static READY: Mutex<bool> = Mutex::new(false);
+        let mut ready = READY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *ready {
+            return Ok(());
+        }
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(PLACES)?;
-        SWEPT.call_once(sweep);
+        sweep();
+        let on = |path: &Path| std::fs::metadata(path).map(|m| m.dev());
+        let above = Path::new(PLACES).parent().unwrap_or(Path::new("/"));
+        if on(Path::new(PLACES))? == on(above)? {
+            let how = MountFlags::NOSUID | MountFlags::NODEV;
+            rustix::mount::mount("tmpfs", PLACES, "tmpfs", how, c"mode=0700")?;
+        }
+        rustix::mount::mount_change(PLACES, MountPropagationFlags::UNBINDABLE)?;
+        *ready = true;
         Ok(())
+    }
+
+    fn place_for(mount: &ResolvedMount, paths: &Paths, pinned: &mut Pinned) -> Result<PathBuf> {
+        places()?;
+        let mut at = match (&mount.source, mount.source.bind_source()) {
+            (MountSource::UserHostPath(path), _) if !paths.host.is_unconfined() => {
+                paths.host.settled(path)?
+            }
+            (_, BindSource::Path(root)) => root.canonicalize()?,
+            (_, BindSource::Volume(_)) => return Err(Error::other("it is no path")),
+        };
+        if let Some(sub) = sub_of(mount) {
+            at.push(sub);
+        }
+        bind(&held(&at)?, pinned)
     }
 
     pub(super) fn pin(
         mounts: &[ResolvedMount],
+        paths: &Paths,
     ) -> std::result::Result<(Vec<ResolvedMount>, Pinned), KubeletError> {
         let mut pinned = Pinned::default();
         let mut out = Vec::with_capacity(mounts.len());
         for mount in mounts {
-            let sub = mount
-                .sub_path
-                .as_deref()
-                .map(|sub| sub.trim_start_matches('/'))
-                .filter(|sub| !sub.is_empty());
-            let (Some(sub), BindSource::Path(root)) = (sub, mount.source.bind_source()) else {
+            let held_still = sub_of(mount).is_some() || may_have_moved(mount, paths);
+            if !held_still || matches!(mount.source, MountSource::NamedVolume(_)) {
                 out.push(mount.clone());
                 continue;
-            };
-            let place = places()
-                .and_then(|()| root.canonicalize())
-                .and_then(|root| held(&root.join(sub)))
-                .and_then(|handle| bind(&handle, &mut pinned))
-                .map_err(|e| {
-                    KubeletError::Backend(format!(
-                        "subPath {sub:?} for {} is not held still: {e}",
-                        mount.mount_path
-                    ))
-                })?;
+            }
+            let place = place_for(mount, paths, &mut pinned).map_err(|e| {
+                KubeletError::Backend(format!(
+                    "the mount at {} is not held still: {e}",
+                    mount.mount_path
+                ))
+            })?;
             out.push(ResolvedMount {
                 source: MountSource::EmptyDirHostDir(place),
                 sub_path: None,
@@ -180,6 +262,58 @@ mod linux {
             });
         }
         Ok((out, pinned))
+    }
+}
+
+#[cfg(test)]
+mod where_nothing_can_be_held {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_mount_a_pod_may_move_is_refused_unless_its_path_will_do() {
+        if cfg!(target_os = "linux") && rustix::process::geteuid().is_root() {
+            return;
+        }
+        let mount = |source: MountSource, sub: Option<&str>| ResolvedMount {
+            source,
+            mount_path: "/at".into(),
+            read_only: false,
+            sub_path: sub.map(str::to_owned),
+        };
+        let volume = || MountSource::EmptyDirHostDir("/v".into());
+        let files = crate::pod_volume::VolumeMaterializer::materialize_files(
+            &crate::pod_volume::FakeVolumeMaterializer::new(),
+            "ns",
+            "p",
+            "u",
+            "files",
+            &std::collections::BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+        let host = || MountSource::UserHostPath("/srv/x".into());
+        let on = |mount: &ResolvedMount, allowed: &str, unheld| {
+            pin(&ContainerSpec {
+                mounts: vec![mount.clone()],
+                paths: Paths {
+                    host: HostPathPolicy::allowing([allowed]),
+                    unheld,
+                },
+                ..ContainerSpec::default()
+            })
+            .is_ok()
+        };
+        for (mount, allowed, held) in [
+            (mount(volume(), None), "/srv", true),
+            (mount(volume(), Some("/")), "/srv", true),
+            (mount(volume(), Some("s")), "/srv", false),
+            (mount(files, Some("s")), "/srv", true),
+            (mount(host(), None), "/srv", false),
+            (mount(host(), None), "/", true),
+        ] {
+            assert_eq!(on(&mount, allowed, UnheldMounts::Refuse), held, "{mount:?}");
+            assert!(on(&mount, allowed, UnheldMounts::ByPath), "{mount:?}");
+        }
     }
 }
 

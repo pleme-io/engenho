@@ -157,7 +157,7 @@ pub use runtime::{
     KubeletBackendRefusal, NativeCgroups, NativeFsGroup, NativeMounts, NativePodAddress,
     NativeSeatbelt, NativeSecurity, NativeSlices, NativeWorkloads, NewestReads, OwnerCollection,
     RESERVED_RUNTIME_CLASSES, RuntimeClassBinding, RuntimeConfig, SecretsAtRest, StoreShape,
-    StoredCrds, TokenHolders,
+    StoredCrds, TokenHolders, UnheldMounts,
 };
 pub use scheduler::{SchedulerConfig, SchedulerStrategyKind};
 pub use teia::TeiaConfig;

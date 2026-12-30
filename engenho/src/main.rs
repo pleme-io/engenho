@@ -1295,8 +1295,8 @@ mod tests {
             Ok(CensusCommand::Run {
                 predicate: Predicate::from_name(p).unwrap(),
                 source: CensusSource::Declared {
-                    dir: PathBuf::from("/m"),
-                    kubeconfig: PathBuf::from("/k"),
+                    dir: "/m".into(),
+                    kubeconfig: "/k".into(),
                 },
             })
         );

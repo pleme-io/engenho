@@ -1294,7 +1294,7 @@ impl ContainerRuntime for CriBackend {
         let (key, sandbox) = self.sandbox_for(spec).await?;
         let (image_ref, image) = self.ensure_image(spec, &sandbox).await?;
         verify_non_root(&spec.confinement, image.as_ref())?;
-        let (mounts, _pinned) = crate::pins::pin(&spec.mounts)?;
+        let (mounts, _pinned) = crate::pins::pin(spec)?;
         let pinned = ContainerSpec {
             mounts,
             ..spec.clone()

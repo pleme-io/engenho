@@ -834,6 +834,7 @@ pub struct Kubelet {
     /// Which host paths a pod may mount directly. Deny-all unless a node opts
     /// in, so the default stays exactly what it was.
     host_path_policy: crate::pod_volume::HostPathPolicy,
+    unheld_mounts: engenho_config::UnheldMounts,
     /// Supplies a pod's `ServiceAccount` credentials. Defaults to
     /// [`NoServiceAccountProjection`] so a kubelet with no signing key
     /// projects nothing rather than an empty token.
@@ -961,6 +962,7 @@ impl Kubelet {
             net_prober: Arc::new(TokioNetProber::new()),
             volume_materializer: Arc::new(PodmanVolumeMaterializer::new()),
             host_path_policy: crate::pod_volume::HostPathPolicy::deny_all(),
+            unheld_mounts: engenho_config::UnheldMounts::default(),
             clock: Arc::new(Instant::now),
             start_ledger: Mutex::new(crate::backoff::StartLedger::default()),
             volume_pending: Mutex::new(crate::backoff::VolumePendingLedger::default()),
@@ -997,6 +999,13 @@ impl Kubelet {
     /// the policy existed. A node opts IN by naming prefixes; it never
     /// inherits the permission.
 
+    pub fn with_unheld_mounts(mut self, unheld: engenho_config::UnheldMounts) -> Self {
+        self.unheld_mounts = unheld;
+        self
+    }
+
+    /// What a node permits of the host's paths.
+    #[must_use]
     pub fn with_host_path_policy(mut self, policy: crate::pod_volume::HostPathPolicy) -> Self {
         self.host_path_policy = policy;
         self
@@ -1906,6 +1915,8 @@ impl Kubelet {
                     entrypoint,
                     command,
                     pull_policy: Some(pull_policy),
+                    // The node's own, given at the start.
+                    paths: crate::pins::Paths::default(),
                     // Service-name DNS aliases are computed once per pod in
                     // `start_bound_pod` and assigned onto each spec there.
                     network_aliases: Vec::new(),
@@ -4843,6 +4854,13 @@ impl Kubelet {
         permit: crate::backoff::StartPermit,
         spec: &ContainerSpec,
     ) -> Result<crate::backend::ContainerStatus, LaunchFailed> {
+        let spec = &ContainerSpec {
+            paths: crate::pins::Paths {
+                host: self.host_path_policy.clone(),
+                unheld: self.unheld_mounts,
+            },
+            ..spec.clone()
+        };
         match self.backend.start(spec).await {
             Ok(status) => {
                 self.start_ledger.lock().await.succeeded(permit);

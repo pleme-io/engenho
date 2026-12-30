@@ -4,6 +4,14 @@ let
   parts = import ../machines-under-test.nix { inherit pkgs; };
 
   readers = map (n: "reader-${toString n}") (lib.range 1 24);
+  hosted = map (n: "hosted-${toString n}") (lib.range 1 24);
+
+  onTheHost = path: name: lib.recursiveUpdate (reader name) {
+    spec.volumes = [ { name = "data"; hostPath = { inherit path; }; } ];
+    spec.containers = [ (builtins.head (reader name).spec.containers // {
+      volumeMounts = [ { name = "data"; mountPath = "/at"; } ];
+    }) ];
+  };
 
   reader = name: {
     apiVersion = "v1";
@@ -55,7 +63,8 @@ let
   manifests = pkgs.writeText "pods.json" (builtins.toJSON {
     apiVersion = "v1";
     kind = "List";
-    items = volume ++ map reader readers;
+    items = volume ++ map reader readers ++ map (onTheHost "/srv/volume/sub") hosted
+      ++ [ (onTheHost "/srv/volume/tree/in" "below") (onTheHost "/srv/volume/tree" "whole") ];
   });
 
   # What a pod that writes the volume can do, without the wait for one.
@@ -98,7 +107,7 @@ pkgs.testers.runNixOSTest {
       enable = true;
       inherit package;
       daemon.enable = true;
-      config.runtime = { kubeletBackend = "cri"; nodeName = "machine"; };
+      config.runtime = { kubeletBackend = "cri"; nodeName = "machine"; hostPathAllowlist = [ "/srv/volume" ]; };
     };
   };
 
@@ -113,6 +122,10 @@ pkgs.testers.runNixOSTest {
         "echo mine > /srv/volume/sub/whose",
         "echo host > /srv/host/whose",
         "ln -s /srv/host /srv/volume/link",
+        "mkdir -p /srv/volume/tree/in",
+        "echo tree > /srv/volume/tree/whose",
+        "mount -t tmpfs in /srv/volume/tree/in",
+        "echo below > /srv/volume/tree/in/whose",
         "systemctl start swaps",
     )
     machine.wait_until_succeeds(K + "get namespace default", timeout=300)
@@ -125,7 +138,7 @@ pkgs.testers.runNixOSTest {
     done = {}
     for _ in range(72):
         done = {name for name, phase in phases().items() if phase == "Running"}
-        if len(done) == ${toString (builtins.length readers)}:
+        if len(done) == ${toString (builtins.length readers + builtins.length hosted + 2)}:
             break
         machine.sleep(5)
     machine.succeed("systemctl is-active swaps")
@@ -135,13 +148,21 @@ pkgs.testers.runNixOSTest {
     theirs = [name for name, said in read.items() if said == "host"]
     assert not theirs, f"{len(theirs)} of {len(read)} pods read the host through their volume: {theirs}"
     ours = [name for name, said in read.items() if said == "mine"]
-    if len(ours) < 12:
+    few = [kind for kind in ("reader", "hosted") if sum(n.startswith(kind) for n in ours) < 12]
+    if few:
         print(machine.execute(K + "get pods -o wide")[1])
         print(machine.execute("tail -n 3 /var/log/pods/*/reader/*.log")[1])
-    assert len(ours) >= 12, f"only {len(ours)} pods read their volume: {read}"
+    assert not few, f"too few of {few} read their volume: {read}"
+
+    # What is mounted below a host path is there for the pod, and the host
+    # keeps it when the place the pod was mounted from is given up.
+    assert read.get("whole") == "tree" and read.get("below") == "below", read
+    assert machine.succeed(K + "exec whole -- cat /at/in/whose").strip() == "below"
+    machine.succeed("mountpoint /srv/volume/tree/in")
+    assert machine.succeed("cat /srv/volume/tree/in/whose").strip() == "below"
 
     machine.succeed("systemctl stop swaps")
     machine.wait_until_succeeds("test -z \"$(ls /run/engenho/pins)\"", timeout=120)
-    machine.fail("grep -q /run/engenho/pins /proc/self/mountinfo")
+    machine.succeed("test $(grep -c /run/engenho/pins /proc/self/mountinfo) = 1")
   '';
 }

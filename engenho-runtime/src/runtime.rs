@@ -4159,6 +4159,7 @@ struct Parts {
     /// The keys `ServiceAccount` tokens are signed with and good under.
     token_keys: Option<Arc<TokenKeys>>,
     /// Keeps them the newest, in a system of several machines.
+    _tells_of_held_values: engenho_store::OwnedTask,
     _following: Option<engenho_store::OwnedTask>,
 }
 
@@ -4263,6 +4264,9 @@ impl Parts {
             ended: Arc::default(),
             door_tls,
             token_keys,
+            _tells_of_held_values: engenho_store::OwnedTask::spawn(
+                crate::held_values::tell_when_settled(Arc::downgrade(&store)),
+            ),
             _following: following,
         }
     }
@@ -5058,6 +5062,7 @@ fn build_kubelet(
             // Deny-all unless this node named prefixes. Load-bearing for the
             // native backend, whose only honourable volume shape is a hostPath
             // mounted at its own path.
+            .with_unheld_mounts(boot.unheld_mounts)
             .with_host_path_policy(engenho_kubelet::pod_volume::HostPathPolicy::allowing(
                 boot.host_path_allowlist.clone(),
             )),

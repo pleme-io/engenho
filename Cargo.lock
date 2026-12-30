@@ -2594,8 +2594,10 @@ name = "engenho-substrate-core"
 version = "0.53.197"
 dependencies = [
  "blake3",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "toml",
 ]

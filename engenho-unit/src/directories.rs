@@ -165,22 +165,12 @@ fn owned_by(path: &Path, uid: u32, gid: u32) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.uid() == uid && m.gid() == gid)
 }
 
-/// Chown every entry below `root`, following no symlink.
+/// Chown every entry below `root`, following no symlink. The service may
+/// write it meanwhile, so it is walked held.
 fn chown_tree(root: &Path, uid: u32, gid: u32) -> Result<(), (PathBuf, String)> {
-    let entries = std::fs::read_dir(root).map_err(|e| (root.to_path_buf(), e.to_string()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| (root.to_path_buf(), e.to_string()))?;
-        let path = entry.path();
-        std::os::unix::fs::lchown(&path, Some(uid), Some(gid))
-            .map_err(|e| (path.clone(), e.to_string()))?;
-        let kind = entry
-            .file_type()
-            .map_err(|e| (path.clone(), e.to_string()))?;
-        if kind.is_dir() {
-            chown_tree(&path, uid, gid)?;
-        }
-    }
-    Ok(())
+    engenho_substrate_core::held::Held::root(root)
+        .and_then(|held| held.walk(&mut |_, entry| entry.give(Some(uid), Some(gid))))
+        .map_err(|e| (root.to_path_buf(), e.to_string()))
 }
 
 #[cfg(test)]

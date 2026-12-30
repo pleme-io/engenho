@@ -628,6 +628,11 @@
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
           };
+          a-volume-is-given-and-not-what-a-link-names = import ./nix/tests/a-volume-is-given-and-not-what-a-link-names.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
           native-cgroups-vm = import ./nix/tests/native-cgroups-vm.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;

@@ -46,7 +46,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::inside::Inside;
+use engenho_substrate::held::Held;
 use engenho_types::generated_v1_34::core_v1::{ConfigMap, Secret};
 use engenho_types::generated_v1_34::{
     EmptyDirVolumeSource, KeyToPath, SecretVolumeSource, Volume, VolumeMount,
@@ -981,7 +981,7 @@ mod host_path_policy_tests {
 ///     ends outside it;
 ///   * **a COMPONENT-WISE prefix match** — plain string prefixing would let
 ///     `/allowed-evil` pass for the prefix `/allowed`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostPathPolicy {
     allowed: Vec<PathBuf>,
 }
@@ -1005,6 +1005,45 @@ impl HostPathPolicy {
         Self {
             allowed: prefixes.into_iter().map(Into::into).collect(),
         }
+    }
+
+    /// Whether every path is permitted, so that a link leads to nothing that
+    /// is not.
+    #[must_use]
+    pub fn is_unconfined(&self) -> bool {
+        self.allowed.iter().any(|p| p == Path::new("/"))
+    }
+
+    /// Where a permitted `path` is now with no link in it, made when it is
+    /// missing.
+    ///
+    /// # Errors
+    ///
+    /// It is not permitted, or a link in it leads out of what is.
+    pub(crate) fn settled(&self, path: &Path) -> std::io::Result<PathBuf> {
+        let refused = || std::io::Error::other(format!("{} is not permitted", path.display()));
+        let climbs = |c| matches!(c, std::path::Component::ParentDir);
+        if !path.is_absolute() || path.components().any(climbs) {
+            return Err(refused());
+        }
+        let within = self
+            .allowed
+            .iter()
+            .filter(|p| path.starts_with(p))
+            .max_by_key(|p| p.components().count())
+            .ok_or_else(refused)?;
+        if std::fs::symlink_metadata(within).is_err() {
+            std::fs::create_dir_all(within)?;
+        }
+        let real = within.canonicalize()?;
+        let rel = path.strip_prefix(within).map_err(|_| refused())?;
+        if rel.as_os_str().is_empty() {
+            return Ok(real);
+        }
+        let settled = settle_sub_path(&real, &rel.to_string_lossy())
+            .map_err(|e| std::io::Error::other(e.to_string()))?
+            .ok_or_else(refused)?;
+        Ok(real.join(settled))
     }
 
     /// Is `path` mountable under this policy?
@@ -1740,7 +1779,7 @@ fn settle_sub_path(root: &Path, sub: &str) -> Result<Option<String>, VolumeResol
     if !at.exists() {
         use std::os::unix::fs::PermissionsExt;
         let mode = meta.permissions().mode() & 0o7777;
-        let mut held = Inside::root(&real).map_err(failed)?;
+        let mut held = Held::root(&real).map_err(failed)?;
         for part in &settled {
             held = held.below_with(part, mode).map_err(failed)?;
         }
@@ -1994,9 +2033,9 @@ impl PodmanVolumeMaterializer {
         Ok((pod_dir, one_name("volume name", volume)?))
     }
 
-    fn pod_dir(&self, name: &str) -> std::io::Result<Inside> {
+    fn pod_dir(&self, name: &str) -> std::io::Result<Held> {
         std::fs::create_dir_all(&self.data_root)?;
-        Inside::root(&self.data_root)?.below(name)
+        Held::root(&self.data_root)?.below(name)
     }
 
     /// Remove `<data_root>/<pod>/<volume>`, and the pod's directory with its
@@ -2017,7 +2056,7 @@ impl PodmanVolumeMaterializer {
         };
         one_name("pod", pod)?;
         one_name("volume name", volume)?;
-        let removed = Inside::root(&self.data_root)
+        let removed = Held::root(&self.data_root)
             .and_then(|root| root.held(pod))
             .and_then(|pod| pod.remove(volume));
         match removed {
@@ -3400,6 +3439,23 @@ mod tests {
         assert!(!policy.permits(&open.join("link")));
         assert!(!policy.permits(&open.join("link/x")));
         assert!(!policy.permits(&closed));
+        let real = open.canonicalize().unwrap();
+        assert_eq!(policy.settled(&open.join("a")).unwrap(), real.join("a"));
+        assert_eq!(
+            policy.settled(&open.join("new/x")).unwrap(),
+            real.join("new/x")
+        );
+        assert!(real.join("new/x").is_dir());
+        assert_eq!(policy.settled(&open).unwrap(), real);
+        for out in [
+            open.join("link"),
+            open.join("link/x"),
+            closed.clone(),
+            open.join("../closed"),
+        ] {
+            assert!(policy.settled(&out).is_err(), "{}", out.display());
+        }
+        assert_eq!(std::fs::read_dir(&closed).unwrap().count(), 0);
     }
 
     /// Upstream refuses all of these at the API. A node refuses them too: an

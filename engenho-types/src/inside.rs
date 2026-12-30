@@ -1,27 +1,6 @@
 //! What of an object may become part of a path on a machine.
 
-use std::path::{Component, Path};
-
-/// Whether `name` is one name in a directory: no way up, no way down.
-#[must_use]
-pub fn is_one_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 255
-        && name != "."
-        && name != ".."
-        && !name.contains(['/', '\0'])
-}
-
-/// Whether `path` names something below the directory it is joined to.
-#[must_use]
-pub fn stays_inside(path: &str) -> bool {
-    let mut parts = Path::new(path).components();
-    !path.contains('\0')
-        && parts
-            .clone()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-        && parts.any(|c| matches!(c, Component::Normal(_)))
-}
+pub use engenho_substrate::held::{is_one_name, stays_inside};
 
 /// Whether `key` may be a key of a `ConfigMap` or a `Secret`: upstream's
 /// `IsConfigMapKey`.
