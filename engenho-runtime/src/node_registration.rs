@@ -978,6 +978,32 @@ mod registration_tests {
     }
 
     #[test]
+    fn what_a_machine_says_of_itself_once_is_kept_by_the_quorum() {
+        use super::{KubeletEndpointFields, NodeSystemInfo};
+        use engenho_types::state_class::StateClass;
+        use engenho_types::written::Subject;
+        let bound: std::net::SocketAddr = "10.0.0.7:10251".parse().expect("addr");
+        let said = host()
+            .reporting(NodeSystemInfo::default())
+            .reachable_at(KubeletEndpointFields::derive(NODE, bound, "", None))
+            .merge_patch(NODE, &json!({}))
+            .expect("serializes");
+        let parts = Subject {
+            group: "",
+            kind: "Node",
+            namespace: None,
+        }
+        .written(Some(&json!({})), Some(&said));
+        for field in ["addresses", "capacity", "daemonEndpoints", "nodeInfo"] {
+            let path = format!("/status/{field}");
+            assert!(parts.iter().any(|part| part.path == path), "{path}");
+        }
+        for part in parts {
+            assert_ne!(part.class, StateClass::Observed, "{}", part.path);
+        }
+    }
+
+    #[test]
     fn the_merge_body_names_only_host_owned_fields() {
         let patch = host().merge_patch(NODE, &json!({})).expect("serializes");
         let top: Vec<&str> = patch

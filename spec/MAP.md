@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 125 | 113 | 5 | 2 |
+| 126 | 113 | 5 | 2 |
 
 ```mermaid
 flowchart LR
@@ -1077,6 +1077,7 @@ Each is held by a test of the same name.
 | truth | What is asked and what is seen differ inside one object, and a node's lease differs from a leader's. A status that cannot be seen again is told apart from one that can. |
 | truth | The quorum commits a ceiling, numbers under it are given from memory, and a new leader starts above it. |
 | truth | A job that finished, a volume that was bound, an outside id; and a status that allows an act, such as a disruption budget. |
+| truth | Its address, its kubelet port and its size are said when it starts and not again. Lost, they cut its pods off from the others. |
 | truth | The number was safe, but its memory holds what the store no longer does. |
 | truth | A node's lease is light. A leader's lease is a decision, and is kept. |
 | truth | It has not heard yet, which is not the same as silence. |

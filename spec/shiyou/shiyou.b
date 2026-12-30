@@ -193,6 +193,11 @@ def promises()
       ],
       [
         :truth,
+        "what a machine says of itself once is kept by the quorum",
+        "Its address, its kubelet port and its size are said when it starts and not again. Lost, they cut its pods off from the others."
+      ],
+      [
+        :truth,
         "a watcher that saw a lost light write is told to list again",
         "The number was safe, but its memory holds what the store no longer does."
       ],
