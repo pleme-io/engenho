@@ -25,6 +25,9 @@ fn nth(n: usize) -> ResourceKey {
     key("ConfigMap", &format!("map-{:04}", n % OBJECTS))
 }
 
+/// Long enough that no sealed text holds it by chance.
+const SECRET: &str = "YSBzZWNyZXQgdGhhdCBubyBjb3B5IG1heSBzYXk=";
+
 fn put(key: ResourceKey, value: Value) -> ResourceCommand {
     ResourceCommand::put(key, value, Reason::Operator)
 }
@@ -179,7 +182,7 @@ async fn a_store_that_came_back_goes_on_above_every_number_it_gave() {
     let (dir, place) = (tmp.path().join("store"), far(&tmp));
     let mesh = start(&dir, StoreShape::Records).await;
     mesh.propose(write(1)).await.unwrap();
-    mesh.propose(put(key("Secret", "door"), json!({"data": {"k": "dg=="}})))
+    mesh.propose(put(key("Secret", "door"), json!({"data": {"k": SECRET}})))
         .await
         .unwrap();
     let copy = mesh.copy_to(&place, 7, PIECE).await.unwrap();
@@ -187,7 +190,7 @@ async fn a_store_that_came_back_goes_on_above_every_number_it_gave() {
     mesh.terminate().await.unwrap();
     for name in place.names().await.unwrap() {
         let bytes = place.get(&name).await.unwrap();
-        assert!(!String::from_utf8_lossy(&bytes).contains("dg=="), "{name}");
+        assert!(!String::from_utf8_lossy(&bytes).contains(SECRET), "{name}");
     }
 
     let taken = come_back(&dir, &place, &copy).await.unwrap_err();
@@ -220,7 +223,7 @@ async fn a_store_that_came_back_goes_on_above_every_number_it_gave() {
         assert!(mesh.current_revision().await >= from);
         assert_eq!(
             mesh.get(&key("Secret", "door")).await.unwrap()["data"]["k"],
-            "dg=="
+            SECRET
         );
         assert!(mesh.get(&nth(1)).await.is_some());
         assert!(mesh.get(&nth(2)).await.is_none(), "it came after the copy");
