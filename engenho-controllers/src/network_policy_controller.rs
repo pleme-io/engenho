@@ -42,6 +42,7 @@
 //! rule type, and it is what every real enforcer emits for that case anyway.
 
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -54,10 +55,12 @@ use crate::controller::{Controller, ReconcileOutcome};
 use crate::effect::Effect;
 use crate::error::ControllerError;
 use crate::event_recorder::{EventRecord, EventSink, InvolvedObject, NullEventSink, Reason};
+use crate::label_selector::labels_of;
 use crate::meta::{ShapeError, object_mut};
 use crate::network_policy::{
     Direction, NetworkPolicyEnforcer, NetworkPolicyRule, PeerSelector, PolicyDatapath, PortSpec,
 };
+use crate::packet_filter::{self, PacketFilter, PodAt};
 use crate::reads::{DeclaresReads, Reads, gvk};
 use crate::status::write_part;
 use crate::sweep::{ObjectOutcome, Sweep};
@@ -66,6 +69,8 @@ use crate::sweep::{ObjectOutcome, Sweep};
 /// machine-queryable (`kubectl get netpol -o json`) and not only visible in
 /// an event that ages out.
 pub const ENFORCEMENT_ANNOTATION: &str = "engenho.io/network-policy-enforcement";
+
+const ENFORCEMENT_POINTER: &str = "/metadata/annotations/engenho.io~1network-policy-enforcement";
 
 /// Upstream's allow-all CIDR. See the module header for why allow-all is
 /// encoded this way rather than as an empty peer list.
@@ -364,6 +369,67 @@ pub struct NetworkPolicyController {
     /// Per-policy isolation: a policy whose annotations cannot be written
     /// gets a `FailedUpdate` Event and the others are still annotated.
     sweep: Sweep,
+    /// The packet filter of this machine, and which machine it is.
+    held: Option<HeldHere>,
+}
+
+struct HeldHere {
+    filter: Arc<dyn PacketFilter>,
+    node: String,
+    /// Where the names of the system are answered, which is no pod's address.
+    names: Option<Ipv4Addr>,
+}
+
+impl HeldHere {
+    fn pods(&self, listed: &[(ResourceKey, Value)]) -> Vec<PodAt> {
+        let names = self.names.map(|ip| PodAt {
+            namespace: "kube-system".into(),
+            labels: [("k8s-app".to_string(), "kube-dns".to_string())].into(),
+            ip,
+            shares: true,
+            ports: vec![
+                ("dns".into(), "udp".into(), 53),
+                ("dns-tcp".into(), "tcp".into(), 53),
+            ],
+            node: String::new(),
+        });
+        listed
+            .iter()
+            .filter_map(|(_, pod)| PodAt::read(pod))
+            .chain(names)
+            .collect()
+    }
+
+    /// Whether this machine has a say about `policy`, and what it says.
+    fn verdict(
+        &self,
+        policy: &Value,
+        pods: &[PodAt],
+        holds: bool,
+        said: bool,
+    ) -> Option<PolicyDatapath> {
+        let of_it = || {
+            pods.iter()
+                .filter(|pod| packet_filter::selects(policy, pod))
+        };
+        let (here, there) = (
+            of_it().filter(|p| p.node == self.node),
+            of_it().any(|p| p.node != self.node),
+        );
+        let mut any = false;
+        for pod in here {
+            any = true;
+            if pod.shares || !holds {
+                return Some(PolicyDatapath::Computed);
+            }
+        }
+        match (any, said) {
+            (_, false) if holds => Some(PolicyDatapath::Installed),
+            (_, false) => Some(PolicyDatapath::Computed),
+            (true, true) if !there => Some(PolicyDatapath::Installed),
+            _ => None,
+        }
+    }
 }
 
 /// The component this controller signs its Events with.
@@ -378,7 +444,49 @@ impl NetworkPolicyController {
             enforcer,
             events: Arc::new(NullEventSink),
             sweep: Sweep::new(COMPONENT, Reason::FailedUpdate),
+            held: None,
         }
+    }
+
+    /// Hold the policies in the packet filter of `node`, this machine.
+    /// `names` is where the names of the system are answered.
+    #[must_use]
+    pub fn held_by(
+        mut self,
+        filter: Arc<dyn PacketFilter>,
+        node: String,
+        names: Option<Ipv4Addr>,
+    ) -> Self {
+        self.held = Some(HeldHere {
+            filter,
+            node,
+            names,
+        });
+        self
+    }
+
+    /// Put this machine's part of `policies` in its packet filter, and say
+    /// which machine holds what.
+    async fn hold(
+        &self,
+        policies: &[(ResourceKey, Value)],
+    ) -> Option<(&HeldHere, Vec<PodAt>, Result<bool, packet_filter::NotHeld>)> {
+        let held = self.held.as_ref()?;
+        let pods = held.pods(&self.store.list("", "v1", "Pod", None).await);
+        let namespaces = self
+            .store
+            .list("", "v1", "Namespace", None)
+            .await
+            .iter()
+            .map(|(key, namespace)| (key.name.clone(), labels_of(namespace)))
+            .collect();
+        let policies: Vec<&Value> = policies.iter().map(|(_, policy)| policy).collect();
+        let wanted = packet_filter::closed(&policies, &pods, &namespaces, &held.node);
+        let settled = held.filter.settle(&wanted).await;
+        if let Err(why) = &settled {
+            warn!(%why, "the packet filter of this machine does not hold the network policies");
+        }
+        Some((held, pods, settled))
     }
 
     /// Builder: wire the event sink so a computed-only policy, and a policy
@@ -467,7 +575,11 @@ impl NetworkPolicyController {
 /// The policies it translates into enforcer rules.
 impl DeclaresReads for NetworkPolicyController {
     fn reads(&self) -> Reads {
-        Reads::of(&[gvk("networking.k8s.io", "v1", "NetworkPolicy")])
+        Reads::of(&[
+            gvk("networking.k8s.io", "v1", "NetworkPolicy"),
+            gvk("", "v1", "Pod"),
+            gvk("", "v1", "Namespace"),
+        ])
     }
 }
 
@@ -485,6 +597,9 @@ impl Controller for NetworkPolicyController {
             .store
             .list("networking.k8s.io", "v1", "NetworkPolicy", None)
             .await;
+
+        let hold = self.hold(&policies).await;
+        let hold = hold.as_ref();
 
         // Every policy's rules, translated once. The ids are every rule
         // this pass believes should exist: anything the enforcer holds that
@@ -511,6 +626,18 @@ impl Controller for NetworkPolicyController {
             .sweep
             .run(&policies, |key, policy| async move {
                 let policy_rules = rules.get(key).map_or(&[][..], Vec::as_slice);
+                let said = policy
+                    .pointer(ENFORCEMENT_POINTER)
+                    .is_some_and(Value::is_string);
+                let datapath = match hold {
+                    None => datapath,
+                    Some((held, pods, settled)) => {
+                        match held.verdict(policy, pods, settled.is_ok(), said) {
+                            Some(verdict) => verdict,
+                            None => return ObjectOutcome::settle(Ok(ObjectOutcome::Unchanged)),
+                        }
+                    }
+                };
                 ObjectOutcome::settle(
                     self.reconcile_policy(key, policy, policy_rules, datapath, now)
                         .await,
@@ -521,6 +648,9 @@ impl Controller for NetworkPolicyController {
         // A reaped rule belongs to no listed policy, so the sweep did not
         // count it; the legacy counter does, for each removal that landed.
         let mut outcome = ReconcileOutcome::from(report);
+        if let Some((_, _, Ok(changed))) = hold {
+            outcome.report.record(Effect::answered(*changed));
+        }
 
         // Reap rules whose policy is gone. A removal the enforcer refused
         // is not a change: the filter is still installed, and a deleted

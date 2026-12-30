@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 124 | 117 | 6 | 2 |
+| 125 | 117 | 6 | 2 |
 
 ```mermaid
 flowchart LR
@@ -797,7 +797,7 @@ Read from the code. When the code changes, the check says so.
 | the whole state is written to disk again and again | `engenho-store/src/fjall_store.rs` | one change writes one change to disk |
 | the whole state is held in memory | `engenho-store/src/state.rs` | what is stored may be larger than memory |
 | the etcd door refuses every write | `engenho-etcd/src/server.rs` | a kube apiserver we did not write runs on engenho |
-| a network policy is worked out and never enforced | `engenho-controllers/src/network_policy.rs` | what a network policy forbids does not pass |
+| a network policy does not hold a native pod | `engenho-controllers/src/packet_filter.rs` | what a network policy forbids does not pass |
 
 ## Decided
 
@@ -1054,6 +1054,7 @@ Each is held by a test of the same name.
 | truth | Pod security as Kubernetes 1.34 checks it: refused, warned of, or kept in the record. |
 | truth | What it found, and the annotations it asked for. |
 | truth | A pod with a network of its own is told of the Service `kubernetes`, which leads to the server of its own machine. |
+| truth | A network policy is in the packet filter of the machine its pods run on, for pods that have addresses of their own. |
 | truth | A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch. |
 | truth | What the kubelet, the scheduler and the controllers write into one is put to it, under upstream's names for them. |
 | hands | With less than the declared room left on its disk, what makes or grows an object is refused by name, and a person is told before that. |

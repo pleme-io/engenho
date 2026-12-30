@@ -218,26 +218,39 @@ mod kernel {
     }
 }
 
-/// The file a container runtime reads to attach a pod: a bridge that hands out
-/// this node's range and leaves the address of a pod as it is.
+/// How a pod is attached to its machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attachment {
+    /// To the bridge `engenho0`, with all others.
+    Bridge,
+    /// By a link of its own: the machine routes all it sends.
+    Routed,
+}
+
+/// The file a container runtime reads to attach a pod. It hands out this
+/// node's range and leaves the address of a pod as it is.
 #[must_use]
-pub fn conflist(range: Cidr) -> String {
+pub fn conflist(range: Cidr, attachment: Attachment) -> String {
+    let mut attach = match attachment {
+        Attachment::Bridge => json!({
+            "type": "bridge",
+            "bridge": "engenho0",
+            "isGateway": true,
+            "ipMasq": false,
+            "hairpinMode": true
+        }),
+        Attachment::Routed => json!({ "type": "ptp", "ipMasq": false }),
+    };
+    attach["ipam"] = json!({
+        "type": "host-local",
+        "ranges": [[{"subnet": range.to_string()}]],
+        "routes": [{"dst": "0.0.0.0/0"}]
+    });
     json!({
         "cniVersion": "1.0.0",
         "name": "engenho",
         "plugins": [
-            {
-                "type": "bridge",
-                "bridge": "engenho0",
-                "isGateway": true,
-                "ipMasq": false,
-                "hairpinMode": true,
-                "ipam": {
-                    "type": "host-local",
-                    "ranges": [[{"subnet": range.to_string()}]],
-                    "routes": [{"dst": "0.0.0.0/0"}]
-                }
-            },
+            attach,
             {"type": "portmap", "capabilities": {"portMappings": true}}
         ]
     })
@@ -263,6 +276,7 @@ pub struct PodNetwork {
     all: Option<Cidr>,
     routes: Arc<dyn RouteTable>,
     cni_config: Option<PathBuf>,
+    attachment: Attachment,
 }
 
 impl PodNetwork {
@@ -282,7 +296,15 @@ impl PodNetwork {
             all,
             routes,
             cni_config,
+            attachment: Attachment::Bridge,
         }
+    }
+
+    /// Attach pods as `attachment` says.
+    #[must_use]
+    pub fn attached(mut self, attachment: Attachment) -> Self {
+        self.attachment = attachment;
+        self
     }
 
     async fn attach(&self, all: Cidr, own: Cidr, file: &Path) -> Result<bool, ControllerError> {
@@ -292,7 +314,7 @@ impl PodNetwork {
                 .await
                 .map_err(|why| ControllerError::Internal(why.to_string()))?;
         }
-        let wanted = conflist(own);
+        let wanted = conflist(own, self.attachment);
         if tokio::fs::read_to_string(file)
             .await
             .is_ok_and(|now| now == wanted)

@@ -377,6 +377,11 @@ def promises()
       ],
       [
         :truth,
+        "the filter drops what no way lets through",
+        "A network policy is in the packet filter of the machine its pods run on, for pods that have addresses of their own."
+      ],
+      [
+        :truth,
         "a policy written as expressions may change an object",
         "A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch."
       ],
@@ -809,9 +814,9 @@ def claims()
         "a kube apiserver we did not write runs on engenho"
       ],
       [
-        "a network policy is worked out and never enforced",
-        "engenho-controllers/src/network_policy.rs",
-        "No backend installs kernel rules itself",
+        "a network policy does not hold a native pod",
+        "engenho-controllers/src/packet_filter.rs",
+        "so no policy holds it",
         :there,
         "what a network policy forbids does not pass"
       ]

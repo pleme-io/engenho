@@ -4628,24 +4628,39 @@ impl Parts {
                     served
                 }
             }),
-            // NetworkPolicy: translate every policy into enforcer rules AND
-            // record whether they are actually enforced. Without it a
-            // default-deny policy applies cleanly and restricts nothing, with
-            // no object anywhere saying so. The backend is
-            // `ComputedNetworkPolicyEnforcer` because engenho runs on darwin
-            // with pods in a podman VM: there is no kernel here to install a
-            // filter into — a named, operator-visible state, not a stub.
+            // NetworkPolicy: hold every policy in this machine's packet
+            // filter, and record on it whether it is held. Where there is no
+            // such filter (a Mac, a daemon that is not root, a machine that
+            // routes no Service) the rules are computed only, and a policy
+            // that restricts nothing says so.
             Driver::NetworkPolicy => {
                 let enforcer = Arc::new(
                     engenho_controllers::network_policy::ComputedNetworkPolicyEnforcer::new(),
                 );
                 self.watch(
                     driver,
-                    engenho_controllers::network_policy_controller::NetworkPolicyController::new(
-                        store.clone(),
-                        enforcer,
-                    )
-                    .with_event_sink(events()),
+                    {
+                        let policies = engenho_controllers::network_policy_controller::NetworkPolicyController::new(
+                            store.clone(),
+                            enforcer,
+                        )
+                        .with_event_sink(events());
+                        if self.boot.pods.policies_held {
+                            let names = self.boot.names.as_ref().and_then(|names| {
+                                match names.listen_addr.parse::<SocketAddr>().ok()?.ip() {
+                                    std::net::IpAddr::V4(at) => Some(at),
+                                    std::net::IpAddr::V6(_) => None,
+                                }
+                            });
+                            policies.held_by(
+                                Arc::new(engenho_controllers::packet_filter::Iptables::default()),
+                                self.boot.node_name.clone(),
+                                names,
+                            )
+                        } else {
+                            policies
+                        }
+                    },
                 )
             }
             // CSI registration: scan `<kubelet-root>/plugins_registry` and
@@ -4772,7 +4787,15 @@ impl Parts {
                     self.boot.pods.all,
                     this_machines_routes(),
                     self.boot.pods.cni_config.clone(),
-                ),
+                )
+                .attached(match self.boot.pods.attachment {
+                    engenho_config::PodAttachment::Bridge => {
+                        engenho_controllers::pod_network::Attachment::Bridge
+                    }
+                    engenho_config::PodAttachment::Routed => {
+                        engenho_controllers::pod_network::Attachment::Routed
+                    }
+                }),
             ),
             // Kubelet: bound Pod → container via the backend.
             Driver::Kubelet => self.watch(

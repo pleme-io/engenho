@@ -852,6 +852,10 @@ in
       nodePrefix = optional types.ints.unsigned "How large a node's range is (default 24).";
       cniConfig = optional types.str
         "Where to write the CNI file that attaches pods to this node's range, such as `/etc/cni/net.d/10-engenho.conflist`. Unset, none is written.";
+      podAttachment = optional (types.enum [ "bridge" "routed" ])
+        "How that file attaches a pod. `bridge` (the default): all of a node's pods share the bridge `engenho0`, and `NetworkPolicy` holds between them only with the kernel module `br_netfilter`. `routed`: each has a link of its own, and the node routes and filters all it sends.";
+      networkPolicies = optional (types.enum [ "held" "computed" ])
+        "Whether a `NetworkPolicy` holds. `held` (the default): in the packet filter of each node that routes Services through `iptables`. `computed`: it restricts nothing, and the object says so.";
       dns = optional (types.enum [ "auto" "on" "off" ])
         "Whether this daemon answers the names of the system. `auto` (engenho's default): where it runs as root and routes Services.";
       dnsListenAddr = optional types.str "Where it answers (default `169.254.20.10:53`, an address engenho puts on the machine).";
@@ -1171,6 +1175,8 @@ in
         pod_cidr = cfg.networking.podCidr;
         node_prefix = cfg.networking.nodePrefix;
         cni_config = cfg.networking.cniConfig;
+        pod_attachment = cfg.networking.podAttachment;
+        network_policies = cfg.networking.networkPolicies;
         dns = cfg.networking.dns;
         dns_listen_addr = cfg.networking.dnsListenAddr;
         cluster_domain = cfg.networking.clusterDomain;

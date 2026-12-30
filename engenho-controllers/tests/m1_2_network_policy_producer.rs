@@ -217,3 +217,76 @@ async fn a_failing_enforcer_still_leaves_the_verdict_on_the_object() {
         .await
         .unwrap();
 }
+
+#[derive(Default)]
+struct Filter {
+    refuses: std::sync::atomic::AtomicBool,
+    held: std::sync::Mutex<
+        std::collections::BTreeMap<std::net::Ipv4Addr, engenho_controllers::packet_filter::Closed>,
+    >,
+}
+
+#[async_trait::async_trait]
+impl engenho_controllers::packet_filter::PacketFilter for Filter {
+    async fn settle(
+        &self,
+        wanted: &std::collections::BTreeMap<
+            std::net::Ipv4Addr,
+            engenho_controllers::packet_filter::Closed,
+        >,
+    ) -> Result<bool, engenho_controllers::packet_filter::NotHeld> {
+        if self.refuses.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(engenho_controllers::packet_filter::NotHeld(
+                "no kernel".into(),
+            ));
+        }
+        let mut held = self.held.lock().unwrap();
+        let changed = *held != *wanted;
+        held.clone_from(wanted);
+        Ok(changed)
+    }
+}
+
+#[tokio::test]
+async fn a_policy_says_whether_the_machines_of_its_pods_hold_it() {
+    let store = boot("np-held").await;
+    let pod = |name: &str, node: &str, ip: &str, host: &str| {
+        json!({ "metadata": { "name": name, "namespace": "ns" }, "spec": { "nodeName": node },
+                "status": { "phase": "Running", "podIP": ip, "hostIP": host } })
+    };
+    let pods = |name: &str| ResourceKey::namespaced("", "v1", "Pod", "ns", name);
+    put(&store, pods("a"), pod("a", "here", "10.1.0.1", "10.0.0.1")).await;
+    put(&store, key("ns", "deny"), deny_all("ns", "deny")).await;
+    let filter = Arc::new(Filter::default());
+    let c = NetworkPolicyController::new(store.clone(), Arc::new(FakeNetworkPolicyEnforcer::new()))
+        .held_by(filter.clone(), "here".into(), None);
+    let says = || async {
+        c.tick().await.unwrap();
+        let policy = store.get(&key("ns", "deny")).await.unwrap();
+        policy["metadata"]["annotations"][ENFORCEMENT_ANNOTATION].clone()
+    };
+    assert_eq!(says().await, "Installed");
+    assert_eq!(filter.held.lock().unwrap().len(), 1);
+    let rests = store.current_revision().await;
+    assert_eq!(says().await, "Installed");
+    assert_eq!(store.current_revision().await, rests);
+
+    filter
+        .refuses
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(says().await, "Computed", "the kernel refused it");
+    filter
+        .refuses
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(says().await, "Installed");
+
+    put(&store, pods("b"), pod("b", "here", "10.0.0.1", "10.0.0.1")).await;
+    assert_eq!(
+        says().await,
+        "Computed",
+        "one pod shares the address of its machine"
+    );
+
+    put(&store, pods("b"), pod("b", "there", "10.2.0.1", "10.0.0.2")).await;
+    assert_eq!(says().await, "Computed", "another machine has a say too");
+}

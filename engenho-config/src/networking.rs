@@ -101,6 +101,35 @@ pub enum PodNetworkMode {
     Off,
 }
 
+/// How a pod of this node's range is attached to its machine.
+///
+/// `Bridge` puts all of them on one bridge, `engenho0`. The packet filter sees
+/// what goes between two of them only with the kernel's `br_netfilter`.
+/// `Routed` gives each a link of its own, so the machine routes, and filters,
+/// everything a pod sends, with no module.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum PodAttachment {
+    #[default]
+    Bridge,
+    Routed,
+}
+
+/// Whether a `NetworkPolicy` holds.
+///
+/// `Held`, the default, puts it in the packet filter of each machine that
+/// routes Services through `iptables`. Elsewhere, and under `Computed`, it is
+/// read and restricts nothing, and the object says so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum NetworkPolicies {
+    #[default]
+    Held,
+    Computed,
+}
+
 /// Whether this daemon answers the names of the system.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -163,6 +192,12 @@ pub struct NetworkingConfig {
     /// for the container runtime to read. Absent, none is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cni_config: Option<std::path::PathBuf>,
+    /// How that file attaches a pod.
+    #[serde(default)]
+    pub pod_attachment: PodAttachment,
+    /// Whether a `NetworkPolicy` holds.
+    #[serde(default)]
+    pub network_policies: NetworkPolicies,
     /// Whether this daemon answers the names of the system.
     #[serde(default)]
     pub dns: DnsMode,
@@ -184,6 +219,8 @@ impl TieredConfig for NetworkingConfig {
             pod_cidr: String::new(),
             node_prefix: default_node_prefix(),
             cni_config: None,
+            pod_attachment: PodAttachment::Bridge,
+            network_policies: NetworkPolicies::Held,
             dns: DnsMode::Auto,
             dns_listen_addr: default_dns_listen_addr(),
             cluster_domain: default_cluster_domain(),
@@ -201,6 +238,8 @@ impl TieredConfig for NetworkingConfig {
             pod_cidr: default_pod_cidr(),
             node_prefix: default_node_prefix(),
             cni_config: None,
+            pod_attachment: PodAttachment::Bridge,
+            network_policies: NetworkPolicies::Held,
             dns: DnsMode::Auto,
             dns_listen_addr: default_dns_listen_addr(),
             cluster_domain: default_cluster_domain(),
@@ -228,6 +267,8 @@ impl TieredConfig for NetworkingConfig {
             },
             node_prefix: self.node_prefix,
             cni_config: self.cni_config.or_else(|| base.cni_config.clone()),
+            pod_attachment: self.pod_attachment,
+            network_policies: self.network_policies,
             dns: self.dns,
             dns_listen_addr: self.dns_listen_addr,
             cluster_domain: self.cluster_domain,

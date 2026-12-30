@@ -381,19 +381,21 @@
             outlive = native && runtime.nativeWorkloads == "outlive";
             cri = runtime.kubeletBackend == "cri"
               || lib.any (c: c.backend == "cri") (if runtime.runtimeClasses == null then [ ] else runtime.runtimeClasses);
+            routed = cfg.config.networking.podAttachment == "routed";
+            bridged = cfg.config.networking.cniConfig != null && !routed;
             killMode = if outlive then "process" else "control-group";
             serviceConfig = config.systemd.services.engenho-daemon.serviceConfig;
           in
           lib.mkIf (cfg.daemon.enable or false) {
             systemd.services.engenho-daemon.path = lib.mkIf (cfg.config.networking.datapathMode != "compute_only") [ pkgs.iptables ];
-            networking.firewall.interfaces.engenho0 = lib.mkIf (cfg.config.networking.cniConfig != null) {
+            networking.firewall.interfaces.${if routed then "veth+" else "engenho0"} = lib.mkIf (cfg.config.networking.cniConfig != null) {
               allowedTCPPorts = [ 53 ];
               allowedUDPPorts = [ 53 ];
             };
             # An answer from one pod to another on this machine passes the rules
             # that gave the Service its address.
-            boot.kernelModules = lib.mkIf (cfg.config.networking.cniConfig != null) [ "br_netfilter" ];
-            boot.kernel.sysctl = lib.mkIf (cfg.config.networking.cniConfig != null) {
+            boot.kernelModules = lib.mkIf bridged [ "br_netfilter" ];
+            boot.kernel.sysctl = lib.mkIf bridged {
               "net.bridge.bridge-nf-call-iptables" = 1;
               "net.bridge.bridge-nf-call-ip6tables" = 1;
             };

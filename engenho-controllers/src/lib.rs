@@ -87,6 +87,7 @@ pub mod node_readiness;
 pub mod outbound;
 pub mod owned_children;
 pub mod owner;
+pub mod packet_filter;
 pub mod pdb;
 pub mod placement;
 pub mod plantio;

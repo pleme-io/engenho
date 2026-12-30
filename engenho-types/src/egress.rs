@@ -500,6 +500,17 @@ impl IptablesScript {
         self
     }
 
+    /// Append `-A <chain>` with the match and target `args`.
+    pub fn append<S: AsRef<str>>(&mut self, chain: &str, args: &[S]) -> &mut Self {
+        let mut line = ["-A ", chain].concat();
+        for arg in args {
+            line.push(' ');
+            line.push_str(arg.as_ref());
+        }
+        self.lines.push(IptablesLine::Rule(line));
+        self
+    }
+
     /// Push the `COMMIT` trailer.
     pub fn commit(&mut self) -> &mut Self {
         self.lines.push(IptablesLine::Commit);

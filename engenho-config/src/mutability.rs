@@ -286,6 +286,8 @@ fn build() -> Vec<LeafSpec> {
         pod_cidr => anchored(Anchor::Allocated),
         node_prefix => restart,
         cni_config => restart,
+        pod_attachment => restart,
+        network_policies => restart,
         dns => restart,
         dns_listen_addr => restart,
         cluster_domain => restart,

@@ -38,6 +38,23 @@ known where the others are out of reach.
 | A pod in a container (`cri`) | ✅ is told of it; `dnsPolicy` and `dnsConfig` mean what they do upstream |
 | A native pod, a `podman` pod | ➖ has the machine's own resolver; it can ask `169.254.20.10` |
 
+## What may pass
+
+A `NetworkPolicy` is held by the packet filter (`iptables`) of the machine its
+pods run on. A pod that some policy selects is closed in the directions the
+policy names, and open to what they list.
+
+| | |
+| --- | --- |
+| ✅ | both selectors of a peer, `matchExpressions`, `except`, port ranges, a port by its name |
+| ✅ | the machine always reaches its own pods: a probe comes from there |
+| ✅ | who answers names counts as a pod `k8s-app: kube-dns` of `kube-system` |
+| ✅ | the object says what holds: `engenho.io/network-policy-enforcement: Installed`, or `Computed` with an event when it restricts nothing |
+| ⚠️ | an open connection goes on when a policy closes its pod |
+| ⚠️ | the rules follow the address of a pod by a moment; what must be closed first waits for it |
+| ⚠️ | on a bridge, two pods of one node pass by the filter unless the kernel has `br_netfilter`; then nothing is called held |
+| ❌ | a native pod: it has the address of its machine |
+
 ## Settings
 
 | `networking.` | Default | |
@@ -45,6 +62,8 @@ known where the others are out of reach.
 | `pod_network` | `node_ranges` | `off`: somebody else sees to it, and engenho's routes are taken away |
 | `pod_cidr` | `10.244.0.0/16` | what the ranges are cut from; it does not change once ranges are given |
 | `node_prefix` | `24` | about 250 pods a node, and 256 nodes in the default range |
+| `pod_attachment` | `bridge` | `routed`: each pod has a link of its own (the plugin `ptp`), so the node routes and filters all it sends, with no kernel module |
+| `network_policies` | `held` | `computed`: policies restrict nothing, and say so |
 | `dns` | `auto` | the daemon answers names where it runs as root and routes Services; `on`, `off` |
 | `dns_listen_addr` | `169.254.20.10:53` | engenho puts a link-local address on the machine; any other must be there |
 | `cluster_domain` | `cluster.local` | what every name ends in |

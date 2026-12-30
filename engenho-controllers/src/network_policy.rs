@@ -9,8 +9,8 @@
 //!   * [`CiliumNetworkPolicyAdapter`] (renders `CiliumNetworkPolicy` CRD YAML
 //!     into a directory, for a cilium-operator to pick up)
 //!
-//! No backend installs kernel rules itself; an iptables backend is not
-//! written.
+//! No backend here installs kernel rules itself: what holds a policy in the
+//! kernel is [`crate::packet_filter`], which reads pods and namespaces too.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

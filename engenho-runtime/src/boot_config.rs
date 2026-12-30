@@ -200,6 +200,9 @@ pub(crate) struct PodAddresses {
     pub(crate) all: Option<engenho_cni::Cidr>,
     pub(crate) node_prefix: u8,
     pub(crate) cni_config: Option<PathBuf>,
+    pub(crate) attachment: engenho_config::PodAttachment,
+    /// This machine's packet filter holds the network policies.
+    pub(crate) policies_held: bool,
 }
 
 impl BootConfig {
@@ -321,6 +324,8 @@ impl BootConfig {
             pod_cidr,
             node_prefix,
             cni_config,
+            pod_attachment,
+            network_policies,
             dns,
             dns_listen_addr,
             cluster_domain,
@@ -499,6 +504,11 @@ impl BootConfig {
                 },
                 node_prefix: *node_prefix,
                 cni_config: cni_config.clone(),
+                attachment: *pod_attachment,
+                policies_held: *network_policies == engenho_config::NetworkPolicies::Held
+                    && datapath_mode.resolve(cfg!(target_os = "linux"))
+                        == engenho_config::ResolvedDatapath::Iptables
+                    && crate::cluster_dns::may_serve(),
             },
             names: match dns {
                 engenho_config::DnsMode::On => true,
