@@ -251,19 +251,23 @@ pub const SUBPROTOCOL_V5: &str = "v5.channel.k8s.io";
 /// WebSocket port-forward speaks.
 pub const SUBPROTOCOL_V4: &str = "v4.channel.k8s.io";
 
+/// The first one, and what a client that names none speaks.
+pub const SUBPROTOCOL_V1: &str = "channel.k8s.io";
+
 /// A channel subprotocol engenho speaks.
 ///
 /// v4 and v5 frame every channel identically and both carry a structured
-/// `Status` on the error channel; v5 adds only [`Channel::Close`]. v3 and
-/// below report the exit as a bare string on the error channel, so they are
-/// not accepted: answering a v3 client with v4 semantics produces a session
-/// that works until the command fails.
+/// `Status` on the error channel; v5 adds only [`Channel::Close`]. The first
+/// one reports a failure as bare text there and an end that went well not at
+/// all. v2 and v3 are not accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subprotocol {
     /// `v5.channel.k8s.io`.
     V5,
     /// `v4.channel.k8s.io`.
     V4,
+    /// `channel.k8s.io`.
+    V1,
 }
 
 impl Subprotocol {
@@ -273,12 +277,29 @@ impl Subprotocol {
         match self {
             Self::V5 => SUBPROTOCOL_V5,
             Self::V4 => SUBPROTOCOL_V4,
+            Self::V1 => SUBPROTOCOL_V1,
         }
+    }
+
+    /// How this one tells the frame that ends a session, which is written
+    /// for v4 and v5; `None` when it says nothing.
+    #[must_use]
+    pub fn last(self, frame: Vec<u8>) -> Option<Vec<u8>> {
+        if self != Self::V1 {
+            return Some(frame);
+        }
+        let status: serde_json::Value = serde_json::from_slice(frame.get(1..)?).ok()?;
+        if status["status"] == "Success" {
+            return None;
+        }
+        let why = status["message"].as_str().unwrap_or_default();
+        Some(encode(Channel::Error, why.as_bytes()))
     }
 }
 
 /// Pick the subprotocol from a client's `Sec-WebSocket-Protocol` offer: v5
-/// when offered, else v4, else none.
+/// when offered, else v4, else the first one, which is also what a client that
+/// offers nothing speaks; else none.
 #[must_use]
 pub fn negotiate(offered: &str) -> Option<Subprotocol> {
     let has = |want: &str| offered.split(',').map(str::trim).any(|p| p == want);
@@ -286,6 +307,8 @@ pub fn negotiate(offered: &str) -> Option<Subprotocol> {
         Some(Subprotocol::V5)
     } else if has(SUBPROTOCOL_V4) {
         Some(Subprotocol::V4)
+    } else if has(SUBPROTOCOL_V1) || offered.trim().is_empty() {
+        Some(Subprotocol::V1)
     } else {
         None
     }
@@ -435,7 +458,18 @@ mod tests {
             Some(Subprotocol::V4)
         );
         assert_eq!(negotiate("v3.channel.k8s.io"), None);
-        assert_eq!(negotiate(""), None);
+        assert_eq!(negotiate("channel.k8s.io"), Some(Subprotocol::V1));
+        assert_eq!(negotiate(""), Some(Subprotocol::V1));
+    }
+
+    #[test]
+    fn the_first_protocol_tells_a_failure_in_words_and_a_success_not_at_all() {
+        let told = |code: i32| encode(Channel::Error, exit_status(code).to_string().as_bytes());
+        assert_eq!(Subprotocol::V4.last(told(0)), Some(told(0)));
+        assert_eq!(Subprotocol::V1.last(told(0)), None);
+        let failed = Subprotocol::V1.last(told(3)).unwrap();
+        assert_eq!(failed[0], Channel::Error.as_byte());
+        assert!(!failed[1..].starts_with(b"{"));
     }
 
     #[test]

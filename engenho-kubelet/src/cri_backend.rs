@@ -29,6 +29,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use tokio::sync::{Mutex, OnceCell};
@@ -285,6 +286,12 @@ fn create_request(sandbox: &Sandbox, config: v1::ContainerConfig) -> v1::CreateC
 
 /// The kubelet's CRI client.
 pub struct CriBackend {
+    /// The containers being stopped: `StopContainer` answers only when the
+    /// container has ended, which may be its whole grace period later, and no
+    /// other pod waits for that.
+    stopping: Arc<Errands>,
+    /// The images being fetched, for the same reason.
+    fetching: Arc<Errands>,
     endpoint: Endpoint,
     /// Dialed on first use, not in the constructor.
     ///
@@ -312,7 +319,63 @@ pub struct CriBackend {
     /// runtime the CRI runtime is configured with (youki, crun, runc). Empty
     /// is the runtime's default.
     runtime_handler: String,
+    /// Where the files this node keeps for its pods are.
+    kept_in: std::path::PathBuf,
 }
+
+/// How an errand stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Errand {
+    UnderWay,
+    Done(Result<(), String>),
+}
+
+/// What the runtime was asked for and has not answered yet, by name.
+#[derive(Debug, Default)]
+struct Errands(std::sync::Mutex<BTreeMap<String, Errand>>);
+
+impl Errands {
+    fn all(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Errand>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether `name` has to be asked for now: it is neither under way nor
+    /// answered.
+    fn begins(&self, name: &str) -> bool {
+        let mut all = self.all();
+        if all.contains_key(name) {
+            return false;
+        }
+        all.insert(name.to_string(), Errand::UnderWay);
+        true
+    }
+
+    fn ended(&self, name: &str, how: Result<(), String>) {
+        self.all().insert(name.to_string(), Errand::Done(how));
+    }
+
+    fn is_under_way(&self, name: &str) -> bool {
+        self.all().get(name) == Some(&Errand::UnderWay)
+    }
+
+    /// The answer, given once.
+    fn answer(&self, name: &str) -> Option<Result<(), String>> {
+        let mut all = self.all();
+        match all.get(name) {
+            Some(Errand::Done(_)) => match all.remove(name) {
+                Some(Errand::Done(how)) => Some(how),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// How long a stop is waited for before the kubelet goes on: a container that
+/// ends at its `SIGTERM` is gone by then.
+const PROMPTLY: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The label naming the pod a sandbox or container belongs to, upstream's.
 pub const POD_UID_LABEL: &str = "io.kubernetes.pod.uid";
@@ -373,6 +436,24 @@ fn unclaimed<'a>(
         .collect()
 }
 
+/// The sandboxes that still run for a pod that ended. They are stopped and not
+/// removed: a runtime forgets a container's log with the container.
+fn still_up<'a>(
+    sandboxes: &'a [v1::PodSandbox],
+    ended_pods: &std::collections::BTreeSet<String>,
+) -> Vec<&'a str> {
+    sandboxes
+        .iter()
+        .filter(|s| s.state == v1::PodSandboxState::SandboxReady as i32)
+        .filter(|s| {
+            s.labels
+                .get(POD_UID_LABEL)
+                .is_some_and(|uid| ended_pods.contains(uid))
+        })
+        .map(|s| s.id.as_str())
+        .collect()
+}
+
 /// A container's cumulative CPU and working set, from the runtime's stats.
 fn cumulative_of(stats: &v1::ContainerStats) -> Option<crate::usage::Cumulative> {
     Some(crate::usage::Cumulative {
@@ -404,6 +485,8 @@ impl CriBackend {
 
     fn over(endpoint: Endpoint) -> Self {
         Self {
+            stopping: Arc::default(),
+            fetching: Arc::default(),
             endpoint,
             channel: OnceCell::new(),
             sandboxes: Mutex::new(BTreeMap::new()),
@@ -412,6 +495,7 @@ impl CriBackend {
             kubernetes_service: None,
             names: None,
             runtime_handler: String::new(),
+            kept_in: std::path::PathBuf::from(crate::pod_files::KEPT_IN),
         }
     }
 
@@ -447,6 +531,88 @@ impl CriBackend {
     pub fn with_kubernetes_service(mut self, host: impl Into<String>, port: u16) -> Self {
         self.kubernetes_service = Some((host.into(), port));
         self
+    }
+
+    /// The mounts of the files this node keeps for `spec`'s container: its
+    /// pod's `/etc/hosts`, unless it mounts one of its own, and the file for
+    /// its last words, which is new for each run.
+    fn node_files(
+        &self,
+        spec: &ContainerSpec,
+        sandbox: &Sandbox,
+    ) -> std::io::Result<Vec<v1::Mount>> {
+        let dir = crate::pod_files::dir_of(&self.kept_in, &spec.pod.uid);
+        let bound = |container_path: String, host_path: std::path::PathBuf| v1::Mount {
+            container_path,
+            host_path: host_path.to_string_lossy().into_owned(),
+            propagation: v1::MountPropagation::PropagationPrivate as i32,
+            ..Default::default()
+        };
+        let mounts = |path: &str| spec.mounts.iter().any(|m| m.mount_path == path);
+        let mut out = Vec::new();
+        if !mounts("/etc/hosts") {
+            let own = sandbox.ip.as_deref().and_then(|ip| ip.parse().ok());
+            let name = match &spec.sandbox.subdomain {
+                Some((subdomain, _)) => {
+                    let domain = self
+                        .names
+                        .as_ref()
+                        .map_or("cluster.local", |names| names.domain.as_str());
+                    let host = &sandbox.config.hostname;
+                    let short = host.split('.').next().unwrap_or(host);
+                    format!(
+                        "{short}.{subdomain}.{}.svc.{domain}\t{short}",
+                        spec.pod.namespace
+                    )
+                }
+                None => sandbox.config.hostname.clone(),
+            };
+            let of_the_node = std::fs::read_to_string("/etc/hosts").unwrap_or_default();
+            let text = crate::pod_files::hosts(
+                own.filter(|_| !spec.confinement.host_network)
+                    .map(|ip| (ip, name.as_str())),
+                &of_the_node,
+                &spec.sandbox.host_aliases,
+            );
+            out.push(bound(
+                "/etc/hosts".into(),
+                crate::pod_files::write_hosts(&dir, &text)?,
+            ));
+        }
+        if let Some(last) = spec.sandbox.last_words.get(&spec.pod.container_name)
+            && !mounts(&last.path)
+        {
+            let at = crate::pod_files::new_last_words(&dir, &spec.pod.container_name)?;
+            out.push(bound(last.path.clone(), at));
+        }
+        Ok(out)
+    }
+
+    /// What the container left as its last words, or the end of its log where
+    /// that stands in for them.
+    fn last_words(st: &v1::ContainerStatus) -> Option<String> {
+        let at = st.annotations.get(LAST_WORDS_AT)?;
+        let host = st
+            .mounts
+            .iter()
+            .find(|m| m.container_path == *at)
+            .map(|m| m.host_path.clone())?;
+        let said = std::fs::read(host).ok()?;
+        let said = String::from_utf8_lossy(&said).into_owned();
+        if !said.is_empty() {
+            return Some(crate::pod_files::end_of(&said));
+        }
+        if st.exit_code == 0 || !st.annotations.contains_key(OR_THE_LOG) {
+            return None;
+        }
+        let opts = LogOptions {
+            tail: Some(80),
+            ..LogOptions::default()
+        };
+        read_log_file(std::path::Path::new(&st.log_path), &opts, true)
+            .ok()
+            .map(|read| crate::pod_files::end_of(&read.text))
+            .filter(|text| !text.is_empty())
     }
 
     async fn conn(&self) -> Result<Channel, KubeletError> {
@@ -696,6 +862,21 @@ impl CriBackend {
             .into_inner()
             .image;
 
+        // One that was fetched for this start is not fetched again.
+        match self.fetching.answer(&spec.image) {
+            Some(Err(why)) => {
+                return Err(KubeletError::Backend(format!(
+                    "PullImage {}: {why}",
+                    spec.image
+                )));
+            }
+            Some(Ok(())) if present.is_some() => {
+                let image = present.unwrap_or_default();
+                return Ok((image.id.clone(), Some(image)));
+            }
+            _ => {}
+        }
+
         match (policy, present) {
             (PullPolicy::Never, None) => Err(KubeletError::Backend(format!(
                 "ErrImageNeverPull: {} is absent and imagePullPolicy is Never",
@@ -728,6 +909,49 @@ impl CriBackend {
                 Ok((resp.image_ref, pulled))
             }
         }
+    }
+
+    /// Whether `spec`'s image is on its way; it is sent for where it has to
+    /// be. A fetch that failed is over: the start that follows says why.
+    async fn fetch(&self, spec: &ContainerSpec) -> Result<bool, KubeletError> {
+        use crate::backend::PullPolicy;
+        let policy = spec.pull_policy.unwrap_or(PullPolicy::IfNotPresent);
+        if policy == PullPolicy::Never {
+            return Ok(false);
+        }
+        if self.fetching.is_under_way(&spec.image) {
+            return Ok(true);
+        }
+        let image = v1::ImageSpec {
+            image: spec.image.clone(),
+            user_specified_image: spec.image.clone(),
+            ..Default::default()
+        };
+        let mut images = self.images().await?;
+        if policy != PullPolicy::Always {
+            let present = images
+                .image_status(v1::ImageStatusRequest {
+                    image: Some(image.clone()),
+                    verbose: false,
+                })
+                .await
+                .is_ok_and(|told| told.into_inner().image.is_some());
+            if present {
+                return Ok(false);
+            }
+        }
+        if !self.fetching.begins(&spec.image) {
+            return Ok(self.fetching.is_under_way(&spec.image));
+        }
+        let fetching = Arc::clone(&self.fetching);
+        let request = pull_request(spec, image, None);
+        let name = spec.image.clone();
+        let asked = tokio::spawn(async move {
+            let how = images.pull_image(request).await;
+            fetching.ended(&name, how.map(drop).map_err(|e| e.to_string()));
+        });
+        let _ = tokio::time::timeout(PROMPTLY, asked).await;
+        Ok(self.fetching.is_under_way(&spec.image))
     }
 
     /// The `ContainerConfig` that `CreateContainer` is sent for `spec`.
@@ -791,10 +1015,28 @@ impl CriBackend {
             }),
             mounts: lower_mounts(&spec.mounts)?,
             labels: container_labels(spec),
+            annotations: spec
+                .sandbox
+                .last_words
+                .get(&spec.pod.container_name)
+                .map(|last| {
+                    std::iter::once((LAST_WORDS_AT.to_string(), last.path.clone()))
+                        .chain(
+                            last.or_the_log
+                                .then(|| (OR_THE_LOG.to_string(), "true".to_string())),
+                        )
+                        .collect()
+                })
+                .unwrap_or_default(),
             ..Default::default()
         })
     }
 }
+
+/// On a container, the path in it that its last words are left at.
+const LAST_WORDS_AT: &str = "engenho.pleme.io/last-words-at";
+/// On a container, that the end of its log stands in for them.
+const OR_THE_LOG: &str = "engenho.pleme.io/or-the-log";
 
 /// Lower the kubelet's resolved mounts onto CRI's `Mount`.
 ///
@@ -898,6 +1140,7 @@ pub fn lower_confinement(
         namespace_options: Some(namespace_options(c)),
         run_as_user: c.run_as_user.map(|value| v1::Int64Value { value }),
         run_as_group: c.run_as_group.map(|value| v1::Int64Value { value }),
+        supplemental_groups: groups_of(c),
         readonly_rootfs: c.read_only_root_fs,
         no_new_privs: c.no_new_privileges,
         masked_paths: paths(DEFAULT_MASKED_PATHS),
@@ -908,6 +1151,17 @@ pub fn lower_confinement(
         }),
         ..Default::default()
     })
+}
+
+/// The groups a process is in besides its own: what the pod names, and the
+/// one its volumes belong to.
+fn groups_of(c: &crate::backend::Confinement) -> Vec<i64> {
+    let mut groups = c.supplemental_groups.clone();
+    groups.extend(
+        c.fs_group
+            .filter(|group| !c.supplemental_groups.contains(group)),
+    );
+    groups
 }
 
 /// Hold `runAsNonRoot` against the user the container will run as.
@@ -1022,11 +1276,7 @@ fn sandbox_config(
             namespace: key.namespace.clone(),
             attempt: 0,
         }),
-        hostname: spec
-            .sandbox
-            .hostname
-            .clone()
-            .unwrap_or_else(|| key.name.clone()),
+        hostname: sandbox_hostname(key, spec, names),
         dns_config: dns_config(key, spec, host_resolv, names),
         log_directory: key.log_directory(),
         labels: sandbox_labels(key),
@@ -1048,6 +1298,8 @@ fn sandbox_config(
         linux: Some(v1::LinuxPodSandboxConfig {
             security_context: Some(v1::LinuxSandboxSecurityContext {
                 namespace_options: Some(namespace_options(&spec.confinement)),
+                supplemental_groups: groups_of(&spec.confinement),
+                privileged: spec.sandbox.holds_privileged,
                 ..Default::default()
             }),
             sysctls: spec
@@ -1059,6 +1311,26 @@ fn sandbox_config(
             ..Default::default()
         }),
         ..Default::default()
+    }
+}
+
+/// The name a pod has for itself: its `hostname`, or its own, with the whole
+/// domain where it asks for that. On its machine's network it has its
+/// machine's, and a runtime refuses to set another.
+fn sandbox_hostname(key: &PodKey, spec: &ContainerSpec, names: Option<&SystemNames>) -> String {
+    const LONGEST: usize = 63;
+    if spec.confinement.host_network {
+        return String::new();
+    }
+    let short = spec.sandbox.hostname.as_ref().unwrap_or(&key.name);
+    let short: String = short.chars().take(LONGEST).collect();
+    let short = short.trim_end_matches(['-', '.']);
+    match &spec.sandbox.subdomain {
+        Some((subdomain, true)) => {
+            let domain = names.map_or("cluster.local", |names| names.domain.as_str());
+            format!("{short}.{subdomain}.{}.svc.{domain}", key.namespace)
+        }
+        _ => short.to_string(),
     }
 }
 
@@ -1169,6 +1441,7 @@ impl ContainerRuntime for CriBackend {
     async fn release_unclaimed(
         &self,
         bound_pods: &std::collections::BTreeSet<String>,
+        ended_pods: &std::collections::BTreeSet<String>,
     ) -> Result<(), KubeletError> {
         let mut rt = self.runtime().await?;
         let sandboxes = rt
@@ -1184,7 +1457,15 @@ impl ContainerRuntime for CriBackend {
             .map_err(|e| KubeletError::Backend(format!("ListPodSandbox: {e}")))?
             .into_inner()
             .items;
-        for id in unclaimed(&sandboxes, bound_pods) {
+        for id in still_up(&sandboxes, ended_pods) {
+            rt.stop_pod_sandbox(v1::StopPodSandboxRequest {
+                pod_sandbox_id: id.to_string(),
+            })
+            .await
+            .map_err(|e| KubeletError::Backend(format!("StopPodSandbox {id}: {e}")))?;
+        }
+        let kept = bound_pods.union(ended_pods).cloned().collect();
+        for id in unclaimed(&sandboxes, &kept) {
             rt.stop_pod_sandbox(v1::StopPodSandboxRequest {
                 pod_sandbox_id: id.to_string(),
             })
@@ -1195,6 +1476,15 @@ impl ContainerRuntime for CriBackend {
             })
             .await
             .map_err(|e| KubeletError::Backend(format!("RemovePodSandbox {id}: {e}")))?;
+            self.sandboxes.lock().await.retain(|_, held| held.id != id);
+            let uid = sandboxes
+                .iter()
+                .find(|s| s.id == id)
+                .and_then(|s| s.labels.get(POD_UID_LABEL))
+                .filter(|uid| !uid.is_empty());
+            if let Some(uid) = uid {
+                let _ = std::fs::remove_dir_all(crate::pod_files::dir_of(&self.kept_in, uid));
+            }
         }
         Ok(())
     }
@@ -1294,7 +1584,11 @@ impl ContainerRuntime for CriBackend {
         let (key, sandbox) = self.sandbox_for(spec).await?;
         let (image_ref, image) = self.ensure_image(spec, &sandbox).await?;
         verify_non_root(&spec.confinement, image.as_ref())?;
-        let cfg = self.container_config(spec, image_ref)?;
+        let mut cfg = self.container_config(spec, image_ref)?;
+        cfg.mounts.extend(
+            self.node_files(spec, &sandbox)
+                .map_err(|e| KubeletError::Backend(format!("the files of the pod: {e}")))?,
+        );
         ensure_log_dir(&sandbox.config, &cfg).map_err(|e| {
             KubeletError::Backend(format!(
                 "cannot create the log directory under {}: {e}",
@@ -1303,11 +1597,16 @@ impl ContainerRuntime for CriBackend {
         })?;
 
         let mut rt = self.runtime().await?;
-        let created = rt
-            .create_container(create_request(&sandbox, cfg))
-            .await
-            .map_err(|e| KubeletError::Backend(format!("CreateContainer: {e}")))?
-            .into_inner();
+        let created = match rt.create_container(create_request(&sandbox, cfg)).await {
+            Ok(created) => created.into_inner(),
+            Err(e) => {
+                if e.code() == tonic::Code::NotFound {
+                    // Its sandbox is gone; the next start makes another.
+                    self.sandboxes.lock().await.remove(&key);
+                }
+                return Err(KubeletError::Backend(format!("CreateContainer: {e}")));
+            }
+        };
         rt.start_container(v1::StartContainerRequest {
             container_id: created.container_id.clone(),
         })
@@ -1319,6 +1618,44 @@ impl ContainerRuntime for CriBackend {
         // Read back rather than assume — the same rule podman_api follows.
         self.status(&created.container_id).await?.ok_or_else(|| {
             KubeletError::Backend("container vanished between start and status".into())
+        })
+    }
+
+    async fn address(&self, spec: &ContainerSpec) -> Result<Option<String>, KubeletError> {
+        Ok(self.sandbox_for(spec).await?.1.ip)
+    }
+
+    async fn facts(&self, container_id: &str) -> Option<crate::backend::RunFacts> {
+        let st = self
+            .runtime()
+            .await
+            .ok()?
+            .container_status(v1::ContainerStatusRequest {
+                container_id: container_id.to_string(),
+                verbose: false,
+            })
+            .await
+            .ok()?
+            .into_inner()
+            .status?;
+        let ended = RunState::from_cri(st.state, st.exit_code).is_terminal();
+        Some(crate::backend::RunFacts {
+            image: st
+                .image
+                .as_ref()
+                .map(|i| {
+                    if i.user_specified_image.is_empty() {
+                        i.image.clone()
+                    } else {
+                        i.user_specified_image.clone()
+                    }
+                })
+                .unwrap_or_default(),
+            image_id: st.image_ref.clone(),
+            started_at: engenho_types::time::rfc3339_of_unix_nanos(st.started_at),
+            finished_at: engenho_types::time::rfc3339_of_unix_nanos(st.finished_at),
+            reason: Some(st.reason.clone()).filter(|r| !r.is_empty()),
+            message: ended.then(|| Self::last_words(&st)).flatten(),
         })
     }
 
@@ -1352,26 +1689,51 @@ impl ContainerRuntime for CriBackend {
     }
 
     async fn stop(&self, container_id: &str) -> Result<(), KubeletError> {
-        match self
-            .runtime()
-            .await?
-            .stop_container(v1::StopContainerRequest {
-                container_id: container_id.to_string(),
-                timeout: self.stop_timeout(container_id).await,
-            })
-            .await
-        {
-            Ok(_) => Ok(()),
-            // A container the runtime no longer has is already stopped — the
-            // trait's contract, and the same reading `status` gives NotFound.
-            // Without it the kubelet, which reads every stop's result, could
-            // never restart a container that vanished.
-            Err(s) if s.code() == tonic::Code::NotFound => Ok(()),
-            Err(e) => Err(KubeletError::Backend(format!("StopContainer: {e}"))),
+        let answered = |how: Result<(), String>| {
+            how.map_err(|e| KubeletError::Backend(format!("StopContainer: {e}")))
+        };
+        if let Some(how) = self.stopping.answer(container_id) {
+            return answered(how);
         }
+        let mut runtime = self.runtime().await?;
+        let request = v1::StopContainerRequest {
+            container_id: container_id.to_string(),
+            timeout: self.stop_timeout(container_id).await,
+        };
+        if !self.stopping.begins(container_id) {
+            return Ok(());
+        }
+        let stopping = Arc::clone(&self.stopping);
+        let id = container_id.to_string();
+        let asked = tokio::spawn(async move {
+            let how = match runtime.stop_container(request).await {
+                Ok(_) => Ok(()),
+                // A container the runtime no longer has is already stopped —
+                // the trait's contract, and the same reading `status` gives
+                // NotFound. Without it the kubelet, which reads every stop's
+                // result, could never restart a container that vanished.
+                Err(s) if s.code() == tonic::Code::NotFound => Ok(()),
+                Err(e) => Err(e.to_string()),
+            };
+            stopping.ended(&id, how);
+        });
+        let _ = tokio::time::timeout(PROMPTLY, asked).await;
+        self.stopping.answer(container_id).map_or(Ok(()), answered)
+    }
+
+    async fn fetches(&self, spec: &ContainerSpec) -> bool {
+        self.fetch(spec).await.unwrap_or(false)
     }
 
     async fn remove(&self, container_id: &str) -> Result<(), KubeletError> {
+        if self.stopping.is_under_way(container_id) {
+            return Err(KubeletError::NotReaped {
+                container_id: container_id.to_string(),
+            });
+        }
+        if let Some(Err(why)) = self.stopping.answer(container_id) {
+            return Err(KubeletError::Backend(format!("StopContainer: {why}")));
+        }
         self.runtime()
             .await?
             .remove_container(v1::RemoveContainerRequest {
@@ -1422,6 +1784,18 @@ mod tests {
             container_name: "c".into(),
             init: false,
         }
+    }
+
+    #[test]
+    fn an_errand_is_run_once_and_answered_once() {
+        let errands = Errands::default();
+        assert!(errands.begins("a") && !errands.begins("a"));
+        assert!(errands.is_under_way("a"));
+        assert_eq!(errands.answer("a"), None);
+        errands.ended("a", Err("no".into()));
+        assert!(!errands.is_under_way("a") && !errands.begins("a"));
+        assert_eq!(errands.answer("a"), Some(Err("no".into())));
+        assert!(errands.begins("a"), "and may be asked for again");
     }
 
     #[test]
@@ -1524,7 +1898,7 @@ mod tests {
         let mut materialized = Vec::new();
         for volume in ["cfg", "sec", "kube-api-access"] {
             materialized.push(
-                fake.materialize_files("ns", "p", "u-1", volume, &files)
+                fake.materialize_files("ns", "p", "u-1", volume, &files.clone().into())
                     .await
                     .expect("materializes"),
             );
@@ -1897,9 +2271,19 @@ mod tests {
     #[test]
     fn the_dns_gap_is_declared_iff_the_pods_dns_config_is_dropped() {
         let sent = audited_sandbox();
-        let carried =
-            sent.dns_config.is_some_and(|d| d.servers == ["1.1.1.1"]) && sent.hostname == "web-0";
+        let carried = sent.dns_config.is_some_and(|d| d.servers == ["1.1.1.1"]);
         assert_eq!(!carried, UNSUPPORTED.contains(&CriGap::Dns));
+    }
+
+    #[test]
+    fn a_pod_is_named_unless_it_has_its_machines_name() {
+        let key = PodKey::of(&ident());
+        let mut spec = audit_spec();
+        spec.sandbox.hostname = Some("web-0".into());
+        spec.confinement.host_network = true;
+        assert_eq!(sandbox_hostname(&key, &spec, None), "");
+        spec.confinement.host_network = false;
+        assert_eq!(sandbox_hostname(&key, &spec, None), "web-0");
     }
 
     #[test]
@@ -1991,6 +2375,26 @@ mod tests {
                 .readoption(),
             crate::backend::Readoption::AdoptsRunning
         );
+    }
+
+    #[test]
+    fn a_pod_that_ended_is_stopped_once_and_keeps_its_containers() {
+        let sandbox = |id: &str, uid: &str, state: v1::PodSandboxState| v1::PodSandbox {
+            id: id.into(),
+            state: state as i32,
+            labels: [(POD_UID_LABEL, uid), (MANAGED_LABEL, "true")]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .into(),
+            ..Default::default()
+        };
+        let sandboxes = [
+            sandbox("ended", "u-1", v1::PodSandboxState::SandboxReady),
+            sandbox("stopped", "u-1", v1::PodSandboxState::SandboxNotready),
+            sandbox("runs", "u-2", v1::PodSandboxState::SandboxReady),
+        ];
+        let ended = std::collections::BTreeSet::from(["u-1".to_string()]);
+        assert_eq!(still_up(&sandboxes, &ended), ["ended"]);
+        assert_eq!(unclaimed(&sandboxes, &ended), ["runs"]);
     }
 
     #[test]

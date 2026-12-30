@@ -352,6 +352,13 @@ pub enum ProbeHandler {
         /// Custom request headers (`httpHeaders`), in manifest order.
         headers: Vec<(String, String)>,
     },
+    /// `grpc` — ask the health service of the pod; `SERVING` = success.
+    Grpc {
+        /// Target port, resolved at parse time. `Err` makes every run Blind.
+        port: Result<ProbePort, UnresolvablePort>,
+        /// The service that is asked about; empty asks about all of it.
+        service: String,
+    },
     /// `tcpSocket` — open a TCP connection to `host`, else the pod IP;
     /// connect-ok = success.
     TcpSocket {
@@ -555,8 +562,11 @@ impl ProbeSpec {
                 .map(String::from)
                 .filter(|h| !h.is_empty());
             ProbeHandler::TcpSocket { port, host }
-        } else if probe.get("grpc").is_some() {
-            return Err(ProbeParseError::UnsupportedHandler { kind: "grpc" });
+        } else if let Some(grpc) = probe.get("grpc").filter(|g| !g.is_null()) {
+            ProbeHandler::Grpc {
+                port: resolve_port(grpc.get("port"), container_ports),
+                service: grpc["service"].as_str().unwrap_or_default().to_string(),
+            }
         } else {
             return Err(ProbeParseError::NoHandler);
         };
@@ -1252,6 +1262,24 @@ async fn run_attempt(
                 Err(_elapsed) => ProbeObservation::Failure,
             }
         }
+        ProbeHandler::Grpc { port, service } => {
+            let Ok(port) = port else {
+                return ProbeObservation::Blind(BlindCause::UnresolvablePort);
+            };
+            let Some(dial) = pod_ip else {
+                return ProbeObservation::Blind(BlindCause::NoTargetAddress);
+            };
+            let target = TcpProbeTarget {
+                host: dial.to_string(),
+                port: port.get(),
+                timeout,
+            };
+            match tokio::time::timeout(timeout, net_prober.grpc_check(&target, service)).await {
+                Ok(Ok(true)) => ProbeObservation::Success,
+                Ok(Ok(false)) | Err(_) => ProbeObservation::Failure,
+                Ok(Err(e)) => net_error_observation(&e),
+            }
+        }
         ProbeHandler::TcpSocket { port, host } => {
             let Ok(port) = port else {
                 return ProbeObservation::Blind(BlindCause::UnresolvablePort);
@@ -1838,11 +1866,16 @@ mod tests {
     }
 
     #[test]
-    fn from_k8s_grpc_is_unsupported_handler() {
-        let probe = json!({ "grpc": { "port": 9000 } });
+    fn a_grpc_probe_asks_about_a_service() {
+        let probe = json!({ "grpc": { "port": 9000, "service": "a" } });
         assert_eq!(
-            ProbeSpec::from_k8s(ProbeKind::Readiness, &probe, &[]).unwrap_err(),
-            ProbeParseError::UnsupportedHandler { kind: "grpc" }
+            ProbeSpec::from_k8s(ProbeKind::Readiness, &probe, &[])
+                .unwrap()
+                .handler,
+            ProbeHandler::Grpc {
+                port: Ok(ProbePort::new(9000).unwrap()),
+                service: "a".into(),
+            }
         );
     }
 

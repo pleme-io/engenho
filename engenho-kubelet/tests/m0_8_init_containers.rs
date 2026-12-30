@@ -215,10 +215,11 @@ async fn one_init_succeeds_then_app_runs() {
     assert_eq!(ics.len(), 1);
     assert_eq!(ics[0]["name"], "setup");
     assert!(ics[0]["state"]["running"].is_object());
-    // No app container has started yet → empty/absent containerStatuses entries.
-    assert!(
-        container_statuses(&pod).is_empty(),
-        "no app container statuses while init runs"
+    let waiting = container_statuses(&pod);
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(
+        waiting[0]["state"]["waiting"]["reason"], "PodInitializing",
+        "the app container says what it waits for while init runs"
     );
 
     // The init container exits 0.
@@ -445,27 +446,12 @@ async fn no_init_pod_starts_app_immediately_initialized_true() {
         "no-init pod has NO initContainerStatuses field"
     );
     let conds = pod["status"]["conditions"].as_array().unwrap();
-    // ── ★ UPDATED 2026-09-14: THREE, not two. `PodScheduled` joined. ──────
-    // This asserted 2 because the kubelet emitted only the conditions it
-    // computes. It now also emits `PodScheduled=True`, which upstream's
-    // kubelet owns and engenho previously published NOWHERE — the scheduler
-    // writes the condition only on the FAILURE path, so a successfully-placed
-    // pod never had one at all. The kubelet only reconciles pods already bound
-    // to this node, so asserting it here is a tautology, which is exactly
-    // upstream's reasoning for the kubelet owning it.
-    assert_eq!(
-        conds.len(),
-        3,
-        "ContainersReady, Ready, PodScheduled: {conds:?}"
-    );
-    assert_eq!(conds[0]["type"], "ContainersReady");
-    assert_eq!(conds[1]["type"], "Ready");
-    assert_eq!(conds[2]["type"], "PodScheduled");
-    assert_eq!(conds[2]["status"], "True");
-    assert!(
-        condition_status(&pod, "Initialized").is_none(),
-        "no-init pod has NO Initialized condition"
-    );
+    // Upstream says all five of every pod, one with no init containers too.
+    let named: std::collections::BTreeSet<&str> =
+        conds.iter().filter_map(|c| c["type"].as_str()).collect();
+    for wanted in ["ContainersReady", "Ready", "PodScheduled", "Initialized"] {
+        assert!(named.contains(wanted), "{wanted} is missing: {conds:?}");
+    }
     // Ready True (all app containers running).
     assert_eq!(condition_status(&pod, "Ready").as_deref(), Some("True"));
 

@@ -100,6 +100,23 @@ pub struct PodSandboxSpec {
     pub host_ports: Vec<HostPort>,
     /// `spec.securityContext.sysctls`, name to value.
     pub sysctls: BTreeMap<String, String>,
+    /// `spec.hostAliases`.
+    #[serde(default)]
+    pub host_aliases: Vec<crate::pod_files::HostAlias>,
+    /// `spec.subdomain`, and `spec.setHostnameAsFQDN`.
+    #[serde(default)]
+    pub subdomain: Option<(String, bool)>,
+    /// Where each container leaves its last words.
+    #[serde(default)]
+    pub last_words: BTreeMap<String, crate::pod_files::LastWords>,
+    /// The containers with a `postStart` hook: the hook, and the ports it may
+    /// name.
+    #[serde(default)]
+    pub post_start: BTreeMap<String, Value>,
+    /// Whether one of its containers is privileged: a runtime refuses such a
+    /// container in a sandbox that was not made for one.
+    #[serde(default)]
+    pub holds_privileged: bool,
 }
 
 impl PodSandboxSpec {
@@ -191,6 +208,43 @@ impl PodSandboxSpec {
             },
             host_ports,
             sysctls,
+            host_aliases: crate::pod_files::aliases_of(pod),
+            subdomain: text(spec.and_then(|s| s.get("subdomain")))
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    let whole = spec.and_then(|s| s.get("setHostnameAsFQDN"));
+                    (s, whole == Some(&Value::Bool(true)))
+                }),
+            last_words: ["initContainers", "containers", "ephemeralContainers"]
+                .iter()
+                .filter_map(|list| spec?.get(*list)?.as_array())
+                .flatten()
+                .filter_map(|c| {
+                    let name = c.get("name")?.as_str()?.to_string();
+                    Some((name, crate::pod_files::LastWords::of(c)))
+                })
+                .collect(),
+            holds_privileged: ["initContainers", "containers"]
+                .iter()
+                .filter_map(|list| spec?.get(*list)?.as_array())
+                .flatten()
+                .any(|c| c.pointer("/securityContext/privileged") == Some(&Value::Bool(true))),
+            post_start: ["initContainers", "containers"]
+                .iter()
+                .filter_map(|list| spec?.get(*list)?.as_array())
+                .flatten()
+                .filter(|c| {
+                    c.pointer("/lifecycle/postStart")
+                        .is_some_and(|h| !h.is_null())
+                })
+                .filter_map(|c| {
+                    let hook = serde_json::json!({
+                        "lifecycle": { "postStart": c["lifecycle"]["postStart"] },
+                        "ports": c["ports"],
+                    });
+                    Some((c.get("name")?.as_str()?.to_string(), hook))
+                })
+                .collect(),
         }
     }
 }

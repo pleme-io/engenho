@@ -104,7 +104,7 @@ impl VolumeMaterializer for Materializer {
         pod: &str,
         pod_uid: &str,
         volume: &str,
-        files: &BTreeMap<String, Vec<u8>>,
+        files: &engenho_kubelet::pod_volume::VolumeFiles,
     ) -> Result<MountSource, VolumeResolveError> {
         if pod == self.pod && volume == SA_VOLUME && self.refusing.load(Ordering::SeqCst) {
             return Err(VolumeResolveError::Materialize(

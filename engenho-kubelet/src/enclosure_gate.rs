@@ -118,6 +118,10 @@ impl ContainerRuntime for EnclosureGate {
         out
     }
 
+    async fn fetches(&self, spec: &ContainerSpec) -> bool {
+        self.inner.fetches(spec).await
+    }
+
     fn resource_enforcement(&self) -> crate::cgroup::ResourceEnforcement {
         self.inner.resource_enforcement()
     }
@@ -125,8 +129,9 @@ impl ContainerRuntime for EnclosureGate {
     async fn release_unclaimed(
         &self,
         claimants: &std::collections::BTreeSet<String>,
+        ended: &std::collections::BTreeSet<String>,
     ) -> Result<(), KubeletError> {
-        self.inner.release_unclaimed(claimants).await
+        self.inner.release_unclaimed(claimants, ended).await
     }
 
     async fn forget_logs(
@@ -165,6 +170,14 @@ impl ContainerRuntime for EnclosureGate {
             )));
         }
         self.inner.start(spec).await
+    }
+
+    async fn address(&self, spec: &ContainerSpec) -> Result<Option<String>, KubeletError> {
+        self.inner.address(spec).await
+    }
+
+    async fn facts(&self, container_id: &str) -> Option<crate::backend::RunFacts> {
+        self.inner.facts(container_id).await
     }
 
     async fn status(&self, container_id: &str) -> Result<Option<ContainerStatus>, KubeletError> {
@@ -333,7 +346,7 @@ mod tests {
         assert_eq!(gate.resource_enforcement(), fake.resource_enforcement());
 
         let bound = std::collections::BTreeSet::from(["uid-a".to_string()]);
-        gate.release_unclaimed(&bound).await.unwrap();
+        gate.release_unclaimed(&bound, &bound).await.unwrap();
         assert_eq!(fake.releases().await, vec![bound.clone()]);
         gate.forget_logs(&bound).await.unwrap();
         assert_eq!(fake.logs_kept_for().await, vec![bound]);

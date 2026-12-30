@@ -409,10 +409,22 @@ impl VolumeMaterializer for CsiVolumeMaterializer {
         pod: &str,
         pod_uid: &str,
         volume: &str,
-        files: &BTreeMap<String, Vec<u8>>,
+        files: &crate::pod_volume::VolumeFiles,
     ) -> Result<MountSource, VolumeResolveError> {
         self.base
             .materialize_files(namespace, pod, pod_uid, volume, files)
+            .await
+    }
+
+    async fn ensure_memory_dir(
+        &self,
+        namespace: &str,
+        pod: &str,
+        pod_uid: &str,
+        volume: &str,
+    ) -> Result<MountSource, VolumeResolveError> {
+        self.base
+            .ensure_memory_dir(namespace, pod, pod_uid, volume)
             .await
     }
 

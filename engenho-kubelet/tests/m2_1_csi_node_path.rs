@@ -315,7 +315,7 @@ async fn volume_attributes_are_carried_to_the_driver_unchanged() {
             _: &str,
             _: &str,
             _: &str,
-            _: &BTreeMap<String, Vec<u8>>,
+            _: &engenho_kubelet::pod_volume::VolumeFiles,
         ) -> Result<MountSource, engenho_kubelet::pod_volume::VolumeResolveError> {
             unreachable!()
         }

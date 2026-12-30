@@ -88,8 +88,13 @@ const PROBE_BLIND_CONDITION: &str = "ProbeBlind";
 /// The pod conditions the kubelet renders from scratch on every status write —
 /// upstream's own list, `kubetypes.PodConditionsByKubelet`. Everything else in
 /// `status.conditions` is preserved in its existing order.
-const KUBELET_OWNED_CONDITIONS: [&str; 4] =
-    ["PodScheduled", "Initialized", "Ready", "ContainersReady"];
+const KUBELET_OWNED_CONDITIONS: [&str; 5] = [
+    "PodScheduled",
+    "Initialized",
+    "Ready",
+    "ContainersReady",
+    "PodReadyToStartContainers",
+];
 
 /// A probe that has been blind long enough to say so on the pod.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -919,6 +924,11 @@ pub struct Kubelet {
     /// same reason — re-minting on every tick would make every idle reconcile
     /// a filesystem write.
     last_sa_refresh: Mutex<Option<(Instant, Vec<u8>)>>,
+    /// How the runs that were replaced ended, by their container's id, until
+    /// the pod's status says it.
+    ended_runs: Mutex<BTreeMap<String, Value>>,
+    /// When the volumes that are copies of something were last written.
+    last_volume_refresh: Mutex<Option<Instant>>,
     node_name: String,
     /// One pass over the pods at a time.
     passing: Mutex<()>,
@@ -1006,6 +1016,8 @@ impl Kubelet {
             sa_projector: Arc::new(crate::pod_volume::NoServiceAccountProjection),
             last_lease_renewal: Mutex::new(None),
             last_sa_refresh: Mutex::new(None),
+            last_volume_refresh: Mutex::new(None),
+            ended_runs: Mutex::new(BTreeMap::new()),
             node_name: node_name.into(),
             passing: Mutex::new(()),
             emptying: std::sync::atomic::AtomicBool::new(false),
@@ -1115,11 +1127,13 @@ impl Kubelet {
         reason: engenho_controllers::event_recorder::Reason,
         message: impl Into<String>,
     ) {
+        // Whoever asks for the events of a pod asks by its uid too.
+        let pod = self.store.get(key).await;
         engenho_controllers::event_recorder::record_pod_event(
             self.events.as_ref(),
             key.namespace.as_deref().unwrap_or("default"),
             &key.name,
-            None,
+            pod.as_ref().map(pod_uid).filter(|uid| !uid.is_empty()),
             reason,
             message,
             KUBELET_COMPONENT,
@@ -1428,7 +1442,7 @@ impl Kubelet {
     /// `spec.containers[i]`. INIT CONTAINERS are extracted separately by
     /// [`Self::pod_to_init_container_specs`] (which consumes the pure
     /// sequencing interpreter [`crate::lifecycle::next_init_action`]).
-    /// Ephemeral containers remain a documented no-op. The backend container
+    /// Ephemeral ones are read by [`Self::guest_statuses`]. The backend container
     /// name is the deterministic `<ns>_<pod>_<containerName>` join so
     /// status/stop/remove by-name is possible per container.
     ///
@@ -1559,49 +1573,25 @@ impl Kubelet {
             return Ok((key, String::new()));
         };
 
-        if let Some(field_ref) = from.get("fieldRef") {
+        if let Some(field_ref) = from.get("fieldRef").filter(|r| !r.is_null()) {
             let path = field_ref
                 .get("fieldPath")
                 .and_then(|p| p.as_str())
                 .ok_or_else(|| invalid(format!("env {key}: fieldRef has no fieldPath")))?;
 
-            let resolved = match path {
-                "metadata.name" => Some(pod_name.to_string()),
-                "metadata.namespace" => Some(namespace.to_string()),
-                "metadata.uid" => pod
-                    .pointer("/metadata/uid")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-                "spec.nodeName" => pod
-                    .pointer("/spec/nodeName")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-                "spec.serviceAccountName" => pod
-                    .pointer("/spec/serviceAccountName")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-                "status.podIP" => pod
-                    .pointer("/status/podIP")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-                "status.hostIP" => pod
-                    .pointer("/status/hostIP")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-                other => {
-                    return Err(invalid(format!(
-                        "env {key}: unsupported fieldRef path {other:?} \
-                         (supported: metadata.name, metadata.namespace, metadata.uid, \
-                         spec.nodeName, spec.serviceAccountName, status.podIP, status.hostIP)"
-                    )));
-                }
-            };
-
-            // A KNOWN path whose value is not yet populated (status.podIP
-            // before the sandbox exists) resolves to empty rather than
-            // failing — upstream does the same, and refusing here would
-            // make a legal pod permanently unadmittable on a timing detail.
-            return Ok((key, resolved.unwrap_or_default()));
+            let told = crate::downward::Told { pod, node: None };
+            // A known field with no value yet is empty, as upstream has it.
+            return told
+                .field(path)
+                .map(|value| {
+                    let value = value.unwrap_or_else(|| match path {
+                        "metadata.name" => pod_name.to_string(),
+                        "metadata.namespace" => namespace.to_string(),
+                        _ => String::new(),
+                    });
+                    (key.clone(), value)
+                })
+                .map_err(|why| invalid(format!("env {key}: {why}")));
         }
 
         // Secret / ConfigMap lookups — the source object was pre-fetched by
@@ -1674,119 +1664,16 @@ impl Kubelet {
             return Ok((key, val));
         }
 
-        // ── valueFrom.resourceFieldRef — the DOWNWARD API for resources ────
-        //
-        // ★ WHY THIS HAD TO EXIST BEFORE FLUX COULD RUN AT ALL. Flux's three
-        // controllers each set `GOMEMLIMIT` from `resourceFieldRef`
-        // (limits.memory). Refusing it is the right call — a Go runtime told
-        // the wrong memory limit misbehaves silently — but it meant every Flux
-        // pod was rejected at admission, and the kubelet retried each one
-        // EVERY TICK. Measured on rio 2026-09-15: 273 `invalid manifest` warns
-        // in 3 minutes, engenho pinned at ~126% CPU, node readiness flapping to
-        // Unknown, and a single Secret write taking 70s — all downstream of
-        // three pods that could never be admitted.
-        //
-        // Semantics follow upstream exactly:
-        //   * `containerName` omitted ⇒ THIS container (hence `container`).
-        //   * `divisor` defaults to 1; the value is the resource quantity
-        //     divided by it, rounded UP (upstream uses ceiling), rendered as a
-        //     bare integer.
-        //   * A `limits.*` reference with no limit set falls back to the
-        //     NODE's allocatable in upstream. We do not have that here, so we
-        //     refuse by name rather than substituting 0 — a Go runtime handed
-        //     `GOMEMLIMIT=0` would thrash immediately, which is precisely the
-        //     silent-misconfiguration this function exists to prevent.
-        if let Some(rref) = from.get("resourceFieldRef") {
-            let resource = rref
-                .get("resource")
-                .and_then(|r| r.as_str())
-                .ok_or_else(|| invalid(format!("env {key}: resourceFieldRef has no resource")))?;
-
-            // Which container's resources? Default is the enclosing one.
-            let target = rref
-                .get("containerName")
-                .and_then(|c| c.as_str())
-                .unwrap_or(container_name);
-            let cspec = Self::find_container_spec(pod, target).ok_or_else(|| {
-                invalid(format!(
-                    "env {key}: resourceFieldRef names container {target}, which this pod \
-                     does not declare"
-                ))
-            })?;
-
-            // "limits.memory" → ("limits", "memory")
-            let (bucket, field) = resource.split_once('.').ok_or_else(|| {
-                invalid(format!(
-                    "env {key}: resourceFieldRef resource {resource:?} is not \
-                     <limits|requests>.<resource>"
-                ))
-            })?;
-            if bucket != "limits" && bucket != "requests" {
-                return Err(invalid(format!(
-                    "env {key}: resourceFieldRef resource {resource:?} must start with \
-                     limits. or requests."
-                )));
-            }
-
-            // ★ THE UNIT IS WHAT MAKES THE DIVISOR DEFAULT CORRECT. Upstream
-            // reports cpu in CORES and memory in BYTES, with `divisor`
-            // defaulting to the quantity "1". Reading BOTH the resource and
-            // the divisor in the same canonical unit makes that fall out:
-            // "1" as MilliCores is 1000 (one core), "1" as Bytes is 1. So
-            // 500m cpu / default → ceil(500/1000) = 1 core, and 1Gi memory /
-            // default → 1073741824 bytes, both matching upstream without a
-            // special case per resource.
-            let unit = if field == "cpu" {
-                crate::backend::QuantityUnit::MilliCores
-            } else {
-                crate::backend::QuantityUnit::Bytes
+        if let Some(rref) = from.get("resourceFieldRef").filter(|r| !r.is_null()) {
+            let (kind, name) = crate::downward::THE_NODE;
+            let told = crate::downward::Told {
+                pod,
+                node: sources.get(&(kind.to_string(), name.to_string())),
             };
-
-            let bucket_map = cspec.pointer(&format!("/resources/{bucket}"));
-            let amount = match crate::backend::ResourceBound::read(bucket_map, field, unit) {
-                crate::backend::ResourceBound::Set(n) => n,
-                crate::backend::ResourceBound::Unset => {
-                    return Err(invalid(format!(
-                        "env {key}: resourceFieldRef wants {resource} of container {target}, \
-                         but it declares none — refusing rather than substituting a value the \
-                         workload would act on"
-                    )));
-                }
-                crate::backend::ResourceBound::Unparseable(s) => {
-                    return Err(invalid(format!(
-                        "env {key}: {resource} of container {target} is {s:?}, which is not a \
-                         quantity this kubelet can parse"
-                    )));
-                }
-            };
-
-            let divisor_raw = rref
-                .get("divisor")
-                .and_then(|d| match d {
-                    Value::String(s) if !s.is_empty() => Some(s.clone()),
-                    Value::Number(n) => Some(n.to_string()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| "1".to_string());
-            let divisor = match crate::backend::ResourceBound::read(
-                Some(&serde_json::json!({ "d": divisor_raw })),
-                "d",
-                unit,
-            ) {
-                crate::backend::ResourceBound::Set(n) if n > 0 => n,
-                _ => {
-                    return Err(invalid(format!(
-                        "env {key}: resourceFieldRef divisor {divisor_raw:?} is not a positive \
-                         quantity"
-                    )));
-                }
-            };
-
-            // Upstream rounds UP, so a quantity smaller than the divisor
-            // reports 1 rather than 0 — a workload dividing by this must never
-            // see a zero it did not ask for.
-            let scaled = amount.div_euclid(divisor) + i64::from(amount.rem_euclid(divisor) != 0);
-            return Ok((key, scaled.to_string()));
+            return told
+                .resource(rref, container_name)
+                .map(|value| (key.clone(), value))
+                .map_err(|why| invalid(format!("env {key}: {why}")));
         }
 
         // Any remaining unknown source class stays unsupported, loudly.
@@ -1794,25 +1681,6 @@ impl Kubelet {
             "env {key}: valueFrom.unknown source is not supported yet — refusing rather than \
              starting the container without it"
         )))
-    }
-
-    /// The container object named `want` within `pod`, searched across
-    /// `containers` and `initContainers` — `resourceFieldRef.containerName`
-    /// may legally name either.
-    fn find_container_spec<'p>(pod: &'p Value, want: &str) -> Option<&'p Value> {
-        for key in ["containers", "initContainers"] {
-            if let Some(arr) = pod
-                .pointer(&format!("/spec/{key}"))
-                .and_then(|c| c.as_array())
-            {
-                for c in arr {
-                    if c.get("name").and_then(|n| n.as_str()) == Some(want) {
-                        return Some(c);
-                    }
-                }
-            }
-        }
-        None
     }
 
     fn extract_container_specs(
@@ -1868,9 +1736,13 @@ impl Kubelet {
                 c.get("imagePullPolicy").and_then(|p| p.as_str()),
                 &image,
             );
+            let whole = env_from(c, sources).map_err(|why| KubeletError::InvalidPod {
+                pod: format!("{namespace}/{name}"),
+                reason: format!("container {cname}: {why}"),
+            })?;
             let env = match c.get("env").and_then(|e| e.as_array()) {
                 Some(arr) => {
-                    let mut map = BTreeMap::new();
+                    let mut map = whole;
                     for entry in arr {
                         let (k, v) =
                             Self::resolve_env_entry(namespace, name, pod, &cname, entry, sources)?;
@@ -1889,7 +1761,7 @@ impl Kubelet {
                     }
                     map
                 }
-                None => BTreeMap::new(),
+                None => whole,
             };
             //
             // `$(VAR)` is expanded here too, against the container's FULLY
@@ -1919,7 +1791,7 @@ impl Kubelet {
             // Backend (podman --name) handle. App containers: <ns>_<pod>_<cname>.
             // Init containers: <ns>_<pod>_init-<cname> (the disambiguating
             // prefix — see pod_to_init_container_specs).
-            let backend_name = if optional {
+            let backend_name = if spec_key == "initContainers" {
                 format!("{namespace}_{name}_init-{cname}")
             } else {
                 format!("{namespace}_{name}_{cname}")
@@ -2060,7 +1932,8 @@ impl Kubelet {
                     return Ok(None);
                 };
                 if let ProbeHandler::HttpGet { port: Err(why), .. }
-                | ProbeHandler::TcpSocket { port: Err(why), .. } = &spec.handler
+                | ProbeHandler::TcpSocket { port: Err(why), .. }
+                | ProbeHandler::Grpc { port: Err(why), .. } = &spec.handler
                 {
                     warn!(
                         pod = %pod_label,
@@ -2853,16 +2726,27 @@ impl Controller for Kubelet {
             }
         }
         if !bound.is_empty() {
+            // A pod that is told to go keeps what it runs in until it has gone:
+            // its hooks and its containers' last seconds are spent there.
+            let here = self.local.lock().await;
             let claimants: BTreeSet<String> = bound
-                .values()
-                .filter(|p| {
-                    !Self::pod_already_terminal(p)
-                        && crate::lifecycle::starts_fresh(PodLifecycle::of(p))
+                .iter()
+                .filter(|(key, p)| {
+                    here.contains_key(*key)
+                        || (!Self::pod_already_terminal(p)
+                            && crate::lifecycle::starts_fresh(PodLifecycle::of(p)))
                 })
-                .filter_map(|p| p.pointer("/metadata/uid").and_then(Value::as_str))
+                .filter_map(|(_, p)| p.pointer("/metadata/uid").and_then(Value::as_str))
                 .map(str::to_owned)
                 .collect();
-            match self.backend.release_unclaimed(&claimants).await {
+            drop(here);
+            let ended: BTreeSet<String> = bound
+                .values()
+                .filter(|p| Self::has_ended(p) && PodLifecycle::of(p) != PodLifecycle::Terminating)
+                .map(|p| pod_uid(p).to_owned())
+                .filter(|uid| !uid.is_empty())
+                .collect();
+            match self.backend.release_unclaimed(&claimants, &ended).await {
                 Ok(()) => {
                     self.let_stopped_pods_go(&bound, &mut report, &mut soonest_requeue)
                         .await;
@@ -2892,6 +2776,8 @@ impl Controller for Kubelet {
                 "kubelet refreshed projected ServiceAccount tokens"
             );
         }
+
+        self.refresh_volumes(&bound).await;
 
         // ── (B)+(C) Start + running-status reconciliation over bound set ──
         // `soonest_requeue` accumulates the soonest thing this tick found
@@ -3064,6 +2950,16 @@ impl Kubelet {
             return Ok(());
         }
 
+        match time_left(value) {
+            None => {}
+            Some(left) if left.is_zero() => {
+                return self
+                    .end_overdue(key, value, local_entry, report, soonest_requeue)
+                    .await;
+            }
+            Some(left) => Self::accumulate_requeue(soonest_requeue, left),
+        }
+
         match local_entry {
             None => {
                 // (B) Not started locally. Skip if already terminal
@@ -3083,6 +2979,13 @@ impl Kubelet {
                 match self.readopt(key, value, report).await? {
                     Readopted::Start => {}
                     Readopted::Settled | Readopted::Held => return Ok(()),
+                }
+                if self.lacks_a_port(key, value).await {
+                    let why = "Pod was rejected: Predicate NodePorts failed: node(s) didn't have \
+                               free ports for the requested pod ports";
+                    return self
+                        .fail_pod_image(key, value, "NodePorts", why.to_string(), report)
+                        .await;
                 }
                 // ── ★ FETCH BEFORE SPAWN; A CLOSURE THAT CANNOT EXIST IS TERMINAL
                 if let Some((path, detail)) = self.ensure_pod_closures(key, value).await {
@@ -3117,6 +3020,110 @@ impl Kubelet {
                     .await
             }
         }
+    }
+
+    /// Whether a port of the machine that this pod asks for is held by a pod
+    /// that is here already. The scheduler sees to that; a pod that names its
+    /// machine itself never met it.
+    async fn lacks_a_port(&self, key: &ResourceKey, value: &Value) -> bool {
+        let wanted = engenho_types::host_ports::wanted(value);
+        if wanted.is_empty() {
+            return false;
+        }
+        let here: Vec<ResourceKey> = self.local.lock().await.keys().cloned().collect();
+        for other in here.iter().filter(|other| *other != key) {
+            let Some(pod) = self.store.get(other).await else {
+                continue;
+            };
+            if Self::pod_already_terminal(&pod) {
+                continue;
+            }
+            let held = engenho_types::host_ports::wanted(&pod);
+            if engenho_types::host_ports::clash(&wanted, &held) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Stop a pod that has had the time its `activeDeadlineSeconds` gives it,
+    /// and say so. Its containers stay to be read, and none is started again.
+    async fn end_overdue(
+        &self,
+        key: &ResourceKey,
+        value: &Value,
+        lp: Option<LocalPod>,
+        report: &mut ReconcileReport,
+        soonest_requeue: &mut Option<Duration>,
+    ) -> Result<(), ControllerError> {
+        let Some(lp) = lp else {
+            if Self::pod_already_terminal(value) {
+                return Ok(());
+            }
+            if let Err(why) = self.reap_lost_runs(key, value).await {
+                warn!(pod = %key.label(), %why, "an overdue pod is not stopped yet");
+                Self::accumulate_requeue(soonest_requeue, MIN_PROBE_REQUEUE);
+                return Ok(());
+            }
+            let desired = over_deadline(value["status"].clone());
+            return self.write_pod_status(key, value, &desired, report).await;
+        };
+        let mut lists = Vec::new();
+        for (of_spec, records) in [
+            ("containers", &lp.containers),
+            ("initContainers", &lp.init_containers),
+            ("ephemeralContainers", &lp.ephemeral),
+        ] {
+            let declared = value["spec"][of_spec].as_array().into_iter().flatten();
+            let mut told = Vec::new();
+            for (i, container) in declared.enumerate() {
+                let name = logical_container_name(i, container);
+                let record = records.get(&name);
+                let state = match record {
+                    None => ContainerState::creating(),
+                    Some(record) => match self.poll(&record.container_id).await {
+                        Ok(Polled::Down { exit, .. }) => ContainerState::terminated(
+                            Termination::known_after(record.down.map(|seen| seen.exit), exit),
+                        ),
+                        Ok(Polled::Running(_)) => {
+                            if let Err(why) = self.backend.stop(&record.container_id).await {
+                                warn!(pod = %key.label(), container = %name, %why, "not stopped");
+                            }
+                            Self::accumulate_requeue(soonest_requeue, MIN_PROBE_REQUEUE);
+                            ContainerState::Running
+                        }
+                        Err(cause) => {
+                            warn!(pod = %key.label(), container = %name, %cause, "not seen");
+                            Self::accumulate_requeue(soonest_requeue, MIN_PROBE_REQUEUE);
+                            return Ok(());
+                        }
+                    },
+                };
+                told.push(ContainerStatusOut {
+                    name,
+                    ready: false,
+                    state,
+                    container_id: record.map(|r| r.container_id.clone()),
+                    restart_count: record.map_or(0, |r| r.restart_count),
+                });
+            }
+            lists.push(told);
+        }
+        let mut desired = Self::build_pod_status_with_init(
+            value,
+            engenho_types::curated_enums::PodPhase::Failed,
+            &lists[1],
+            &lists[0],
+            value.pointer("/status/podIP").and_then(Value::as_str),
+            lp.init_complete,
+            !lists[1].is_empty(),
+        );
+        if !lists[2].is_empty() {
+            let guests = lists[2].iter().map(ContainerStatusOut::to_wire).collect();
+            desired["ephemeralContainerStatuses"] = Value::Array(guests);
+        }
+        self.write_pod_status(key, value, &over_deadline(desired), report)
+            .await
     }
 
     /// The GC root a pod's container is filed under.
@@ -3321,7 +3328,7 @@ impl Kubelet {
             .await
     }
 
-    /// Publish a pod whose image may not start `Failed` with `reason`.
+    /// Publish a pod that may not start `Failed` with `reason`.
     async fn fail_pod_image(
         &self,
         key: &ResourceKey,
@@ -3353,7 +3360,7 @@ impl Kubelet {
             status.insert("reason".into(), Value::from(reason));
             status.insert("message".into(), Value::from(message.clone()));
         }
-        warn!(pod = %key.label(), reason, %message, "pod image may not start; published Failed");
+        warn!(pod = %key.label(), reason, %message, "pod may not start; published Failed");
         self.emit(
             key,
             engenho_controllers::event_recorder::Reason::Failed,
@@ -3373,7 +3380,10 @@ impl Kubelet {
         let (mut report, mut requeue) = (ReconcileReport::default(), None);
         self.cleanup_orphans(&BTreeMap::new(), &mut report, &mut requeue)
             .await;
-        let released = self.backend.release_unclaimed(&BTreeSet::new()).await;
+        let released = self
+            .backend
+            .release_unclaimed(&BTreeSet::new(), &BTreeSet::new())
+            .await;
         if released.is_ok() {
             let still_here = self.holding_volumes(&BTreeMap::new()).await;
             self.volume_materializer
@@ -3578,7 +3588,13 @@ impl Kubelet {
             let Some(record) = lp.containers.get(name) else {
                 continue;
             };
-            match farewell::Hook::of(container, &record.container_id, pod_ip, within) {
+            match farewell::Hook::of(
+                farewell::When::PreStop,
+                container,
+                &record.container_id,
+                pod_ip,
+                within,
+            ) {
                 Ok(None) => {}
                 Ok(Some(hook)) => {
                     let status = self.backend.status(&record.container_id).await;
@@ -3785,7 +3801,7 @@ impl Kubelet {
         pod: &Value,
     ) -> BTreeMap<(String, String), Value> {
         let mut refs: BTreeMap<(String, String), ()> = BTreeMap::new();
-        for spec_key in ["containers", "initContainers"] {
+        for spec_key in ["containers", "initContainers", "ephemeralContainers"] {
             let Some(cs) = pod
                 .get("spec")
                 .and_then(|s| s.get(spec_key))
@@ -3794,6 +3810,13 @@ impl Kubelet {
                 continue;
             };
             for c in cs {
+                for from in c["envFrom"].as_array().into_iter().flatten() {
+                    for (field, kind) in ENV_FROM {
+                        if let Some(name) = from[field]["name"].as_str() {
+                            refs.insert((kind.to_string(), name.to_string()), ());
+                        }
+                    }
+                }
                 let Some(env) = c.get("env").and_then(|e| e.as_array()) else {
                     continue;
                 };
@@ -3825,6 +3848,19 @@ impl Kubelet {
                 out.insert((kind, name), val);
             }
         }
+        self.fetch_node_into(&mut out).await;
+        if pod.pointer("/spec/enableServiceLinks") != Some(&Value::Bool(false)) {
+            let services = self.store.list("", "v1", "Service", Some(namespace)).await;
+            // The API server is told of by the runtime, at the address a pod
+            // of it can reach.
+            let beside = services
+                .iter()
+                .filter(|(key, _)| key.name != "kubernetes")
+                .map(|(_, service)| service);
+            let links = crate::service_links::of(beside);
+            let (kind, name) = crate::service_links::LINKS;
+            out.insert((kind.to_string(), name.to_string()), json!(links));
+        }
         out
     }
 
@@ -3848,6 +3884,75 @@ impl Kubelet {
     /// multi/no/unsupported source, materializer failure). The caller maps
     /// [`VolumeResolveError::pending_reason`] onto every container's
     /// `waiting.reason` + keeps the pod Pending.
+    async fn fetch_into(
+        &self,
+        fetched: &mut BTreeMap<(String, String), Value>,
+        kind: &str,
+        namespace: &str,
+        name: &str,
+    ) {
+        if name.is_empty() {
+            return;
+        }
+        let held = match kind {
+            "Secret" => {
+                let key = ResourceKey::namespaced("", "v1", "Secret", namespace, name);
+                self.store.get(&key).await
+            }
+            "ConfigMap" => {
+                let key = ResourceKey::namespaced("", "v1", "ConfigMap", namespace, name);
+                self.store.get(&key).await
+            }
+            _ => None,
+        };
+        if let Some(held) = held {
+            fetched.insert((kind.to_string(), name.to_string()), held);
+        }
+    }
+
+    /// This machine's own object, for what a pod is told of it.
+    async fn fetch_node_into(&self, fetched: &mut BTreeMap<(String, String), Value>) {
+        let key = ResourceKey::cluster_scoped("", "v1", "Node", &self.node_name);
+        if let Some(node) = self.store.get(&key).await {
+            let (kind, name) = crate::downward::THE_NODE;
+            fetched.insert((kind.to_string(), name.to_string()), node);
+        }
+    }
+
+    /// Write the files of the volumes that are copies of something again, so
+    /// that a pod that runs reads what its `ConfigMap`, its `Secret` or it
+    /// itself says now. One that cannot be read keeps the files it has.
+    async fn refresh_volumes(&self, bound: &BTreeMap<ResourceKey, Value>) {
+        const EVERY: Duration = Duration::from_secs(10);
+        {
+            let now = self.now();
+            let mut last = self.last_volume_refresh.lock().await;
+            if last.is_some_and(|prev| now.saturating_duration_since(prev) < EVERY) {
+                return;
+            }
+            *last = Some(now);
+        }
+        let started: BTreeSet<ResourceKey> = self.local.lock().await.keys().cloned().collect();
+        for (key, pod) in bound {
+            if !started.contains(key)
+                || Self::pod_already_terminal(pod)
+                || PodLifecycle::of(pod) == PodLifecycle::Terminating
+            {
+                continue;
+            }
+            let Some(copies) = with_copied_volumes_alone(pod) else {
+                continue;
+            };
+            let namespace = key.namespace.as_deref().unwrap_or("default");
+            if let Err(why) = self
+                .resolve_pod_volume_mounts(namespace, &key.name, &copies)
+                .await
+            {
+                debug!(pod = %key.label(), error = %why, "its volumes keep the files they have");
+            }
+        }
+    }
+
     async fn resolve_pod_volume_mounts(
         &self,
         namespace: &str,
@@ -3876,21 +3981,49 @@ impl Kubelet {
                 Err(_) => continue,
             };
             match source {
-                PodVolumeSource::ConfigMap { name, .. } | PodVolumeSource::Secret { name, .. }
-                    if name.is_empty() =>
-                {
-                    let _ = name;
-                }
                 PodVolumeSource::ConfigMap { name, .. } => {
-                    let key = ResourceKey::namespaced("", "v1", "ConfigMap", namespace, &name);
-                    if let Some(val) = self.store.get(&key).await {
-                        fetched.insert(("ConfigMap".to_string(), name), val);
-                    }
+                    self.fetch_into(&mut fetched, "ConfigMap", namespace, &name)
+                        .await;
                 }
                 PodVolumeSource::Secret { name, .. } => {
-                    let key = ResourceKey::namespaced("", "v1", "Secret", namespace, &name);
-                    if let Some(val) = self.store.get(&key).await {
-                        fetched.insert(("Secret".to_string(), name), val);
+                    self.fetch_into(&mut fetched, "Secret", namespace, &name)
+                        .await;
+                }
+                PodVolumeSource::DownwardApi { .. } => self.fetch_node_into(&mut fetched).await,
+                PodVolumeSource::Projected { sources, .. } => {
+                    for source in sources {
+                        if let Some(name) = source.config_map.and_then(|cm| cm.name) {
+                            self.fetch_into(&mut fetched, "ConfigMap", namespace, &name)
+                                .await;
+                        }
+                        if let Some(name) = source.secret.and_then(|s| s.name) {
+                            self.fetch_into(&mut fetched, "Secret", namespace, &name)
+                                .await;
+                        }
+                        if source.downward_api.is_some() {
+                            self.fetch_node_into(&mut fetched).await;
+                        }
+                        if let Some(token) = source.service_account_token {
+                            let account = pod
+                                .pointer("/spec/serviceAccountName")
+                                .and_then(Value::as_str)
+                                .unwrap_or("default");
+                            let minted = self
+                                .sa_projector
+                                .token_for(
+                                    namespace,
+                                    account,
+                                    (pod_name, pod_uid(pod)),
+                                    token.audience.as_deref().unwrap_or_default(),
+                                    token.expiration_seconds.unwrap_or(3600),
+                                )
+                                .await
+                                .map_err(VolumeResolveError::Materialize)?;
+                            if let Some(minted) = minted {
+                                let (kind, asked) = crate::pod_volume::token_asked(&token);
+                                fetched.insert((kind.to_string(), asked), Value::from(minted));
+                            }
+                        }
                     }
                 }
                 PodVolumeSource::Pvc { claim_name, .. } => {
@@ -4119,7 +4252,7 @@ impl Kubelet {
         };
         let source = self
             .volume_materializer
-            .materialize_files(namespace, pod, pod_uid, SA_PROJECTION_VOLUME, &files)
+            .materialize_files(namespace, pod, pod_uid, SA_PROJECTION_VOLUME, &files.into())
             .await
             .map_err(|cause| SaProjectionFailed::Write {
                 service_account: service_account.to_string(),
@@ -4158,6 +4291,9 @@ impl Kubelet {
         // Pre-fetch env valueFrom sources (Secret/ConfigMap) once for the
         // pod, keeping the spec extraction pure.
         let env_sources = self.resolve_pod_env_sources(namespace, value).await;
+        let told = &self
+            .with_its_addresses(namespace, key, value, &env_sources)
+            .await;
 
         // INIT CONTAINERS: if the pod declares any init containers and they
         // haven't all Succeeded yet, the kubelet runs the init sequence FIRST —
@@ -4169,7 +4305,7 @@ impl Kubelet {
         // skipped and the app-start path runs BYTE-IDENTICALLY to before the
         // init-container brick (the behavior-preserving guarantee).
         let init_specs =
-            match Self::pod_to_init_container_specs(namespace, &key.name, value, &env_sources) {
+            match Self::pod_to_init_container_specs(namespace, &key.name, told, &env_sources) {
                 Ok(s) => s,
                 Err(e) => {
                     warn!(
@@ -4196,7 +4332,7 @@ impl Kubelet {
             }
         }
 
-        let specs = match Self::pod_to_container_specs(namespace, &key.name, value, &env_sources) {
+        let specs = match Self::pod_to_container_specs(namespace, &key.name, told, &env_sources) {
             Ok(s) => s,
             Err(e) => {
                 warn!(
@@ -4458,7 +4594,8 @@ impl Kubelet {
             // start). A container with no volumeMounts gets `mounts: vec![]`
             // → identical argv to before this brick.
             if let Some(cjson) = Self::container_json(value, &cname) {
-                match container_mounts(cjson, &resolved)
+                match with_sub_paths(cjson, &spec.env)
+                    .and_then(|cjson| container_mounts(&cjson, &resolved))
                     .and_then(|mounts| prepare_mounts(&mounts).map(|()| mounts))
                 {
                     Ok(mut mounts) => {
@@ -4478,8 +4615,17 @@ impl Kubelet {
                             pod = %key.label(),
                             container = %cname,
                             error = %e,
-                            "skipping pod: a container's volume mounts cannot be prepared"
+                            "a container's volume mounts cannot be prepared; its pod waits"
                         );
+                        self.write_pod_volume_pending(
+                            key,
+                            value,
+                            &cnames,
+                            "CreateContainerConfigError",
+                            report,
+                        )
+                        .await?;
+                        Self::accumulate_requeue(soonest_requeue, LOOK_AGAIN);
                         report.objects_skipped += 1;
                         return Ok(());
                     }
@@ -4502,6 +4648,10 @@ impl Kubelet {
             // second, forever, writing a log line and a status patch each
             // time. The permit above is the curve's say-so; `launch` records
             // how the attempt went on the same curve.
+            if self.backend.fetches(&spec).await {
+                Self::accumulate_requeue(soonest_requeue, WHILE_FETCHING);
+                continue;
+            }
             match self.launch(permit, &spec).await {
                 Ok(status) => {
                     let started = StartedAs::of(
@@ -4824,6 +4974,53 @@ impl Kubelet {
         clippy::disallowed_methods,
         reason = "the one sanctioned call: it holds a permit and records the outcome"
     )]
+    /// Run the `postStart` hook of a container that was just started. One that
+    /// fails ends the container, and its restart policy says what follows.
+    fn begin(&self, spec: &ContainerSpec, started: &crate::backend::ContainerStatus) {
+        let Some(container) = spec.sandbox.post_start.get(&spec.pod.container_name) else {
+            return;
+        };
+        let hook = farewell::Hook::of(
+            farewell::When::PostStart,
+            container,
+            &started.container_id,
+            started.pod_ip.as_deref(),
+            spec.termination_grace
+                .duration()
+                .max(Duration::from_secs(30)),
+        );
+        let (backend, net) = (self.backend.clone(), self.net_prober.clone());
+        let events = self.events.clone();
+        let (namespace, pod) = (spec.pod.namespace.clone(), spec.pod.name.clone());
+        let (container, id) = (
+            spec.pod.container_name.clone(),
+            started.container_id.clone(),
+        );
+        tokio::spawn(async move {
+            let done = match hook {
+                Ok(Some(hook)) => hook.run(backend.clone(), net).await,
+                Ok(None) => Ok(()),
+                Err(why) => Err(why),
+            };
+            if let Err(why) = done {
+                engenho_controllers::event_recorder::record_pod_event(
+                    events.as_ref(),
+                    &namespace,
+                    &pod,
+                    None,
+                    engenho_controllers::event_recorder::Reason::FailedPostStartHook,
+                    format!("PostStartHook of container {container} failed: {why}"),
+                    KUBELET_COMPONENT,
+                    &engenho_types::time::now_rfc3339_utc(),
+                )
+                .await;
+                if let Err(why) = backend.stop(&id).await {
+                    warn!(%pod, %container, error = %why, "a container whose hook failed was not stopped");
+                }
+            }
+        });
+    }
+
     async fn launch(
         &self,
         permit: crate::backoff::StartPermit,
@@ -4834,6 +5031,7 @@ impl Kubelet {
                 self.start_ledger.lock().await.succeeded(permit);
                 self.report_unenforced_resources(spec).await;
                 self.report_unenforced_confinement(spec).await;
+                self.begin(spec, &status);
                 Ok(status)
             }
             Err(cause) => {
@@ -4896,6 +5094,7 @@ impl Kubelet {
             Ok(permit) => permit,
             Err(held) => return Relaunch::Held(held),
         };
+        self.remember_the_end_of(old_container_id).await;
         let mut restart_spec = spec.clone();
         // BOTH halves — this path used to set only the aliases, which is the
         // defect `service_name_resolution` documents.
@@ -5660,6 +5859,9 @@ impl Kubelet {
             .start_permit(key, value, cname)
             .await
             .map_err(|held| ("waits before it is tried again".to_string(), held.remaining))?;
+        if self.backend.fetches(base).await {
+            return Err(("its image is fetched".to_string(), WHILE_FETCHING));
+        }
         let mut spec = base.clone();
         let wants = Self::container_json_in(value, "ephemeralContainers", cname)
             .and_then(|c| c.get("volumeMounts")?.as_array().cloned())
@@ -5757,7 +5959,8 @@ impl Kubelet {
         // ClusterIP map as the app containers.
         spec.host_add = cluster_ip_hosts.to_vec();
         if let Some(cjson) = Self::container_json_in(value, "initContainers", cname) {
-            spec.mounts = container_mounts(cjson, resolved)
+            spec.mounts = with_sub_paths(cjson, &spec.env)
+                .and_then(|cjson| container_mounts(&cjson, resolved))
                 .and_then(|mounts| prepare_mounts(&mounts).map(|()| mounts))
                 .map_err(|e| KubeletError::InvalidPod {
                     pod: cname.to_string(),
@@ -5789,6 +5992,12 @@ impl Kubelet {
         resolved: &BTreeMap<String, MountSource>,
     ) -> Result<crate::backend::ContainerStatus, LaunchFailed> {
         let status = self.launch(permit, spec).await?;
+        self.emit(
+            key,
+            engenho_controllers::event_recorder::Reason::Started,
+            ["Started container ", cname].concat(),
+        )
+        .await;
         let mut local = self.local.lock().await;
         let entry = local
             .entry(key.clone())
@@ -6199,6 +6408,9 @@ impl Kubelet {
                 let Some(permit) = self.init_start_permit(key, value, cname, report).await else {
                     return Ok(None);
                 };
+                if self.backend.fetches(&spec).await {
+                    return Ok(None);
+                }
                 debug!(
                     pod = %key.label(),
                     container = %cname,
@@ -6238,6 +6450,7 @@ impl Kubelet {
                             return Ok(None);
                         };
                         let new_count = record.restart_count + 1;
+                        self.remember_the_end_of(&record.container_id).await;
                         // Read, not discarded: a replacement must not start
                         // beside an old container that is not gone.
                         if let Err(cause) =
@@ -6560,6 +6773,117 @@ impl Kubelet {
     /// minted, not re-listed), `write_status_cas` skips the CAS write
     /// rather than issuing an unconditional one — that `NoChange` is a
     /// genuine no-op here too (the next watch-wake re-reads fresh state).
+    /// `pod` as its containers are told of it: with the address of this
+    /// machine, and with its own where one of them asks for it. Its network is
+    /// made for that before any of them starts.
+    async fn with_its_addresses(
+        &self,
+        namespace: &str,
+        key: &ResourceKey,
+        pod: &Value,
+        sources: &BTreeMap<(String, String), Value>,
+    ) -> Value {
+        let mut pod = pod.clone();
+        let (kind, name) = crate::downward::THE_NODE;
+        let node = sources.get(&(kind.to_string(), name.to_string()));
+        if !pod["status"].is_object() {
+            pod["status"] = json!({});
+        }
+        if let Some(ip) = node.and_then(address_of_node) {
+            pod["status"]["hostIP"] = json!(ip);
+            pod["status"]["hostIPs"] = json!([{ "ip": ip }]);
+            if pod.pointer("/spec/hostNetwork") == Some(&Value::Bool(true)) {
+                pod["status"]["podIP"] = json!(ip);
+                pod["status"]["podIPs"] = json!([{ "ip": ip }]);
+            }
+        }
+        if pod["status"]["podIP"].is_null() && asks_for_its_address(&pod) {
+            let specs = Self::pod_to_container_specs(namespace, &key.name, &pod, sources);
+            let first = specs.ok().and_then(|specs| specs.into_iter().next());
+            if let Some((_, spec)) = first {
+                match self.backend.address(&spec).await {
+                    Ok(Some(ip)) => {
+                        pod["status"]["podIP"] = json!(ip);
+                        pod["status"]["podIPs"] = json!([{ "ip": ip }]);
+                    }
+                    Ok(None) => {}
+                    Err(why) => debug!(pod = %key.label(), error = %why, "it has no address yet"),
+                }
+            }
+        }
+        pod
+    }
+
+    /// Keep how a run ended before its container is removed.
+    async fn remember_the_end_of(&self, container_id: &str) {
+        let Ok(Some(held)) = self.backend.status(container_id).await else {
+            return;
+        };
+        let Some(exit) = crate::lifecycle::Termination::from_run_state(held.state) else {
+            return;
+        };
+        let mut told = ContainerStatusOut {
+            name: String::new(),
+            ready: false,
+            state: ContainerState::Terminated(exit),
+            container_id: Some(container_id.to_string()),
+            restart_count: 0,
+        }
+        .to_wire();
+        let facts = self.backend.facts(container_id).await;
+        complete_container(&mut told, None, facts, &Value::Null);
+        let mut ended = self.ended_runs.lock().await;
+        if ended.len() >= MOST_ENDS_KEPT {
+            ended.clear();
+        }
+        ended.insert(container_id.to_string(), told["state"].take());
+    }
+
+    /// `desired` with what the runtime and the pod itself say beside it: the
+    /// image and the times of each run, how the last one ended, when each
+    /// condition came to be, and the machine's address.
+    async fn completed(&self, pod: &Value, mut desired: Value) -> Value {
+        let now = engenho_types::time::now_rfc3339_utc();
+        let node = ResourceKey::cluster_scoped("", "v1", "Node", &self.node_name);
+        if let Some(ip) = self
+            .store
+            .get(&node)
+            .await
+            .as_ref()
+            .and_then(address_of_node)
+        {
+            desired["hostIP"] = json!(ip);
+            desired["hostIPs"] = json!([{ "ip": ip }]);
+        }
+        name_what_waits(&mut desired, pod);
+        for list in EVERY_STATUS {
+            for told in desired
+                .get_mut(list)
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                let held = pod["status"][list]
+                    .as_array()
+                    .and_then(|all| all.iter().find(|c| c["name"] == told["name"]));
+                let facts = match told["containerID"].as_str() {
+                    Some(id) => self.backend.facts(id).await,
+                    None => None,
+                };
+                complete_container(told, held, facts, pod);
+                let before = held.and_then(|held| held["containerID"].as_str());
+                if let Some(before) = before
+                    && told["containerID"] != *before
+                    && let Some(end) = self.ended_runs.lock().await.get(before)
+                {
+                    told["lastState"] = end.clone();
+                }
+            }
+        }
+        complete_conditions(&mut desired, pod, &now);
+        desired
+    }
+
     async fn write_pod_status(
         &self,
         key: &ResourceKey,
@@ -6576,6 +6900,7 @@ impl Kubelet {
                 "pod has no resourceVersion this tick; status write deferred"
             );
         }
+        let desired = &self.completed(parent, desired.clone()).await;
         if write_status_cas(&self.store, key, parent, desired)
             .await?
             .changed()
@@ -6583,6 +6908,357 @@ impl Kubelet {
             report.objects_changed += 1;
         }
         Ok(())
+    }
+}
+
+/// What is left of the time `pod` may be active, by its own word; nothing
+/// for one that has no such limit or ended on its own.
+fn time_left(pod: &Value) -> Option<Duration> {
+    let limit = pod["spec"]["activeDeadlineSeconds"].as_u64()?;
+    let over = Kubelet::pod_already_terminal(pod) && pod["status"]["reason"] != PAST_DEADLINE;
+    let since = pod["status"]["startTime"].as_str().filter(|_| !over)?;
+    let active = engenho_types::time::age_since_rfc3339(since)?;
+    Some(Duration::from_secs(limit).saturating_sub(active))
+}
+
+const PAST_DEADLINE: &str = "DeadlineExceeded";
+
+/// `status` of a pod that was active for longer than it may be.
+fn over_deadline(mut status: Value) -> Value {
+    if !status.is_object() {
+        status = json!({});
+    }
+    status["phase"] = json!("Failed");
+    status["reason"] = json!(PAST_DEADLINE);
+    status["message"] = json!("Pod was active on the node longer than the specified deadline");
+    status
+}
+
+/// How soon a pod whose image is on its way is looked at again.
+const WHILE_FETCHING: Duration = Duration::from_millis(500);
+
+/// How soon a pod whose own words cannot be followed is read again.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
+
+/// `container` with every `subPathExpr` as the path it comes to in its
+/// environment.
+fn with_sub_paths(
+    container: &Value,
+    env: &BTreeMap<String, String>,
+) -> Result<Value, VolumeResolveError> {
+    let mut container = container.clone();
+    for mount in container
+        .get_mut("volumeMounts")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let Some(said) = mount["subPathExpr"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let comes_to = crate::env_ref::expand_env_refs(said, env);
+        let why = if comes_to.contains("$(") {
+            Some("it names a variable nobody set")
+        } else if comes_to.starts_with('/') || comes_to.is_empty() {
+            Some("it must be a path inside its volume")
+        } else if comes_to.split('/').any(|part| part == "..") {
+            Some("it must not leave its volume")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            return Err(VolumeResolveError::Materialize(format!(
+                "subPathExpr {said:?} comes to {comes_to:?}: {why}"
+            )));
+        }
+        mount["subPath"] = json!(comes_to);
+    }
+    Ok(container)
+}
+
+/// How many ends of runs are kept for the statuses that are to say them.
+const MOST_ENDS_KEPT: usize = 1024;
+
+/// The two kinds a container may take its whole environment from.
+const ENV_FROM: [(&str, &str); 2] = [("configMapRef", "ConfigMap"), ("secretRef", "Secret")];
+
+/// What `envFrom` gives a container: every key of each source, under its
+/// prefix. What a later source says of a name stands.
+fn env_from(
+    container: &Value,
+    sources: &BTreeMap<(String, String), Value>,
+) -> Result<BTreeMap<String, String>, String> {
+    use base64::Engine as _;
+    let (kind, name) = crate::service_links::LINKS;
+    let mut out: BTreeMap<String, String> = sources
+        .get(&(kind.to_string(), name.to_string()))
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string())))
+        .collect();
+    for from in container["envFrom"].as_array().into_iter().flatten() {
+        let prefix = from["prefix"].as_str().unwrap_or_default();
+        for (field, kind) in ENV_FROM {
+            let Some(name) = from[field]["name"].as_str() else {
+                continue;
+            };
+            let Some(source) = sources.get(&(kind.to_string(), name.to_string())) else {
+                if from[field]["optional"] == true {
+                    continue;
+                }
+                return Err(format!("{kind} {name:?} of its envFrom is not there"));
+            };
+            for (key, value) in source["data"].as_object().into_iter().flatten() {
+                let Some(text) = value.as_str() else {
+                    continue;
+                };
+                let text = if kind == "Secret" {
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(text)
+                        .map_err(|e| format!("{kind} {name:?}, {key}: {e}"))?;
+                    String::from_utf8_lossy(&bytes).into_owned()
+                } else {
+                    text.to_string()
+                };
+                out.insert([prefix, key].concat(), text);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn address_of_node(node: &Value) -> Option<String> {
+    node.pointer("/status/addresses")?
+        .as_array()?
+        .iter()
+        .find(|a| a["type"] == "InternalIP")?["address"]
+        .as_str()
+        .map(String::from)
+}
+
+/// Whether a container of the pod is told the pod's own address.
+fn asks_for_its_address(pod: &Value) -> bool {
+    ["containers", "initContainers"]
+        .iter()
+        .filter_map(|list| pod["spec"][*list].as_array())
+        .flatten()
+        .filter_map(|c| c["env"].as_array())
+        .flatten()
+        .any(|e| {
+            matches!(
+                e.pointer("/valueFrom/fieldRef/fieldPath")
+                    .and_then(Value::as_str),
+                Some("status.podIP" | "status.podIPs")
+            )
+        })
+}
+
+/// The pod with only the volumes that are copies of something that may change;
+/// `None` when it has none.
+fn with_copied_volumes_alone(pod: &Value) -> Option<Value> {
+    let copies: Vec<Value> = pod["spec"]["volumes"]
+        .as_array()?
+        .iter()
+        .filter(|v| {
+            ["configMap", "secret", "projected", "downwardAPI"]
+                .iter()
+                .any(|kind| !v[*kind].is_null())
+        })
+        .cloned()
+        .collect();
+    if copies.is_empty() {
+        return None;
+    }
+    let mut pod = pod.clone();
+    pod["spec"]["volumes"] = Value::Array(copies);
+    Some(pod)
+}
+
+/// A pod whose init containers are not done says of its others that they wait.
+fn name_what_waits(desired: &mut Value, pod: &Value) {
+    let told = desired["containerStatuses"].as_array();
+    if told.is_some_and(|told| !told.is_empty()) {
+        return;
+    }
+    let declared = pod["spec"]["containers"].as_array().into_iter().flatten();
+    let waiting = declared.enumerate().map(|(i, container)| {
+        ContainerStatusOut {
+            name: logical_container_name(i, container),
+            ready: false,
+            state: ContainerState::creating(),
+            container_id: None,
+            restart_count: 0,
+        }
+        .to_wire()
+    });
+    desired["containerStatuses"] = waiting.collect();
+}
+
+fn complete_container(
+    told: &mut Value,
+    held: Option<&Value>,
+    facts: Option<crate::backend::RunFacts>,
+    pod: &Value,
+) {
+    let declared = ["containers", "initContainers"]
+        .iter()
+        .filter_map(|list| pod["spec"][*list].as_array())
+        .flatten()
+        .find(|c| c["name"] == told["name"]);
+    let facts = facts.unwrap_or_default();
+    let image = if facts.image.is_empty() {
+        declared
+            .and_then(|c| c["image"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    } else {
+        facts.image
+    };
+    // An init container that did its work is ready, though it runs no more.
+    let initializes = pod["spec"]["initContainers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|c| c["name"] == told["name"] && c["restartPolicy"] != "Always");
+    if initializes && told["state"]["terminated"]["exitCode"] == 0 {
+        told["ready"] = json!(true);
+    }
+    // One that waits for others of its pod to be done first says so.
+    if told["state"]["waiting"]["reason"] == "ContainerCreating"
+        && pod["spec"]["initContainers"]
+            .as_array()
+            .is_some_and(|init| !init.is_empty())
+    {
+        told["state"]["waiting"]["reason"] = json!("PodInitializing");
+    }
+    told["image"] = json!(image);
+    told["imageID"] = json!(facts.image_id);
+    let runs = !told["state"]["running"].is_null();
+    told["started"] = json!(runs);
+    if runs && let Some(at) = &facts.started_at {
+        told["state"]["running"]["startedAt"] = json!(at);
+    }
+    let id = told["containerID"].clone();
+    if let Some(ended) = told["state"]
+        .get_mut("terminated")
+        .and_then(Value::as_object_mut)
+    {
+        for (name, value) in [
+            ("startedAt", facts.started_at),
+            ("finishedAt", facts.finished_at),
+            ("message", facts.message),
+        ] {
+            if let Some(value) = value {
+                ended.insert(name.into(), json!(value));
+            }
+        }
+        if facts.reason.as_deref() == Some("OOMKilled") {
+            ended.insert("reason".into(), json!("OOMKilled"));
+        }
+        if !id.is_null() {
+            ended.insert("containerID".into(), id.clone());
+        }
+    }
+    let Some(held) = held else {
+        return;
+    };
+    let ended_before = &held["state"]["terminated"];
+    let last = if !ended_before.is_null() && told["state"]["terminated"].is_null() {
+        json!({ "terminated": ended_before })
+    } else {
+        held["lastState"].clone()
+    };
+    if !last.is_null() {
+        told["lastState"] = last;
+    }
+}
+
+/// Each condition with the time it came to be what it is, and why one of the
+/// kubelet's own does not hold.
+fn complete_conditions(desired: &mut Value, pod: &Value, now: &str) {
+    let unready: Vec<String> = desired["containerStatuses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["ready"] != true)
+        .filter_map(|c| c["name"].as_str().map(String::from))
+        .collect();
+    let initializing: Vec<(String, bool)> = desired["initContainerStatuses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let done = c["state"]["terminated"]["exitCode"] == 0;
+            Some((c["name"].as_str()?.to_string(), done))
+        })
+        .collect();
+    let over = matches!(desired["phase"].as_str(), Some("Succeeded" | "Failed"));
+    let succeeded = desired["phase"] == "Succeeded";
+    let has_address = !desired["podIP"].is_null();
+    let Some(conditions) = desired.get_mut("conditions").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let says = |all: &[Value], kind: &str| all.iter().any(|c| c["type"] == kind);
+    if !says(conditions, "Initialized") {
+        conditions.push(json!({ "type": "Initialized", "status": "True" }));
+    }
+    if !says(conditions, "PodReadyToStartContainers") {
+        let up = if has_address && !over {
+            "True"
+        } else {
+            "False"
+        };
+        conditions.push(json!({ "type": "PodReadyToStartContainers", "status": up }));
+    }
+    let uninitialized: Vec<&str> = initializing
+        .iter()
+        .filter(|(_, done)| !done)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    for condition in conditions {
+        if condition["type"] == "Initialized"
+            && condition["status"] == "False"
+            && condition["reason"].is_null()
+        {
+            condition["reason"] = json!("ContainersNotInitialized");
+            condition["message"] = json!(format!(
+                "containers with incomplete status: [{}]",
+                uninitialized.join(" ")
+            ));
+        }
+        let kind = condition["type"].clone();
+        let held = pod["status"]["conditions"]
+            .as_array()
+            .and_then(|all| all.iter().find(|c| c["type"] == kind));
+        if matches!(kind.as_str(), Some("Ready" | "ContainersReady"))
+            && condition["status"] == "False"
+            && condition["reason"].is_null()
+        {
+            let (reason, message) = if succeeded {
+                ("PodCompleted", None)
+            } else {
+                (
+                    "ContainersNotReady",
+                    Some(format!(
+                        "containers with unready status: [{}]",
+                        unready.join(" ")
+                    )),
+                )
+            };
+            condition["reason"] = json!(reason);
+            if let Some(message) = message {
+                condition["message"] = json!(message);
+            }
+        }
+        if condition["lastTransitionTime"].is_null() {
+            let since = held
+                .filter(|h| h["status"] == condition["status"])
+                .map(|h| h["lastTransitionTime"].clone())
+                .filter(|at| !at.is_null())
+                .unwrap_or_else(|| json!(now));
+            condition["lastTransitionTime"] = since;
+        }
     }
 }
 

@@ -314,6 +314,8 @@ impl Kakoi {
             volume_devices,
             not_applied,
             fs_group,
+            // Told through `not_applied`: a native process gets `fsGroup` alone.
+            supplemental_groups: _,
             fs_group_change_policy: _,
         } = confinement;
         let parsed = access

@@ -1675,6 +1675,7 @@ impl ContainerRuntime for NativeBackend {
     async fn release_unclaimed(
         &self,
         bound_pods: &std::collections::BTreeSet<String>,
+        _ended_pods: &std::collections::BTreeSet<String>,
     ) -> Result<(), KubeletError> {
         let mut guard = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
         let unbound: Vec<String> = guard
@@ -2770,7 +2771,7 @@ mod tests {
             std::collections::BTreeSet::new(),
             std::collections::BTreeSet::from(["uid-of-another-pod".to_string()]),
         ] {
-            b.release_unclaimed(&bound).await.expect("a no-op");
+            b.release_unclaimed(&bound, &bound).await.expect("a no-op");
             let guard = b.state.lock().unwrap();
             assert!(matches!(guard["ns_pod_c"].process, Process::Live(_)));
         }
@@ -3214,7 +3215,7 @@ mod tests {
         let files = std::collections::BTreeMap::from([("k".to_string(), b"v".to_vec())]);
         let materialized = crate::pod_volume::PodmanVolumeMaterializer::new()
             .with_data_root(root.path().join("volumes"))
-            .materialize_files("ns", "pod", "u1", "cfg", &files)
+            .materialize_files("ns", "pod", "u1", "cfg", &files.clone().into())
             .await
             .expect("materializes");
         let MountSource::Materialized(dir) = &materialized else {

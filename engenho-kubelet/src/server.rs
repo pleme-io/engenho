@@ -400,9 +400,9 @@ async fn pump_session(
     let session = match session {
         Ok(s) => s,
         Err(reason) => {
-            let _ = socket
-                .send(Message::Binary(backend_failure_frame(&reason)))
-                .await;
+            if let Some(frame) = plan.protocol.last(backend_failure_frame(&reason)) {
+                let _ = socket.send(Message::Binary(frame)).await;
+            }
             close_normally(&mut socket).await;
             return;
         }
@@ -475,7 +475,9 @@ async fn pump_session(
         Some(Err(e)) => backend_failure_frame(&e.to_string()),
         None => return,
     };
-    let _ = socket.send(Message::Binary(frame)).await;
+    if let Some(frame) = plan.protocol.last(frame) {
+        let _ = socket.send(Message::Binary(frame)).await;
+    }
     close_normally(&mut socket).await;
 }
 
@@ -842,14 +844,15 @@ mod tests {
     /// A GET carrying the v5 subprotocol offer but NO upgrade — enough to
     /// reach every refusal, which is the point of them being reachable.
     async fn get_v5(uri: &str) -> (StatusCode, String) {
+        get_speaking(crate::exec_channel::SUBPROTOCOL_V5, uri).await
+    }
+
+    async fn get_speaking(protocol: &str, uri: &str) -> (StatusCode, String) {
         let res = app()
             .oneshot(
                 Request::builder()
                     .uri(uri)
-                    .header(
-                        "sec-websocket-protocol",
-                        crate::exec_channel::SUBPROTOCOL_V5,
-                    )
+                    .header("sec-websocket-protocol", protocol)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -997,14 +1000,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_without_v5_is_refused_by_capability_not_by_axum() {
-        let (status, body) = get_body("/exec/default/p/c?command=ls").await;
+        let (status, body) =
+            get_speaking("v3.channel.k8s.io", "/exec/default/p/c?command=ls").await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
         assert!(body.contains("v5.channel.k8s.io"), "got: {body}");
     }
 
     #[tokio::test]
     async fn attach_and_port_forward_answer_with_a_reason_not_a_404() {
-        let (s, body) = get_body("/attach/default/nginx/app").await;
+        let (s, body) = get_speaking("v3.channel.k8s.io", "/attach/default/nginx/app").await;
         assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
         assert!(body.contains("v5.channel.k8s.io"), "{body}");
 

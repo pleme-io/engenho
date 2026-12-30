@@ -113,6 +113,9 @@ pub struct Confinement {
     /// The pod's `securityContext.fsGroup`.
     #[serde(default)]
     pub fs_group: Option<i64>,
+    /// The pod's `securityContext.supplementalGroups`.
+    #[serde(default)]
+    pub supplemental_groups: Vec<i64>,
     /// The pod's `securityContext.fsGroupChangePolicy`.
     #[serde(default)]
     pub fs_group_change_policy: Option<String>,
@@ -150,6 +153,7 @@ impl Default for Confinement {
             volume_devices: Vec::new(),
             not_applied: Vec::new(),
             fs_group: None,
+            supplemental_groups: Vec::new(),
             fs_group_change_policy: None,
         }
     }
@@ -246,6 +250,13 @@ impl Confinement {
         });
         self.sysctls = strings_at(sc.and_then(|s| s.get("sysctls")), "name");
         self.fs_group = int("fsGroup");
+        self.supplemental_groups = sc
+            .and_then(|s| s.get("supplementalGroups"))
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_i64)
+            .collect();
         self.fs_group_change_policy = sc
             .and_then(|s| s.get("fsGroupChangePolicy"))
             .and_then(serde_json::Value::as_str)
@@ -862,6 +873,21 @@ impl ContainerStdio {
     }
 }
 
+/// What a runtime knows of one run of a container.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct RunFacts {
+    pub image: String,
+    pub image_id: String,
+    /// RFC 3339.
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    /// `Completed`, `Error`, `OOMKilled`, in the runtime's words.
+    pub reason: Option<String>,
+    /// What it left as its last words.
+    pub message: Option<String>,
+}
+
 /// Status the backend reports back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainerStatus {
@@ -1130,13 +1156,16 @@ pub trait ContainerRuntime: Send + Sync {
     /// Stop every container this runtime adopted from an earlier process
     /// that no pod in `bound_pods` has claimed by starting it. `bound_pods` is
     /// the uids of the pods here that may still start: one already terminal or
-    /// being deleted never will. A runtime that adopts nothing has nothing to
-    /// release.
+    /// being deleted never will. `ended_pods` are the ones that ended and are
+    /// not deleted yet: nothing of them runs, and a runtime that keeps the log
+    /// of a container only as long as the container keeps both. A runtime that
+    /// adopts nothing has nothing to release.
     async fn release_unclaimed(
         &self,
         bound_pods: &std::collections::BTreeSet<String>,
+        ended_pods: &std::collections::BTreeSet<String>,
     ) -> Result<(), KubeletError> {
-        let _ = bound_pods;
+        let _ = (bound_pods, ended_pods);
         Ok(())
     }
 
@@ -1238,6 +1267,29 @@ pub trait ContainerRuntime: Send + Sync {
     ///
     /// Returns [`KubeletError::Backend`] on backend inspection failure.
     async fn status(&self, container_id: &str) -> Result<Option<ContainerStatus>, KubeletError>;
+
+    /// The address `spec`'s pod has or is given now, before any container of it
+    /// starts. `None` from a runtime that gives none until one does.
+    ///
+    /// # Errors
+    /// The pod's network could not be made.
+    async fn address(&self, _spec: &ContainerSpec) -> Result<Option<String>, KubeletError> {
+        Ok(None)
+    }
+
+    /// What this runtime knows of a container beyond its state: see
+    /// [`RunFacts`]. `None` when it knows no more.
+    async fn facts(&self, _container_id: &str) -> Option<RunFacts> {
+        None
+    }
+
+    /// Whether the image `spec` starts from is on its way, sending for it
+    /// where it has to be. `false` starts the container, which then fetches
+    /// it itself where nothing did, or says why it could not be.
+    async fn fetches(&self, spec: &ContainerSpec) -> bool {
+        let _ = spec;
+        false
+    }
 
     /// Stop a running container.
     ///
@@ -1719,7 +1771,11 @@ impl ContainerRuntime for FakeBackend {
         self.resource_enforcement
     }
 
-    async fn release_unclaimed(&self, bound_pods: &BTreeSet<String>) -> Result<(), KubeletError> {
+    async fn release_unclaimed(
+        &self,
+        bound_pods: &BTreeSet<String>,
+        _ended_pods: &BTreeSet<String>,
+    ) -> Result<(), KubeletError> {
         self.inner.lock().await.releases.push(bound_pods.clone());
         Ok(())
     }
@@ -3137,6 +3193,35 @@ pub trait NetProber: Send + Sync {
     ///
     /// [`ProbeIoError`] on connect-refused / timeout.
     async fn tcp_connect(&self, target: &TcpProbeTarget) -> Result<(), ProbeIoError>;
+
+    /// Ask the gRPC health service at `target` whether `service` serves.
+    ///
+    /// # Errors
+    ///
+    /// [`ProbeIoError`] when it did not answer, or this prober cannot ask.
+    async fn grpc_check(
+        &self,
+        _target: &TcpProbeTarget,
+        _service: &str,
+    ) -> Result<bool, ProbeIoError> {
+        Err(ProbeIoError::Setup {
+            stage: ProbeSetupStage::Client,
+            reason: "this prober does not speak gRPC".into(),
+        })
+    }
+}
+
+/// `grpc.health.v1`, the two messages of its one question.
+#[derive(Clone, PartialEq, prost::Message)]
+struct HealthCheckRequest {
+    #[prost(string, tag = "1")]
+    service: String,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct HealthCheckResponse {
+    #[prost(int32, tag = "1")]
+    status: i32,
 }
 
 /// Real network prober. `tcpSocket` uses [`tokio::net::TcpStream::connect`];
@@ -3299,6 +3384,47 @@ impl NetProber for TokioNetProber {
                 reason: e.to_string(),
             }),
             Err(e) => Err(ProbeIoError::Io(e.to_string())),
+        }
+    }
+
+    async fn grpc_check(
+        &self,
+        target: &TcpProbeTarget,
+        service: &str,
+    ) -> Result<bool, ProbeIoError> {
+        const SERVING: i32 = 1;
+        let authority = HostPort {
+            host: &target.host,
+            port: target.port,
+        }
+        .to_string();
+        let setup = |reason: String| ProbeIoError::Setup {
+            stage: ProbeSetupStage::Url,
+            reason,
+        };
+        let channel = tonic::transport::Endpoint::from_shared(["http://", &authority].concat())
+            .map_err(|e| setup(e.to_string()))?
+            .connect_timeout(target.timeout)
+            .connect()
+            .await
+            .map_err(|e| ProbeIoError::Connect {
+                target: authority.clone(),
+                reason: e.to_string(),
+            })?;
+        let mut client = tonic::client::Grpc::new(channel);
+        client.ready().await.map_err(|e| ProbeIoError::Connect {
+            target: authority,
+            reason: e.to_string(),
+        })?;
+        let asks = tonic::Request::new(HealthCheckRequest {
+            service: service.to_string(),
+        });
+        let codec = tonic_prost::ProstCodec::<HealthCheckRequest, HealthCheckResponse>::default();
+        let path =
+            tonic::codegen::http::uri::PathAndQuery::from_static("/grpc.health.v1.Health/Check");
+        match client.unary(asks, path, codec).await {
+            Ok(answer) => Ok(answer.into_inner().status == SERVING),
+            Err(status) => Err(ProbeIoError::Io(status.to_string())),
         }
     }
 

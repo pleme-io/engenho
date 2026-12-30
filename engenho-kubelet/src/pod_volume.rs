@@ -47,6 +47,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use engenho_types::generated_v1_34::core_v1::{ConfigMap, Secret};
+use engenho_types::generated_v1_34::types::{DownwardAPIVolumeFile, ServiceAccountTokenProjection};
 use engenho_types::generated_v1_34::{
     EmptyDirVolumeSource, KeyToPath, SecretVolumeSource, Volume, VolumeMount,
 };
@@ -298,8 +299,6 @@ impl ResolvedMount {
 /// are live-provable on this host. The DEFERRED arms each carry a typed
 /// Pending reason (never a fake success):
 ///
-///   * [`PodVolumeSource::DownwardApi`] → `"DownwardApiUnsupported"`
-///   * [`PodVolumeSource::Projected`] → `"ProjectedUnsupported"`
 ///   * [`PodVolumeSource::HostPath`] → `"HostPathUnsupported"` (host-fs
 ///     exposure risk; deferred until an explicit allowlist lands)
 ///
@@ -323,6 +322,8 @@ pub enum PodVolumeSource {
         optional: bool,
         /// `items[]` `KeyToPath` subset; empty ⇒ all of `.data`/`.binaryData`.
         items: Vec<KeyToPath>,
+        /// `defaultMode`.
+        mode: Option<u32>,
     },
     /// `secret` — keys of `.data` (base64-decoded) → files.
     Secret {
@@ -332,6 +333,8 @@ pub enum PodVolumeSource {
         optional: bool,
         /// `items[]` `KeyToPath` subset; empty ⇒ all of `.data`.
         items: Vec<KeyToPath>,
+        /// `defaultMode`.
+        mode: Option<u32>,
     },
     /// `emptyDir` — a per-pod scratch volume shared across containers.
     EmptyDir {
@@ -339,8 +342,13 @@ pub enum PodVolumeSource {
         /// nuance: served as a disk-backed named volume with a note).
         medium: Option<String>,
     },
-    /// `downwardAPI` — typed-deferred (`"DownwardApiUnsupported"`).
-    DownwardApi,
+    /// `downwardAPI` — what the pod is told of itself, one file for each item.
+    DownwardApi {
+        /// `items[]`.
+        items: Vec<DownwardAPIVolumeFile>,
+        /// `defaultMode`.
+        mode: Option<u32>,
+    },
     /// `projected` — one mount assembled from SEVERAL sources, merged into a
     /// single directory. configMap and secret arms are served; the remaining
     /// arms stay typed-deferred and say which one they are.
@@ -353,6 +361,8 @@ pub enum PodVolumeSource {
     Projected {
         /// `projected.sources[]`, in declaration order.
         sources: Vec<engenho_types::generated_v1_34::types::VolumeProjection>,
+        /// `defaultMode`.
+        mode: Option<u32>,
     },
     /// `persistentVolumeClaim` — resolved to the bound PV's node-local
     /// `hostPath`/`local` source dir (a [`MountSource::PvcHostDir`]). An unbound
@@ -392,6 +402,7 @@ impl PodVolumeSource {
                 name: cm.name.clone().unwrap_or_default(),
                 optional: cm.optional.unwrap_or(false),
                 items: cm.items.clone(),
+                mode: mode(cm.default_mode),
             });
         }
         if let Some(sec) = &vol.secret {
@@ -402,14 +413,18 @@ impl PodVolumeSource {
             populated += 1;
             found = Some(empty_dir_arm(ed));
         }
-        if vol.downward_api.is_some() {
+        if let Some(down) = &vol.downward_api {
             populated += 1;
-            found = Some(PodVolumeSource::DownwardApi);
+            found = Some(PodVolumeSource::DownwardApi {
+                items: down.items.clone(),
+                mode: mode(down.default_mode),
+            });
         }
         if let Some(p) = &vol.projected {
             populated += 1;
             found = Some(PodVolumeSource::Projected {
                 sources: p.sources.clone(),
+                mode: mode(p.default_mode),
             });
         }
         if let Some(pvc) = &vol.persistent_volume_claim {
@@ -445,6 +460,7 @@ fn secret_arm(sec: &SecretVolumeSource) -> PodVolumeSource {
         name: sec.secret_name.clone().unwrap_or_default(),
         optional: sec.optional.unwrap_or(false),
         items: sec.items.clone(),
+        mode: mode(sec.default_mode),
     }
 }
 
@@ -664,6 +680,22 @@ pub trait ServiceAccountProjector: Send + Sync {
         pod_uid: &str,
     ) -> Result<Option<BTreeMap<String, Vec<u8>>>, String>;
 
+    /// A token for another audience, or for another time, than the pod's own:
+    /// what a `serviceAccountToken` source of a projected volume asks for.
+    ///
+    /// # Errors
+    /// It could not be minted.
+    async fn token_for(
+        &self,
+        _namespace: &str,
+        _service_account: &str,
+        _pod: (&str, &str),
+        _audience: &str,
+        _lifetime_seconds: i64,
+    ) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
     /// How long a token this projector mints stays valid, when it mints one.
     ///
     /// ── ★ WHY THE PROJECTOR OWNS THIS AND THE KUBELET DERIVES FROM IT ─────
@@ -708,6 +740,193 @@ impl ServiceAccountProjector for NoServiceAccountProjection {
     }
 }
 
+/// The mode a file has when nothing says one.
+pub const FILE_MODE: u32 = 0o644;
+
+/// The files of one volume: what is in each, who may read it, and the group
+/// they belong to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VolumeFiles {
+    /// What is in each file, by its path inside the volume.
+    pub files: BTreeMap<String, Vec<u8>>,
+    /// The mode of each file that has one of its own.
+    pub modes: BTreeMap<String, u32>,
+    /// The mode of every other file; `None` is [`FILE_MODE`].
+    pub mode: Option<u32>,
+    /// The pod's `fsGroup`, which may read them all.
+    pub group: Option<u32>,
+}
+
+impl VolumeFiles {
+    /// The mode `path` is written with. A file the pod's group is to read is
+    /// readable by it whatever else is said, as upstream has it.
+    #[must_use]
+    pub fn mode_of(&self, path: &str) -> u32 {
+        let said = self
+            .modes
+            .get(path)
+            .copied()
+            .or(self.mode)
+            .unwrap_or(FILE_MODE);
+        if self.group.is_some() {
+            said | 0o440
+        } else {
+            said
+        }
+    }
+
+    fn add(&mut self, more: Self) -> Result<(), String> {
+        for (path, bytes) in more.files {
+            if self.files.contains_key(&path) {
+                return Err(path);
+            }
+            self.files.insert(path, bytes);
+        }
+        self.modes.extend(more.modes);
+        Ok(())
+    }
+}
+
+impl From<BTreeMap<String, Vec<u8>>> for VolumeFiles {
+    fn from(files: BTreeMap<String, Vec<u8>>) -> Self {
+        Self {
+            files,
+            ..Self::default()
+        }
+    }
+}
+
+fn mode(said: Option<i32>) -> Option<u32> {
+    said.and_then(|m| u32::try_from(m).ok()).map(|m| m & 0o777)
+}
+
+/// The mode of each listed key that has one, by the path it is written to.
+fn item_modes(items: &[KeyToPath]) -> BTreeMap<String, u32> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let path = if item.path.is_empty() {
+                &item.key
+            } else {
+                &item.path
+            };
+            mode(item.mode).map(|m| (path.clone(), m))
+        })
+        .collect()
+}
+
+/// Make the files of `dir` those of `wanted`, and no others. Each is written
+/// aside with its mode and its group already on it, then takes the place of
+/// the one before, so a reader finds the old one or the new one.
+fn settle_files(dir: &Path, wanted: &VolumeFiles) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (path, bytes) in &wanted.files {
+        let at = dir.join(path);
+        let mode = wanted.mode_of(path);
+        if is_as_wanted(&at, bytes, mode, wanted.group) {
+            continue;
+        }
+        if let Some(parent) = at.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut aside = at.clone().into_os_string();
+        aside.push(".engenho-new");
+        let aside = PathBuf::from(aside);
+        std::fs::write(&aside, bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Some(group) = wanted.group {
+                std::os::unix::fs::chown(&aside, None, Some(group))?;
+            }
+            std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(mode))?;
+        }
+        std::fs::rename(&aside, &at)?;
+    }
+    remove_unwanted(dir, Path::new(""), wanted)?;
+    Ok(())
+}
+
+fn is_as_wanted(at: &Path, bytes: &[u8], mode: u32, group: Option<u32>) -> bool {
+    let Ok(meta) = std::fs::metadata(at) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.permissions().mode() & 0o777 != mode || group.is_some_and(|g| g != meta.gid()) {
+            return false;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (mode, group);
+    meta.len() == bytes.len() as u64 && std::fs::read(at).is_ok_and(|held| held == bytes)
+}
+
+/// Whether nothing is left under `under`.
+fn remove_unwanted(dir: &Path, under: &Path, wanted: &VolumeFiles) -> std::io::Result<bool> {
+    let mut empty = true;
+    for entry in std::fs::read_dir(dir.join(under))? {
+        let entry = entry?;
+        let path = under.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            if remove_unwanted(dir, &path, wanted)? {
+                std::fs::remove_dir(entry.path())?;
+            } else {
+                empty = false;
+            }
+        } else if path
+            .to_str()
+            .is_some_and(|path| wanted.files.contains_key(path))
+        {
+            empty = false;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(empty)
+}
+
+/// An `emptyDir` in memory, on the one platform that has such a thing. A node
+/// that is not root cannot mount one, and gives the directory it has.
+#[cfg(target_os = "linux")]
+mod memory {
+    use std::path::Path;
+
+    use rustix::mount::{MountFlags, UnmountFlags};
+
+    fn is_held(dir: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let on = |path: &Path| std::fs::metadata(path).map(|m| m.dev()).ok();
+        on(dir).is_some() && on(dir) != dir.parent().and_then(on)
+    }
+
+    pub(super) fn hold(dir: &Path) -> std::io::Result<()> {
+        if is_held(dir) || !rustix::process::getuid().is_root() {
+            return Ok(());
+        }
+        rustix::mount::mount("tmpfs", dir, "tmpfs", MountFlags::empty(), c"mode=0777")?;
+        Ok(())
+    }
+
+    pub(super) fn let_go(dir: &Path) {
+        if is_held(dir) {
+            let _ = rustix::mount::unmount(dir, UnmountFlags::DETACH);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod memory {
+    use std::path::Path;
+
+    pub(super) fn hold(_dir: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    pub(super) fn let_go(_dir: &Path) {}
+}
+
 #[async_trait]
 pub trait VolumeMaterializer: Send + Sync {
     /// Stable identifier (telemetry).
@@ -727,8 +946,20 @@ pub trait VolumeMaterializer: Send + Sync {
         pod: &str,
         pod_uid: &str,
         volume: &str,
-        files: &BTreeMap<String, Vec<u8>>,
+        files: &VolumeFiles,
     ) -> Result<MountSource, VolumeResolveError>;
+
+    /// An `emptyDir` kept in memory. A materializer that cannot make one
+    /// gives one on disk, which is shared the same way.
+    async fn ensure_memory_dir(
+        &self,
+        namespace: &str,
+        pod: &str,
+        pod_uid: &str,
+        volume: &str,
+    ) -> Result<MountSource, VolumeResolveError> {
+        self.ensure_empty_dir(namespace, pod, pod_uid, volume).await
+    }
 
     /// Idempotently ensure a named volume backs the emptyDir `volume` of pod
     /// `<namespace>/<pod>`; return the [`MountSource::NamedVolume`] every
@@ -859,8 +1090,12 @@ pub fn pod_volumes(pod: &Value) -> Result<Vec<Volume>, VolumeResolveError> {
     if vols.is_null() {
         return Ok(Vec::new());
     }
-    serde_json::from_value::<Vec<Volume>>(vols.clone())
-        .map_err(|e| VolumeResolveError::Materialize(format!("parse spec.volumes: {e}")))
+    let mut volumes = serde_json::from_value::<Vec<Volume>>(vols.clone())
+        .map_err(|e| VolumeResolveError::Materialize(format!("parse spec.volumes: {e}")))?;
+    // The one admission adds only tells of the files the kubelet gives a pod
+    // of its account by itself.
+    volumes.retain(|volume| volume.name != engenho_controllers::service_account::VOLUME);
+    Ok(volumes)
 }
 
 /// Read the typed `Vec<VolumeMount>` from a container's raw `volumeMounts`
@@ -877,8 +1112,10 @@ pub fn container_volume_mounts(container: &Value) -> Result<Vec<VolumeMount>, Vo
     if vms.is_null() {
         return Ok(Vec::new());
     }
-    serde_json::from_value::<Vec<VolumeMount>>(vms.clone())
-        .map_err(|e| VolumeResolveError::Materialize(format!("parse volumeMounts: {e}")))
+    let mut mounts = serde_json::from_value::<Vec<VolumeMount>>(vms.clone())
+        .map_err(|e| VolumeResolveError::Materialize(format!("parse volumeMounts: {e}")))?;
+    mounts.retain(|mount| mount.name != engenho_controllers::service_account::VOLUME);
+    Ok(mounts)
 }
 
 #[cfg(test)]
@@ -1022,79 +1259,166 @@ impl HostPathPolicy {
 /// materializer failure. The caller maps the error's
 /// [`VolumeResolveError::pending_reason`] onto every container's
 /// `waiting.reason` and keeps the pod Pending.
-/// The files one `projected.sources[]` entry contributes.
-///
-/// Serves the two arms a real config is assembled from — `configMap` and
-/// `secret` — by reusing the SAME `configmap_files` / `secret_files` readers
-/// the standalone volumes use, so a key read through a projection and the
-/// same key read through a plain volume cannot disagree.
-///
-/// Every other arm is typed-deferred and NAMES ITSELF in the reason, because
-/// "`ProjectedUnsupported`" sent a reader to the wrong place: the volume was
-/// refused wholesale when only one of its sources was actually unserved.
-///
-/// `serviceAccountToken` is deferred here deliberately rather than
-/// half-served: the kubelet already projects a pod's SA credentials at
-/// [`SA_MOUNT_PATH`] through [`ServiceAccountProjector`], which needs the
-/// cluster signing key this module does not hold. Minting one here would
-/// need that seam threaded through the resolver; refusing is honest, and the
-/// automatic projection already covers the case every in-cluster client uses.
+/// The files one `projected.sources[]` entry contributes, read as the volume
+/// of that kind reads them.
 ///
 /// # Errors
 ///
-/// A missing non-optional source, a missing key, or an unserved arm.
+/// A missing source that is not optional, a missing key, or an arm nothing
+/// here serves.
 fn projection_files<F>(
     proj: &engenho_types::generated_v1_34::types::VolumeProjection,
+    pod: &Value,
     vol_name: &str,
     fetch: &F,
-) -> Result<BTreeMap<String, Vec<u8>>, VolumeResolveError>
+) -> Result<VolumeFiles, VolumeResolveError>
 where
     F: Fn(&str, &str) -> Option<Value>,
 {
     if let Some(cm) = &proj.config_map {
-        let name = cm.name.clone().unwrap_or_default();
-        return match fetch("ConfigMap", &name) {
-            Some(raw) => {
-                let parsed: ConfigMap = serde_json::from_value(raw).map_err(|e| {
-                    VolumeResolveError::Materialize(format!("parse ConfigMap {name}: {e}"))
-                })?;
-                configmap_files(&name, &parsed, &cm.items)
-            }
-            None if cm.optional.unwrap_or(false) => Ok(BTreeMap::new()),
-            None => Err(VolumeResolveError::ConfigMapNotFound { name }),
-        };
+        return configmap_source(
+            &cm.name.clone().unwrap_or_default(),
+            cm.optional.unwrap_or(false),
+            &cm.items,
+            fetch,
+        );
     }
     if let Some(sec) = &proj.secret {
-        let name = sec.name.clone().unwrap_or_default();
-        return match fetch("Secret", &name) {
-            Some(raw) => {
-                // Turbofish rather than a `let parsed: Secret =` annotation:
-                // the blockSecrets pre-commit rule reads `Secret = <long>` as a
-                // credential assignment. Same type, no false positive, and the
-                // gate keeps its teeth for the case it is actually for.
-                let parsed = serde_json::from_value::<Secret>(raw).map_err(|e| {
-                    VolumeResolveError::Materialize(format!("parse Secret {name}: {e}"))
-                })?;
-                secret_files(&name, &parsed, &sec.items)
-            }
-            None if sec.optional.unwrap_or(false) => Ok(BTreeMap::new()),
-            None => Err(VolumeResolveError::SecretNotFound { name }),
+        return secret_source(
+            &sec.name.clone().unwrap_or_default(),
+            sec.optional.unwrap_or(false),
+            &sec.items,
+            fetch,
+        );
+    }
+    if let Some(down) = &proj.downward_api {
+        return downward_files(&down.items, pod, vol_name, fetch);
+    }
+    if let Some(token) = &proj.service_account_token {
+        let (kind, asked) = token_asked(token);
+        let minted = fetch(kind, &asked).and_then(|t| t.as_str().map(String::from));
+        return match minted {
+            Some(minted) => Ok(VolumeFiles::from(BTreeMap::from([(
+                token.path.clone(),
+                minted.into_bytes(),
+            )]))),
+            None => Err(VolumeResolveError::Unsupported {
+                vol: vol_name.to_string(),
+                reason: "ServiceAccountTokenNotMinted",
+            }),
         };
     }
-    // Name the specific arm — a generic "projected unsupported" made the
-    // whole volume look unserved when one source was.
-    let reason = if proj.service_account_token.is_some() {
-        "ProjectedServiceAccountTokenUnsupported (the kubelet's automatic          SA projection at SA_MOUNT_PATH covers the in-cluster-client case)"
-    } else if proj.downward_api.is_some() {
-        "ProjectedDownwardApiUnsupported"
-    } else if proj.cluster_trust_bundle.is_some() {
+    let reason = if proj.cluster_trust_bundle.is_some() {
         "ProjectedClusterTrustBundleUnsupported"
     } else {
         "ProjectedSourceEmptyOrUnknown"
     };
-    Err(VolumeResolveError::Materialize(format!(
-        "projected volume {vol_name:?}: {reason}"
-    )))
+    Err(VolumeResolveError::Unsupported {
+        vol: vol_name.to_string(),
+        reason,
+    })
+}
+
+/// The name a projected token is fetched under: for whom, and for how long.
+#[must_use]
+pub fn token_asked(token: &ServiceAccountTokenProjection) -> (&'static str, String) {
+    (
+        "ServiceAccountToken",
+        format!(
+            "{}/{}",
+            token.expiration_seconds.unwrap_or(3600),
+            token.audience.as_deref().unwrap_or_default()
+        ),
+    )
+}
+
+fn configmap_source<F>(
+    name: &str,
+    optional: bool,
+    items: &[KeyToPath],
+    fetch: &F,
+) -> Result<VolumeFiles, VolumeResolveError>
+where
+    F: Fn(&str, &str) -> Option<Value>,
+{
+    let files = match fetch("ConfigMap", name) {
+        Some(raw) => {
+            let cm: ConfigMap = serde_json::from_value(raw).map_err(|e| {
+                VolumeResolveError::Materialize(format!("parse ConfigMap {name}: {e}"))
+            })?;
+            configmap_files(name, &cm, items, optional)?
+        }
+        None if optional => BTreeMap::new(),
+        None => return Err(VolumeResolveError::ConfigMapNotFound { name: name.into() }),
+    };
+    Ok(VolumeFiles {
+        files,
+        modes: item_modes(items),
+        ..VolumeFiles::default()
+    })
+}
+
+fn secret_source<F>(
+    name: &str,
+    optional: bool,
+    items: &[KeyToPath],
+    fetch: &F,
+) -> Result<VolumeFiles, VolumeResolveError>
+where
+    F: Fn(&str, &str) -> Option<Value>,
+{
+    let files = match fetch("Secret", name) {
+        Some(raw) => {
+            let held = serde_json::from_value::<Secret>(raw).map_err(|e| {
+                VolumeResolveError::Materialize(format!("parse Secret {name}: {e}"))
+            })?;
+            secret_files(name, &held, items, optional)?
+        }
+        None if optional => BTreeMap::new(),
+        None => return Err(VolumeResolveError::SecretNotFound { name: name.into() }),
+    };
+    Ok(VolumeFiles {
+        files,
+        modes: item_modes(items),
+        ..VolumeFiles::default()
+    })
+}
+
+fn downward_files<F>(
+    items: &[DownwardAPIVolumeFile],
+    pod: &Value,
+    vol_name: &str,
+    fetch: &F,
+) -> Result<VolumeFiles, VolumeResolveError>
+where
+    F: Fn(&str, &str) -> Option<Value>,
+{
+    let (kind, name) = crate::downward::THE_NODE;
+    let node = fetch(kind, name);
+    let told = crate::downward::Told {
+        pod,
+        node: node.as_ref(),
+    };
+    let mut out = VolumeFiles::default();
+    for item in items {
+        let said = if let Some(field) = &item.field_ref {
+            told.field(&field.field_path).map(Option::unwrap_or_default)
+        } else if let Some(resource) = &item.resource_field_ref {
+            serde_json::to_value(resource)
+                .map_err(|e| e.to_string())
+                .and_then(|reference| told.resource(&reference, ""))
+        } else {
+            Err("it names neither a field nor a resource".to_string())
+        }
+        .map_err(|why| {
+            VolumeResolveError::Materialize(format!("volume {vol_name:?}, {}: {why}", item.path))
+        })?;
+        out.files.insert(item.path.clone(), said.into_bytes());
+        if let Some(m) = mode(item.mode) {
+            out.modes.insert(item.path.clone(), m);
+        }
+    }
+    Ok(out)
 }
 
 pub async fn resolve_pod_volumes<F>(
@@ -1146,6 +1470,10 @@ where
         .pointer("/metadata/uid")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let group = pod
+        .pointer("/spec/securityContext/fsGroup")
+        .and_then(Value::as_u64)
+        .and_then(|g| u32::try_from(g).ok());
     let mut out: BTreeMap<String, MountSource> = BTreeMap::new();
 
     for vol in &volumes {
@@ -1155,19 +1483,12 @@ where
                 name,
                 optional,
                 items,
+                mode,
             } => {
-                let fetched = fetch("ConfigMap", &name);
-                let files = match fetched {
-                    Some(raw) => {
-                        let cm: ConfigMap = serde_json::from_value(raw).map_err(|e| {
-                            VolumeResolveError::Materialize(format!("parse ConfigMap {name}: {e}"))
-                        })?;
-                        configmap_files(&name, &cm, &items)?
-                    }
-                    None if optional => BTreeMap::new(),
-                    None => {
-                        return Err(VolumeResolveError::ConfigMapNotFound { name });
-                    }
+                let files = VolumeFiles {
+                    mode,
+                    group,
+                    ..configmap_source(&name, optional, &items, &fetch)?
                 };
                 materializer
                     .materialize_files(namespace, pod_name, pod_uid, &vol.name, &files)
@@ -1177,66 +1498,56 @@ where
                 name,
                 optional,
                 items,
+                mode,
             } => {
-                let fetched = fetch("Secret", &name);
-                let files = match fetched {
-                    Some(raw) => {
-                        let sec: Secret = serde_json::from_value(raw).map_err(|e| {
-                            VolumeResolveError::Materialize(format!("parse Secret {name}: {e}"))
-                        })?;
-                        secret_files(&name, &sec, &items)?
-                    }
-                    None if optional => BTreeMap::new(),
-                    None => {
-                        return Err(VolumeResolveError::SecretNotFound { name });
-                    }
+                let files = VolumeFiles {
+                    mode,
+                    group,
+                    ..secret_source(&name, optional, &items, &fetch)?
                 };
                 materializer
                     .materialize_files(namespace, pod_name, pod_uid, &vol.name, &files)
                     .await?
             }
             PodVolumeSource::EmptyDir { medium } => {
-                // medium:Memory is served as a disk-backed named volume — the
-                // SHARING semantics are correct; the tmpfs-backing is the
-                // typed-deferred nuance (named here, not silently mis-served).
                 if medium.as_deref() == Some("Memory") {
-                    tracing::debug!(
-                        volume = %vol.name,
-                        "emptyDir medium:Memory served as disk-backed named volume (tmpfs deferred)"
-                    );
+                    materializer
+                        .ensure_memory_dir(namespace, pod_name, pod_uid, &vol.name)
+                        .await?
+                } else {
+                    materializer
+                        .ensure_empty_dir(namespace, pod_name, pod_uid, &vol.name)
+                        .await?
                 }
+            }
+            PodVolumeSource::DownwardApi { items, mode } => {
+                let files = VolumeFiles {
+                    mode,
+                    group,
+                    ..downward_files(&items, pod, &vol.name, &fetch)?
+                };
                 materializer
-                    .ensure_empty_dir(namespace, pod_name, pod_uid, &vol.name)
+                    .materialize_files(namespace, pod_name, pod_uid, &vol.name, &files)
                     .await?
             }
-            PodVolumeSource::DownwardApi => {
-                return Err(VolumeResolveError::Unsupported {
-                    vol: vol.name.clone(),
-                    reason: "DownwardApiUnsupported",
-                });
-            }
-            PodVolumeSource::Projected { sources } => {
-                // Merge every source's files into ONE map, then materialize
-                // once — a projected volume is a single directory, not N
-                // mounts. Declaration order is preserved, and a path claimed
-                // twice is a typed error rather than a last-writer-wins
-                // surprise: upstream rejects it at validation, and silently
-                // picking one would make WHICH file a pod reads depend on
-                // source ordering.
-                let mut merged: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+            PodVolumeSource::Projected { sources, mode } => {
+                // One directory from every source. A path two of them claim is
+                // refused: which one a pod reads must not hang on their order.
+                let mut merged = VolumeFiles {
+                    mode,
+                    group,
+                    ..VolumeFiles::default()
+                };
                 for proj in &sources {
-                    let files = projection_files(proj, &vol.name, &fetch)?;
-                    for (path, bytes) in files {
-                        if merged.contains_key(&path) {
-                            return Err(VolumeResolveError::Materialize(format!(
-                                "projected volume {:?}: path {path:?} is claimed by more than one \
-                                 source — upstream rejects this at validation, and choosing one \
-                                 would make the pod's view depend on source order",
-                                vol.name
-                            )));
-                        }
-                        merged.insert(path, bytes);
-                    }
+                    let files = projection_files(proj, pod, &vol.name, &fetch)?;
+                    merged.add(files).map_err(|path| {
+                        VolumeResolveError::Materialize(format!(
+                            "projected volume {:?}: path {path:?} is claimed by more than one \
+                             source — upstream rejects this at validation, and choosing one \
+                             would make the pod's view depend on source order",
+                            vol.name
+                        ))
+                    })?;
                 }
                 materializer
                     .materialize_files(namespace, pod_name, pod_uid, &vol.name, &merged)
@@ -1286,6 +1597,7 @@ fn configmap_files(
     name: &str,
     cm: &ConfigMap,
     items: &[KeyToPath],
+    optional: bool,
 ) -> Result<BTreeMap<String, Vec<u8>>, VolumeResolveError> {
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     if items.is_empty() {
@@ -1321,7 +1633,7 @@ fn configmap_files(
                         ))
                     })?;
                 files.insert(path, bytes);
-            } else {
+            } else if !optional {
                 return Err(VolumeResolveError::KeyNotFound {
                     src: format!("ConfigMap/{name}"),
                     key: it.key.clone(),
@@ -1340,6 +1652,7 @@ fn secret_files(
     name: &str,
     sec: &Secret,
     items: &[KeyToPath],
+    optional: bool,
 ) -> Result<BTreeMap<String, Vec<u8>>, VolumeResolveError> {
     let decode = |key: &str, v: &str| -> Result<Vec<u8>, VolumeResolveError> {
         base64::engine::general_purpose::STANDARD
@@ -1364,6 +1677,7 @@ fn secret_files(
                 Some(v) => {
                     files.insert(path, decode(&it.key, v)?);
                 }
+                None if optional => {}
                 None => {
                     return Err(VolumeResolveError::KeyNotFound {
                         src: format!("Secret/{name}"),
@@ -2147,23 +2461,12 @@ impl VolumeMaterializer for PodmanVolumeMaterializer {
         pod: &str,
         pod_uid: &str,
         volume: &str,
-        files: &BTreeMap<String, Vec<u8>>,
+        files: &VolumeFiles,
     ) -> Result<MountSource, VolumeResolveError> {
         let dir = self.volume_dir(namespace, pod, pod_uid, volume);
-        // Each file is written atomically (reuses the substrate's
-        // write_atomic — the load-bearing fix, not a hand-rolled write).
-        // write_atomic mkdir's the parent, so the dir is created implicitly;
-        // we also create the root dir explicitly so an EMPTY volume (optional
-        // source missing) still produces a bind-mountable directory.
-        std::fs::create_dir_all(&dir).map_err(|e| {
-            VolumeResolveError::Materialize(format!("mkdir {}: {e}", dir.display()))
+        settle_files(&dir, files).map_err(|e| {
+            VolumeResolveError::Materialize(format!("write {}: {e}", dir.display()))
         })?;
-        for (filename, bytes) in files {
-            let path = dir.join(filename);
-            engenho_substrate::write_atomic(&path, bytes).map_err(|e| {
-                VolumeResolveError::Materialize(format!("write {}: {e}", path.display()))
-            })?;
-        }
         Ok(MountSource::Materialized(MaterializedDir::written_at(dir)))
     }
 
@@ -2257,6 +2560,26 @@ impl VolumeMaterializer for PodmanVolumeMaterializer {
         Ok(MountSource::EmptyDirHostDir(where_valid.as_runtime_path()))
     }
 
+    async fn ensure_memory_dir(
+        &self,
+        namespace: &str,
+        pod: &str,
+        pod_uid: &str,
+        volume: &str,
+    ) -> Result<MountSource, VolumeResolveError> {
+        let source = self
+            .ensure_empty_dir(namespace, pod, pod_uid, volume)
+            .await?;
+        if let (EmptyDirBacking::HostDir, MountSource::EmptyDirHostDir(dir)) =
+            (self.empty_dirs, &source)
+        {
+            memory::hold(dir).map_err(|e| {
+                VolumeResolveError::Materialize(format!("tmpfs on {}: {e}", dir.display()))
+            })?;
+        }
+        Ok(source)
+    }
+
     async fn forget_all_but(&self, here: &std::collections::BTreeSet<String>) -> usize {
         let Ok(dirs) = std::fs::read_dir(&self.data_root) else {
             return 0;
@@ -2290,6 +2613,7 @@ impl VolumeMaterializer for PodmanVolumeMaterializer {
     ) -> Result<(), VolumeResolveError> {
         if self.empty_dirs == EmptyDirBacking::HostDir {
             let dir = self.empty_dir_host_dir(namespace, pod, pod_uid, volume);
+            memory::let_go(&dir);
             remove_materialized_dir(&dir)?;
             if let Some(pod_dir) = dir.parent() {
                 remove_if_empty(pod_dir)?;
@@ -2459,13 +2783,13 @@ impl VolumeMaterializer for FakeVolumeMaterializer {
         _pod: &str,
         _pod_uid: &str,
         volume: &str,
-        files: &BTreeMap<String, Vec<u8>>,
+        files: &VolumeFiles,
     ) -> Result<MountSource, VolumeResolveError> {
         self.inner
             .lock()
             .await
             .files
-            .insert(volume.to_string(), files.clone());
+            .insert(volume.to_string(), files.files.clone());
         Ok(MountSource::Materialized(MaterializedDir::written_at(
             PathBuf::from(format!("/fake/{volume}")),
         )))
@@ -2837,7 +3161,7 @@ mod tests {
     async fn what_was_written_for_a_pod_that_is_gone_goes_too() {
         let dir = tempfile::tempdir().unwrap();
         let at = PodmanVolumeMaterializer::default().with_data_root(dir.path());
-        let files = BTreeMap::from([("token".to_string(), b"t".to_vec())]);
+        let files = BTreeMap::from([("token".to_string(), b"t".to_vec())]).into();
         for (pod, uid) in [("a", "1-1"), ("b_c", "2-2")] {
             at.materialize_files("ns", pod, uid, "v", &files)
                 .await
@@ -2911,7 +3235,7 @@ mod tests {
             path: "renamed-a".into(),
             mode: None,
         }];
-        let files = configmap_files("cm", &cm, &items).unwrap();
+        let files = configmap_files("cm", &cm, &items, false).unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files.get("renamed-a"), Some(&b"AAA".to_vec()));
     }
@@ -3263,7 +3587,7 @@ mod tests {
             path: String::new(),
             mode: None,
         }];
-        let err = configmap_files("cm", &cm, &items).unwrap_err();
+        let err = configmap_files("cm", &cm, &items, false).unwrap_err();
         assert_eq!(err.pending_reason(), "InvalidVolumeKey");
     }
     /// An emptyDir a non-root container cannot write into is the defect this
@@ -3564,7 +3888,7 @@ mod projected_volumes {
         }))
         .unwrap();
         match PodVolumeSource::from_volume(&vol).unwrap() {
-            PodVolumeSource::Projected { sources } => assert_eq!(sources.len(), 2),
+            PodVolumeSource::Projected { sources, .. } => assert_eq!(sources.len(), 2),
             other => panic!("expected Projected, got {other:?}"),
         }
     }
@@ -3676,14 +4000,14 @@ mod teardown_tests {
             .collect();
 
         let MountSource::Materialized(secret) = m
-            .materialize_files("ns", "p", "u1", "secret-vol", &files)
+            .materialize_files("ns", "p", "u1", "secret-vol", &files.clone().into())
             .await
             .expect("materialize")
         else {
             panic!("materialize_files must produce a Materialized source");
         };
         let MountSource::Materialized(cfg) = m
-            .materialize_files("ns", "p", "u1", "cfg-vol", &files)
+            .materialize_files("ns", "p", "u1", "cfg-vol", &files.clone().into())
             .await
             .expect("materialize")
         else {
@@ -3726,7 +4050,7 @@ mod teardown_tests {
             panic!("not a host dir");
         };
         let MountSource::Materialized(old_cfg) = m
-            .materialize_files("ns", "p", "uid-a", "cfg", &files)
+            .materialize_files("ns", "p", "uid-a", "cfg", &files.clone().into())
             .await
             .expect("materialize a")
         else {
@@ -3742,7 +4066,7 @@ mod teardown_tests {
             panic!("not a host dir");
         };
         let MountSource::Materialized(new_cfg) = m
-            .materialize_files("ns", "p", "uid-b", "cfg", &files)
+            .materialize_files("ns", "p", "uid-b", "cfg", &files.clone().into())
             .await
             .expect("materialize b")
         else {

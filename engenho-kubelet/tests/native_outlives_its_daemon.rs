@@ -273,7 +273,7 @@ async fn a_changed_spec_replaces_the_adopted_workload_and_an_unbound_one_is_stop
 
     let third = node.daemon("outlive");
     third
-        .release_unclaimed(&BTreeSet::from(["uid-1".to_string()]))
+        .release_unclaimed(&BTreeSet::from(["uid-1".to_string()]), &BTreeSet::new())
         .await
         .expect("release");
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -282,7 +282,7 @@ async fn a_changed_spec_replaces_the_adopted_workload_and_an_unbound_one_is_stop
         "a workload whose pod may still claim it keeps running"
     );
     third
-        .release_unclaimed(&BTreeSet::from(["uid-other".to_string()]))
+        .release_unclaimed(&BTreeSet::from(["uid-other".to_string()]), &BTreeSet::new())
         .await
         .expect("release");
     until("a workload no bound pod claims is stopped", || {

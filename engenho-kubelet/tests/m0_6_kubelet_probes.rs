@@ -716,10 +716,10 @@ async fn invalid_probe_skips_pod_never_a_fake_pass() {
     teardown(store, kubelet).await;
 }
 
-// ── 10 — grpc handler is a typed deferral (not a silent pass) ─────────────
+// ── 10 — a grpc probe is run like any other ──────────────────────────────
 
 #[tokio::test]
-async fn grpc_probe_is_unsupported_skips_pod() {
+async fn a_pod_with_a_grpc_probe_starts() {
     let store = boot_store("probes-grpc").await;
     let backend = Arc::new(FakeBackend::new());
     let net: Arc<dyn NetProber> = Arc::new(FakeNetProber::new());
@@ -731,13 +731,8 @@ async fn grpc_probe_is_unsupported_skips_pod() {
         "livenessProbe": { "grpc": { "port": 9000 }, "periodSeconds": 5 }
     });
     put_pod_container(&store, "p1", container, "Always").await;
-
-    let report = kubelet.tick().await.unwrap();
-    assert!(
-        report.report.objects_skipped >= 1,
-        "grpc probe → pod skipped (documented deferral)"
-    );
-    assert_eq!(count_starts(&backend.events().await), 0);
+    kubelet.tick().await.unwrap();
+    assert_eq!(count_starts(&backend.events().await), 1);
 
     teardown(store, kubelet).await;
 }

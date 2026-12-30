@@ -26,7 +26,14 @@ pub(crate) enum Next {
     Stop { failed: Vec<String> },
 }
 
-/// One container's `lifecycle.preStop`.
+/// When a hook runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum When {
+    PostStart,
+    PreStop,
+}
+
+/// One container's `lifecycle.preStop` or `lifecycle.postStart`.
 pub(crate) enum Hook {
     Sleep(Duration),
     Exec {
@@ -50,12 +57,17 @@ pub(crate) fn grace(pod: &Value) -> Option<Duration> {
 impl Hook {
     /// The hook of `container`, run as `container_id`; `None` when it has none.
     pub(crate) fn of(
+        when: When,
         container: &Value,
         container_id: &str,
         pod_ip: Option<&str>,
         within: Duration,
     ) -> Result<Option<Self>, String> {
-        let Some(hook) = container.pointer("/lifecycle/preStop") else {
+        let at = match when {
+            When::PostStart => "/lifecycle/postStart",
+            When::PreStop => "/lifecycle/preStop",
+        };
+        let Some(hook) = container.pointer(at) else {
             return Ok(None);
         };
         if hook.is_null() {
@@ -91,11 +103,13 @@ impl Hook {
                     timeout: within,
                 })))
             }
-            ProbeHandler::TcpSocket { .. } => Err("a preStop hook cannot be tcpSocket".into()),
+            ProbeHandler::TcpSocket { .. } | ProbeHandler::Grpc { .. } => {
+                Err("a hook is a command, a request or a sleep".into())
+            }
         }
     }
 
-    async fn run(
+    pub(crate) async fn run(
         self,
         backend: Arc<dyn ContainerRuntime>,
         net: Arc<dyn NetProber>,
