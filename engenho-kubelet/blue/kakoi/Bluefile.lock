@@ -6,7 +6,7 @@
     "name": "kakoi",
     "version": "0.1.0",
     "needs": {
-      "closed": "^0.1.0",
+      "network_enforced": "^0.1.0",
       "retsu": "^0.1.0"
     },
     "when": "anytime",

@@ -16,7 +16,7 @@ use crate::blue_worker::BlueWorker;
 pub use engenho_config::{NativeSeatbelt, NativeSecurity};
 
 const FILES: &[(&str, &str)] = &[
-    CLOSED_FILE,
+    NETWORK_FILE,
     ("kakoi/kakoi.b", include_str!("../blue/kakoi/kakoi.b")),
 ];
 const ENTRY: &str = "use(\"kakoi\")\n";
@@ -24,13 +24,15 @@ const ENTRY: &str = "use(\"kakoi\")\n";
 /// The pod annotation that grants root; its value is the reason.
 pub const GRANT_ANNOTATION: &str = "kakoi.pleme.io/root";
 
-/// Why a pod that asks to be closed may not start, as `kakoi` and `kidou` ask it.
-pub(crate) const CLOSED_FILE: (&str, &str) =
-    ("closed/closed.b", include_str!("../blue/closed/closed.b"));
+/// Why a pod that asks for its network to be enforced may not start, as `kakoi` and `kidou` ask it.
+pub(crate) const NETWORK_FILE: (&str, &str) = (
+    "network_enforced/network_enforced.b",
+    include_str!("../blue/network_enforced/network_enforced.b"),
+);
 
-/// The pod annotation by which a pod starts only where its network is held
-/// shut; its one value is `required`.
-pub const CLOSED_ANNOTATION: &str = "kakoi.pleme.io/closed";
+/// The pod annotation by which a pod starts only where its network is
+/// enforced; its one value is `enforce`.
+pub const NETWORK_ANNOTATION: &str = "kakoi.pleme.io/network";
 
 /// The pod annotation that carries the blue `access` value; it only narrows.
 pub const ACCESS_ANNOTATION: &str = "kakoi.pleme.io/access";
@@ -76,7 +78,7 @@ struct Facts<'a> {
     grant: Option<&'a str>,
     access: Option<serde_json::Value>,
     access_invalid: bool,
-    closed: Option<&'a str>,
+    network: Option<&'a str>,
     declared: Declared<'a>,
 }
 
@@ -348,7 +350,7 @@ impl Kakoi {
             grant: root_grant.as_deref(),
             access_invalid: matches!(parsed, Some(Err(_))),
             access: parsed.and_then(Result::ok),
-            closed: closed.as_deref(),
+            network: network.as_deref(),
             declared: Declared {
                 run_as_user: *run_as_user,
                 run_as_group: *run_as_group,

@@ -47,7 +47,7 @@ def waves()
         :airgap,
         "an environment is closed, proven closed, and told when it is not",
         "the same builder",
-        "the gap is opened on purpose in every way we know, and each one is told",
+        "a road is opened on purpose in every way we know, and each one is told",
         [:environment],
         []
       ],

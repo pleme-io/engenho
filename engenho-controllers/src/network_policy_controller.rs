@@ -22,7 +22,7 @@
 //! 1. **Translate + install.** `spec` → [`NetworkPolicyRule`]s → the
 //!    enforcer. This is the feature.
 //! 2. **Say which one happened.** If the enforcer's
-//!    [`PolicyDatapath`] is `Computed` — the darwin topology, where there is
+//!    [`DatapathInstall`] is `Computed` — the darwin topology, where there is
 //!    no kernel to install a filter into — the policy is annotated and an
 //!    event is emitted saying the traffic is unrestricted.
 //!
@@ -56,9 +56,10 @@ use crate::error::ControllerError;
 use crate::event_recorder::{EventRecord, EventSink, InvolvedObject, NullEventSink, Reason};
 use crate::meta::{ShapeError, object_mut};
 use crate::network_policy::{
-    Direction, NetworkPolicyEnforcer, NetworkPolicyRule, PeerSelector, PolicyDatapath, PortSpec,
+    Direction, NetworkPolicyEnforcer, NetworkPolicyRule, PeerSelector, PortSpec,
 };
 use crate::reads::{DeclaresReads, Reads, gvk};
+use crate::service_router::DatapathInstall;
 use crate::status::write_part;
 use crate::sweep::{ObjectOutcome, Sweep};
 
@@ -294,10 +295,10 @@ pub fn translate(policy: &Value) -> Vec<NetworkPolicyRule> {
 
 /// The annotation value for a datapath verdict.
 #[must_use]
-pub fn enforcement_value(datapath: PolicyDatapath) -> &'static str {
+pub fn enforcement_value(datapath: DatapathInstall) -> &'static str {
     match datapath {
-        PolicyDatapath::Computed => "Computed",
-        PolicyDatapath::Installed => "Installed",
+        DatapathInstall::Computed => "Computed",
+        DatapathInstall::Installed => "Installed",
     }
 }
 
@@ -307,7 +308,7 @@ pub fn enforcement_value(datapath: PolicyDatapath) -> &'static str {
 /// tick advances the store revision forever, which is the hot-loop class
 /// the node lease already hit once in this codebase.
 #[must_use]
-pub fn already_annotated(policy: &Value, datapath: PolicyDatapath) -> bool {
+pub fn already_annotated(policy: &Value, datapath: DatapathInstall) -> bool {
     policy
         .get("metadata")
         .and_then(|m| m.get("annotations"))
@@ -330,7 +331,7 @@ const ANNOTATIONS: &[&str] = &["metadata", "annotations"];
 /// holds the wrong JSON type. It used to `expect` here, and the panic took
 /// the controller task with it, so no policy after the malformed one was
 /// ever annotated.
-pub fn annotated(policy: &Value, datapath: PolicyDatapath) -> Result<Value, ShapeError> {
+pub fn annotated(policy: &Value, datapath: DatapathInstall) -> Result<Value, ShapeError> {
     let mut out = policy.clone();
     object_mut(&mut out, ANNOTATIONS)?.insert(
         ENFORCEMENT_ANNOTATION.to_string(),
@@ -401,7 +402,7 @@ impl NetworkPolicyController {
         key: &ResourceKey,
         policy: &Value,
         rules: &[NetworkPolicyRule],
-        datapath: PolicyDatapath,
+        datapath: DatapathInstall,
         now: &str,
     ) -> Result<ObjectOutcome, ControllerError> {
         let mut refused = false;
@@ -432,7 +433,7 @@ impl NetworkPolicyController {
         // so this does not spam one event per policy per tick. And only
         // when the annotation landed: a write that changed nothing
         // announced nothing.
-        if datapath == PolicyDatapath::Computed && effect.landed() {
+        if datapath == DatapathInstall::Computed && effect.landed() {
             let meta = policy.get("metadata");
             self.events
                 .record(EventRecord {
@@ -715,20 +716,20 @@ mod honesty_tests {
     #[test]
     fn the_annotation_records_the_verdict_and_is_idempotent() {
         let p = json!({ "metadata": { "name": "p" } });
-        assert!(!already_annotated(&p, PolicyDatapath::Computed));
-        let once = annotated(&p, PolicyDatapath::Computed).unwrap();
-        assert!(already_annotated(&once, PolicyDatapath::Computed));
+        assert!(!already_annotated(&p, DatapathInstall::Computed));
+        let once = annotated(&p, DatapathInstall::Computed).unwrap();
+        assert!(already_annotated(&once, DatapathInstall::Computed));
         // A rewrite every tick advances the store revision forever — the
         // hot-loop class the node lease already hit in this codebase.
-        assert_eq!(once, annotated(&once, PolicyDatapath::Computed).unwrap());
+        assert_eq!(once, annotated(&once, DatapathInstall::Computed).unwrap());
     }
 
     #[test]
     fn a_computed_annotation_does_not_satisfy_an_installed_check() {
         // The direction that matters: a policy that is NOT enforced must
         // never read as enforced.
-        let p = annotated(&json!({}), PolicyDatapath::Computed).unwrap();
-        assert!(!already_annotated(&p, PolicyDatapath::Installed));
+        let p = annotated(&json!({}), DatapathInstall::Computed).unwrap();
+        assert!(!already_annotated(&p, DatapathInstall::Installed));
     }
 
     #[test]
@@ -737,7 +738,7 @@ mod honesty_tests {
             "metadata": { "name": "p", "namespace": "ns",
                           "annotations": { "keep": "me" } }
         });
-        let out = annotated(&p, PolicyDatapath::Installed).unwrap();
+        let out = annotated(&p, DatapathInstall::Installed).unwrap();
         assert_eq!(out["metadata"]["name"], "p");
         assert_eq!(out["metadata"]["namespace"], "ns");
         assert_eq!(out["metadata"]["annotations"]["keep"], "me");
@@ -752,8 +753,8 @@ mod honesty_tests {
             json!({ "metadata": { "name": "p", "annotations": null } }),
             json!({ "metadata": null }),
         ] {
-            let out = annotated(&p, PolicyDatapath::Installed).unwrap();
-            assert!(already_annotated(&out, PolicyDatapath::Installed), "{p}");
+            let out = annotated(&p, DatapathInstall::Installed).unwrap();
+            assert!(already_annotated(&out, DatapathInstall::Installed), "{p}");
         }
     }
 
@@ -762,7 +763,7 @@ mod honesty_tests {
     fn a_wrong_shaped_annotations_field_is_an_error() {
         let p = json!({ "metadata": { "name": "p", "annotations": ["x"] } });
         assert_eq!(
-            annotated(&p, PolicyDatapath::Computed)
+            annotated(&p, DatapathInstall::Computed)
                 .unwrap_err()
                 .to_string(),
             "metadata.annotations is an array, expected an object"
@@ -806,11 +807,11 @@ mod honesty_tests {
                 Ok(vec![])
             }
         }
-        assert_eq!(Forgetful.datapath(), PolicyDatapath::Installed);
+        assert_eq!(Forgetful.datapath(), DatapathInstall::Installed);
         // And the test double, which installs nothing, says so.
         assert_eq!(
             crate::network_policy::FakeNetworkPolicyEnforcer::new().datapath(),
-            PolicyDatapath::Computed
+            DatapathInstall::Computed
         );
     }
 }

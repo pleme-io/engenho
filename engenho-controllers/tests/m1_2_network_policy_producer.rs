@@ -20,11 +20,11 @@ use engenho_controllers::controller::Controller;
 use engenho_controllers::event_recorder::{CollectingEventSink, Reason};
 use engenho_controllers::network_policy::{
     FakeNetworkPolicyEnforcer, NetworkPolicyEnforcer, NetworkPolicyError, NetworkPolicyRule,
-    PolicyDatapath,
 };
 use engenho_controllers::network_policy_controller::{
     ENFORCEMENT_ANNOTATION, NetworkPolicyController,
 };
+use engenho_controllers::service_router::DatapathInstall;
 use engenho_store::command::{Reason as CommandReason, ResourceCommand};
 use engenho_store::{InProcessRouter, ResourceKey, StoreMesh, default_config};
 
@@ -182,8 +182,8 @@ async fn a_failing_enforcer_still_leaves_the_verdict_on_the_object() {
         fn name(&self) -> &'static str {
             "broken"
         }
-        fn datapath(&self) -> PolicyDatapath {
-            PolicyDatapath::Computed
+        fn datapath(&self) -> DatapathInstall {
+            DatapathInstall::Computed
         }
         async fn upsert(&self, _r: &NetworkPolicyRule) -> Result<(), NetworkPolicyError> {
             Err(NetworkPolicyError::Backend("down".into()))

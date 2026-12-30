@@ -102,7 +102,7 @@ async fn an_environment_that_asks_for_what_is_not_built_gets_a_reason_and_nothin
         ("place", json!("machine")),
         ("place", json!("cloud")),
         ("airgap", json!(true)),
-        ("reaches", json!(["example.com"])),
+        ("egress", json!(["example.com"])),
         ("seed", json!("copied")),
     ] {
         let mut environment = declared(&json!({}));

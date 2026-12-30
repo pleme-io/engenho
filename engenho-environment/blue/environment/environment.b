@@ -156,7 +156,7 @@ def unmet(environment)
     "this maker has no hands for a #{place} yet"
   elsif field(spec, "airgap", false)
     "this maker can not close an airgap yet"
-  elsif length(field(spec, "reaches", [])) != 0
+  elsif length(field(spec, "egress", [])) != 0
     "this maker can not hold an environment to what it may reach yet"
   elsif field(spec, "seed", "nothing") != "nothing"
     "this maker can not begin with #{field(spec, "seed", "")} data yet"
@@ -533,7 +533,7 @@ def asked()
           "hours" => most_of("How long it may stand.")
         }
       },
-      "reaches" => list_of(
+      "egress" => list_of(
         text("A name or an address outside."),
         64,
         "What outside it may call. Nothing, unless it is said."
@@ -546,7 +546,7 @@ def asked()
       "whenDisturbed" => one_of(
         %w[tell stop remove],
         "tell",
-        "What follows when the gap was disturbed."
+        "What follows when the airgap was disturbed."
       )
     }
   )

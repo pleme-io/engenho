@@ -1,10 +1,10 @@
-//! Typed egress AST — every wire/config artifact engenho's controllers
+//! Typed emission AST — every wire/config artifact engenho's controllers
 //! and kubelet emit is built as a typed value and rendered through a
 //! single typed serializer, never `format!()`-of-syntax.
 //!
 //! Per the org-level ★★ TYPED EMISSION rule: `std::format!()` of YAML /
 //! INI / iptables / nginx / argv syntax is banned. The three allowed
-//! egress surfaces are:
+//! emission surfaces are:
 //!
 //! 1. **serde structs + `serde_norway`** for the Kubernetes-style CRDs
 //!    ([`CiliumNetworkPolicy`], [`TraefikIngressRoute`]). The struct
@@ -204,7 +204,7 @@ impl TraefikIngressRoute {
     /// Build an `IngressRoute` from its component parts.
     ///
     /// `match_rule` is the pre-computed Traefik match expression,
-    /// `tls_secret` selects HTTP (`web`, no `tls`) vs HTTPS
+    /// `tls_secret_name` selects HTTP (`web`, no `tls`) vs HTTPS
     /// (`websecure`, `tls.secretName`).
     #[must_use]
     pub fn new(
@@ -212,9 +212,9 @@ impl TraefikIngressRoute {
         match_rule: impl Into<String>,
         service: impl Into<String>,
         port: u16,
-        tls_secret: Option<String>,
+        tls_secret_name: Option<String>,
     ) -> Self {
-        let (entry_point, tls) = match tls_secret {
+        let (entry_point, tls) = match tls_secret_name {
             Some(secret_name) => ("websecure".to_string(), Some(TraefikTls { secret_name })),
             None => ("web".to_string(), None),
         };
@@ -298,7 +298,7 @@ pub struct NginxServerBlock {
     pub server_name: String,
     /// Optional TLS secret basename — emits `ssl_certificate` +
     /// `ssl_certificate_key` directives under `/etc/nginx/tls/`.
-    pub tls_secret: Option<String>,
+    pub tls_secret_name: Option<String>,
     /// The `location` matcher.
     pub location: NginxLocation,
     /// The upstream `proxy_pass` target.
@@ -314,7 +314,7 @@ impl Display for NginxServerBlock {
         writeln!(f, "server {{")?;
         writeln!(f, "    listen {};", self.listen)?;
         write!(f, "    server_name {};", self.server_name)?;
-        if let Some(secret) = &self.tls_secret {
+        if let Some(secret) = &self.tls_secret_name {
             write!(
                 f,
                 "\n    ssl_certificate     /etc/nginx/tls/{secret}.crt;\n    ssl_certificate_key /etc/nginx/tls/{secret}.key;"
@@ -873,7 +873,7 @@ mod tests {
         let block = NginxServerBlock {
             listen: "80".to_string(),
             server_name: "podinfo.example.com".to_string(),
-            tls_secret: None,
+            tls_secret_name: None,
             location: NginxLocation::Prefix("/".to_string()),
             proxy_pass: NginxUpstream {
                 host: "podinfo".to_string(),
@@ -894,7 +894,7 @@ mod tests {
         let block = NginxServerBlock {
             listen: "443 ssl".to_string(),
             server_name: "x".to_string(),
-            tls_secret: Some("podinfo-tls".to_string()),
+            tls_secret_name: Some("podinfo-tls".to_string()),
             location: NginxLocation::Prefix("/".to_string()),
             proxy_pass: NginxUpstream {
                 host: "podinfo".to_string(),

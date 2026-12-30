@@ -6,7 +6,7 @@ Secure is what a pod gets by saying nothing: a non-root account, no new privileg
     default_uid #=> 65532
 """
 
-use("closed", [:reason])
+use("network_enforced", [:reason])
 use("retsu", %i[last without])
 
 @doc """
@@ -1449,11 +1449,11 @@ def enclose(facts_text)
     refusal(facts)
   end
   outside = outside_range(field(facts, "declared", {}))
-  unclosed = reason(field(facts, "closed", nil), open_reason(facts))
+  unenforced = reason(field(facts, "network", nil), open_reason(facts))
   if outside != nil
     verdict_text(outside, [nil, nil], false, [])
-  elsif unclosed != nil
-    verdict_text(unclosed, [nil, nil], false, [])
+  elsif unenforced != nil
+    verdict_text(unenforced, [nil, nil], false, [])
   elsif mode == "off"
     verdict_text(nil, declared_only(facts), false, [], facts)
   elsif seatbelt_held?(facts)
@@ -1629,7 +1629,7 @@ def enforced(extra)
     "mode" => field(extra, "mode", "enforce"),
     "can_enforce" => extra["can_enforce"] != false,
     "runtime_gate" => field(extra, "runtime_gate", false),
-    "closed" => field(extra, "closed", nil),
+    "network" => field(extra, "network", nil),
     "declared" => field(extra, "declared", {}),
     "volumes" => field(extra, "volumes", []),
     "access" => field(extra, "access", nil),
@@ -1641,34 +1641,34 @@ def enforced(extra)
   }
 end
 
-test "a pod that asks to be closed starts only where its network is held shut"
+test "a pod that asks for its network to be enforced starts only where it is"
   shut = {"effects" => ["clock"]}
-  held = answer(enforced({"closed" => "required", "access" => shut}))
+  held = answer(enforced({"network" => "enforce", "access" => shut}))
   assert held.refused.nil?
   assert last(held.namespaces) == "net"
   open = [
-    [{"closed" => "required"}, "no network policy"],
+    [{"network" => "enforce"}, "no network policy"],
     [
-      {"closed" => "required", "access" => shut, "mode" => "off"},
+      {"network" => "enforce", "access" => shut, "mode" => "off"},
       "native_security is off"
     ],
     [
-      {"closed" => "required", "access" => shut, "mode" => "audit"},
+      {"network" => "enforce", "access" => shut, "mode" => "audit"},
       "native_security is audit"
     ],
     [
-      {"closed" => "required", "access" => shut, "can_enforce" => false},
+      {"network" => "enforce", "access" => shut, "can_enforce" => false},
       "cannot enclose"
     ],
     [
-      {"closed" => "required", "access" => shut, "grant" => "why"},
+      {"network" => "enforce", "access" => shut, "grant" => "why"},
       "root grant"
     ],
     [
-      {"closed" => "required", "access" => shut, "runtime_gate" => true},
+      {"network" => "enforce", "access" => shut, "runtime_gate" => true},
       "container runtime"
     ],
-    [{"closed" => "please", "access" => shut}, "takes the value required"]
+    [{"network" => "please", "access" => shut}, "takes the value enforce"]
   ]
   assert every?(
     (row) -> contains?(answer(enforced(row[0])).refused, row[1]),
@@ -1676,14 +1676,14 @@ test "a pod that asks to be closed starts only where its network is held shut"
   )
 end
 
-test "a pod that does not ask to be closed runs where nothing holds its network"
+test "a pod that does not ask runs where nothing enforces its network"
   assert answer(enforced({})).refused.nil?
   assert answer(enforced({"mode" => "off"})).refused.nil?
   assert answer(enforced({"runtime_gate" => true})).refused.nil?
 end
 
-test "a Mac that holds a pod's network holds a pod that asks to be closed"
-  asks = {"closed" => "required", "access" => {"effects" => ["clock"]}}
+test "a Mac that holds a pod's network runs a pod that asks for it to be enforced"
+  asks = {"network" => "enforce", "access" => {"effects" => ["clock"]}}
   assert answer(on_a_mac("declared", asks)).refused.nil?
   assert contains?(answer(on_a_mac("off", asks)).refused, "cannot enclose")
 end
@@ -2418,7 +2418,7 @@ def on_a_mac(held, extra)
   {
     "mode" => field(extra, "mode", "enforce"),
     "can_enforce" => false,
-    "closed" => field(extra, "closed", nil),
+    "network" => field(extra, "network", nil),
     "seatbelt" => {"held" => held, "ready" => field(extra, "ready", true)},
     "volumes" => field(extra, "volumes", []),
     "read_only_volumes" => field(extra, "read_only_volumes", []),

@@ -1,7 +1,7 @@
 @moduledoc """
 shiyou/environment: whole environments, brought up from one declaration by an engenho that already runs. A controller in a pod decides in blue what comes next and has it done; the same steps make a namespace, a machine on the same host, or a system in a cloud. This is how a system is first tried in a cloud: an engenho that is already trusted raises it, watches it, and takes it down.
 
-An environment may be airgapped. Then it is closed by the way it is made, proven closed before anything starts in it, and tried for as long as it lives; a gap that is disturbed is told.
+An environment may be airgapped. Then it is closed by the way it is made, proven closed before anything starts in it, and tried for as long as it lives; one that is disturbed is told.
 
 A namespace is raised and taken down today; a machine, a cloud and the airgap are not built. Each row names the promise that holds it, or the debt in `shiyou/scale` that will.
 
@@ -48,7 +48,7 @@ def declaration()
         "an environment that would pass its most is refused before it starts"
       ],
       [
-        :reaches,
+        :egress,
         "what outside it may call, one row each",
         "nothing",
         "what a network policy forbids does not pass"
@@ -61,7 +61,7 @@ def declaration()
       ],
       [
         :when_disturbed,
-        "what follows after a disturbed gap was told: nothing more, stop, or remove",
+        "what follows after a disturbed airgap was told: nothing more, stop, or remove",
         "nothing more",
         "a disturbed airgap is told and what was tried in it stops counting"
       ]
@@ -140,7 +140,7 @@ def states()
       ],
       [
         :proving,
-        "the gap is tried, then what it holds starts and says it is ready",
+        "the airgap is tried, then what it holds starts and says it is ready",
         "30m",
         %i[ready disturbed removing],
         :removing
@@ -154,7 +154,7 @@ def states()
       ],
       [
         :disturbed,
-        "the gap opened or nobody could say it was closed; told, and never ready again",
+        "a road was open or nobody could say it was shut; told, and never ready again",
         "its declared time",
         [:removing],
         :removing
@@ -187,7 +187,7 @@ def rests()
 end
 
 @doc """
-airgap: the five parts of a gap, in order. The first is what keeps it; the others are how we know. A try proves only the places it tried, so no number of tries stands in for the first.
+airgap: the five parts of an airgap, in order. The first is what keeps it; the others are how we know. A try proves only the places it tried, so no number of tries stands in for the first.
 
     map((a) -> a[:name], airgap) #=> [:closed, :proven, :watched, :told, :kept]
 """
@@ -304,7 +304,7 @@ def shows()
       ],
       [:enter, "how to reach it, by reference; never a key"],
       [
-        :gap,
+        :airgap,
         "off, or the last good try, the number of the rules then, and the roads tried"
       ],
       [:disturbed, "the first road that was open, from which side, and when"],
@@ -493,7 +493,7 @@ def made_of()
       [
         "the alarm",
         "events, conditions and numbers that any watcher reads",
-        "one number for each environment that says its gap holds, and an alarm on its absence too"
+        "one number for each environment that says its airgap holds, and an alarm on its absence too"
       ],
       [
         "the record",
@@ -553,7 +553,7 @@ def faults()
       [
         "a rule is taken away and put back between two tries",
         "it is told, by the number of the rules",
-        "a gap that opened and shut between two tries is told"
+        "a road that opened and shut between two tries is told"
       ],
       [
         "a second interface is put into a pod or a machine",
@@ -572,8 +572,8 @@ def faults()
       ],
       [
         "the watcher is stopped",
-        "it is told like an open gap",
-        "a watcher that falls silent is told like a gap that opened"
+        "it is told like an open road",
+        "a watcher that falls silent is told like a road that opened"
       ],
       [
         "a file is carried in with another hash",
@@ -619,7 +619,7 @@ def road()
       ],
       [
         :shut,
-        "the same, airgapped, and then the gap is opened on purpose",
+        "the same, airgapped, and then a road is opened on purpose",
         "the alarm is told, and the result stops counting",
         false,
         "a disturbed airgap is told and what was tried in it stops counting"
@@ -650,7 +650,7 @@ limits: what an airgap here does not say.
 def limits()
   [
     "a try proves the roads that were tried, at the time they were tried; between two tries the number of the rules is what is trusted",
-    "whoever holds the host holds the gap: a host that lies about its rules is found only by a try from another machine",
+    "whoever holds the host holds the airgap: a host that lies about its rules is found only by a try from another machine",
     "it is about networks; what leaves by timing, by a shared processor or by a person is not seen",
     "a simulated cloud says our steps are right; only a real one says the cloud does what we believe"
   ]
@@ -669,7 +669,7 @@ end
 test "an airgap is off and nothing outside is reached until somebody says so"
   starts = (n) -> first(filter((d) -> d[:name] == n, declaration))[:starts_as]
   assert starts(:airgap) == "off"
-  assert starts(:reaches) == "nothing"
+  assert starts(:egress) == "nothing"
 end
 
 test "one try must answer or the others mean nothing"

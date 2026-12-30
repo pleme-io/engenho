@@ -287,8 +287,8 @@ def promises()
       ],
       [
         :judgement,
-        "a pod that asks to be closed does not start where it cannot be",
-        "A node that holds no network policy says so and runs the pod. One that carries `kakoi.pleme.io/closed` starts only where its network is held shut, whatever the node enforces otherwise."
+        "a pod that asks for its network to be enforced does not start where it is not",
+        "A node that holds no network policy says so and runs the pod. One that carries `kakoi.pleme.io/network` starts only where its network is enforced, whatever the node enforces otherwise."
       ],
       [
         :judgement,

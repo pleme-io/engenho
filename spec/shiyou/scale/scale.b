@@ -932,7 +932,7 @@ def owed()
       [
         :environment,
         "a try that could not have succeeded proves nothing",
-        "Something inside must answer first, and each try is shown to succeed where the gap was left open.",
+        "Something inside must answer first, and each try is shown to succeed where the road was left open.",
         ["nothing starts behind an airgap until the closing is proven"]
       ],
       [
@@ -943,20 +943,20 @@ def owed()
       ],
       [
         :environment,
-        "a gap that opened and shut between two tries is told",
+        "a road that opened and shut between two tries is told",
         "The rules have a number that rises when they change, and a try reads it too.",
         ["an airgap is tried from inside and outside for as long as it lives"]
       ],
       [
         :environment,
         "a disturbed airgap is told and what was tried in it stops counting",
-        "The alarm names the road, the side and the time. It is never ready again, even if the gap closes.",
-        ["a gap that opened and shut between two tries is told"]
+        "The alarm names the road, the side and the time. It is never ready again, even if the road is shut again.",
+        ["a road that opened and shut between two tries is told"]
       ],
       [
         :environment,
-        "a watcher that falls silent is told like a gap that opened",
-        "No answer is not a closed gap.",
+        "a watcher that falls silent is told like a road that opened",
+        "No answer is not a shut road.",
         ["an airgap is tried from inside and outside for as long as it lives"]
       ],
       [
@@ -971,7 +971,7 @@ def owed()
         "What was declared, tried and seen is one signed chain; a row that was changed or left out shows.",
         [
           "a disturbed airgap is told and what was tried in it stops counting",
-          "a watcher that falls silent is told like a gap that opened"
+          "a watcher that falls silent is told like a road that opened"
         ]
       ],
       [
@@ -1418,7 +1418,7 @@ def decided()
     "this spec is about the engenho system; the clusters that run today are not weighed in it",
     "a tie between systems is negotiated and proven once, then proven again and watched for as long as it lasts; by default it wears away",
     "a cloud is first tried from an engenho that already runs: a controller on it raises whole environments, with its decisions in blue and our own Rust under them",
-    "an environment may be airgapped by its declaration: closed, proven closed, and an alarm when the gap is ever disturbed",
+    "an environment may be airgapped by its declaration: closed, proven closed, and an alarm when that is ever disturbed",
     "what environments are is written in this spec before any of it is built"
   ]
 end
@@ -1436,7 +1436,7 @@ def questions()
       against: "an app in a namespace is quicker, but tries no inception"
     },
     {
-      asks: "what follows when a gap is disturbed",
+      asks: "what follows when an airgap is disturbed",
       built_as: "it is told, nothing in it counts any more, and it is left standing to be looked at",
       against: "stopping or removing it at once is safer, and loses what would explain it"
     }

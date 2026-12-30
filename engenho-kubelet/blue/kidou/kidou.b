@@ -6,7 +6,7 @@ Rust hands each word the facts as JSON text and applies the JSON verdict; no wor
     restart_delay_ms(2) #=> 800
 """
 
-use("closed", [:reason])
+use("network_enforced", [:reason])
 
 @doc """
 access_annotation: The pod annotation that carries the service's rendered access declaration, as JSON.
@@ -384,7 +384,7 @@ def admit(facts_text)
   refused = if untrue != nil
     untrue
   else
-    reason(field(facts, "closed", nil), open_reason(access))
+    reason(field(facts, "network", nil), open_reason(access))
   end
   if refused.nil?
     json_stringify(

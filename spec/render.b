@@ -596,7 +596,7 @@ def environments()
     ),
     section(
       "The airgap",
-      "Off until it is asked for. The first part keeps the gap; the others are how we know."
+      "Off until it is asked for. The first part keeps it; the others are how we know."
     ),
     table(
       %w[part does catches],

@@ -76,12 +76,12 @@ fn declares_nothing(c: &Confinement) -> bool {
 
 fn refusal(
     mode: NativeSecurity,
-    asks_closed: bool,
+    asks_network_enforced: bool,
     verdict: Option<Result<Verdict, String>>,
 ) -> Option<String> {
     match (verdict?, mode) {
         (Ok(verdict), _) => verdict.refused,
-        (Err(_), NativeSecurity::Off | NativeSecurity::Audit) if !asks_closed => None,
+        (Err(_), NativeSecurity::Off | NativeSecurity::Audit) if !asks_network_enforced => None,
         (Err(why), _) => Some(format!("the kakoi program did not answer: {why}")),
     }
 }
@@ -169,7 +169,7 @@ impl ContainerRuntime for EnclosureGate {
     async fn start(&self, spec: &ContainerSpec) -> Result<ContainerStatus, KubeletError> {
         if let Some(why) = refusal(
             self.mode,
-            spec.confinement.closed.is_some(),
+            spec.confinement.network.is_some(),
             self.verdict(spec).await,
         ) {
             return Err(KubeletError::Backend(format!(
@@ -239,9 +239,9 @@ mod tests {
     }
 
     /// The mode a node is in lets a pod run that it cannot hold; a pod that
-    /// asks to be closed is the one that is never let through.
+    /// asks for its network to be enforced is the one that is never let through.
     #[tokio::test]
-    async fn a_pod_that_asks_to_be_closed_does_not_start_where_it_cannot_be() {
+    async fn a_pod_that_asks_for_its_network_to_be_enforced_does_not_start_where_it_is_not() {
         for mode in [
             NativeSecurity::Off,
             NativeSecurity::Audit,
@@ -254,24 +254,27 @@ mod tests {
                 .expect("asks nothing");
             assert_eq!(started(&fake).await, 1);
             let asks = serde_json::json!({
-                "metadata": {"annotations": {crate::kakoi::CLOSED_ANNOTATION: "required"}}
+                "metadata": {"annotations": {crate::kakoi::NETWORK_ANNOTATION: "enforce"}}
             });
             let shown = gate
                 .start(&spec(plain.inheriting_pod(&asks)))
                 .await
                 .expect_err("refused")
                 .to_string();
-            assert!(shown.contains(crate::kakoi::CLOSED_ANNOTATION), "{shown}");
+            assert!(shown.contains(crate::kakoi::NETWORK_ANNOTATION), "{shown}");
             assert_eq!(started(&fake).await, 1, "it never reached the runtime");
         }
-        for (mode, asks_closed, refused) in [
+        for (mode, asks_network_enforced, refused) in [
             (NativeSecurity::Off, true, true),
             (NativeSecurity::Audit, true, true),
             (NativeSecurity::Audit, false, false),
             (NativeSecurity::Enforce, false, true),
         ] {
             let silent = Some(Err("no answer".to_string()));
-            assert_eq!(refusal(mode, asks_closed, silent).is_some(), refused);
+            assert_eq!(
+                refusal(mode, asks_network_enforced, silent).is_some(),
+                refused
+            );
         }
     }
 
