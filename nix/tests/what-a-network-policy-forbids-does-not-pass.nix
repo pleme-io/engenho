@@ -165,7 +165,7 @@ pkgs.testers.runNixOSTest {
     def told():
         for m in (ant, bee):
             print(m.execute("iptables -S; ip route; journalctl -u engenho-daemon.service --no-pager -n 120")[1])
-        print(ant.execute(K + "get pods,netpol -A -o yaml")[1])
+        print(ant.execute(K + "get nodes,pods,netpol -A -o yaml")[1])
 
     def until(machine, command):
         try:

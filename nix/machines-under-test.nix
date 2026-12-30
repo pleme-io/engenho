@@ -85,7 +85,7 @@ rec {
   # The first of `members` forms it.
   memberOf = { system, members, name, nodes, shared ? { } }: {
     networking.firewall.enable = false;
-    environment.systemPackages = [ pkgs.kubectl ];
+    environment.systemPackages = [ pkgs.kubectl pkgs.iptables ];
     systemd.tmpfiles.rules = [
       "d /var/lib/shared-ca 0700 root root -"
       "C /var/lib/shared-ca/ca.crt 0600 root root - ${ca}/ca.crt"
