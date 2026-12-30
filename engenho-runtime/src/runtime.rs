@@ -4532,7 +4532,15 @@ impl Parts {
             // rest of the drain.
             Driver::Namespace => self.watch(
                 driver,
-                NamespaceController::new(store.clone(), ns()).with_ends(self.boot.namespace_ends),
+                NamespaceController::new(store.clone(), ns())
+                    .with_ends(self.boot.namespace_ends)
+                    .with_root_ca(
+                        crate::membership::ca_cert_pem(&self.boot)
+                            .map_err(
+                                |e| warn!(error = %e, "no cluster CA; no namespace is given one"),
+                            )
+                            .ok(),
+                    ),
             ),
             // A claim in use by a pod carries kubernetes.io/pvc-protection and is
             // not removed while in use; a Bound PV whose claim is gone goes

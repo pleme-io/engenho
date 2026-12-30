@@ -89,6 +89,10 @@ fn is_over(ns: &Value, now: SystemTime) -> bool {
 /// The account a pod runs under when it names none.
 const DEFAULT_ACCOUNT: &str = "default";
 
+/// Where a pod finds the certificate the API server's own is signed with.
+const ROOT_CA: &str = "kube-root-ca.crt";
+const ROOT_CA_SAYS: &str = "Contains a CA bundle that can be used to verify the kube-apiserver when using internal endpoints such as the internal service IP or kubernetes.default.svc. No other usage is guaranteed across distributions of Kubernetes clusters.";
+
 /// The typed catalog-reflection surface: every served NAMESPACED kind,
 /// from [`RESOURCE_CATALOG`] where `namespaced == true`. The cascade
 /// iterates this mechanically — adding a namespaced kind to the catalog
@@ -106,6 +110,7 @@ pub struct NamespaceController {
     #[allow(dead_code)]
     namespace: Option<String>,
     ends: NamespaceEnds,
+    root_ca: Option<String>,
 }
 
 impl NamespaceController {
@@ -115,7 +120,15 @@ impl NamespaceController {
             store,
             namespace,
             ends: NamespaceEnds::Kept,
+            root_ca: None,
         }
+    }
+
+    /// The certificate every namespace is given; `None` gives none.
+    #[must_use]
+    pub fn with_root_ca(mut self, pem: Option<String>) -> Self {
+        self.root_ca = pem;
+        self
     }
 
     /// What follows when the time on a namespace has passed.
@@ -220,6 +233,40 @@ impl NamespaceController {
         Ok(())
     }
 
+    /// Give a living namespace the certificate its pods check the API server
+    /// with, and put it right when somebody changes or deletes it.
+    async fn keep_root_ca(
+        &self,
+        ns_name: &str,
+        report: &mut ReconcileReport,
+    ) -> Result<(), ControllerError> {
+        let Some(pem) = &self.root_ca else {
+            return Ok(());
+        };
+        let key = ResourceKey::namespaced("", "v1", "ConfigMap", ns_name, ROOT_CA);
+        let data = serde_json::json!({ "ca.crt": pem });
+        let mut kept = match self.store.get(&key).await {
+            Some(held) if held["data"] == data => return Ok(()),
+            Some(held) => held,
+            None => serde_json::json!({
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {
+                    "name": ROOT_CA,
+                    "namespace": ns_name,
+                    "annotations": { "kubernetes.io/description": ROOT_CA_SAYS },
+                },
+            }),
+        };
+        kept["data"] = data;
+        let out = self
+            .store
+            .propose(ResourceCommand::put(key, kept, Reason::Controller))
+            .await?;
+        report.record(Effect::of(out.op));
+        Ok(())
+    }
+
     /// Sweep one Terminating namespace: delete every namespaced object in
     /// it, set `status.phase = Terminating`, and — when empty — clear the
     /// `kubernetes` finalizer (which removes the namespace via the store's
@@ -241,22 +288,39 @@ impl NamespaceController {
         // the cascade would never drain it.
         let deletion_ts = engenho_types::time::now_rfc3339_utc();
 
-        // 1. status.phase = Terminating (idempotent via write_status_cas).
+        // 1. What is left in it, across every served namespaced kind,
+        //    CRD-served kinds included.
+        let mut left: Vec<(ServedKind, Vec<(ResourceKey, Value)>)> = Vec::new();
+        for kind in self.served_namespaced().await {
+            let objects = self
+                .store
+                .list(&kind.group, &kind.version, &kind.kind, Some(ns_name))
+                .await;
+            if !objects.is_empty() {
+                left.push((kind, objects));
+            }
+        }
+        let remaining: usize = left.iter().map(|(_, objects)| objects.len()).sum();
+
+        // 2. The phase, and what it waits for.
         let ns_key = ResourceKey::cluster_scoped("", "v1", "Namespace", ns_name);
-        let desired_status = serde_json::json!({ "phase": "Terminating" });
+        let mut desired_status = serde_json::json!({ "phase": "Terminating" });
+        if remaining > 0 {
+            desired_status["conditions"] = conditions(ns_obj, &left, &deletion_ts);
+        }
         let status = write_status_cas(&self.store, &ns_key, ns_obj, &desired_status).await?;
         report.record(status.effect());
 
-        // 2. Delete every namespaced object in this namespace across all
-        //    served namespaced kinds, CRD-served kinds included.
-        let mut remaining = 0usize;
-        for d in self.served_namespaced().await {
-            let objs = self
-                .store
-                .list(&d.group, &d.version, &d.kind, Some(ns_name))
-                .await;
-            for (key, value) in objs {
-                remaining += 1;
+        // 3. The pods go first, so that none of them runs on without the
+        //    policies and the settings it was given; the rest follows when no
+        //    pod is left (upstream's OrderedNamespaceDeletion).
+        let of_pods = |kind: &ServedKind| kind.group.is_empty() && kind.kind == "Pod";
+        let pods_left = left.iter().any(|(kind, _)| of_pods(kind));
+        for (_, objects) in left
+            .into_iter()
+            .filter(|(kind, _)| !pods_left || of_pods(kind))
+        {
+            for (key, value) in objects {
                 // Already Terminating: its delete was accepted and its own
                 // finalizers hold it. Deleting it again is the store's
                 // NoOp, one Raft entry per tick for as long as the finalizer
@@ -291,7 +355,7 @@ impl NamespaceController {
             }
         }
 
-        // 3. If the namespace is now EMPTY of namespaced objects, clear the
+        // 4. If the namespace is now EMPTY of namespaced objects, clear the
         //    kubernetes finalizer so the namespace itself is removed. We use
         //    the LIVE listed-this-tick `remaining` count; a non-zero count
         //    means we re-tick (WatchDriver fallback) until drained.
@@ -337,6 +401,92 @@ impl NamespaceController {
     }
 }
 
+/// What upstream says of a namespace that ends: that everything in it could
+/// be found and deleted, and what it still waits for.
+fn conditions(ns: &Value, left: &[(ServedKind, Vec<(ResourceKey, Value)>)], now: &str) -> Value {
+    let named = |kind: &ServedKind| match kind.group.as_str() {
+        "" => kind.kind.to_lowercase(),
+        group => format!("{}.{group}", kind.kind.to_lowercase()),
+    };
+    let mut resources: Vec<String> = left
+        .iter()
+        .map(|(kind, objects)| format!("{} has {} resource instances", named(kind), objects.len()))
+        .collect();
+    resources.sort();
+    let mut holds: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for (_, object) in left.iter().flat_map(|(_, objects)| objects) {
+        for finalizer in object["metadata"]["finalizers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            *holds.entry(finalizer).or_default() += 1;
+        }
+    }
+    let holds: Vec<String> = holds
+        .into_iter()
+        .map(|(finalizer, n)| format!("{finalizer} in {n} resource instances"))
+        .collect();
+    let mut told = vec![
+        (
+            "NamespaceDeletionDiscoveryFailure",
+            "False",
+            "ResourcesDiscovered",
+            "All resources successfully discovered".to_string(),
+        ),
+        (
+            "NamespaceDeletionGroupVersionParsingFailure",
+            "False",
+            "ParsedGroupVersions",
+            "All legacy kube types successfully parsed".to_string(),
+        ),
+        (
+            "NamespaceDeletionContentFailure",
+            "False",
+            "ContentDeleted",
+            "All content successfully deleted, may be waiting on finalization".to_string(),
+        ),
+        (
+            "NamespaceContentRemaining",
+            "True",
+            "SomeResourcesRemain",
+            format!("Some resources are remaining: {}", resources.join(", ")),
+        ),
+    ];
+    if holds.is_empty() {
+        told.push((
+            "NamespaceFinalizersRemaining",
+            "False",
+            "ContentHasNoFinalizers",
+            "All content-preserving finalizers finished".to_string(),
+        ));
+    } else {
+        told.push((
+            "NamespaceFinalizersRemaining",
+            "True",
+            "SomeFinalizersRemain",
+            format!(
+                "Some content in the namespace has finalizers remaining: {}",
+                holds.join(", ")
+            ),
+        ));
+    }
+    let held = ns["status"]["conditions"].as_array();
+    told.into_iter()
+        .map(|(kind, status, reason, message)| {
+            let since = held
+                .into_iter()
+                .flatten()
+                .find(|c| c["type"] == kind && c["status"] == status)
+                .and_then(|c| c["lastTransitionTime"].as_str())
+                .unwrap_or(now);
+            serde_json::json!({ "type": kind, "status": status, "reason": reason,
+                "message": message, "lastTransitionTime": since })
+        })
+        .collect()
+}
+
 /// The cascade lists every served namespaced kind, CRD-served kinds it
 /// cannot name ahead of time included, so every event wakes it (as
 /// [`crate::gc::GcController`]). A child's deletion then wakes it, so a
@@ -368,6 +518,7 @@ impl Controller for NamespaceController {
                     continue;
                 }
                 self.keep_default_account(&key.name, &mut report).await?;
+                self.keep_root_ca(&key.name, &mut report).await?;
                 continue;
             }
             // Only act on Terminating namespaces that still hold the
@@ -452,6 +603,39 @@ mod tests {
             keeps.tick().await.unwrap();
         }
         assert_eq!(left().await, ["later", "open", "unread"]);
+    }
+
+    #[tokio::test]
+    async fn every_namespace_holds_the_certificate_its_pods_check_the_api_server_with() {
+        let store = test_store().await;
+        let ns = json!({ "kind": "Namespace", "apiVersion": "v1", "metadata": { "name": "live" } });
+        put(
+            &store,
+            ResourceKey::cluster_scoped("", "v1", "Namespace", "live"),
+            ns,
+        )
+        .await;
+        let key = ResourceKey::namespaced("", "v1", "ConfigMap", "live", ROOT_CA);
+        let controller =
+            NamespaceController::new(store.clone(), None).with_root_ca(Some("PEM".into()));
+        controller.tick().await.unwrap();
+        assert_eq!(store.get(&key).await.unwrap()["data"]["ca.crt"], "PEM");
+
+        let changed = json!({ "kind": "ConfigMap", "apiVersion": "v1",
+            "metadata": { "name": ROOT_CA, "namespace": "live" }, "data": { "ca.crt": "other" } });
+        put(&store, key.clone(), changed).await;
+        controller.tick().await.unwrap();
+        assert_eq!(
+            store.get(&key).await.unwrap()["data"],
+            json!({ "ca.crt": "PEM" })
+        );
+
+        store
+            .propose(ResourceCommand::delete(key.clone(), Reason::Operator))
+            .await
+            .unwrap();
+        controller.tick().await.unwrap();
+        assert!(store.get(&key).await.is_some());
     }
 
     #[test]

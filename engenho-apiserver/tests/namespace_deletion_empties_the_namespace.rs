@@ -213,16 +213,14 @@ async fn deleting_a_namespace_deletes_every_object_in_it_first_and_honours_their
     controller.tick().await.expect("sweep");
     assert!(
         store
-            .get(&namespaced("", "Secret", "environment-seed"))
-            .await
-            .is_none()
-    );
-    assert!(
-        store
             .get(&namespaced("", "Pod", "database-schema-0"))
             .await
             .is_none()
     );
+    let seed = namespaced("", "Secret", "environment-seed");
+    assert!(store.get(&seed).await.is_some(), "the pods go first");
+    controller.tick().await.expect("sweep");
+    assert!(store.get(&seed).await.is_none());
     let widget = store
         .get(&namespaced("example.com", "Widget", "release"))
         .await
