@@ -472,6 +472,12 @@
         tools = [ (pkgsFor system).nix-eval-jobs ];
       };
 
+      conformanceApp = system: (bluePkgsFor system).blueApp {
+        name = "conformance";
+        program = ./tools/conformance.b;
+        tools = [ (pkgsFor system).nix ];
+      };
+
       specPrograms = { spec-check = "check.b"; spec-render = "render.b"; };
       specPath = "${bidama-tsukiawase}/bidamas:${./spec}";
       specApp = system: name: program:
@@ -556,6 +562,7 @@
         }) specPrograms // {
           flake-eval = { type = "app"; program = "${flakeEvalApp system}/bin/flake-eval"; };
           gate = { type = "app"; program = "${gateApp system}/bin/gate"; };
+          conformance = { type = "app"; program = "${conformanceApp system}/bin/conformance"; };
         });
         checks = lib.genAttrs mcpSystems (system: {
           cri-tool = (pkgsFor system).runCommand "engenho-cri-tool-tests" { } ''
@@ -564,10 +571,21 @@
           gate-tool = (pkgsFor system).runCommand "engenho-gate-tests" { } ''
             ${(bluePkgsFor system).blue-with-bidamas}/bin/blue test ${./tools/gate.b} > $out
           '';
+          conformance-tool = (pkgsFor system).runCommand "engenho-conformance-tests" { } ''
+            ${(bluePkgsFor system).blue-with-bidamas}/bin/blue test ${./tools/conformance.b} > $out
+          '';
           flake-eval-tool = (pkgsFor system).runCommand "engenho-flake-eval-tests" { } ''
             ${(bluePkgsFor system).blue-with-bidamas}/bin/blue test ${./tools/flake_eval.b} > $out
           '';
         });
+      }
+
+      {
+        packages.x86_64-linux.conformance-run = import ./nix/conformance/run.nix {
+          pkgs = pkgsFor "x86_64-linux";
+          module = self.nixosModules.engenho;
+          package = self.packages.x86_64-linux.default;
+        };
       }
 
       {
@@ -628,6 +646,11 @@
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
           };
+          conformance = (pkgsFor system).runCommand "engenho-conformance-kept" { } ''
+            export ENGENHO_CONFORMANCE_PASSING=${./docs/conformance/passing.txt}
+            ${(bluePkgsFor system).blue-with-bidamas}/bin/blue run --quiet ${./tools/conformance.b} \
+              check ${self.packages.${system}.conformance-run} | tee $out
+          '';
           cri-vm = import ./nix/tests/cri-vm.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
