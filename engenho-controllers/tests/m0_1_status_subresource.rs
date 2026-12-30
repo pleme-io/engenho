@@ -379,7 +379,7 @@ async fn statefulset_status_reflects_ordinal_pods() {
         json!({
             "kind": "StatefulSet", "apiVersion": "apps/v1",
             "metadata": {"name": "db"},
-            "spec": {"replicas": 3,
+            "spec": {"replicas": 3, "podManagementPolicy": "Parallel",
                      "template": {"metadata": {"labels": {"app": "db"}}, "spec": {}}}
         }),
     )

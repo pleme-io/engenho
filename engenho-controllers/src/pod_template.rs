@@ -43,13 +43,10 @@
 //!
 //! Tier, stated plainly: SOUND but INCOMPLETE, and the soundness rests on
 //! one list. Some pairs upstream calls equal still compare unequal here —
-//! `hostNetwork: false` vs absent, a `Quantity` of `"1"` vs `"1000m"`, a
-//! defaulted vs an undefaulted template. Such a pair rolls out, exactly as
-//! it did under the hash, so nothing regresses. The defaulted-vs-undefaulted
-//! case is the one that matters: it is closed only when the `apps/v1`
-//! template-defaulting arm lands AND the same pod-spec defaulter runs inside
-//! [`NormalizedTemplate::of`] on both sides, because a stored `ReplicaSet`
-//! template is never re-defaulted. A map field missing from [`MAP_FIELDS`]
+//! `hostNetwork: false` vs absent, a `Quantity` of `"1"` vs `"1000m"`. Such a
+//! pair rolls out, exactly as it did under the hash. A template that states a
+//! default and one that leaves it out are the same: both lose it here
+//! ([`engenho_types::defaulting::said`]). A map field missing from [`MAP_FIELDS`]
 //! would have its `null` ENTRIES dropped — a false "equal" only for a map
 //! value that is `null`, which T4.4 rejects at the border (422).
 
@@ -85,6 +82,7 @@ impl NormalizedTemplate {
         {
             labels.remove(POD_TEMPLATE_HASH_LABEL);
         }
+        let mut t = engenho_types::defaulting::said(&t);
         normalize(None, &mut t);
         Self(t)
     }
@@ -330,8 +328,12 @@ mod tests {
         without_source["spec"]["volumes"] = json!([{"name": "scratch"}]);
         assert!(!same(&with_source, &without_source));
 
+        // A pod's own `securityContext` is `{}` by default, a container's is
+        // not there.
         let mut sc = web();
         sc["spec"]["securityContext"] = json!({});
+        assert!(same(&web(), &sc));
+        sc["spec"]["containers"][0]["securityContext"] = json!({});
         assert!(!same(&web(), &sc));
     }
 

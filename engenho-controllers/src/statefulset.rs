@@ -19,15 +19,16 @@
 //! the same volume claims + (with R13 wiring) the same persistent
 //! volume.
 //!
-//! ## Updates (`spec.updateStrategy`)
+//! ## Order and updates
 //!
-//!   5. every pod is stamped with its template revision
-//!      ([`crate::rollout`]); a `Failed` ordinal is deleted and recreated;
-//!   6. under `RollingUpdate` (the default, as upstream) the highest
-//!      out-of-date ordinal at or above `partition` is deleted, one at a
-//!      time, the next only once every ordinal above it is current and
-//!      Ready; under `OnDelete` nothing is replaced by the controller.
+//!   5. unless `podManagementPolicy` is `Parallel`, one pod is made at a time,
+//!      once every one below it is ready, and one goes at a time, the highest;
+//!   6. every pod says which revision of the template it is from
+//!      ([`crate::revisions`]); under `RollingUpdate` the highest out-of-date
+//!      pod at or above `partition` is replaced, the next one once it is ready;
+//!      a pod below the partition is made from the revision before.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -41,13 +42,16 @@ use tracing::{debug, info};
 
 use crate::error::ControllerError;
 use crate::event_recorder::Reason as EventReason;
+use crate::label_selector::LabelSelector;
 use crate::meta::ObjectMeta;
 use crate::meta::{REPLICAS, ShapeError, array_mut};
 use crate::owned_children::{OwnedChildrenReconciler, ParentGvk, ReconcileDelta};
 use crate::owned_children::{TEMPLATE, pod_from_template};
 use crate::owner::{OwnerReference, owner_ref_for};
 use crate::reads::gvk;
-use crate::rollout::{TemplateRevision, UpdateStrategy, pod_is_failed};
+use crate::rollout::{
+    CONTROLLER_REVISION_HASH_LABEL, TemplateRevision, UpdateStrategy, pod_is_failed,
+};
 use crate::status::pod_is_ready;
 use crate::sweep::{Sweep, impl_sweep_event_sink};
 use engenho_types::kind::GroupVersionKind;
@@ -259,76 +263,123 @@ impl StatefulSetController {
         format!("{template_name}-{sts_name}-{ordinal}")
     }
 
-    /// The pods to delete for an update this pass.
-    fn update_deletions<'o>(
-        sts_name: &str,
-        desired: usize,
-        owned: &'o [(ResourceKey, Value)],
-        revision: Option<&TemplateRevision>,
-        strategy: UpdateStrategy,
-    ) -> Vec<&'o ResourceKey> {
-        let mut out = Vec::new();
-        // ── ★ A FAILED ORDINAL IS RECREATED ────────────────────────────────
-        // Upstream deletes a pod in phase `Failed` and recreates it under the
-        // same ordinal, from the current template. engenho kept it: the
-        // ordinal was held by name. A native pod whose closure is gone fails
-        // as `ImageUnavailable`, so this is what frees an ordinal the rollout
-        // below would otherwise wait on forever (upstream waits on an
-        // unhealthy pod, and so does this).
-        let by_ordinal: std::collections::BTreeMap<usize, &(ResourceKey, Value)> = owned
+    /// What to do with the pods this pass, as upstream's `updateStatefulSet`
+    /// decides it. Each ordinal is made only when every one below it is ready,
+    /// and goes only when it is the highest and nothing below it is broken,
+    /// unless the set asks for `Parallel`; an update takes the highest pod that
+    /// is out of date and waits for its replacement.
+    fn step(sts: &Value, desired: usize, owned: &[(ResourceKey, Value)]) -> Vec<Step> {
+        let name = sts.name().unwrap_or_default();
+        let in_order = sts["spec"]["podManagementPolicy"] != "Parallel";
+        let by_ordinal: BTreeMap<usize, &(ResourceKey, Value)> = owned
             .iter()
-            .filter_map(|kv| Self::ordinal_of(&kv.0.name, sts_name).map(|o| (o, kv)))
+            .filter_map(|kv| Self::ordinal_of(&kv.0.name, name).map(|o| (o, kv)))
             .collect();
-        let mut deleted: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
-        for (&ord, &kv) in &by_ordinal {
-            let (pod_key, pod) = kv;
-            if ord < desired && !pod.is_terminating() && pod_is_failed(pod) {
+        let healthy = |pod: &Value| pod_is_ready(pod) && !pod.is_terminating();
+        let first_broken = by_ordinal
+            .iter()
+            .find(|(_, (_, pod))| !healthy(pod))
+            .map(|(at, _)| *at);
+        let mut steps = Vec::new();
+        for ordinal in 0..desired {
+            match by_ordinal.get(&ordinal) {
+                None => {
+                    steps.push(Step::Make(ordinal));
+                    if in_order {
+                        return steps;
+                    }
+                }
+                Some((key, pod)) => {
+                    if pod_is_over(pod) && !pod.is_terminating() {
+                        steps.push(Step::End(key.clone()));
+                        if in_order {
+                            return steps;
+                        }
+                    } else if in_order && !healthy(pod) {
+                        // An update may still take a pod that can never start.
+                        steps.extend(Self::update(sts, desired, &by_ordinal, true));
+                        return steps;
+                    }
+                }
+            }
+        }
+        for (ordinal, (key, pod)) in by_ordinal.iter().rev() {
+            if *ordinal < desired {
+                break;
+            }
+            if in_order {
+                let broken_below = first_broken.is_some_and(|at| at != *ordinal);
+                if !pod.is_terminating() && (healthy(pod) || !broken_below) {
+                    steps.push(Step::End(key.clone()));
+                }
+                return steps;
+            }
+            steps.push(Step::End(key.clone()));
+        }
+        if steps.is_empty() {
+            steps.extend(Self::update(sts, desired, &by_ordinal, false));
+        }
+        steps
+    }
+
+    /// The pod an update replaces now: the highest one at or above the
+    /// partition that is out of date, once every one above it is ready. With
+    /// `broken_alone`, only one that is not ready itself.
+    fn update(
+        sts: &Value,
+        desired: usize,
+        by_ordinal: &BTreeMap<usize, &(ResourceKey, Value)>,
+        broken_alone: bool,
+    ) -> Option<Step> {
+        let revision = TemplateRevision::of(sts)?;
+        let Ok(UpdateStrategy::RollingUpdate { partition, .. }) = UpdateStrategy::of(sts) else {
+            return None;
+        };
+        let floor = (partition as usize).min(desired);
+        for ordinal in (floor..desired).rev() {
+            let (key, pod) = by_ordinal.get(&ordinal)?;
+            if pod.is_terminating() {
+                return None;
+            }
+            if !revision.is_current(pod) {
+                if broken_alone && pod_is_ready(pod) {
+                    return None;
+                }
                 info!(
-                    sts = sts_name,
-                    pod = %pod_key.label(),
-                    "deleting failed pod so its ordinal is recreated"
+                    pod = %key.label(),
+                    from = TemplateRevision::of_pod(pod).unwrap_or("<none>"),
+                    to = revision.as_str(),
+                    "rolling update: replacing out-of-date pod"
                 );
-                out.push(&kv.0);
-                deleted.insert(ord);
+                return Some(Step::End(key.clone()));
+            }
+            if !pod_is_ready(pod) {
+                return None;
             }
         }
+        None
+    }
 
-        // ── ★ ROLLING UPDATE ───────────────────────────────────────────────
-        // Upstream's `updateStatefulSet` for `RollingUpdate`: from the highest
-        // ordinal down to `partition`, delete the first pod not built from the
-        // current revision and stop; stop too at the first pod that is not
-        // Ready (or is still going), so exactly one ordinal is ever down for
-        // an update. `OnDelete` replaces only what something else deleted.
-        if let (Some(rev), UpdateStrategy::RollingUpdate { partition, .. }) = (revision, strategy)
-            && deleted.is_empty()
-        {
-            let floor = (partition as usize).min(desired);
-            for ord in (floor..desired).rev() {
-                let Some(&kv) = by_ordinal.get(&ord) else {
-                    break; // being created: wait for it
-                };
-                let (pod_key, pod) = kv;
-                if pod.is_terminating() {
-                    break;
-                }
-                if !rev.is_current(pod) {
-                    info!(
-                        sts = sts_name,
-                        pod = %pod_key.label(),
-                        from = TemplateRevision::of_pod(pod).unwrap_or("<none>"),
-                        to = rev.as_str(),
-                        "rolling update: replacing out-of-date pod"
-                    );
-                    out.push(&kv.0);
-                    break;
-                }
-                if !pod_is_ready(pod) {
-                    break;
-                }
-            }
+    /// `sts` as it was at the revision its pods are still on, for an ordinal
+    /// the partition keeps there; `None` where the pod is made from the
+    /// template of now.
+    fn as_it_was(
+        sts: &Value,
+        ordinal: usize,
+        kept: &[(ResourceKey, Value)],
+    ) -> Option<(String, Value)> {
+        let partition = sts
+            .pointer("/spec/updateStrategy/rollingUpdate/partition")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())?;
+        if ordinal >= partition || sts["spec"]["updateStrategy"]["type"] == "OnDelete" {
+            return None;
         }
-
-        out
+        let current = sts["status"]["currentRevision"].as_str()?;
+        let (_, revision) = kept.iter().find(|(key, _)| key.name == current)?;
+        let mut before = sts.clone();
+        before["spec"]["template"] = crate::revisions::template_in(revision)?;
+        Some((current.to_string(), before))
     }
 
     /// Extract the ordinal from "{sts}-{n}". Returns None for
@@ -351,6 +402,11 @@ impl OwnedChildrenReconciler for StatefulSetController {
         ParentGvk::new("apps", "v1", "StatefulSet", "apps/v1")
     }
 
+    fn claims(&self, sts: &Value) -> Option<LabelSelector> {
+        let read = LabelSelector::read(sts.pointer("/spec/selector")?);
+        (read != LabelSelector::default()).then_some(read)
+    }
+
     fn child_kinds(&self) -> &'static [GroupVersionKind] {
         const CHILD_KINDS: &[GroupVersionKind] = &[gvk("", "v1", "Pod")];
         CHILD_KINDS
@@ -360,7 +416,10 @@ impl OwnedChildrenReconciler for StatefulSetController {
     /// claim deleted out from under a replica is recreated on the event,
     /// not a fallback interval later.
     fn also_reads(&self) -> &'static [GroupVersionKind] {
-        const ALSO: &[GroupVersionKind] = &[gvk("", "v1", "PersistentVolumeClaim")];
+        const ALSO: &[GroupVersionKind] = &[
+            gvk("", "v1", "PersistentVolumeClaim"),
+            gvk("apps", "v1", "ControllerRevision"),
+        ];
         ALSO
     }
 
@@ -394,18 +453,9 @@ impl OwnedChildrenReconciler for StatefulSetController {
         };
         // A strategy engenho cannot read refuses THIS StatefulSet (an Event
         // on it), before anything is created or deleted for it.
-        let strategy = UpdateStrategy::of(sts_value)?;
+        UpdateStrategy::of(sts_value)?;
         let revision = TemplateRevision::of(sts_value);
         let pod_ns = crate::owned_children::child_namespace(sts_value, self.namespace.as_deref());
-
-        // Every owned pod, Terminating ones included: an ordinal is an
-        // identity, and a Terminating `{sts}-{n}` still holds it until its
-        // finalizers clear (upstream waits too). Deleting a Terminating pod
-        // again on scale-down is left out by the blanket (I3).
-        let existing_ordinals: std::collections::BTreeSet<usize> = owned
-            .iter()
-            .filter_map(|(k, _)| Self::ordinal_of(&k.name, sts_name))
-            .collect();
 
         let mut commands = Vec::new();
 
@@ -452,18 +502,51 @@ impl OwnedChildrenReconciler for StatefulSetController {
             }
         }
 
-        // Create missing ordinals 0..desired.
-        for ordinal in 0..desired {
-            if existing_ordinals.contains(&ordinal) {
-                continue;
-            }
-            let Some((pod_name, mut pod)) = Self::build_pod(sts_value, ordinal, owner_ref.clone())?
+        let kept = match sts_value.uid() {
+            Some(uid) => crate::revisions::of(&self.store, &pod_ns, uid).await,
+            None => Vec::new(),
+        };
+        if let Some(rev) = &revision {
+            let used = owned
+                .iter()
+                .filter_map(|(_, pod)| TemplateRevision::of_pod(pod))
+                .chain(sts_value["status"]["currentRevision"].as_str())
+                .map(String::from)
+                .collect();
+            commands.extend(crate::revisions::settle(
+                sts_value, &owner_ref, rev, &kept, &used,
+            ));
+        }
+
+        for step in Self::step(sts_value, desired, owned) {
+            let ordinal = match step {
+                Step::Make(ordinal) => ordinal,
+                Step::End(key) => {
+                    debug!(sts = sts_name, pod = %key.label(), "ending ordered pod");
+                    commands.push(ResourceCommand::delete(key, Reason::Controller));
+                    continue;
+                }
+            };
+            let before = Self::as_it_was(sts_value, ordinal, &kept);
+            let from = before.as_ref().map_or(sts_value, |(_, sts)| sts);
+            let Some((pod_name, mut pod)) = Self::build_pod(from, ordinal, owner_ref.clone())?
             else {
                 continue;
             };
-            if let Some(rev) = &revision {
-                rev.stamp(&mut pod, None).map_err(|e| e.under(TEMPLATE))?;
+            let label = before.as_ref().map(|(name, _)| name.clone()).or_else(|| {
+                revision
+                    .as_ref()
+                    .map(|rev| crate::revisions::name_of(sts_name, rev))
+            });
+            let labels = crate::owned_children::template_object_mut(&mut pod, POD_LABELS)?;
+            if let Some(label) = label {
+                labels.insert(CONTROLLER_REVISION_HASH_LABEL.into(), json!(label));
             }
+            labels.insert("statefulset.kubernetes.io/pod-name".into(), json!(pod_name));
+            labels.insert(
+                "apps.kubernetes.io/pod-index".into(),
+                json!(ordinal.to_string()),
+            );
             let pod_key = ResourceKey::namespaced("", "v1", "Pod", &pod_ns, &pod_name);
             debug!(sts = sts_name, ordinal, "creating ordered pod");
             commands.push(ResourceCommand::Put {
@@ -474,23 +557,6 @@ impl OwnedChildrenReconciler for StatefulSetController {
             });
         }
 
-        // Scale-down: remove pods with ordinal >= desired.
-        for (pod_key, _) in owned {
-            if let Some(ord) = Self::ordinal_of(&pod_key.name, sts_name)
-                && ord >= desired
-            {
-                debug!(sts = sts_name, pod = %pod_key.label(), "scaling down ordered pod");
-                commands.push(ResourceCommand::delete(pod_key.clone(), Reason::Controller));
-            }
-        }
-
-        // Failed ordinals, then the rolling update (see `update_deletions`).
-        commands.extend(
-            Self::update_deletions(sts_name, desired, owned, revision.as_ref(), strategy)
-                .into_iter()
-                .map(|k| ResourceCommand::delete(k.clone(), Reason::Controller)),
-        );
-
         Ok(ReconcileDelta::from_commands(commands))
     }
 
@@ -500,34 +566,77 @@ impl OwnedChildrenReconciler for StatefulSetController {
         owned_now: &[(ResourceKey, Value)],
         observed_generation: i64,
     ) -> Option<Value> {
-        // Computed from the LIVE owned pods after the reconcile.
-        // `replicas` = owned pod count; `readyReplicas`/`availableReplicas`
-        // = ready owned pods; `updatedReplicas` = pods built from the current
-        // template revision, which `updateRevision` names.
-        let replicas = i64::try_from(owned_now.len()).unwrap_or(i64::MAX);
-        let ready = i64::try_from(owned_now.iter().filter(|(_, p)| pod_is_ready(p)).count())
-            .unwrap_or(i64::MAX);
-        let revision = TemplateRevision::of(sts_value);
-        let updated = revision.as_ref().map_or(replicas, |rev| {
-            i64::try_from(owned_now.iter().filter(|(_, p)| rev.is_current(p)).count())
-                .unwrap_or(i64::MAX)
+        let count = |of: &dyn Fn(&Value) -> bool| {
+            i64::try_from(owned_now.iter().filter(|(_, p)| of(p)).count()).unwrap_or(i64::MAX)
+        };
+        let replicas = count(&|p| !pod_is_over(p));
+        let ready = count(&|p| pod_is_ready(p) && !p.is_terminating());
+        let wait = sts_value["spec"]["minReadySeconds"].as_u64().unwrap_or(0);
+        let available = count(&|p| {
+            pod_is_ready(p) && !p.is_terminating() && (wait == 0 || ready_for(p) >= Some(wait))
         });
         let mut status = json!({
             "replicas": replicas,
             "readyReplicas": ready,
-            "availableReplicas": ready,
-            "updatedReplicas": updated,
-            "currentReplicas": replicas,
+            "availableReplicas": available,
             "observedGeneration": observed_generation,
+            "collisionCount": 0,
         });
-        if let Some(rev) = revision {
-            status["updateRevision"] = Value::from(rev.as_str());
+        if let (Some(rev), Some(name)) = (TemplateRevision::of(sts_value), sts_value.name()) {
+            let update = crate::revisions::name_of(name, &rev);
+            let updated = count(&|p| rev.is_current(p) && !p.is_terminating());
+            let rolls = !matches!(UpdateStrategy::of(sts_value), Ok(UpdateStrategy::OnDelete));
+            let all_there = REPLICAS.read(sts_value).is_ok_and(|n| n == replicas)
+                && updated == replicas
+                && ready == replicas;
+            let was = sts_value["status"]["currentRevision"]
+                .as_str()
+                .filter(|was| !was.is_empty());
+            let current = match was {
+                Some(was) if !(rolls && all_there) => was.to_string(),
+                _ => update.clone(),
+            };
+            let on_current = if current == update {
+                updated
+            } else {
+                count(&|p| {
+                    TemplateRevision::of_pod(p) == Some(current.as_str()) && !p.is_terminating()
+                })
+            };
+            status["currentReplicas"] = json!(on_current);
+            status["updatedReplicas"] = json!(updated);
+            status["currentRevision"] = json!(current);
+            status["updateRevision"] = json!(update);
         }
         Some(crate::status::omit_zeros(
             status,
             &["readyReplicas", "updatedReplicas", "currentReplicas"],
         ))
     }
+}
+
+/// One change to the pods of a set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Step {
+    Make(usize),
+    End(ResourceKey),
+}
+
+const POD_LABELS: &[&str] = &["metadata", "labels"];
+
+fn pod_is_over(pod: &Value) -> bool {
+    pod_is_failed(pod) || pod.pointer("/status/phase").and_then(Value::as_str) == Some("Succeeded")
+}
+
+/// For how many seconds a pod has been ready.
+fn ready_for(pod: &Value) -> Option<u64> {
+    let since = pod
+        .pointer("/status/conditions")?
+        .as_array()?
+        .iter()
+        .find(|c| c["type"] == "Ready" && c["status"] == "True")?["lastTransitionTime"]
+        .as_str()?;
+    engenho_types::time::age_since_rfc3339(since).map(|age| age.as_secs())
 }
 
 #[cfg(test)]
@@ -554,6 +663,65 @@ mod tests {
         assert_eq!(StatefulSetController::ordinal_of("web", "web"), None);
         assert_eq!(StatefulSetController::ordinal_of("other-1", "web"), None);
         assert_eq!(StatefulSetController::ordinal_of("web-abc", "web"), None);
+    }
+
+    fn set(policy: &str, image: &str, partition: u64) -> Value {
+        json!({ "metadata": { "name": "web", "namespace": "n", "uid": "u" }, "spec": {
+            "podManagementPolicy": policy,
+            "updateStrategy": { "type": "RollingUpdate", "rollingUpdate": { "partition": partition } },
+            "template": { "spec": { "containers": [{ "name": "c", "image": image }] } } } })
+    }
+
+    fn member(of: &Value, ordinal: usize, ready: bool) -> (ResourceKey, Value) {
+        let name = format!("web-{ordinal}");
+        let revision = TemplateRevision::of(of).unwrap();
+        let status = if ready { "True" } else { "False" };
+        (
+            ResourceKey::namespaced("", "v1", "Pod", "n", &name),
+            json!({ "metadata": { "name": name, "labels": {
+                    CONTROLLER_REVISION_HASH_LABEL: crate::revisions::name_of("web", &revision) } },
+                "status": { "phase": "Running",
+                    "conditions": [{ "type": "Ready", "status": status }] } }),
+        )
+    }
+
+    fn told(steps: &[Step]) -> Vec<String> {
+        steps
+            .iter()
+            .map(|step| match step {
+                Step::Make(ordinal) => format!("+{ordinal}"),
+                Step::End(key) => format!("-{}", key.name),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pods_come_in_order_and_go_in_order_and_wait_for_one_that_is_broken() {
+        let sts = set("OrderedReady", "a:1", 0);
+        let step = |desired, owned: &[_]| told(&StatefulSetController::step(&sts, desired, owned));
+        assert_eq!(step(3, &[]), ["+0"]);
+        assert!(step(3, &[member(&sts, 0, false)]).is_empty());
+        assert_eq!(step(3, &[member(&sts, 0, true)]), ["+1"]);
+        let three = |ready: [bool; 3]| [0, 1, 2].map(|at| member(&sts, at, ready[at]));
+        assert_eq!(step(0, &three([true; 3])), ["-web-2"]);
+        assert!(step(0, &three([false, true, false])).is_empty());
+        assert_eq!(step(0, &three([true, true, false])), ["-web-2"]);
+        let parallel = set("Parallel", "a:1", 0);
+        assert_eq!(
+            told(&StatefulSetController::step(&parallel, 2, &[])),
+            ["+0", "+1"]
+        );
+    }
+
+    #[test]
+    fn an_update_goes_from_the_highest_down_to_the_partition() {
+        let (before, after) = (set("OrderedReady", "a:1", 1), set("OrderedReady", "a:2", 1));
+        let step = |owned: &[_]| told(&StatefulSetController::step(&after, 3, owned));
+        let old = |at| member(&before, at, true);
+        assert_eq!(step(&[old(0), old(1), old(2)]), ["-web-2"]);
+        assert!(step(&[old(0), old(1), member(&after, 2, false)]).is_empty());
+        assert_eq!(step(&[old(0), old(1), member(&after, 2, true)]), ["-web-1"]);
+        assert!(step(&[old(0), member(&after, 1, true), member(&after, 2, true)]).is_empty());
     }
 
     #[test]
@@ -764,6 +932,7 @@ mod tests {
                     "metadata": {"name": name, "namespace": ns},
                     "spec": {
                         "replicas": replicas,
+                        "podManagementPolicy": "Parallel",
                         "template": {
                             "metadata": {"labels": {"app": name}},
                             "spec": {"containers": [{"name": "c", "image": "img"}]}

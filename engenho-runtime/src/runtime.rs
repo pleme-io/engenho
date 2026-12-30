@@ -4547,9 +4547,14 @@ impl Parts {
             ),
             Driver::ReplicaSet => self.watch(
                 driver,
-                ReplicaSetController::new(store.clone(), ns())
-                    .with_event_sink(events())
-                    .with_admission(admission()),
+                engenho_controllers::replicaset::Replicators::new(
+                    ReplicaSetController::new(store.clone(), ns())
+                        .with_event_sink(events())
+                        .with_admission(admission()),
+                    ReplicaSetController::of_controllers(store.clone(), ns())
+                        .with_event_sink(events())
+                        .with_admission(admission()),
+                ),
             ),
             Driver::StatefulSet => self.watch(
                 driver,

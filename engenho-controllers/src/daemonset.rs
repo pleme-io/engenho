@@ -62,6 +62,7 @@ use tracing::{debug, info};
 
 use crate::error::ControllerError;
 use crate::event_recorder::Reason as EventReason;
+use crate::label_selector::LabelSelector;
 use crate::meta::{ObjectMeta, ShapeError};
 use crate::owned_children::{
     OwnedChildrenReconciler, ParentGvk, ReconcileDelta, live_children, pod_from_template,
@@ -235,9 +236,17 @@ impl OwnedChildrenReconciler for DaemonSetController {
         CHILD_KINDS
     }
 
+    fn claims(&self, ds: &Value) -> Option<LabelSelector> {
+        let read = LabelSelector::read(ds.pointer("/spec/selector")?);
+        (read != LabelSelector::default()).then_some(read)
+    }
+
     /// The Nodes it places one pod on each of.
     fn also_reads(&self) -> &'static [GroupVersionKind] {
-        const ALSO: &[GroupVersionKind] = &[gvk("", "v1", "Node")];
+        const ALSO: &[GroupVersionKind] = &[
+            gvk("", "v1", "Node"),
+            gvk("apps", "v1", "ControllerRevision"),
+        ];
         ALSO
     }
 
@@ -301,6 +310,17 @@ impl OwnedChildrenReconciler for DaemonSetController {
             .collect();
 
         let mut commands = Vec::new();
+        if let (Some(rev), Some(uid)) = (&revision, ds_value.uid()) {
+            let kept = crate::revisions::of(&self.store, &pod_ns, uid).await;
+            let used = owned
+                .iter()
+                .filter_map(|(_, pod)| TemplateRevision::of_pod(pod))
+                .map(|hash| [ds_name, "-", hash].concat())
+                .collect();
+            commands.extend(crate::revisions::settle(
+                ds_value, &owner_ref, rev, &kept, &used,
+            ));
+        }
         let mut deleting: std::collections::BTreeSet<&ResourceKey> =
             std::collections::BTreeSet::new();
 

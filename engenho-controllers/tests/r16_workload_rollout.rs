@@ -102,7 +102,7 @@ fn statefulset(image: &str, replicas: i64, strategy: Option<Value>) -> Value {
     let mut sts = json!({
         "kind": "StatefulSet", "apiVersion": "apps/v1",
         "metadata": {"name": "db", "namespace": "default"},
-        "spec": {"replicas": replicas, "template": {
+        "spec": {"replicas": replicas, "podManagementPolicy": "Parallel", "template": {
             "metadata": {"labels": {"app": "db"}},
             "spec": {"containers": [{"name": "c", "image": image}]}
         }}

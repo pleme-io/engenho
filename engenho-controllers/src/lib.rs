@@ -102,6 +102,7 @@ pub mod pvc_protection;
 pub mod reads;
 pub mod replicaset;
 pub mod resource_quota;
+pub mod revisions;
 pub mod roceiro;
 pub mod rollout;
 pub mod runtime;

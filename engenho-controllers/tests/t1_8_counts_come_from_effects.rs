@@ -194,7 +194,7 @@ async fn a_backend_removal_that_failed_is_not_a_change() {
 /// `ReconcileReport::objects_changed`: the field itself, the one increment
 /// in `record` (which reads an `Effect`), and the sweep conversion (whose
 /// count is of `Changed(Landed)` outcomes).
-const ALLOWED: [(&str, &str); 3] = [
+const ALLOWED: [(&str, &str); 4] = [
     (
         "engenho-controllers/src/controller.rs",
         "pub objects_changed: usize,",
@@ -202,6 +202,10 @@ const ALLOWED: [(&str, &str); 3] = [
     (
         "engenho-controllers/src/controller.rs",
         "Effect::Written(_) => self.objects_changed += 1,",
+    ),
+    (
+        "engenho-controllers/src/controller.rs",
+        "self.objects_changed += other.objects_changed;",
     ),
     (
         "engenho-controllers/src/sweep.rs",

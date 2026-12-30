@@ -75,7 +75,12 @@ impl TemplateRevision {
     /// label was not.
     #[must_use]
     pub fn is_current(&self, pod: &Value) -> bool {
-        Self::of_pod(pod) == Some(self.0.as_str())
+        // A StatefulSet's pod names the whole revision, as upstream's do.
+        Self::of_pod(pod).is_some_and(|label| {
+            label
+                .strip_suffix(self.0.as_str())
+                .is_some_and(|before| before.is_empty() || before.ends_with('-'))
+        })
     }
 
     /// The label value.

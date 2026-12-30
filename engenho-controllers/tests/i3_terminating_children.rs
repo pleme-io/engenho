@@ -144,7 +144,7 @@ fn statefulset(name: &str, replicas: i64) -> Value {
     json!({
         "kind": "StatefulSet", "apiVersion": "apps/v1",
         "metadata": {"name": name, "namespace": "default"},
-        "spec": {"replicas": replicas, "template": template(name)}
+        "spec": {"replicas": replicas, "podManagementPolicy": "Parallel", "template": template(name)}
     })
 }
 
@@ -348,13 +348,15 @@ async fn a_daemonset_does_not_delete_its_terminating_pod_again() {
 /// A parent deleted and recreated under the same name while its old child
 /// waits on a finalizer. The recreated parent wants the same child name;
 /// the Terminating child keeps it, untouched, until the finalizer clears,
-/// and then the new parent creates its own.
+/// and then the new parent creates its own. One whose children are named by
+/// number does not wait: it takes the next name, `beside`.
 async fn a_held_name_is_never_overwritten<C: Controller>(
     store: &StoreMesh,
     c: &C,
     parent: &ResourceKey,
     parent_value: Value,
     child: &ResourceKey,
+    beside: Option<&ResourceKey>,
 ) {
     put(store, parent, parent_value.clone()).await;
     c.tick().await.unwrap();
@@ -382,12 +384,14 @@ async fn a_held_name_is_never_overwritten<C: Controller>(
         child.label()
     );
 
-    release(store, child).await;
-    c.tick().await.unwrap();
+    if beside.is_none() {
+        release(store, child).await;
+        c.tick().await.unwrap();
+    }
     let fresh = store
-        .get(child)
+        .get(beside.unwrap_or(child))
         .await
-        .expect("created once the name is free");
+        .expect("created under a name that is free");
     assert!(is_owned_by(&fresh, &reborn), "{fresh}");
     assert!(!fresh.is_terminating(), "{fresh}");
 }
@@ -402,6 +406,7 @@ async fn a_replicaset_never_overwrites_a_terminating_pod() {
         &rs_key("web"),
         replicaset("web", 1),
         &pod("default", "web-0"),
+        Some(&pod("default", "web-1")),
     )
     .await;
 }
@@ -416,6 +421,7 @@ async fn a_statefulset_never_overwrites_a_terminating_pod() {
         &ResourceKey::namespaced("apps", "v1", "StatefulSet", "default", "db"),
         statefulset("db", 1),
         &pod("default", "db-0"),
+        None,
     )
     .await;
 }
@@ -431,6 +437,7 @@ async fn a_daemonset_never_overwrites_a_terminating_pod() {
         &ResourceKey::namespaced("apps", "v1", "DaemonSet", "default", "agent"),
         daemonset("agent"),
         &pod("default", "agent-node-a"),
+        None,
     )
     .await;
 }
@@ -445,6 +452,7 @@ async fn a_job_never_overwrites_a_terminating_pod() {
         &ResourceKey::namespaced("batch", "v1", "Job", "default", "pi"),
         job("pi"),
         &pod("default", "pi-0"),
+        Some(&pod("default", "pi-1")),
     )
     .await;
 }
@@ -473,7 +481,7 @@ async fn a_deployment_never_overwrites_a_terminating_replicaset() {
         .await
         .unwrap();
 
-    a_held_name_is_never_overwritten(&store, &c, &parent, deployment("api"), child).await;
+    a_held_name_is_never_overwritten(&store, &c, &parent, deployment("api"), child, None).await;
 }
 
 // ── raw controllers: cronjob, namespace, gc ──────────────────────────────
@@ -540,8 +548,8 @@ async fn a_cronjob_replace_does_not_delete_a_terminating_job_again() {
     assert_eq!(store.get(&old).await.unwrap(), terminating);
     assert_eq!(
         store.last_applied_index().await - before,
-        2,
-        "two entries: the new Job and the CronJob's status, no second delete"
+        3,
+        "three entries: the new Job, the CronJob's schedule and its active Jobs, no second delete"
     );
 }
 

@@ -27,14 +27,16 @@ use engenho_store::{
 };
 use serde_json::{Value, json};
 
+use crate::controller::{Controller, ReconcileOutcome, ReconcileResult};
 use crate::error::ControllerError;
 use crate::event_recorder::Reason as EventReason;
+use crate::label_selector::LabelSelector;
 use crate::meta::{ObjectMeta, REPLICAS, ShapeError};
 use crate::owned_children::{
     OwnedChildrenReconciler, ParentGvk, ReconcileDelta, live_children, pod_from_template,
 };
 use crate::owner::{OwnerReference, owner_ref_for};
-use crate::reads::gvk;
+use crate::reads::{DeclaresReads, Reads, gvk};
 use crate::rollout::{FailedPodBackoff, pod_is_failed};
 use crate::status::pod_is_ready;
 use crate::sweep::{Sweep, impl_sweep_event_sink};
@@ -60,7 +62,11 @@ pub struct ReplicaSetController {
     clock: Arc<dyn Clock>,
     /// How soon the failed pods of one set may be replaced again.
     failed_backoff: FailedPodBackoff,
+    parent: ParentGvk,
 }
+
+const OF_SETS: ParentGvk = ParentGvk::new("apps", "v1", "ReplicaSet", "apps/v1");
+const OF_CONTROLLERS: ParentGvk = ParentGvk::new("", "v1", "ReplicationController", "v1");
 
 impl_sweep_event_sink!(ReplicaSetController);
 crate::sweep::impl_admission!(ReplicaSetController);
@@ -74,6 +80,18 @@ impl ReplicaSetController {
             sweep: Sweep::new("replicaset-controller", EventReason::FailedCreate),
             clock: Arc::new(engenho_substrate::WallClock),
             failed_backoff: FailedPodBackoff::default(),
+            parent: OF_SETS,
+        }
+    }
+
+    /// The same for `ReplicationController`s, which differ from a `ReplicaSet`
+    /// in how they write their selector and in nothing else.
+    #[must_use]
+    pub fn of_controllers(store: Arc<StoreMesh>, namespace: Option<String>) -> Self {
+        Self {
+            sweep: Sweep::new("replication-controller", EventReason::FailedCreate),
+            parent: OF_CONTROLLERS,
+            ..Self::new(store, namespace)
         }
     }
 
@@ -115,21 +133,21 @@ impl ReplicaSetController {
     }
 }
 
-/// The set of `<rs>-<index>` suffix indices already in use among the owned
-/// pods. A pod whose name is `<rs_name>-<n>` (with `<n>` a parseable usize)
+/// The set of `<rs>-<index>` suffix indices already in use among the
+/// pods of its namespace. A pod whose name is `<rs_name>-<n>` (with `<n>` a parseable usize)
 /// contributes `n`; any other shape is ignored (it can't collide on an index).
 /// `rs_name = None` (a freshly-minted RS with no name) yields the empty set.
 fn used_indices(
     rs_name: Option<&str>,
-    owned_pods: &[(ResourceKey, Value)],
+    held: &std::collections::BTreeSet<String>,
 ) -> std::collections::BTreeSet<usize> {
     let mut used = std::collections::BTreeSet::new();
     let Some(rs_name) = rs_name else {
         return used;
     };
     let prefix = format!("{rs_name}-");
-    for (key, _) in owned_pods {
-        if let Some(suffix) = key.name.strip_prefix(&prefix)
+    for name in held {
+        if let Some(suffix) = name.strip_prefix(&prefix)
             && let Ok(n) = suffix.parse::<usize>()
         {
             used.insert(n);
@@ -160,7 +178,21 @@ impl OwnedChildrenReconciler for ReplicaSetController {
     }
 
     fn parent_gvk(&self) -> ParentGvk {
-        ParentGvk::new("apps", "v1", "ReplicaSet", "apps/v1")
+        self.parent
+    }
+
+    fn claims(&self, set: &Value) -> Option<LabelSelector> {
+        let selector = set.pointer("/spec/selector").filter(|s| !s.is_null())?;
+        let read = if self.parent == OF_CONTROLLERS {
+            LabelSelector::read(&json!({ "matchLabels": selector }))
+        } else {
+            LabelSelector::read(selector)
+        };
+        (read != LabelSelector::default()).then_some(read)
+    }
+
+    fn refusal_condition(&self) -> Option<&'static str> {
+        Some("ReplicaFailure")
     }
 
     fn child_kinds(&self) -> &'static [GroupVersionKind] {
@@ -235,7 +267,8 @@ impl OwnedChildrenReconciler for ReplicaSetController {
         // Lazily build the owner ref; skip (empty delta) when the parent
         // has no uid/name yet (a freshly minted RS). The blanket already
         // skipped no-uid parents, but name may still be missing.
-        let Some(owner_ref) = owner_ref_for(rs_value, "apps/v1", "ReplicaSet") else {
+        let Some(owner_ref) = owner_ref_for(rs_value, self.parent.api_version, self.parent.kind)
+        else {
             return Ok(ReconcileDelta::none());
         };
         let pod_ns = crate::owned_children::child_namespace(rs_value, self.namespace.as_deref());
@@ -254,7 +287,9 @@ impl OwnedChildrenReconciler for ReplicaSetController {
             // deterministic for tests; self-heal after a middle delete works.
             // Every owned pod, Terminating ones included: a Terminating pod
             // still holds its name until its finalizers clear.
-            let used = used_indices(rs_value.name(), owned_pods);
+            // So does one that is no longer, or never was, this set's.
+            let held = crate::owned_children::pod_names(&self.store, &pod_ns).await;
+            let used = used_indices(rs_value.name(), &held);
             let free = free_indices(&used, missing);
             for idx in free {
                 let Some((pod_name, pod)) =
@@ -316,6 +351,45 @@ impl OwnedChildrenReconciler for ReplicaSetController {
             }),
             &["readyReplicas", "availableReplicas", "fullyLabeledReplicas"],
         ))
+    }
+}
+
+/// Both kinds that keep a number of pods, under one driver.
+pub struct Replicators {
+    sets: ReplicaSetController,
+    controllers: ReplicaSetController,
+}
+
+impl Replicators {
+    #[allow(missing_docs)]
+    #[must_use]
+    pub const fn new(sets: ReplicaSetController, controllers: ReplicaSetController) -> Self {
+        Self { sets, controllers }
+    }
+}
+
+impl DeclaresReads for Replicators {
+    fn reads(&self) -> Reads {
+        self.sets
+            .reads()
+            .and([gvk("", "v1", "ReplicationController")])
+    }
+}
+
+#[async_trait]
+impl Controller for Replicators {
+    fn name(&self) -> &'static str {
+        "replicaset"
+    }
+
+    async fn tick(&self) -> Result<ReconcileOutcome, ControllerError> {
+        let mut outcome = self.sets.tick().await?;
+        let more = self.controllers.tick().await?;
+        outcome.report.add(&more.report);
+        if outcome.result == ReconcileResult::Done {
+            outcome.result = more.result;
+        }
+        Ok(outcome)
     }
 }
 
@@ -437,10 +511,14 @@ mod tests {
         )
     }
 
+    fn names(pods: &[(ResourceKey, Value)]) -> std::collections::BTreeSet<String> {
+        pods.iter().map(|(key, _)| key.name.clone()).collect()
+    }
+
     #[test]
     fn used_indices_extracts_suffix_numbers() {
         let pods = vec![owned("rs1", 0), owned("rs1", 2), owned("rs1", 5)];
-        let used = used_indices(Some("rs1"), &pods);
+        let used = used_indices(Some("rs1"), &names(&pods));
         assert_eq!(used.into_iter().collect::<Vec<_>>(), vec![0, 2, 5]);
     }
 
@@ -448,7 +526,7 @@ mod tests {
     fn used_indices_ignores_foreign_names() {
         // A pod whose name isn't `<rs>-<n>` contributes nothing.
         let pods = vec![owned("rs1", 1), owned("other", 0)];
-        let used = used_indices(Some("rs1"), &pods);
+        let used = used_indices(Some("rs1"), &names(&pods));
         assert_eq!(used.into_iter().collect::<Vec<_>>(), vec![1]);
     }
 
@@ -480,7 +558,7 @@ mod tests {
         // was deleted). The recreate must allocate index 0 (the freed slot),
         // never re-Put `rs1-1` (which would clobber the survivor's nodeName).
         let surviving = vec![owned("rs1", 1)];
-        let used = used_indices(Some("rs1"), &surviving);
+        let used = used_indices(Some("rs1"), &names(&surviving));
         let free = free_indices(&used, 2 - surviving.len());
         assert_eq!(
             free,

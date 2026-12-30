@@ -246,6 +246,13 @@ impl ReconcileReport {
         }
     }
 
+    /// Add what another look counted.
+    pub fn add(&mut self, other: &Self) {
+        self.objects_examined += other.objects_examined;
+        self.objects_changed += other.objects_changed;
+        self.objects_skipped += other.objects_skipped;
+    }
+
     /// Convenience: log this report at info level via the
     /// `tracing` crate. The runtime calls this after each tick.
     pub fn log(&self, controller_name: &str) {

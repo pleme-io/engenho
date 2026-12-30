@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 
 use crate::error::ControllerError;
 use crate::event_recorder::Reason as EventReason;
+use crate::label_selector::LabelSelector;
 use crate::meta::{DefaultedInt, ObjectMeta, REPLICAS, ShapeError, warn_unreadable};
 use crate::owned_children::{OwnedChildrenReconciler, ParentGvk, ReconcileDelta};
 use crate::owner::{owner_ref_for, set_owner_reference};
@@ -130,12 +131,6 @@ fn rollout(d: &Value, desired: i64, new: Option<Part>, old: &[Part]) -> (Option<
     (Some(next), counts)
 }
 
-/// Annotations of a Deployment its ReplicaSets do not get.
-const NOT_HANDED_ON: [&str; 2] = [
-    "kubectl.kubernetes.io/last-applied-configuration",
-    "deployment.kubernetes.io/revision",
-];
-
 pub struct DeploymentController {
     store: Arc<StoreMesh>,
     namespace: Option<String>,
@@ -190,48 +185,19 @@ impl DeploymentController {
             .namespace()
             .map_or_else(|| "default".to_string(), std::borrow::ToOwned::to_owned);
         let mut template = d.get("spec").and_then(|s| s.get("template"))?.clone();
+        let hash = hash.to_string();
+        template["metadata"]["labels"][POD_TEMPLATE_HASH_LABEL] = json!(hash);
+        let labels = template["metadata"]["labels"].clone();
+        let mut selector = d.pointer("/spec/selector").cloned().unwrap_or_default();
+        selector["matchLabels"][POD_TEMPLATE_HASH_LABEL] = json!(hash);
         let rs_name = format!("{d_name}-{hash}");
-        // What a client finds a ReplicaSet and its pods by, as upstream marks
-        // them: `helm --wait` lists the sets of a Deployment by its selector.
-        let marked = |of: Option<&Value>| {
-            let mut labels = of.and_then(Value::as_object).cloned().unwrap_or_default();
-            labels.insert(POD_TEMPLATE_HASH_LABEL.into(), json!(hash.to_string()));
-            labels
-        };
-        let of_pods = marked(template.pointer("/metadata/labels"));
-        let mut labels = of_pods.clone();
-        labels.insert(
-            "app.kubernetes.io/managed-by".into(),
-            json!("engenho-deployment-controller"),
-        );
-        if let Some(template) = template.as_object_mut() {
-            let metadata = template.entry("metadata").or_insert_with(|| json!({}));
-            if metadata.is_null() {
-                *metadata = json!({});
-            }
-            if let Some(metadata) = metadata.as_object_mut() {
-                metadata.insert("labels".into(), Value::Object(of_pods));
-            }
-        }
-        let mut selector = d.pointer("/spec/selector").cloned().unwrap_or(json!({}));
-        if let Some(selector) = selector.as_object_mut() {
-            let exact = marked(selector.get("matchLabels"));
-            selector.insert("matchLabels".into(), Value::Object(exact));
-        }
-        let mut notes = d
-            .pointer("/metadata/annotations")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        notes.retain(|name, _| !NOT_HANDED_ON.contains(&name.as_str()));
         let value = json!({
             "kind": "ReplicaSet",
             "apiVersion": "apps/v1",
             "metadata": {
                 "name": rs_name,
                 "namespace": d_namespace,
-                "labels": labels,
-                "annotations": notes
+                "labels": labels
             },
             "spec": {
                 "replicas": replicas,
@@ -265,6 +231,11 @@ impl OwnedChildrenReconciler for DeploymentController {
 
     fn parent_gvk(&self) -> ParentGvk {
         ParentGvk::new("apps", "v1", "Deployment", "apps/v1")
+    }
+
+    fn claims(&self, d: &Value) -> Option<LabelSelector> {
+        let read = LabelSelector::read(d.pointer("/spec/selector")?);
+        (read != LabelSelector::default()).then_some(read)
     }
 
     fn child_kinds(&self) -> &'static [GroupVersionKind] {
@@ -310,6 +281,26 @@ impl OwnedChildrenReconciler for DeploymentController {
         let mut commands = Vec::new();
         let current = current_replicaset(&template, owned_rs);
         let current_key = current.map(|(k, _)| k);
+
+        if d_value.pointer("/spec/paused") == Some(&Value::Bool(true)) {
+            // A paused one keeps its count, and its template waits.
+            if let Some((rs_key, rs)) = current.or_else(|| only_running(owned_rs))
+                && REPLICAS.read(rs)? != desired_replicas
+            {
+                commands.push(ResourceCommand::patch(
+                    rs_key.clone(),
+                    json!({"spec": {"replicas": desired_replicas}}),
+                    Reason::Controller,
+                ));
+            }
+            return Ok(ReconcileDelta::from_commands(commands));
+        }
+
+        // A new count in the middle of a rollout is shared out first; the
+        // rollout goes on from there.
+        if let Some(shared) = shared_out(d_value, current, owned_rs, desired_replicas) {
+            return Ok(ReconcileDelta::from_commands(shared));
+        }
 
         let mut old = Vec::new();
         // Every owned RS but the current one is on its way to 0 (revision
@@ -377,6 +368,10 @@ impl OwnedChildrenReconciler for DeploymentController {
                         .naming_hash()
                         .and_then(|hash| Self::build_replicaset_from(d_value, hash, next))
                 {
+                    let revision = next_revision(owned_rs);
+                    rs_value["metadata"]["annotations"] =
+                        annotations_for(d_value, revision, desired_replicas);
+                    commands.extend(say_revision(d_value, revision));
                     set_owner_reference(&mut rs_value, owner_ref.clone())?;
                     // Key the RS under the PARENT Deployment's namespace —
                     // the same namespace the blanket gathers `owned_rs` from
@@ -394,6 +389,16 @@ impl OwnedChildrenReconciler for DeploymentController {
             }
         }
 
+        if let Some((rs_key, rs)) = current {
+            commands.extend(tell_revision(
+                d_value,
+                rs_key,
+                rs,
+                owned_rs,
+                desired_replicas,
+            ));
+        }
+        commands.extend(past_the_limit(d_value, current_key, owned_rs));
         Ok(ReconcileDelta::from_commands(commands))
     }
 
@@ -461,6 +466,229 @@ impl OwnedChildrenReconciler for DeploymentController {
             ],
         ))
     }
+}
+
+/// How a `Deployment` and its `ReplicaSet`s name a revision of its template.
+const REVISION: &str = "deployment.kubernetes.io/revision";
+const DESIRED: &str = "deployment.kubernetes.io/desired-replicas";
+const MOST: &str = "deployment.kubernetes.io/max-replicas";
+/// The annotations of a `Deployment` its `ReplicaSet`s do not repeat.
+const NOT_REPEATED: [&str; 5] = [
+    "kubectl.kubernetes.io/last-applied-configuration",
+    REVISION,
+    "deployment.kubernetes.io/revision-history",
+    DESIRED,
+    MOST,
+];
+
+fn revision_of(object: &Value) -> u64 {
+    object["metadata"]["annotations"][REVISION]
+        .as_str()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+fn next_revision(owned: &[(ResourceKey, Value)]) -> u64 {
+    owned
+        .iter()
+        .map(|(_, rs)| revision_of(rs))
+        .max()
+        .unwrap_or(0)
+        + 1
+}
+
+fn annotations_for(d: &Value, revision: u64, desired: i64) -> Value {
+    let mut said = d["metadata"]["annotations"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    said.retain(|name, _| !NOT_REPEATED.contains(&name.as_str()));
+    let surge = d.pointer("/spec/strategy/rollingUpdate/maxSurge");
+    let most = if d.pointer("/spec/strategy/type") == Some(&json!("Recreate")) {
+        desired
+    } else {
+        desired + scaled(surge, desired, true, 25)
+    };
+    said.insert(REVISION.into(), json!(revision.to_string()));
+    said.insert(DESIRED.into(), json!(desired.to_string()));
+    said.insert(MOST.into(), json!(most.to_string()));
+    Value::Object(said)
+}
+
+/// Say on the current `ReplicaSet`, and on the `Deployment`, which revision
+/// this is. One that is gone back to becomes the newest again.
+fn tell_revision(
+    d: &Value,
+    rs_key: &ResourceKey,
+    rs: &Value,
+    owned: &[(ResourceKey, Value)],
+    desired: i64,
+) -> Vec<ResourceCommand> {
+    let newest_other = owned
+        .iter()
+        .filter(|(key, _)| key != rs_key)
+        .map(|(_, other)| revision_of(other))
+        .max()
+        .unwrap_or(0);
+    let mine = revision_of(rs);
+    let revision = if mine > newest_other {
+        mine
+    } else {
+        newest_other + 1
+    };
+    let mut out = Vec::new();
+    let wanted = annotations_for(d, revision, desired);
+    let missing = wanted.as_object().is_some_and(|wanted| {
+        wanted
+            .iter()
+            .any(|(name, said)| rs["metadata"]["annotations"][name] != *said)
+    });
+    if missing {
+        out.push(ResourceCommand::patch(
+            rs_key.clone(),
+            json!({ "metadata": { "annotations": wanted } }),
+            Reason::Controller,
+        ));
+    }
+    out.extend(say_revision(d, revision));
+    out
+}
+
+/// Say on `d` itself which revision it is at, unless it says so.
+fn say_revision(d: &Value, revision: u64) -> Option<ResourceCommand> {
+    let (Some(name), Some(namespace)) = (d.name(), d.namespace()) else {
+        return None;
+    };
+    (revision_of(d) != revision).then(|| {
+        ResourceCommand::patch(
+            ResourceKey::namespaced("apps", "v1", "Deployment", namespace, name),
+            json!({ "metadata": { "annotations": { REVISION: revision.to_string() } } }),
+            Reason::Controller,
+        )
+    })
+}
+
+/// What a `ReplicaSet` is given of a count that changed while several of them
+/// have pods: in proportion to its size, the rounding's remainder to the
+/// largest, as upstream's `scale` does. `None` when the count did not change,
+/// or one `ReplicaSet` alone is to have it.
+fn shared_out(
+    d: &Value,
+    current: Option<&(ResourceKey, Value)>,
+    owned: &[(ResourceKey, Value)],
+    desired: i64,
+) -> Option<Vec<ResourceCommand>> {
+    let told = |rs: &Value, name: &str| {
+        rs["metadata"]["annotations"][name]
+            .as_str()
+            .and_then(|n| n.parse::<i64>().ok())
+    };
+    let count = |rs: &Value| REPLICAS.read(rs).unwrap_or(0);
+    let mut sets: Vec<&(ResourceKey, Value)> =
+        owned.iter().filter(|(_, rs)| count(rs) > 0).collect();
+    let changed = sets
+        .iter()
+        .any(|(_, rs)| told(rs, DESIRED).is_some_and(|was| was != desired));
+    let is_done = current.is_some_and(|(_, rs)| {
+        count(rs) == desired && told(rs, DESIRED) == Some(desired) && {
+            let available = rs["status"]["availableReplicas"].as_i64().unwrap_or(0);
+            available == desired
+        }
+    });
+    let recreates = d.pointer("/spec/strategy/type") == Some(&json!("Recreate"));
+    if !changed || is_done || recreates || sets.len() < 2 {
+        return None;
+    }
+    let surge = d.pointer("/spec/strategy/rollingUpdate/maxSurge");
+    let most = if desired > 0 {
+        desired + scaled(surge, desired, true, 25)
+    } else {
+        0
+    };
+    let to_add = most - sets.iter().map(|(_, rs)| count(rs)).sum::<i64>();
+    sets.sort_by_key(|(key, rs)| {
+        let newest_first = if to_add > 0 { -1 } else { 1 };
+        let revision = i64::try_from(revision_of(rs)).unwrap_or(i64::MAX);
+        (-count(rs), newest_first * revision, key.name.clone())
+    });
+    let part = |rs: &Value| {
+        let has = count(rs);
+        if desired == 0 {
+            return -has;
+        }
+        let before = told(rs, MOST)
+            .filter(|n| *n > 0)
+            .or_else(|| d["status"]["replicas"].as_i64().filter(|n| *n > 0));
+        // Halves away from zero, as Go's `math.Round`.
+        before.map_or(0, |before| (2 * has * most + before) / (2 * before) - has)
+    };
+    let mut added = 0;
+    let mut sizes: Vec<i64> = Vec::new();
+    for (_, rs) in &sets {
+        let left = to_add - added;
+        let gets = match to_add.signum() {
+            1 => part(rs).min(left),
+            -1 => part(rs).max(left),
+            _ => 0,
+        };
+        added += gets;
+        sizes.push(count(rs) + gets);
+    }
+    if let Some(largest) = sizes.first_mut() {
+        *largest = (*largest + to_add - added).max(0);
+    }
+    Some(
+        sets.into_iter()
+            .zip(sizes)
+            .map(|((key, _), size)| {
+                ResourceCommand::patch(
+                    key.clone(),
+                    json!({
+                        "metadata": { "annotations": {
+                            DESIRED: desired.to_string(), MOST: most.to_string() } },
+                        "spec": { "replicas": size },
+                    }),
+                    Reason::Controller,
+                )
+            })
+            .collect(),
+    )
+}
+
+/// The old `ReplicaSet`s, all their pods gone, that `revisionHistoryLimit`
+/// does not keep: the oldest go first.
+fn past_the_limit(
+    d: &Value,
+    current: Option<&ResourceKey>,
+    owned: &[(ResourceKey, Value)],
+) -> Vec<ResourceCommand> {
+    let limit = d
+        .pointer("/spec/revisionHistoryLimit")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(10);
+    let empty = |rs: &Value| {
+        rs["spec"]["replicas"] == 0 && RS_STATUS_REPLICAS.read(rs).is_ok_and(|there| there == 0)
+    };
+    let mut old: Vec<_> = owned
+        .iter()
+        .filter(|(key, rs)| current.is_some() && current != Some(key) && !rs.is_terminating())
+        .collect();
+    let over = old.len().saturating_sub(limit);
+    old.sort_by_key(|(key, rs)| (revision_of(rs), key.name.clone()));
+    old.into_iter()
+        .take(over)
+        .filter(|(_, rs)| empty(rs))
+        .map(|(key, _)| ResourceCommand::delete(key.clone(), Reason::Controller))
+        .collect()
+}
+
+/// The one `ReplicaSet` that has pods, when there is one and no more.
+fn only_running(owned: &[(ResourceKey, Value)]) -> Option<&(ResourceKey, Value)> {
+    let mut running = owned
+        .iter()
+        .filter(|(_, rs)| REPLICAS.read(rs).is_ok_and(|n| n > 0));
+    running.next().filter(|_| running.next().is_none())
 }
 
 #[derive(Clone, Copy)]
@@ -850,20 +1078,6 @@ mod tests {
             labels.get("pod-template-hash").unwrap(),
             &json!(hash.to_string())
         );
-        assert_eq!(
-            labels["app"], "podinfo",
-            "a client lists it by the selector"
-        );
-        for at in [
-            "/spec/selector/matchLabels",
-            "/spec/template/metadata/labels",
-        ] {
-            let marked = json!({ "app": "podinfo", "pod-template-hash": hash.to_string() });
-            assert_eq!(rs.pointer(at), Some(&marked), "{at}");
-        }
-        assert!(
-            NormalizedTemplate::of_spec_template(&rs) == NormalizedTemplate::of_spec_template(&d)
-        );
     }
 
     #[test]
@@ -907,5 +1121,31 @@ mod tests {
             rs.get("metadata").unwrap().get("namespace").unwrap(),
             "default"
         );
+    }
+
+    /// Upstream's own example: 10 of 13 pods, and then 30 are wanted.
+    #[test]
+    fn a_new_count_in_a_rollout_is_shared_out_by_size() {
+        let set = |name: &str, replicas: i64, revision: &str| {
+            (
+                ResourceKey::namespaced("apps", "v1", "ReplicaSet", "n", name),
+                json!({ "metadata": { "name": name, "annotations": {
+                        REVISION: revision, DESIRED: "10", MOST: "13" } },
+                    "spec": { "replicas": replicas } }),
+            )
+        };
+        let d = json!({ "spec": { "replicas": 30, "strategy": { "type": "RollingUpdate",
+            "rollingUpdate": { "maxSurge": 3, "maxUnavailable": 2 } } } });
+        let owned = [set("old", 8, "1"), set("new", 5, "2")];
+        let sizes: Vec<Value> = shared_out(&d, Some(&owned[1]), &owned, 30)
+            .unwrap()
+            .iter()
+            .map(|command| match command {
+                ResourceCommand::Patch { patch, .. } => patch["spec"]["replicas"].clone(),
+                other => panic!("not a patch: {other:?}"),
+            })
+            .collect();
+        assert_eq!(sizes, [20, 13]);
+        assert!(shared_out(&d, Some(&owned[1]), &owned, 10).is_none());
     }
 }

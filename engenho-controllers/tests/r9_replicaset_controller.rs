@@ -256,3 +256,26 @@ async fn a_pod_that_makes_way_goes_once_another_is_ready() {
     patch("moves-3", ready).await;
     assert_eq!(names().await, ["moves-2", "moves-3"]);
 }
+
+/// A pod whose labels no longer match is let go as it is. The one made in its
+/// place takes a name of its own.
+#[tokio::test]
+async fn a_pod_let_go_is_not_written_over() {
+    let store = boot_store().await;
+    let uid = put_replicaset(&store, "loose", 1).await;
+    let ctrl = ReplicaSetController::new(store.clone(), Some("default".into()));
+    ctrl.tick().await.unwrap();
+    let key = ResourceKey::namespaced("", "v1", "Pod", "default", "loose-0");
+    let before = store.get(&key).await.unwrap();
+    let relabel = json!({ "metadata": { "labels": { "app": "other" } } });
+    let relabel = ResourceCommand::patch(key.clone(), relabel, Reason::Operator);
+    store.propose(relabel).await.unwrap();
+    for _ in 0..3 {
+        ctrl.tick().await.unwrap();
+    }
+    let after = store.get(&key).await.unwrap();
+    assert_eq!(after["metadata"]["labels"]["app"], "other");
+    assert_eq!(after["metadata"]["uid"], before["metadata"]["uid"]);
+    assert!(!is_owned_by(&after, &uid));
+    assert_eq!(owned_pod_count(&store, &uid).await, 1);
+}

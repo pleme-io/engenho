@@ -143,7 +143,7 @@ async fn a_pod_template_annotation_change_bumps_generation_and_rolls_a_new_repli
     assert_eq!(stored["metadata"]["generation"], json!(2));
     assert_eq!(
         stored["spec"]["template"]["spec"]["containers"][0]["ports"],
-        json!([{"containerPort": 80, "name": "http"}]),
+        json!([{"containerPort": 80, "name": "http", "protocol": "TCP"}]),
         "the port is matched by its default protocol, not duplicated"
     );
     roll(&store).await;

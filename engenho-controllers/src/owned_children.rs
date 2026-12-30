@@ -99,7 +99,10 @@
 //! writer COUNTS is still its own decision: a `ReplicaSet` counts only its
 //! live pods (see [`live_children`]).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use async_trait::async_trait;
+use engenho_store::command::Reason;
 use engenho_store::{ListScope, StoreMesh, command::ResourceCommand, resource::ResourceKey};
 use engenho_types::kind::GroupVersionKind;
 use serde_json::Value;
@@ -108,10 +111,13 @@ use crate::controller::{Controller, ReconcileOutcome};
 use crate::create_stamp::{CreateClock, stamp_create_timestamp, wall_clock};
 use crate::effect::Effect;
 use crate::error::ControllerError;
+use crate::label_selector::{LabelSelector, labels_of};
 use crate::meta::{ObjectMeta, ShapeError, object_mut};
-use crate::owner::{OwnerReference, is_owned_by, set_owner_reference};
+use crate::owner::{
+    OwnerReference, controlling_owner, is_owned_by, owner_ref_for, set_owner_reference,
+};
 use crate::reads::{DeclaresReads, Reads, gvk};
-use crate::status::{generation_of, write_status_cas};
+use crate::status::{generation_of, resource_version_of, write_status_cas};
 use crate::sweep::{ObjectOutcome, Sweep};
 
 /// The parent field a templated child is cloned from.
@@ -142,6 +148,10 @@ pub enum ChildWrite {
     /// its finalizers; the writer asks again on a later tick, once it is
     /// gone.
     LeaveTerminating,
+    /// The key holds an object another parent, or nobody, controls, and the
+    /// command would write one of its own over it: not proposed. Upstream's
+    /// create answers `AlreadyExists` here.
+    LeaveForeign,
 }
 
 impl ChildWrite {
@@ -156,6 +166,11 @@ impl ChildWrite {
                 Self::LeaveTerminating
             }
             ResourceCommand::Put { .. } if live.is_none() => Self::Create,
+            ResourceCommand::Put {
+                value,
+                expected: None,
+                ..
+            } if is_of_another(value, live) => Self::LeaveForeign,
             ResourceCommand::Put { .. }
             | ResourceCommand::Delete { .. }
             | ResourceCommand::Patch { .. }
@@ -163,6 +178,14 @@ impl ChildWrite {
             | ResourceCommand::Ceiling { .. } => Self::Propose,
         }
     }
+}
+
+/// Whether `live` is not of the parent that `child` names as its controller.
+fn is_of_another(child: &Value, live: Option<&Value>) -> bool {
+    let Some(owner) = controlling_owner(child) else {
+        return false;
+    };
+    live.is_some_and(|live| controlling_owner(live).is_none_or(|held| held.uid != owner.uid))
 }
 
 /// The key the blanket reads before proposing `command`: the target of a
@@ -231,6 +254,7 @@ fn stamp_pod(
     metadata.insert("name".into(), Value::from(name));
     metadata.insert("namespace".into(), Value::from(namespace));
     set_owner_reference(pod, owner)?;
+    engenho_types::defaulting::apply("", "v1", "Pod", pod);
     engenho_types::pod::stamp_birth_status(pod);
     Ok(())
 }
@@ -377,6 +401,20 @@ pub trait OwnedChildrenReconciler: Send + Sync {
         owned: &[(ResourceKey, Value)],
     ) -> Result<ReconcileDelta, ControllerError>;
 
+    /// Which children are this parent's by their labels: it takes over one
+    /// that matches and belongs to nobody, and lets go of its own that no
+    /// longer matches, as upstream's controllers do. `None`, the default, for
+    /// a parent that only ever has what it made.
+    fn claims(&self, _parent: &Value) -> Option<LabelSelector> {
+        None
+    }
+
+    /// The type of the condition that says a child was refused, where the
+    /// parent's status has one.
+    fn refusal_condition(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Compute the parent's desired `.status` from the LIVE owned
     /// children re-listed AFTER the delta committed. `None` means no
     /// status is written this pass: a controller that has no status, or
@@ -417,6 +455,127 @@ async fn gather_owned(
         );
     }
     owned
+}
+
+/// The names every pod of `ns` has, whoever's it is: one made now takes none
+/// of them.
+pub(crate) async fn pod_names(store: &StoreMesh, ns: &str) -> BTreeSet<String> {
+    let scope = ListScope::new("", "v1", "Pod", Some(ns));
+    let held = store.list_where(scope, |_| true).await;
+    held.into_iter().map(|(key, _)| key.name).collect()
+}
+
+/// Make what is owned what the parent's selector says: see
+/// [`OwnedChildrenReconciler::claims`].
+async fn settle_claims<T: OwnedChildrenReconciler + ?Sized>(
+    this: &T,
+    parent: &Value,
+    ns: Option<&str>,
+) -> Result<Effect, ControllerError> {
+    let (Some(selector), Some(uid)) = (this.claims(parent), parent.uid()) else {
+        return Ok(Effect::Unchanged);
+    };
+    if parent.is_terminating() || selector.unreadable() {
+        return Ok(Effect::Unchanged);
+    }
+    // One whose own template it does not match would let go of every child it
+    // makes and make another, for ever. Upstream refuses such a parent; one
+    // that is stored keeps what it has.
+    if !selector.matches(&template_labels_of(parent)) {
+        return Ok(Effect::Unchanged);
+    }
+    let gvk = this.parent_gvk();
+    let Some(owner) = owner_ref_for(parent, gvk.api_version, gvk.kind) else {
+        return Ok(Effect::Unchanged);
+    };
+    let mut effect = Effect::Unchanged;
+    for ck in this.child_kinds() {
+        let scope = ListScope::new(ck.group, ck.version, ck.kind, ns);
+        let astray = this
+            .store()
+            .list_where(scope, |child| {
+                let matches = selector.matches(&labels_of(child));
+                match controlling_owner(child) {
+                    // A ReplicaSet an earlier engenho made for a Deployment
+                    // has its labels on its template alone.
+                    Some(owner) => {
+                        owner.uid == uid
+                            && !matches
+                            && !selector.matches(&template_labels_of(child))
+                    }
+                    None => matches && !child.is_terminating() && !is_over(child),
+                }
+            })
+            .await;
+        for (key, mut child) in astray {
+            if is_owned_by(&child, uid) {
+                if let Some(refs) = child
+                    .pointer_mut("/metadata/ownerReferences")
+                    .and_then(Value::as_array_mut)
+                {
+                    refs.retain(|r| r["uid"] != uid);
+                }
+            } else {
+                set_owner_reference(&mut child, owner.clone())?;
+            }
+            let expected = resource_version_of(&child);
+            let put = ResourceCommand::Put {
+                key,
+                value: child,
+                expected,
+                reason: Reason::Controller,
+            };
+            effect = effect.and(Effect::of(this.store().propose(put).await?.op));
+        }
+    }
+    Ok(effect)
+}
+
+/// The labels what `parent` makes carries.
+fn template_labels_of(parent: &Value) -> BTreeMap<String, String> {
+    labels_of(&parent["spec"]["template"])
+}
+
+/// A pod that ran to its end is nobody's to take over.
+fn is_over(child: &Value) -> bool {
+    matches!(
+        child.pointer("/status/phase").and_then(Value::as_str),
+        Some("Succeeded" | "Failed")
+    )
+}
+
+/// `status` with the condition that a child was refused, or without it.
+fn with_refusal(mut status: Value, held: &Value, kind: &str, refused: Option<&str>) -> Value {
+    let mut conditions: Vec<Value> = held
+        .pointer("/status/conditions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|c| c["type"] != kind)
+        .cloned()
+        .collect();
+    let had = held
+        .pointer("/status/conditions")
+        .and_then(Value::as_array)
+        .and_then(|all| all.iter().find(|c| c["type"] == kind));
+    match (refused, had) {
+        (None, None) => return status,
+        (None, Some(_)) => {}
+        (Some(_), Some(had)) => conditions.push(had.clone()),
+        (Some(why), None) => conditions.push(serde_json::json!({
+            "type": kind,
+            "status": "True",
+            "reason": "FailedCreate",
+            "message": why,
+            "lastTransitionTime": engenho_types::time::now_rfc3339_utc(),
+        })),
+    }
+    status["conditions"] = if conditions.is_empty() {
+        Value::Null
+    } else {
+        Value::Array(conditions)
+    };
+    status
 }
 
 #[async_trait]
@@ -489,6 +648,7 @@ async fn reconcile_parent<T: OwnedChildrenReconciler + ?Sized>(
     // per-controller logic's concern (it calls owner::owner_ref_for with
     // its own apiVersion literal); the blanket only orchestrates the
     // gather/propose/status order.
+    let claimed = settle_claims(this, parent_value, ns).await?;
     let owned = gather_owned(store, child_kinds, uid, ns).await;
 
     // S5 — the ONLY per-controller child reconcile. The whole delta is
@@ -501,10 +661,28 @@ async fn reconcile_parent<T: OwnedChildrenReconciler + ?Sized>(
     // boundary, before propose) so every Raft replica replays identical
     // bytes. An update-shaped `Put` (key exists) is left untouched: the
     // field is create-time, never bumped.
-    let delta = this.reconcile_one(parent_value, &owned).await?;
+    //
+    // A parent that is going makes and ends nothing more: one held by the
+    // `orphan` finalizer would otherwise write anew, as its own, the child it
+    // was just asked to let go. What it has is still told.
+    // Nor does one whose namespace is going: its pods are ended first, and it
+    // would make them again for as long as it is there.
+    let ends = parent_value.is_terminating()
+        || match ns {
+            Some(ns) => {
+                let ns = ResourceKey::cluster_scoped("", "v1", "Namespace", ns);
+                store.get(&ns).await.is_some_and(|ns| ns.is_terminating())
+            }
+            None => false,
+        };
+    let delta = if ends {
+        ReconcileDelta::none()
+    } else {
+        this.reconcile_one(parent_value, &owned).await?
+    };
     // What this parent's writes did, read off each op the store returned:
     // a child delete the store answered NoOp (already gone) is no change.
-    let mut effect = Effect::Unchanged;
+    let mut effect = claimed;
     let mut parent_written = false;
     let mut refused = None;
     for mut command in delta.commands {
@@ -520,6 +698,14 @@ async fn reconcile_parent<T: OwnedChildrenReconciler + ?Sized>(
                     parent = %parent_key.label(),
                     child = %child_write_target(&command).map(ResourceKey::label).unwrap_or_default(),
                     "child is Terminating; left to its finalizers"
+                );
+                continue;
+            }
+            ChildWrite::LeaveForeign => {
+                tracing::warn!(
+                    parent = %parent_key.label(),
+                    child = %child_write_target(&command).map(ResourceKey::label).unwrap_or_default(),
+                    "that name is held by an object of another; it is left as it is"
                 );
                 continue;
             }
@@ -560,6 +746,13 @@ async fn reconcile_parent<T: OwnedChildrenReconciler + ?Sized>(
         generation
     };
     if let Some(desired_status) = this.compute_status(parent_value, &owned_after, generation) {
+        let desired_status = match this.refusal_condition() {
+            Some(kind) => {
+                let why = refused.as_ref().map(ToString::to_string);
+                with_refusal(desired_status, parent_value, kind, why.as_deref())
+            }
+            None => desired_status,
+        };
         let status = write_status_cas(store, parent_key, parent_value, &desired_status).await?;
         effect = effect.and(status.effect());
     }
@@ -679,6 +872,32 @@ mod tests {
         ) -> Option<Value> {
             None
         }
+    }
+
+    #[tokio::test]
+    async fn a_parent_that_is_going_makes_no_child() {
+        let store = test_store().await;
+        let parent = ResourceKey::namespaced("demo", "v1", "Widget", "team-x", "w");
+        store
+            .propose(ResourceCommand::put(
+                parent.clone(),
+                json!({"kind": "Widget", "apiVersion": "demo/v1",
+                       "metadata": {"name": "w", "namespace": "team-x", "finalizers": ["orphan"]}}),
+                Reason::Operator,
+            ))
+            .await
+            .unwrap();
+        store
+            .propose(ResourceCommand::delete_at(
+                parent,
+                None,
+                Reason::Operator,
+                Some("2026-06-14T12:00:00Z".into()),
+            ))
+            .await
+            .unwrap();
+        let out = WidgetReconciler::new(store).tick().await.unwrap();
+        assert_eq!(out.objects_changed, 0);
     }
 
     #[tokio::test]
