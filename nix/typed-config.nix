@@ -420,6 +420,12 @@ in
         verb `escalate` or `bind` is held. `audit`: it is let through and
         logged once each. `off`: nobody is asked.
       '';
+      podSecurity = optional (types.enum [ "enforce" "audit" "off" ]) ''
+        Whether the pods of a namespace are held to the level it names in
+        `pod-security.kubernetes.io/enforce`. `enforce`, the default: a pod that
+        asks for more is refused, as upstream does. `audit`: it is let through
+        and logged once. `off`: the labels mean nothing.
+      '';
       '';
       requestsAtOnce = optional types.ints.unsigned ''
         How many API requests a node runs at once. They are shared out among
@@ -1077,6 +1083,7 @@ in
         requests_at_once = cfg.runtime.requestsAtOnce;
         admission_policies = cfg.runtime.admissionPolicies;
         namespace_limits = cfg.runtime.namespaceLimits;
+        pod_security = cfg.runtime.podSecurity;
         rbac_escalation = cfg.runtime.rbacEscalation;
         impersonation = cfg.runtime.impersonation;
         stored_crds = cfg.runtime.storedCrds;

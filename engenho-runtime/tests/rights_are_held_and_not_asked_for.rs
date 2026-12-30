@@ -334,3 +334,71 @@ async fn what_a_policy_audits_is_in_the_record_of_the_api() {
     assert_eq!(notes["named/who"], "engenho-admin", "{last}");
     rt.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_namespace_holds_its_pods_to_the_level_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, api) = boot(dir.path(), |_| {}).await;
+    api.make(
+        "/api/v1/namespaces",
+        &json!({ "apiVersion": "v1", "kind": "Namespace", "metadata": { "name": "strict", "labels": {
+            "pod-security.kubernetes.io/enforce": "restricted" } } }),
+    )
+    .await;
+    let pod = |context: Value| {
+        json!({ "securityContext": { "runAsNonRoot": true, "seccompProfile": { "type": "RuntimeDefault" } },
+                "containers": [{ "name": "c", "image": "x", "securityContext": context }] })
+    };
+    let open = pod(json!({ "privileged": true }));
+    let closed =
+        pod(json!({ "allowPrivilegeEscalation": false, "capabilities": { "drop": ["ALL"] } }));
+    let make = |name: &str, spec: &Value| json!({ "apiVersion": "v1", "kind": "Pod", "metadata": { "name": name }, "spec": spec });
+    let pods = "/api/v1/namespaces/strict/pods";
+    let (status, said) = api
+        .send(Method::POST, pods, Some(&make("open", &open)))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{said}");
+    let message = said["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(
+            "pods \"open\" is forbidden: violates PodSecurity \"restricted:latest\": privileged"
+        ),
+        "{message}"
+    );
+    let (status, said) = api
+        .send(Method::POST, pods, Some(&make("closed", &closed)))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    let elsewhere = "/api/v1/namespaces/default/pods";
+    let (status, said) = api
+        .send(
+            Method::POST,
+            elsewhere,
+            Some(&make(
+                "plain",
+                &json!({ "containers": [{ "name": "c", "image": "x" }] }),
+            )),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    let deployment = json!({ "apiVersion": "apps/v1", "kind": "Deployment", "metadata": { "name": "open" },
+        "spec": { "selector": { "matchLabels": { "a": "b" } },
+                  "template": { "metadata": { "labels": { "a": "b" } }, "spec": open } } });
+    let answer = api
+        .request(Method::POST, "/apis/apps/v1/namespaces/strict/deployments")
+        .json(&deployment)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), StatusCode::CREATED);
+    assert!(
+        answer.headers()["warning"]
+            .to_str()
+            .unwrap()
+            .contains("would violate PodSecurity")
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let made = api.read(pods).await;
+    assert_eq!(made["items"].as_array().unwrap().len(), 1, "{made}");
+    rt.shutdown().await.unwrap();
+}

@@ -4184,6 +4184,10 @@ fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> Vec<Arc<dyn AdmissionWeb
         webhooks(Half::Judge),
         policies(Half::Judge),
         range(Half::Judge),
+        Arc::new(engenho_controllers::pod_security::PodSecurityPlugin::new(
+            store.clone(),
+            asks(boot.pod_security),
+        )),
         Arc::new(engenho_apiserver::authz::escalation::EscalationPlugin::new(
             Arc::new(RbacAuthorizer::new(StoreRbacEnv::new(store.clone()))),
             StoreRbacEnv::new(store.clone()),

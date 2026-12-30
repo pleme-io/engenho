@@ -362,6 +362,11 @@ def promises()
       ],
       [
         :truth,
+        "a namespace holds its pods to the level it names",
+        "Pod security as Kubernetes 1.34 checks it: refused, warned of, or kept in the record."
+      ],
+      [
+        :truth,
         "what a policy audits is in the record of the api",
         "What it found, and the annotations it asked for."
       ],

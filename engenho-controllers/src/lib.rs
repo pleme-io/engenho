@@ -93,6 +93,7 @@ pub mod plantio_pipeline;
 pub mod pod_network;
 pub mod pod_ranges;
 pub mod pod_scheduling;
+pub mod pod_security;
 pub mod pod_template;
 pub mod pv_binder;
 pub mod pvc_protection;
