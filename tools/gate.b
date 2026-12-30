@@ -290,8 +290,23 @@ def next_verdict(so_far, judge, stage)
   end
 end
 
+@doc """
+git_call: the words git is started with. A line to the remote that died is given up after a minute; without this git waits on it for ever.
+
+    last(git_call(["fetch"])) #=> "fetch"
+"""
+def git_call(args)
+  flatten(
+    [
+      "-c",
+      "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4",
+      args
+    ]
+  )
+end
+
 def git(*args)
-  exec_capture("git", *args)
+  exec_capture("git", *git_call(args))
 end
 
 @doc """
@@ -509,6 +524,13 @@ test "a time taken on a machine that was held up is blind and a slow store is re
       ]
     )
   ) == :fail
+end
+
+test "git does not wait for ever on a line that died"
+  call = git_call(%w[fetch origin])
+  assert first(call) == "-c"
+  assert contains?(join(call, " "), "ServerAliveCountMax=")
+  assert last(call) == "origin"
 end
 
 test "a builder that named its failure is red though the line to it broke"
