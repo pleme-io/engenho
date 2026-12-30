@@ -1,4 +1,4 @@
-{ pkgs, module, package }:
+{ pkgs, module, package, inside ? "machines" }:
 let
   inherit (pkgs) lib;
   parts = import ../machines-under-test.nix { inherit pkgs; };
@@ -62,12 +62,11 @@ in
 pkgs.testers.runNixOSTest {
   name = "a-pod-has-a-network-of-its-own";
 
-  nodes = lib.genAttrs members (name: { nodes, ... }: {
+  imports = [ (parts.running inside (lib.genAttrs members (name: { nodes, containers, ... }: {
     imports = [
       module
-      (parts.memberOf { system = "two"; inherit members name nodes; })
+      (parts.memberOf { system = "two"; inherit members name; nodes = nodes // containers; })
     ];
-    virtualisation = { memorySize = 2048; cores = 2; diskSize = 4096; };
     system.extraDependencies = [ pkgs.busybox site ];
     services.engenho = {
       inherit package;
@@ -80,14 +79,14 @@ pkgs.testers.runNixOSTest {
         };
       };
     };
-  });
+  }))) ];
 
-  testScript = { nodes, ... }: ''
+  testScript = { nodes, containers, ... }: let all = nodes // containers; in ''
     import ipaddress
     import json
 
     K = "KUBECONFIG=/var/lib/engenho/kubeconfig timeout 30 kubectl "
-    HOST = {"ant": "${nodes.ant.networking.primaryIPAddress}", "bee": "${nodes.bee.networking.primaryIPAddress}"}
+    HOST = {"ant": "${all.ant.networking.primaryIPAddress}", "bee": "${all.bee.networking.primaryIPAddress}"}
 
     def told():
         for m in (ant, bee):

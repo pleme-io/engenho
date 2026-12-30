@@ -54,6 +54,18 @@ in
 rec {
   inherit image pause pauseRef imagesBefore;
 
+  # The machines of a test: each with a kernel of its own (`machines`), or all on
+  # the kernel of the builder (`containers`), which takes far less memory and asks
+  # the builder for `uid-range`. What boots, loads a kernel module or switches to
+  # a specialisation is tested in machines.
+  running = inside: nodes: {
+    machines.nodes = lib.mapAttrs (_: node: {
+      imports = [ node ];
+      virtualisation = { memorySize = 2048; cores = 2; diskSize = 4096; };
+    }) nodes;
+    containers.containers = nodes;
+  }.${inside};
+
   containerd = {
     imports = [
       (imagesBefore "containerd" (lib.concatMapStringsSep "\n" (i: "${pkgs.containerd}/bin/ctr -n k8s.io images import ${i}") [ image pause ]))

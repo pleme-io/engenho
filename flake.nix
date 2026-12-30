@@ -679,15 +679,33 @@
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
           };
+          a-pod-has-a-network-of-its-own-beside-others = import ./nix/tests/a-pod-has-a-network-of-its-own.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            inside = "containers";
+          };
           a-plugin-of-the-machine-links-a-pod = import ./nix/tests/a-plugin-of-the-machine-links-a-pod.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
           };
+          a-plugin-of-the-machine-links-a-pod-beside-others = import ./nix/tests/a-plugin-of-the-machine-links-a-pod.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            inside = "containers";
+          };
           what-a-network-policy-forbids-does-not-pass = import ./nix/tests/what-a-network-policy-forbids-does-not-pass.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
+          };
+          what-a-network-policy-forbids-does-not-pass-beside-others = import ./nix/tests/what-a-network-policy-forbids-does-not-pass.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            inside = "containers";
           };
           the-first-engenho-starts-with-nothing-else-running = import ./nix/tests/the-first-engenho-starts-with-nothing-else-running.nix {
             pkgs = pkgsFor system;

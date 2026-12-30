@@ -1,4 +1,4 @@
-{ pkgs, module, package }:
+{ pkgs, module, package, inside ? "machines" }:
 let
   inherit (pkgs) lib;
   parts = import ../machines-under-test.nix { inherit pkgs; };
@@ -119,25 +119,24 @@ in
 pkgs.testers.runNixOSTest {
   name = "what-a-network-policy-forbids-does-not-pass";
 
-  nodes = lib.genAttrs members (name: { nodes, ... }: {
+  imports = [ (parts.running inside (lib.genAttrs members (name: { nodes, containers, ... }: {
     imports = [
       module
-      (parts.memberOf { system = "two"; inherit members name nodes; })
+      (parts.memberOf { system = "two"; inherit members name; nodes = nodes // containers; })
     ];
-    virtualisation = { memorySize = 2048; cores = 2; diskSize = 4096; };
     system.extraDependencies = [ pkgs.busybox pkgs.getent asksFirst site ];
-    specialisation.off.configuration.services.engenho.config.networking.policy = lib.mkForce "computed";
+    specialisation = lib.mkIf (inside == "machines") { off.configuration.services.engenho.config.networking.policy = lib.mkForce "computed"; };
     networking.firewall.allowedTCPPorts = [ 8099 53 ];
     networking.firewall.allowedUDPPorts = [ 53 ];
     # The one resolver outside the system that both machines ask.
-    networking.nameservers = [ nodes.bee.networking.primaryIPAddress ];
+    networking.nameservers = [ (nodes // containers).bee.networking.primaryIPAddress ];
     services.dnsmasq = lib.mkIf (name == "bee") {
       enable = true;
       resolveLocalQueries = false;
       settings = {
         no-resolv = true;
         bind-interfaces = true;
-        listen-address = nodes.bee.networking.primaryIPAddress;
+        listen-address = (nodes // containers).bee.networking.primaryIPAddress;
         address = "/outside.test/192.0.2.7";
       };
     };
@@ -156,13 +155,13 @@ pkgs.testers.runNixOSTest {
         };
       };
     };
-  });
+  }))) ];
 
-  testScript = { nodes, ... }: ''
+  testScript = { nodes, containers, ... }: let all = nodes // containers; in ''
     import json
 
     K = "KUBECONFIG=/var/lib/engenho/kubeconfig timeout 30 kubectl "
-    ANT = "${nodes.ant.networking.primaryIPAddress}"
+    ANT = "${all.ant.networking.primaryIPAddress}"
 
     def told():
         for m in (ant, bee):
@@ -290,6 +289,7 @@ pkgs.testers.runNixOSTest {
         stops("friend", f"{at}:8080")
         stops("held", f"{server}:8080")
 
+  '' + lib.optionalString (inside == "machines") ''
     with subtest("turned off, it is all taken away"):
         ant.succeed("iptables -S INPUT | grep ENGENHO-POLICY", "iptables -S FORWARD | grep ENGENHO-POLICY")
         ant.succeed("/run/current-system/specialisation/off/bin/switch-to-configuration test")

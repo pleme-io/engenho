@@ -1,4 +1,4 @@
-{ pkgs, module, package }:
+{ pkgs, module, package, inside ? "machines" }:
 let
   inherit (pkgs) lib;
   parts = import ../machines-under-test.nix { inherit pkgs; };
@@ -63,12 +63,11 @@ in
 pkgs.testers.runNixOSTest {
   name = "a-plugin-of-the-machine-links-a-pod";
 
-  nodes.ant = { nodes, ... }: {
+  imports = [ (parts.running inside { ant = { nodes, containers, ... }: {
     imports = [
       module
-      (parts.memberOf { system = "one"; name = "ant"; inherit members nodes; })
+      (parts.memberOf { system = "one"; name = "ant"; inherit members; nodes = nodes // containers; })
     ];
-    virtualisation = { memorySize = 2048; cores = 2; diskSize = 4096; };
     system.extraDependencies = [ pkgs.busybox pkgs.cni-plugins site ];
     services.engenho = {
       inherit package;
@@ -86,7 +85,7 @@ pkgs.testers.runNixOSTest {
         };
       };
     };
-  };
+  }; }) ];
 
   testScript = ''
     import json
