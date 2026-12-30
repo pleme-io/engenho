@@ -343,6 +343,7 @@ fn build() -> Vec<LeafSpec> {
         impersonation => restart,
         rbac_escalation => restart,
         pod_security => restart,
+        fixed_fields => restart,
         stored_crds => restart,
         batch_protobuf => restart,
         deletion_generation => restart,

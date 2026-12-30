@@ -933,6 +933,10 @@ pub struct RuntimeConfig {
     /// The same choice about the level of pod security a namespace names.
     #[serde(default)]
     pub pod_security: AdmissionWebhooks,
+    /// The same choice about a write that changes what of an object stays as it
+    /// was made.
+    #[serde(default)]
+    pub fixed_fields: AdmissionWebhooks,
     #[allow(missing_docs)]
     #[serde(default)]
     pub stored_crds: StoredCrds,
@@ -1137,6 +1141,7 @@ impl TieredConfig for RuntimeConfig {
             impersonation: Impersonation::Served,
             rbac_escalation: AdmissionWebhooks::Enforce,
             pod_security: AdmissionWebhooks::Enforce,
+            fixed_fields: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1250,6 +1255,7 @@ impl TieredConfig for RuntimeConfig {
             impersonation: Impersonation::Served,
             rbac_escalation: AdmissionWebhooks::Enforce,
             pod_security: AdmissionWebhooks::Enforce,
+            fixed_fields: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1363,6 +1369,7 @@ impl TieredConfig for RuntimeConfig {
             impersonation: self.impersonation,
             rbac_escalation: self.rbac_escalation,
             pod_security: self.pod_security,
+            fixed_fields: self.fixed_fields,
             stored_crds: self.stored_crds,
             batch_protobuf: self.batch_protobuf,
             deletion_generation: self.deletion_generation,
@@ -1748,6 +1755,7 @@ mod tests {
             impersonation: Impersonation::Served,
             rbac_escalation: AdmissionWebhooks::Enforce,
             pod_security: AdmissionWebhooks::Enforce,
+            fixed_fields: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,

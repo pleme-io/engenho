@@ -4184,6 +4184,9 @@ fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> Vec<Arc<dyn AdmissionWeb
         webhooks(Half::Judge),
         policies(Half::Judge),
         range(Half::Judge),
+        Arc::new(engenho_controllers::fixed_fields::FixedFieldsPlugin::new(
+            asks(boot.fixed_fields),
+        )),
         Arc::new(engenho_controllers::pod_security::PodSecurityPlugin::new(
             store.clone(),
             asks(boot.pod_security),

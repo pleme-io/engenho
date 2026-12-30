@@ -145,6 +145,10 @@ Every create, update and delete is put to the admission webhooks installed in th
 | ✅ acting as somebody | `Impersonate-User`, `-Group`, `-Uid` and `-Extra-*`: who asks holds the verb `impersonate` on every part, or gets a 403. The request then has the rights of that person, and the record names both. `runtime.impersonation: refused` answers each such request 403; the headers are never passed over |
 | ✅ handing out rights | a role or a binding with rights its writer does not hold is refused in upstream's words, unless the writer holds `escalate` or `bind`. `runtime.rbac_escalation`: `enforce`, `audit`, `off` |
 | ✅ what a pod may ask for | `pod-security.kubernetes.io/enforce`, `warn` and `audit` on a namespace, with the checks of Kubernetes 1.34 for `baseline` and `restricted`; an ephemeral container counts. `runtime.pod_security`: `enforce`, `audit`, `off` |
+| ✅ what stays as it was made | the spec of a pod, the role of a binding, the selector of a set, a `Secret` or `ConfigMap` that says `immutable`: a write that changes it is refused. `runtime.fixed_fields`: `enforce`, `audit`, `off` |
+| ⚪ not yet | an `aggregationRule` is stored and collects no rules; the `-version` label is read as the latest; a namespace that raises its level says nothing about the pods it has |
+
+These refuse where nothing refused before. A system that already runs takes `audit` first, and reads the log.
 
 ## Whose turn it is
 
