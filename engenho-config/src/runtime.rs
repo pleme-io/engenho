@@ -254,7 +254,25 @@ pub enum NewestReads {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(missing_docs)]
-pub enum Impersonation {}
+pub enum Impersonation {
+    #[default]
+    Served,
+    Refused,
+}
+
+/// Who may write into a new volume of the class `engenho-local-path`.
+///
+/// `Everybody`, the default, is a directory of mode 0777, as upstream's
+/// local-path provisioner makes it: a pod that is not root can use it. `Root`
+/// is one of root's, 0755.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum LocalVolumes {
+    #[default]
+    Everybody,
+    Root,
+}
 
 /// Who may come through the etcd door. It shows every object there is, Secrets
 /// included, so `Certificate`, the default, asks for a client certificate the
@@ -933,6 +951,9 @@ pub struct RuntimeConfig {
     /// The same choice about the level of pod security a namespace names.
     #[serde(default)]
     pub pod_security: AdmissionWebhooks,
+    /// Who may write into a new local volume.
+    #[serde(default)]
+    pub local_volumes: LocalVolumes,
     /// The same choice about a write that changes what of an object stays as it
     /// was made.
     #[serde(default)]
@@ -1141,6 +1162,7 @@ impl TieredConfig for RuntimeConfig {
             impersonation: Impersonation::Served,
             rbac_escalation: AdmissionWebhooks::Enforce,
             pod_security: AdmissionWebhooks::Enforce,
+            local_volumes: LocalVolumes::Everybody,
             fixed_fields: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
@@ -1255,6 +1277,7 @@ impl TieredConfig for RuntimeConfig {
             impersonation: Impersonation::Served,
             rbac_escalation: AdmissionWebhooks::Enforce,
             pod_security: AdmissionWebhooks::Enforce,
+            local_volumes: LocalVolumes::Everybody,
             fixed_fields: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
@@ -1369,6 +1392,7 @@ impl TieredConfig for RuntimeConfig {
             impersonation: self.impersonation,
             rbac_escalation: self.rbac_escalation,
             pod_security: self.pod_security,
+            local_volumes: self.local_volumes,
             fixed_fields: self.fixed_fields,
             stored_crds: self.stored_crds,
             batch_protobuf: self.batch_protobuf,
@@ -1755,6 +1779,7 @@ mod tests {
             impersonation: Impersonation::Served,
             rbac_escalation: AdmissionWebhooks::Enforce,
             pod_security: AdmissionWebhooks::Enforce,
+            local_volumes: LocalVolumes::Everybody,
             fixed_fields: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,

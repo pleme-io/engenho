@@ -210,8 +210,8 @@ pub use pod_scheduling::{
 pub use pod_template::{NormalizedTemplate, POD_TEMPLATE_HASH_LABEL, TemplateHash};
 pub use pv_binder::{
     ClaimUid, ENGENHO_LOCAL_PATH_PROVISIONER, FakeProvisionerEnv, HostProvisionerEnv,
-    LOCAL_PATH_PROVISIONER, LocalPathDir, NoVolumeIdentity, ProvisionerEnv, PvBinderController,
-    PvName, ReclaimError, ReclaimPolicy, Unreclaimable,
+    LOCAL_PATH_PROVISIONER, LocalPathDir, LocalWriters, NoVolumeIdentity, ProvisionerEnv,
+    PvBinderController, PvName, ReclaimError, ReclaimPolicy, Unreclaimable,
 };
 pub use pvc_protection::{PVC_PROTECTION_FINALIZER, PvcProtectionController};
 pub use reads::{DeclaresReads, Reads, gvk};

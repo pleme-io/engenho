@@ -227,11 +227,36 @@ pub trait ProvisionerEnv: Send + Sync {
 
 /// Production [`ProvisionerEnv`] — `std::fs::create_dir_all` rooted under the
 /// configured `data_dir/local-path`.
-pub struct HostProvisionerEnv;
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HostProvisionerEnv {
+    /// Who may write into a volume that is new.
+    pub writers: LocalWriters,
+}
+
+/// Who may write into a new volume of this provisioner.
+///
+/// A pod that does not run as root cannot write into a directory of root's,
+/// and `fsGroup` changes nothing in a `hostPath`. So `Everybody` is what the
+/// provisioner this one stands for does; the directory above keeps strangers
+/// on the machine out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum LocalWriters {
+    #[default]
+    Everybody,
+    Root,
+}
 
 impl ProvisionerEnv for HostProvisionerEnv {
     fn ensure_dir(&self, path: &str) -> Result<(), String> {
-        std::fs::create_dir_all(path).map_err(|e| format!("mkdir {path}: {e}"))
+        use std::os::unix::fs::PermissionsExt as _;
+        let is_new = !std::path::Path::new(path).exists();
+        std::fs::create_dir_all(path).map_err(|e| format!("mkdir {path}: {e}"))?;
+        if is_new && self.writers == LocalWriters::Everybody {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o777))
+                .map_err(|e| format!("chmod {path}: {e}"))?;
+        }
+        Ok(())
     }
 
     /// Delegates to the snapshot controller's copy, so provision-side restore
@@ -295,11 +320,18 @@ impl PvBinderController {
             store,
             namespace,
             local_path_root: local_path_root.into(),
-            env: Arc::new(HostProvisionerEnv),
+            env: Arc::new(HostProvisionerEnv::default()),
             csi: Arc::new(NoCsiProvisioner),
             sweep: Sweep::new(COMPONENT, EventReason::ProvisioningFailed),
             volume_sweep: Sweep::new(COMPONENT, EventReason::VolumeFailedDelete),
         }
+    }
+
+    /// Let `writers` write into a volume that is new.
+    #[must_use]
+    pub fn written_by(mut self, writers: LocalWriters) -> Self {
+        self.env = Arc::new(HostProvisionerEnv { writers });
+        self
     }
 
     /// Construct with an explicit [`ProvisionerEnv`] — the unit-test seam so
@@ -2888,6 +2920,29 @@ mod tests {
 
 #[cfg(test)]
 mod snapshot_restore_source {
+    #[test]
+    fn a_new_volume_is_writable_for_a_pod_that_is_not_root_and_an_old_one_is_left_alone() {
+        use super::{HostProvisionerEnv, LocalWriters, ProvisionerEnv as _};
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("engenho-volume-{}", std::process::id()));
+        let mode =
+            |at: &std::path::Path| std::fs::metadata(at).unwrap().permissions().mode() & 0o777;
+        for (name, writers, want) in [
+            ("open", LocalWriters::Everybody, 0o777),
+            ("root", LocalWriters::Root, 0o755),
+        ] {
+            let at = dir.join(name);
+            let env = HostProvisionerEnv { writers };
+            env.ensure_dir(at.to_str().unwrap()).unwrap();
+            assert_eq!(mode(&at) & 0o755, want & 0o755);
+            assert_eq!(mode(&at) == 0o777, want == 0o777);
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap();
+            env.ensure_dir(at.to_str().unwrap()).unwrap();
+            assert_eq!(mode(&at), 0o700);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::PvBinderController;
     use serde_json::json;
 

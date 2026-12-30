@@ -426,6 +426,11 @@ in
         asks for more is refused, as upstream does. `audit`: it is let through
         and logged once. `off`: the labels mean nothing.
       '';
+      localVolumes = optional (types.enum [ "everybody" "root" ]) ''
+        Who may write into a new volume of the class `engenho-local-path`.
+        `everybody`, the default: its directory has the mode 0777, so a pod that
+        is not root can use it. `root`: 0755.
+      '';
       fixedFields = optional (types.enum [ "enforce" "audit" "off" ]) ''
         Whether a write may change what stays as it was made: the spec of a pod,
         the role of a binding, a `Secret` that says `immutable`. `enforce`, the
@@ -1093,6 +1098,7 @@ in
         admission_policies = cfg.runtime.admissionPolicies;
         namespace_limits = cfg.runtime.namespaceLimits;
         fixed_fields = cfg.runtime.fixedFields;
+        local_volumes = cfg.runtime.localVolumes;
         pod_security = cfg.runtime.podSecurity;
         rbac_escalation = cfg.runtime.rbacEscalation;
         impersonation = cfg.runtime.impersonation;

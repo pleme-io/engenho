@@ -4553,6 +4553,14 @@ impl Parts {
                 self.watch(
                     driver,
                     PvBinderController::new(store.clone(), ns(), local_path_root)
+                        .written_by(match self.boot.local_volumes {
+                            engenho_config::LocalVolumes::Everybody => {
+                                engenho_controllers::LocalWriters::Everybody
+                            }
+                            engenho_config::LocalVolumes::Root => {
+                                engenho_controllers::LocalWriters::Root
+                            }
+                        })
                         .with_csi(Arc::new(
                             engenho_kubelet::DriverCsiProvisioner::new(self.csi_drivers.clone())
                                 .held_in(store.clone()),
