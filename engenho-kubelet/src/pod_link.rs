@@ -101,7 +101,7 @@ mod kernel {
 
     /// The links of this machine's kernel.
     pub struct KernelLinks {
-        all: Cidr,
+        all: Option<Cidr>,
         own: OwnRange,
         leases: LeaseStore,
         dir: PathBuf,

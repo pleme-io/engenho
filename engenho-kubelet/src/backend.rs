@@ -143,6 +143,7 @@ impl Default for Confinement {
             allow_escalation: None,
             root_grant: None,
             access: None,
+            network: None,
             mounts: None,
             slice: None,
             host_pid: false,
