@@ -616,6 +616,11 @@
         } // lib.optionalAttrs (system == "x86_64-linux") (let
           theOneBefore = builtins.getFlake "github:pleme-io/engenho/96f715d80f1cecefeadb2a445a09a9a706199360";
         in {
+          a-disk-the-host-unmounts-is-free = import ./nix/tests/a-disk-the-host-unmounts-is-free.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
           native-cgroups-vm = import ./nix/tests/native-cgroups-vm.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;

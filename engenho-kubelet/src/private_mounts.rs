@@ -11,10 +11,11 @@
 //! [`MOUNTS_ANNOTATION`]`: private`) or `every_pod`, the container's process
 //! enters a mount namespace of its own just before `exec`:
 //!
-//! 1. `unshare(CLONE_NEWNS)`, then `/` is made `MS_REC | MS_PRIVATE`, so
-//!    nothing mounted below reaches the host or another pod;
+//! 1. `unshare(CLONE_NEWNS)`, then `/` is made `MS_REC | MS_SLAVE`
+//!    ([`HostMounts::Followed`]), so nothing mounted below reaches the host or
+//!    another pod, and a disk the host unmounts is let go here too;
 //! 2. each volume, shallowest `mountPath` first, has its target created when
-//!    missing and its source bind-mounted onto it;
+//!    missing and its source bind-mounted onto it, private to the pod;
 //! 3. each `readOnly` volume is remounted read-only, keeping the flags its
 //!    source carries (`nosuid`, `nodev`, `noexec`, the atime flags).
 //!
@@ -38,6 +39,58 @@ use std::ffi::CString;
 use std::path::{Component, Path, PathBuf};
 
 pub use engenho_config::NativeMounts;
+
+/// What a pod's mount namespace does when the host mounts or unmounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostMounts {
+    /// It follows the host, so a disk the host unmounts is free. A disk the
+    /// host mounts later appears as the host mounted it.
+    Followed,
+    /// It keeps the mounts of its start and holds their disks until it ends.
+    Kept,
+}
+
+impl HostMounts {
+    /// An enclosure remounts the host's mounts read-only once, at the start, so
+    /// it follows the host only where something else holds the writes to a
+    /// mount that appears later.
+    #[must_use]
+    pub const fn of(enclosed: bool, writes_held: bool) -> Self {
+        if enclosed && !writes_held {
+            Self::Kept
+        } else {
+            Self::Followed
+        }
+    }
+
+    /// Apply it to every mount of the calling thread's namespace.
+    ///
+    /// # Errors
+    /// What the kernel said.
+    #[cfg(target_os = "linux")]
+    pub fn apply(self) -> std::io::Result<()> {
+        use rustix::mount::MountPropagationFlags;
+        let how = match self {
+            Self::Followed => MountPropagationFlags::DOWNSTREAM,
+            Self::Kept => MountPropagationFlags::PRIVATE,
+        };
+        Ok(rustix::mount::mount_change(
+            c"/",
+            how | MountPropagationFlags::REC,
+        )?)
+    }
+}
+
+/// Bind `source` with everything under it onto `target`, for this pod alone.
+#[cfg(target_os = "linux")]
+fn bind_private(source: &std::ffi::CStr, target: &std::ffi::CStr) -> std::io::Result<()> {
+    use rustix::mount::MountPropagationFlags;
+    rustix::mount::mount_bind_recursive(source, target)?;
+    Ok(rustix::mount::mount_change(
+        target,
+        MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
+    )?)
+}
 
 /// The pod annotation that asks for a private mount namespace.
 pub const MOUNTS_ANNOTATION: &str = "engenho.pleme.io/mounts";
@@ -382,19 +435,16 @@ impl Prepared {
     ///
     /// # Errors
     /// The first syscall that failed.
-    pub fn enter(&self) -> std::io::Result<()> {
+    pub fn enter(&self, host: HostMounts) -> std::io::Result<()> {
         use rustix::fs::{Mode, OFlags, StatVfsMountFlags};
         use rustix::io::Errno;
-        use rustix::mount::{MountFlags, MountPropagationFlags};
+        use rustix::mount::MountFlags;
 
         #[allow(unsafe_code)]
         unsafe {
             rustix::thread::unshare_unsafe(rustix::thread::UnshareFlags::NEWNS)?;
         }
-        rustix::mount::mount_change(
-            c"/",
-            MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
-        )?;
+        host.apply()?;
         for b in &self.binds {
             for dir in &b.dirs {
                 match rustix::fs::mkdir(dir.as_c_str(), Mode::from_raw_mode(0o755)) {
@@ -409,7 +459,7 @@ impl Prepared {
                     Mode::from_raw_mode(0o644),
                 )?);
             }
-            rustix::mount::mount_bind_recursive(b.source.as_c_str(), b.target.as_c_str())?;
+            bind_private(b.source.as_c_str(), b.target.as_c_str())?;
         }
         for b in self.binds.iter().filter(|b| b.read_only) {
             let has = rustix::fs::statvfs(b.target.as_c_str())?.f_flag;
@@ -462,6 +512,14 @@ mod tests {
             Err(Refusal::MountPath { fault, .. }) => fault,
             other => panic!("expected a mountPath refusal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_enclosure_follows_the_host_only_where_later_mounts_are_held() {
+        assert_eq!(HostMounts::of(false, false), HostMounts::Followed);
+        assert_eq!(HostMounts::of(false, true), HostMounts::Followed);
+        assert_eq!(HostMounts::of(true, true), HostMounts::Followed);
+        assert_eq!(HostMounts::of(true, false), HostMounts::Kept);
     }
 
     #[test]

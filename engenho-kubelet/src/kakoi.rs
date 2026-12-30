@@ -239,6 +239,19 @@ pub struct Verdict {
 }
 
 impl Verdict {
+    /// Whether the Landlock domain holds every write and truncation, so a mount
+    /// that appears after the start is not writable either.
+    #[must_use]
+    pub fn holds_writes(&self) -> bool {
+        self.landlock.as_ref().is_some_and(|domain| {
+            ["write-file", "truncate"]
+                .iter()
+                .all(|right| domain.handled.iter().any(|held| held == right))
+        })
+    }
+}
+
+impl Verdict {
     /// Whether a process entered under `self` runs under what `other` decides.
     /// A warning describes the node; it encloses nothing.
     #[must_use]
@@ -906,6 +919,7 @@ pub fn enter_on_exec(
     use rustix::thread::UnshareFlags;
 
     let v = verdict.clone();
+    let host_mounts_are = crate::private_mounts::HostMounts::of(v.enclosed, v.holds_writes());
     if !v.enclosed && !v.no_new_privs && !v.clear_caps {
         let Some(private) = private else {
             if v.fs_group.is_none() {
@@ -926,7 +940,7 @@ pub fn enter_on_exec(
         #[allow(unsafe_code)]
         unsafe {
             cmd.pre_exec(move || {
-                private.enter()?;
+                private.enter(host_mounts_are)?;
                 become_ids(v.uid, v.gid, v.fs_group)
             });
         }
@@ -965,7 +979,6 @@ pub fn enter_on_exec(
     let steps = Steps::of(&v, Door::Start)?;
     let empty = c"";
     let tmpfs = c"tmpfs";
-    let root = c"/";
     let scratch = cstrings(
         v.scratch
             .iter()
@@ -976,16 +989,14 @@ pub fn enter_on_exec(
     unsafe {
         cmd.pre_exec(move || {
             if let Some(private) = &private {
-                private.enter()?;
+                private.enter(host_mounts_are)?;
             }
             if v.enclosed {
                 rustix::thread::unshare_unsafe(unshare)?;
-                rustix::mount::mount_change(
-                    root,
-                    MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
-                )?;
+                host_mounts_are.apply()?;
                 for path in writable.iter().chain(readable.iter()) {
                     rustix::mount::mount_bind(path.as_c_str(), path.as_c_str())?;
+                    rustix::mount::mount_change(path.as_c_str(), MountPropagationFlags::PRIVATE)?;
                 }
                 for host in &hosts {
                     if writable.iter().any(|w| w == &host.target) {

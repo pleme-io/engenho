@@ -66,6 +66,7 @@ def stages()
       builds: checks(
         %w[
           native-delegation
+          a-disk-the-host-unmounts-is-free
           native-cgroups-vm
           native-outlive-vm
           two-versions-of-engenho-share-one-system-while-it-is-upgraded

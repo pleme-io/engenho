@@ -225,6 +225,117 @@ async fn scenario(
     Ok(())
 }
 
+/// The claim about the host's disks: a pod that runs while the host unmounts a
+/// disk keeps no copy of it, and keeps the volume it was given.
+#[cfg(target_os = "linux")]
+async fn a_disk_is_let_go(tools: &Path) -> Result<(), String> {
+    use rustix::mount::{MountFlags, MountPropagationFlags, UnmountFlags};
+    let say = |e: rustix::io::Errno| e.to_string();
+    rustix::mount::mount_change(
+        "/",
+        MountPropagationFlags::SHARED | MountPropagationFlags::REC,
+    )
+    .map_err(say)?;
+    let base = tempfile::tempdir_in("/var/tmp").map_err(|e| e.to_string())?;
+    open_dir(base.path());
+    let disk = base.path().join("disk");
+    let given = base.path().join("given");
+    let at = base.path().join("etc/app/conf");
+    for dir in [&disk, &given] {
+        open_dir(dir);
+        rustix::mount::mount("tmpfs", dir, "tmpfs", MountFlags::empty(), c"size=64k")
+            .map_err(say)?;
+    }
+    std::fs::write(given.join("app.conf"), "given").map_err(|e| e.to_string())?;
+    let backend = NativeBackend::new(
+        Isolation::HostProcess,
+        base.path().join("logs"),
+        Cgroups::Off,
+    )
+    .with_security(NativeSecurity::Off)
+    .with_mounts(NativeMounts::PerPod);
+    let bin = tools.join("bin");
+    let shown = at.display().to_string();
+    let started = backend
+        .start(&spec(
+            tools,
+            "holds",
+            &format!("exec {}/sleep 30", bin.display()),
+            vec![bind(&given, &shown, false)],
+        ))
+        .await
+        .map_err(|e| format!("the pod did not start: {e}"))?;
+    let ask = |argv: Vec<String>| {
+        let backend = &backend;
+        let id = &started.container_id;
+        async move { backend.exec(id, &argv).await.map_err(|e| e.to_string()) }
+    };
+    let mounts = vec!["cat".to_string(), "/proc/self/mountinfo".to_string()];
+    let named = format!(" {} ", disk.display());
+    let before = ask(mounts.clone()).await?;
+    for dir in [&disk, &given] {
+        rustix::mount::unmount(dir, UnmountFlags::empty()).map_err(say)?;
+    }
+    let after = ask(mounts).await?;
+    let read = ask(vec!["cat".to_string(), format!("{shown}/app.conf")]).await?;
+    backend
+        .stop(&started.container_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !before.stdout.contains(&named) {
+        return Err(format!(
+            "the pod never saw the disk, so this proves nothing:\n{}",
+            before.stdout
+        ));
+    }
+    if after.stdout.contains(&named) {
+        return Err("the pod still holds the disk the host unmounted".to_string());
+    }
+    if read.stdout.trim() != "given" {
+        return Err(format!("the pod lost its volume: {read:?}"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_disk_the_host_unmounts_is_let_go_by_the_pods_that_run() {
+    const NAME: &str = "a_disk_the_host_unmounts_is_let_go_by_the_pods_that_run";
+    if let Some(tools) = std::env::var_os(TOOLS).filter(|_| std::env::var_os(INNER).is_some()) {
+        a_disk_is_let_go(Path::new(&tools)).await.unwrap();
+        return;
+    }
+    let tools = support::closure("nixpkgs#busybox");
+    let probe = tempfile::tempdir().expect("a probe directory");
+    if let Err(why) = in_user_namespace(&["--list"], &tools, Some(probe.path())) {
+        skip(&format!("a user namespace here cannot mount: {why}"));
+        return;
+    }
+    ran_inside(NAME, &tools, Some(probe.path()));
+}
+
+/// Run the test `name` of this binary in a user namespace and hold that it ran
+/// and passed there.
+#[cfg(target_os = "linux")]
+fn ran_inside(name: &str, tools: &Path, probe: Option<&Path>) {
+    let out = in_user_namespace(&[name, "--exact", "--nocapture"], tools, probe)
+        .expect("a user namespace that mounted once is entered again");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success(),
+        "the run in a user namespace failed:\n{text}"
+    );
+    assert!(
+        text.contains(&format!("test {name} ... ok")),
+        "the run in a user namespace did not run the test:\n{text}"
+    );
+    eprintln!("ran in a user namespace mapped to root");
+}
+
 /// Run this test binary with `args` in a user namespace of its own, mapped to
 /// root. With `probe`, the child first makes a mount namespace and binds
 /// `probe` onto itself, the operations the scenario needs, so a kernel or a
@@ -301,22 +412,7 @@ async fn two_native_pods_read_one_absolute_path_and_see_their_own_files() {
             skip(&format!("a user namespace here cannot mount: {why}"));
             return;
         }
-        let out = in_user_namespace(&[SHARED_TEST, "--exact", "--nocapture"], &tools, None)
-            .expect("a user namespace that mounted once is entered again");
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            out.status.success(),
-            "the run in a user namespace failed:\n{text}"
-        );
-        assert!(
-            text.contains(&format!("test {SHARED_TEST} ... ok")),
-            "the run in a user namespace did not run the test:\n{text}"
-        );
-        eprintln!("ran in a user namespace mapped to root");
+        ran_inside(SHARED_TEST, &tools, None);
     }
 }
 
