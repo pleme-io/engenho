@@ -78,6 +78,8 @@ pub enum Reason {
     /// A container's `preStop` hook failed; the container is stopped all the
     /// same. Upstream's name for it.
     FailedPreStopHook,
+    #[allow(missing_docs)]
+    FailedPostStartHook,
     /// A liveness/readiness/startup probe failed.
     Unhealthy,
     /// A probe could not observe the container at all: the pod has no
@@ -172,6 +174,7 @@ impl Reason {
             Self::Failed => "Failed",
             Self::Killing => "Killing",
             Self::FailedPreStopHook => "FailedPreStopHook",
+            Self::FailedPostStartHook => "FailedPostStartHook",
             Self::Unhealthy => "Unhealthy",
             Self::ProbeBlind => "ProbeBlind",
             Self::BackOff => "BackOff",
@@ -208,6 +211,7 @@ impl Reason {
         match self {
             Self::Failed
             | Self::FailedPreStopHook
+            | Self::FailedPostStartHook
             | Self::Unhealthy
             | Self::ProbeBlind
             | Self::BackOff

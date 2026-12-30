@@ -170,10 +170,11 @@ impl GcController {
             }
             (left == 0).then_some(ORPHAN_DEPENDENTS)
         } else {
-            let waits = walk
-                .owned
-                .iter()
-                .any(|o| o.blocks(&ending.uid) && self.takes(served, &o.candidate.key));
+            let waits = walk.owned.iter().any(|o| {
+                o.blocks(&ending.uid)
+                    && self.takes(served, &o.candidate.key)
+                    && !walk.waits_in_a_circle(o, &ending.uid)
+            });
             (!waits).then_some(FOREGROUND_DELETION)
         };
         if let Some(finalizer) = done {

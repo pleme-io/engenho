@@ -225,6 +225,31 @@ impl Walk {
         })
     }
 
+    /// Whether `owned` is going and itself waits, along whatever it owns, for
+    /// the object `uid`: then neither would ever go, and none is waited for.
+    #[must_use]
+    pub fn waits_in_a_circle(&self, owned: &Owned, uid: &str) -> bool {
+        let mut at = vec![&owned.candidate];
+        let mut been: HashSet<&str> = HashSet::new();
+        while let Some(next) = at.pop() {
+            let waits = next.being_deleted
+                && self
+                    .ending
+                    .iter()
+                    .any(|ending| ending.uid == next.uid && ending.held_by(FOREGROUND_DELETION));
+            if !waits || !been.insert(&next.uid) {
+                continue;
+            }
+            for blocker in self.owned.iter().filter(|o| o.blocks(&next.uid)) {
+                if blocker.candidate.uid == uid {
+                    return true;
+                }
+                at.push(&blocker.candidate);
+            }
+        }
+        false
+    }
+
     /// Whether `owned` goes because an owner waits for it, and has something
     /// of its own that has to go first.
     #[must_use]
@@ -242,6 +267,30 @@ impl Walk {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn what_waits_for_itself_through_others_is_waited_for_by_none() {
+        let going = |name: &str, owner: &str| {
+            json!({ "metadata": { "name": name, "uid": name,
+                "deletionTimestamp": "2026-10-15T12:00:00Z", "finalizers": [FOREGROUND_DELETION],
+                "ownerReferences": [{ "apiVersion": "v1", "kind": "Pod", "name": owner,
+                    "uid": owner, "blockOwnerDeletion": true }] } })
+        };
+        let walked = |of: &[(&str, &str)]| {
+            let mut walk = Walk::default();
+            for (name, owner) in of {
+                let key = ResourceKey::namespaced("", "v1", "Pod", "n", *name);
+                walk.meet(&key, &going(name, owner), Revision(1));
+            }
+            walk
+        };
+        let circle = walked(&[("a", "c"), ("b", "a"), ("c", "b")]);
+        let b = circle.owned.iter().find(|o| o.names("a")).unwrap();
+        assert!(circle.waits_in_a_circle(b, "a"));
+        let line = walked(&[("b", "a"), ("c", "b")]);
+        let b = line.owned.iter().find(|o| o.names("a")).unwrap();
+        assert!(!line.waits_in_a_circle(b, "a"));
+    }
 
     fn key(kind: &str, ns: &str, name: &str) -> ResourceKey {
         ResourceKey::namespaced("apps", "v1", kind, ns, name)
