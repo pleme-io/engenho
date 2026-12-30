@@ -624,6 +624,14 @@ fn a_machine_that_leaves_is_drained_first_and_forgotten_after() {
     until("a daemon is on each node", || {
         daemons.iter().all(|daemon| placed(&one).contains(daemon))
     });
+    until(
+        "every pod runs, for no budget holds one that never did",
+        || {
+            let pods = one.sees(PODS);
+            let pods = pods["items"].as_array().expect("items");
+            pods.len() == 4 && pods.iter().all(|pod| pod["status"]["phase"] == "Running")
+        },
+    );
     one.make(
         BUDGETS,
         &serde_json::json!({
