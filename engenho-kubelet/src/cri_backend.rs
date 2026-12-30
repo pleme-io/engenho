@@ -1351,6 +1351,30 @@ impl ContainerRuntime for CriBackend {
         Ok(Some(lower_status(st, pod_ip)))
     }
 
+    async fn started_for(
+        &self,
+        container_id: &str,
+    ) -> Result<crate::backend::StartedFor, KubeletError> {
+        use crate::backend::StartedFor;
+        let asked = v1::ContainerStatusRequest {
+            container_id: container_id.to_string(),
+            verbose: false,
+        };
+        let held = match self.runtime().await?.container_status(asked).await {
+            Ok(answer) => answer.into_inner().status,
+            Err(s) if s.code() == tonic::Code::NotFound => None,
+            Err(e) => return Err(KubeletError::Backend(format!("ContainerStatus: {e}"))),
+        };
+        Ok(match held {
+            None => StartedFor::NoContainer,
+            Some(c) => c
+                .labels
+                .get(POD_UID_LABEL)
+                .cloned()
+                .map_or(StartedFor::Stranger, StartedFor::Uid),
+        })
+    }
+
     async fn stop(&self, container_id: &str) -> Result<(), KubeletError> {
         match self
             .runtime()

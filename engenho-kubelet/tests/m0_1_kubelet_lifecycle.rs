@@ -732,6 +732,61 @@ async fn after_a_restart_an_always_pod_is_restarted_and_the_restart_counted() {
     }
 }
 
+/// A status is an object somebody wrote. What it names is stopped only when
+/// the runtime started it for that pod: for one that is taken over here, and
+/// for one that is being deleted.
+#[tokio::test]
+async fn a_pod_whose_status_names_the_container_of_another_stops_nothing() {
+    use engenho_kubelet::backend::FakeEvent;
+    let store = boot_store().await;
+    let backend = Arc::new(FakeBackend::new());
+    let kubelet = Kubelet::new(store.clone(), backend.clone(), "node-A");
+    put_pod(&store, "victim", "img", Some("node-A")).await;
+    kubelet.tick().await.unwrap();
+    let id = first_container_id(&backend).await;
+
+    let mut forged = store.get(&pod_key("victim")).await.unwrap();
+    for (name, going) in [("claims", false), ("going", true)] {
+        forged["metadata"] = json!({ "name": name, "namespace": "default", "uid": name });
+        if going {
+            forged["metadata"]["deletionTimestamp"] = json!("2026-01-01T00:00:00Z");
+            forged["metadata"]["deletionGracePeriodSeconds"] = json!(30);
+        }
+        for status in forged["status"]["containerStatuses"]
+            .as_array_mut()
+            .unwrap()
+        {
+            assert_eq!(status["containerID"], id, "it names the victim's");
+        }
+        store
+            .propose(ResourceCommand::Put {
+                key: pod_key(name),
+                value: forged.clone(),
+                expected: None,
+                reason: Reason::Operator,
+            })
+            .await
+            .unwrap();
+    }
+    for _ in 0..3 {
+        kubelet.tick().await.unwrap();
+    }
+
+    let touched: Vec<FakeEvent> = backend
+        .events()
+        .await
+        .into_iter()
+        .filter(|e| matches!(e, FakeEvent::Stop(of) | FakeEvent::Remove(of) if *of == id))
+        .collect();
+    assert!(touched.is_empty(), "{touched:?}");
+    assert!(backend.status(&id).await.unwrap().unwrap().is_running());
+    assert!(
+        store.get(&pod_key("going")).await.is_none(),
+        "nothing of its own runs here, so it is let go"
+    );
+    teardown(store, kubelet).await;
+}
+
 /// A pod that never got a container up before the restart is still just a
 /// pod to start: the rule reads the stored status, it does not refuse pods.
 #[tokio::test]

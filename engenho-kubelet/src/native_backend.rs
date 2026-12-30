@@ -1971,6 +1971,23 @@ impl ContainerRuntime for NativeBackend {
         })
     }
 
+    async fn started_for(
+        &self,
+        container_id: &str,
+    ) -> Result<crate::backend::StartedFor, KubeletError> {
+        use crate::backend::StartedFor;
+        let held = self
+            .state
+            .lock()
+            .map_err(|_| NativeError::StatePoisoned)?
+            .contains_key(container_id);
+        Ok(if held {
+            StartedFor::of_container_name(container_id)
+        } else {
+            StartedFor::NoContainer
+        })
+    }
+
     async fn status(&self, container_id: &str) -> Result<Option<ContainerStatus>, KubeletError> {
         let mut guard = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
         let Some(c) = guard.get_mut(container_id) else {

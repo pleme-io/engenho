@@ -362,6 +362,9 @@ pub struct InspectResponse {
     /// Container id.
     #[serde(rename = "Id")]
     pub id: String,
+    /// The name it was created under.
+    #[serde(rename = "Name", default)]
+    pub name: String,
     /// Runtime state.
     #[serde(rename = "State")]
     pub state: InspectState,
@@ -1794,6 +1797,17 @@ impl crate::backend::ContainerRuntime for PodmanApiBackend {
             .map(InspectResponse::into_container_status))
     }
 
+    async fn started_for(
+        &self,
+        container_id: &str,
+    ) -> Result<crate::backend::StartedFor, KubeletError> {
+        use crate::backend::StartedFor;
+        let held = self.api.inspect(container_id).await?;
+        Ok(held.map_or(StartedFor::NoContainer, |c| {
+            StartedFor::of_container_name(c.name.trim_start_matches('/'))
+        }))
+    }
+
     async fn stop(&self, container_id: &str) -> Result<(), KubeletError> {
         self.api.stop(container_id).await
     }
@@ -2404,6 +2418,7 @@ mod tests {
     #[test]
     fn a_container_with_no_address_reports_none_not_empty_string() {
         let r = InspectResponse {
+            name: String::new(),
             id: "abc".to_string(),
             state: InspectState {
                 status: "created".to_string(),
@@ -2430,6 +2445,7 @@ mod tests {
             },
         );
         let r = InspectResponse {
+            name: String::new(),
             id: "abc".to_string(),
             state: InspectState::default(),
             network_settings: Some(NetworkSettings {

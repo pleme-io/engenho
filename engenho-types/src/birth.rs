@@ -117,6 +117,32 @@ pub fn stamp_namespace_defaults(body: &mut Value) {
     }
 }
 
+/// Take out of a new object what only the server may say of it: which object
+/// it is, when it was made, whether it is going, and `/status` when the kind
+/// serves that apart. A `Node` keeps its status, as upstream does: a kubelet
+/// registers itself with it.
+pub fn forget_what_the_server_says(group: &str, kind: &str, serves_status: bool, body: &mut Value) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    if serves_status && !(group.is_empty() && kind == "Node") {
+        obj.remove("status");
+    }
+    if let Some(meta) = obj.get_mut("metadata").and_then(Value::as_object_mut) {
+        for field in [
+            "uid",
+            "creationTimestamp",
+            "deletionTimestamp",
+            "deletionGracePeriodSeconds",
+            "generation",
+            "resourceVersion",
+            "selfLink",
+        ] {
+            meta.remove(field);
+        }
+    }
+}
+
 pub fn stamp_born(
     group: &str,
     kind: &str,
@@ -149,6 +175,31 @@ mod tests {
     use serde_json::json;
 
     const NOW: &str = "2026-10-15T12:00:00Z";
+
+    #[test]
+    fn a_client_says_nothing_of_what_the_server_keeps() {
+        let said = || {
+            json!({
+                "metadata": {
+                    "name": "p", "labels": {"a": "b"}, "finalizers": ["x/y"], "uid": "u",
+                    "generation": 7, "creationTimestamp": "2001-01-01T00:00:00Z",
+                    "deletionTimestamp": "2001-01-01T00:00:00Z", "deletionGracePeriodSeconds": 0,
+                    "resourceVersion": "9", "selfLink": "/x"
+                },
+                "status": {"phase": "Running", "containerStatuses": [{"containerID": "another's"}]}
+            })
+        };
+        let kept = json!({"name": "p", "labels": {"a": "b"}, "finalizers": ["x/y"]});
+        let mut pod = said();
+        forget_what_the_server_says("", "Pod", true, &mut pod);
+        assert_eq!(pod, json!({ "metadata": kept }));
+        for (kind, serves_status) in [("Node", true), ("Widget", false)] {
+            let mut body = said();
+            forget_what_the_server_says("", kind, serves_status, &mut body);
+            assert_eq!(body["metadata"], kept, "{kind}");
+            assert_eq!(body["status"]["phase"], "Running", "{kind}");
+        }
+    }
 
     #[test]
     fn an_unset_timestamp_is_absent_null_empty_or_an_empty_object() {

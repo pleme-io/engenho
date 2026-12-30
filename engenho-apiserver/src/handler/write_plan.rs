@@ -898,9 +898,12 @@ impl StoreBackedHandler {
         }
         match lifecycle {
             Lifecycle::Create => {
-                if let Some(meta) = candidate.get_mut("metadata").and_then(Value::as_object_mut) {
-                    meta.remove("uid");
-                }
+                engenho_types::birth::forget_what_the_server_says(
+                    &self.group,
+                    &self.kind,
+                    self.subresources.contains(&Subresource::Status),
+                    candidate,
+                );
                 engenho_types::birth::stamp_born(
                     &self.group,
                     &self.kind,

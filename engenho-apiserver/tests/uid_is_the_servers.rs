@@ -124,3 +124,103 @@ async fn an_update_whose_body_carries_an_empty_uid_keeps_the_stored_one() {
     assert_eq!(uid_of(&got), uid_of(&created));
     server.shutdown().await.unwrap();
 }
+
+/// Whatever verb makes it, a new object is as the server says it is: its
+/// status is empty, and a pod's names no container.
+#[tokio::test]
+async fn no_write_that_creates_brings_a_status_or_a_deletion() {
+    let (store, server) = boot().await;
+    let pods: Arc<dyn ResourceHandler> =
+        Arc::new(StoreBackedHandler::for_kind(store.clone(), "Pod").expect("a cataloged kind"));
+    let addr = server.local_addr().to_string();
+    let pod_server = ApiServer::start("127.0.0.1:0".parse().unwrap(), vec![pods], None)
+        .await
+        .unwrap();
+    let pod_addr = pod_server.local_addr().to_string();
+    let client = reqwest::Client::new();
+    let forged = |mut body: Value| {
+        for (field, value) in [
+            ("uid", json!("chosen")),
+            ("generation", json!(9)),
+            ("creationTimestamp", json!("2001-01-01T00:00:00Z")),
+            ("deletionTimestamp", json!("2001-01-01T00:00:00Z")),
+            ("deletionGracePeriodSeconds", json!(0)),
+        ] {
+            body["metadata"][field] = value;
+        }
+        body
+    };
+    let set = |name: &str| {
+        let mut body = forged(deployment(name, None));
+        body["status"] = json!({ "readyReplicas": 9 });
+        (
+            format!("http://{addr}/apis/apps/v1/namespaces/default/deployments"),
+            body,
+        )
+    };
+    let pod = |name: &str| {
+        let body = forged(json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": { "name": name, "namespace": "default" },
+            "spec": { "containers": [{ "name": "c", "image": "i" }] },
+            "status": {
+                "phase": "Running", "podIP": "169.254.169.254",
+                "containerStatuses": [{ "name": "c", "containerID": "another's" }]
+            }
+        }));
+        (
+            format!("http://{pod_addr}/api/v1/namespaces/default/pods"),
+            body,
+        )
+    };
+    for (kind, of) in [
+        ("Deployment", &set as &dyn Fn(&str) -> (String, Value)),
+        ("Pod", &pod),
+    ] {
+        for verb in ["post", "put", "apply"] {
+            let (url, body) = of(verb);
+            let one = format!("{url}/{verb}");
+            let asked = match verb {
+                "post" => client.post(&url).json(&body),
+                "put" => client.put(&one).json(&body),
+                _ => client
+                    .patch(format!("{one}?fieldManager=t"))
+                    .header("content-type", "application/apply-patch+yaml")
+                    .body(body.to_string()),
+            };
+            let answer = asked.send().await.unwrap();
+            if verb == "put" && !answer.status().is_success() {
+                continue;
+            }
+            assert!(
+                answer.status().is_success(),
+                "{kind} {verb}: {}",
+                answer.text().await.unwrap()
+            );
+            let made: Value = client.get(&one).send().await.unwrap().json().await.unwrap();
+            let meta = &made["metadata"];
+            assert_ne!(meta["uid"], "chosen", "{kind} {verb}");
+            assert_eq!(meta["generation"], 1, "{kind} {verb}");
+            assert_ne!(
+                meta["creationTimestamp"], "2001-01-01T00:00:00Z",
+                "{kind} {verb}"
+            );
+            assert!(meta["deletionTimestamp"].is_null(), "{kind} {verb}");
+            assert!(
+                meta["deletionGracePeriodSeconds"].is_null(),
+                "{kind} {verb}"
+            );
+            for field in ["readyReplicas", "containerStatuses", "podIP"] {
+                assert!(
+                    made["status"][field].is_null(),
+                    "{kind} {verb} {field}: {made}"
+                );
+            }
+            if kind == "Pod" {
+                assert_eq!(made["status"]["phase"], "Pending", "{verb}");
+            }
+        }
+    }
+    pod_server.shutdown().await.unwrap();
+    server.shutdown().await.unwrap();
+}

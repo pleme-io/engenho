@@ -174,6 +174,13 @@ impl ContainerRuntime for EnclosureGate {
         self.inner.start(spec).await
     }
 
+    async fn started_for(
+        &self,
+        container_id: &str,
+    ) -> Result<crate::backend::StartedFor, KubeletError> {
+        self.inner.started_for(container_id).await
+    }
+
     async fn status(&self, container_id: &str) -> Result<Option<ContainerStatus>, KubeletError> {
         self.inner.status(container_id).await
     }

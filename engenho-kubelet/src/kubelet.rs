@@ -2408,6 +2408,11 @@ impl Kubelet {
                     container_id: id.to_string(),
                     cause,
                 };
+                match self.is_this_pods(key, value, id).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(cause) => return Err(unreaped(cause)),
+                }
                 let still_running = match self.backend.status(id).await {
                     Ok(None) => continue,
                     Ok(Some(held)) => held.is_running(),
@@ -3574,7 +3579,7 @@ impl Kubelet {
             {
                 continue;
             }
-            if let Err(why) = self.stop_what_it_names(pod).await {
+            if let Err(why) = self.stop_what_it_names(key, pod).await {
                 debug!(pod = %key.label(), %why, "a pod being deleted still stops");
                 Self::accumulate_requeue(soonest_requeue, MIN_PROBE_REQUEUE);
                 report.objects_skipped += 1;
@@ -3602,10 +3607,39 @@ impl Kubelet {
         }
     }
 
-    async fn stop_what_it_names(&self, pod: &Value) -> Result<(), KubeletError> {
+    /// Whether the runtime started `id` for this pod. A stored status names
+    /// ids, and whoever may write one could name the container of another
+    /// pod, so the runtime's own record decides and not the status.
+    async fn is_this_pods(
+        &self,
+        key: &ResourceKey,
+        pod: &Value,
+        id: &str,
+    ) -> Result<bool, KubeletError> {
+        use crate::backend::StartedFor;
+        let uid = pod
+            .pointer("/metadata/uid")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let namespace = key.namespace.as_deref().unwrap_or("default");
+        let started_for = self.backend.started_for(id).await?;
+        let its_own = started_for.is(namespace, &key.name, uid);
+        if !its_own && started_for != StartedFor::NoContainer {
+            warn!(
+                pod = %key.label(),
+                container_id = id,
+                "the pod's status names a container that was not started for it; it is left alone"
+            );
+        }
+        Ok(its_own)
+    }
+
+    async fn stop_what_it_names(&self, key: &ResourceKey, pod: &Value) -> Result<(), KubeletError> {
         for field in ["containerStatuses", "initContainerStatuses"] {
             for named in Self::stored_containers(pod, field) {
-                if let Some(id) = named.run().and_then(|run| run.container_id.as_deref()) {
+                if let Some(id) = named.run().and_then(|run| run.container_id.as_deref())
+                    && self.is_this_pods(key, pod, id).await?
+                {
                     self.cleanup_container(id).await?;
                 }
             }

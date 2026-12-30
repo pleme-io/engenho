@@ -736,6 +736,12 @@ impl ContainerRuntime for CountedExec<'_> {
     async fn start(&self, spec: &ContainerSpec) -> Result<ContainerStatus, KubeletError> {
         self.inner.start(spec).await
     }
+    async fn started_for(
+        &self,
+        container_id: &str,
+    ) -> Result<engenho_kubelet::backend::StartedFor, KubeletError> {
+        self.inner.started_for(container_id).await
+    }
     async fn status(&self, container_id: &str) -> Result<Option<ContainerStatus>, KubeletError> {
         self.inner.status(container_id).await
     }

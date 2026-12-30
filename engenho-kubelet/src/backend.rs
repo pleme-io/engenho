@@ -1099,6 +1099,57 @@ pub enum Readoption {
     Cannot,
 }
 
+/// Whom a container was started for, as its runtime recorded it at the start.
+///
+/// A pod's status names container ids too, and a status is an object somebody
+/// wrote. Only this says that a container may be stopped for a pod.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartedFor {
+    /// The runtime has no such container.
+    NoContainer,
+    /// The pod with this uid.
+    Uid(String),
+    /// The pod of this name. The runtime kept no uid.
+    Pod {
+        /// `metadata.namespace`.
+        namespace: String,
+        /// `metadata.name`.
+        name: String,
+    },
+    /// The runtime has it, and no kubelet started it for a pod.
+    Stranger,
+}
+
+impl StartedFor {
+    /// Read from the name a container was started under,
+    /// `<namespace>_<pod>_<container>`: no part of it but the last may hold
+    /// an underscore.
+    #[must_use]
+    pub fn of_container_name(name: &str) -> Self {
+        let mut parts = name.splitn(3, '_').filter(|part| !part.is_empty());
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(namespace), Some(pod), Some(_)) => Self::Pod {
+                namespace: namespace.to_owned(),
+                name: pod.to_owned(),
+            },
+            _ => Self::Stranger,
+        }
+    }
+
+    /// Whether it was started for the pod `namespace`/`name` with `uid`.
+    #[must_use]
+    pub fn is(&self, namespace: &str, name: &str, uid: &str) -> bool {
+        match self {
+            Self::Uid(of) => !uid.is_empty() && of == uid,
+            Self::Pod {
+                namespace: ns,
+                name: of,
+            } => ns == namespace && of == name,
+            Self::NoContainer | Self::Stranger => false,
+        }
+    }
+}
+
 /// The pluggable container runtime trait. Pure runtime —
 /// host-effecting; no I/O in trait shape, but every method
 /// performs side-effecting work on the host.
@@ -1256,6 +1307,14 @@ pub trait ContainerRuntime: Send + Sync {
     ///
     /// Returns [`KubeletError::Backend`] on backend inspection failure.
     async fn status(&self, container_id: &str) -> Result<Option<ContainerStatus>, KubeletError>;
+
+    /// Whom `container_id` was started for. Required, not defaulted: what the
+    /// kubelet stops by a stored id rests on it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KubeletError::Backend`] on backend inspection failure.
+    async fn started_for(&self, container_id: &str) -> Result<StartedFor, KubeletError>;
 
     /// Stop a running container.
     ///
@@ -1870,6 +1929,18 @@ impl ContainerRuntime for FakeBackend {
             return Err(KubeletError::Backend(message.clone()));
         }
         Ok(state.containers.get(container_id).cloned())
+    }
+
+    async fn started_for(&self, container_id: &str) -> Result<StartedFor, KubeletError> {
+        let state = self.inner.lock().await;
+        if let Some(message) = state.status_faults.get(container_id) {
+            return Err(KubeletError::Backend(message.clone()));
+        }
+        Ok(match state.id_to_name.get(container_id) {
+            Some(name) => StartedFor::of_container_name(name),
+            None if state.containers.contains_key(container_id) => StartedFor::Stranger,
+            None => StartedFor::NoContainer,
+        })
     }
 
     async fn stop(&self, container_id: &str) -> Result<(), KubeletError> {
@@ -2933,6 +3004,26 @@ impl ContainerRuntime for PodmanBackend {
         }
         let text = String::from_utf8_lossy(&out.stdout);
         Ok(Some(Self::parse_inspect(container_id, &text)?))
+    }
+
+    async fn started_for(&self, container_id: &str) -> Result<StartedFor, KubeletError> {
+        let argv = ["inspect", "--format", "{{.Name}}", container_id].map(str::to_owned);
+        let out = self
+            .command(&argv)
+            .output()
+            .await
+            .map_err(|e| KubeletError::Backend(format!("podman inspect spawn: {e}")))?;
+        if out.status.success() {
+            let name = String::from_utf8_lossy(&out.stdout);
+            return Ok(StartedFor::of_container_name(name.trim()));
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if is_no_such_container(&stderr) {
+            return Ok(StartedFor::NoContainer);
+        }
+        Err(KubeletError::Backend(format!(
+            "podman inspect failed: {stderr}"
+        )))
     }
 
     async fn stop(&self, container_id: &str) -> Result<(), KubeletError> {
