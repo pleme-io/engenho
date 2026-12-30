@@ -262,3 +262,75 @@ async fn an_escalation_under_audit_is_let_through() {
     assert_eq!(status, StatusCode::CREATED, "{said}");
     rt.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_policy_audits_is_in_the_record_of_the_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, api) = boot(dir.path(), |_| {}).await;
+    let group = "/apis/admissionregistration.k8s.io/v1";
+    api.make(
+        &[group, "/validatingadmissionpolicies"].concat(),
+        &json!({ "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
+            "metadata": { "name": "named" },
+            "spec": {
+                "matchConstraints": { "resourceRules": [{ "operations": ["CREATE"], "apiGroups": [""],
+                    "apiVersions": ["v1"], "resources": ["configmaps"] }] },
+                "auditAnnotations": [{ "key": "who", "valueExpression": "request.userInfo.username" }],
+                "validations": [{ "expression": "true" },
+                    { "expression": "object.metadata.name.startsWith('ok')", "message": "say ok" }] } }),
+    )
+    .await;
+    api.make(
+        &[group, "/validatingadmissionpolicybindings"].concat(),
+        &json!({ "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicyBinding",
+            "metadata": { "name": "tells" },
+            "spec": { "policyName": "named", "validationActions": ["Warn", "Audit"] } }),
+    )
+    .await;
+    let answer = api
+        .request(Method::POST, MAPS)
+        .json(&map("bad"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), StatusCode::CREATED);
+    assert!(
+        answer.headers()["warning"]
+            .to_str()
+            .unwrap()
+            .contains("say ok")
+    );
+    let log = dir.path().join("audit/audit.log");
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        let lines = std::fs::read_to_string(&log).unwrap_or_default();
+        let made = lines
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|e| {
+                e["verb"] == "create"
+                    && e["objectRef"]["resource"] == "configmaps"
+                    && e["requestURI"] == MAPS
+            });
+        if let Some(event) = made {
+            last = event;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let notes = &last["annotations"];
+    let found: Value = serde_json::from_str(
+        notes["validation.policy.admission.k8s.io/validation_failure"]
+            .as_str()
+            .unwrap_or("null"),
+    )
+    .unwrap();
+    assert_eq!(
+        found,
+        json!([{ "message": "say ok", "policy": "named", "binding": "tells",
+                 "expressionIndex": 1, "validationActions": ["Warn", "Audit"] }]),
+        "{last}"
+    );
+    assert_eq!(notes["named/who"], "engenho-admin", "{last}");
+    rt.shutdown().await.unwrap();
+}

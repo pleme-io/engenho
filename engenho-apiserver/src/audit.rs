@@ -31,7 +31,7 @@
 //! line that cannot be queued or written is counted, warned about and lost.
 //! Rotation bounds the disk at `(kept_files + 1) * max_file_bytes`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{
@@ -44,6 +44,8 @@ use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use engenho_blue::BlueWorker;
+use engenho_controllers::admission_policy::FOUND;
+use engenho_controllers::warned::Notes;
 use engenho_types::auth::UserInfo;
 use serde::{Deserialize, Serialize};
 
@@ -125,6 +127,8 @@ pub struct AuditRequest<'a> {
     pub acted_as: Option<&'a UserInfo>,
     /// What authorization said. `None` when it never ran.
     pub authorization: Option<Authorization>,
+    /// What the policies it was put to want kept beside it.
+    pub notes: Option<&'a Notes>,
     /// Whether the request could be classified at all.
     pub classified: bool,
     /// HTTP status the request produced.
@@ -176,10 +180,27 @@ struct ResponseStatus {
     code: u16,
 }
 
-#[derive(Serialize)]
-struct Annotations {
-    #[serde(rename = "authorization.k8s.io/decision")]
-    decision: &'static str,
+const DECISION: &str = "authorization.k8s.io/decision";
+
+/// What the policies of a request want kept, under upstream's annotations.
+fn annotations(req: &AuditRequest<'_>) -> Option<BTreeMap<String, String>> {
+    let mut all: BTreeMap<String, String> = req
+        .notes
+        .into_iter()
+        .flatten()
+        .map(|(name, texts)| {
+            let text = if name == FOUND {
+                ["[", &texts.join(","), "]"].concat()
+            } else {
+                texts.join(", ")
+            };
+            (name.clone(), text)
+        })
+        .collect();
+    if let Some(said) = req.authorization {
+        all.insert(DECISION.into(), said.as_str().into());
+    }
+    (!all.is_empty()).then_some(all)
 }
 
 /// One `audit.k8s.io/v1` Event. It has no field for a body.
@@ -204,7 +225,7 @@ pub struct Event<'a> {
     request_received_timestamp: String,
     stage_timestamp: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    annotations: Option<Annotations>,
+    annotations: Option<BTreeMap<String, String>>,
 }
 
 fn timestamp(at: DateTime<Utc>) -> String {
@@ -241,9 +262,7 @@ pub fn event<'a>(
         },
         request_received_timestamp: timestamp(req.received),
         stage_timestamp: timestamp(finished),
-        annotations: req.authorization.map(|a| Annotations {
-            decision: a.as_str(),
-        }),
+        annotations: annotations(req),
     })
 }
 
@@ -618,6 +637,7 @@ mod tests {
             object: Some(object),
             user: Some(user),
             acted_as: None,
+            notes: None,
             authorization: Some(Authorization::Allow),
             classified: true,
             response_code: 200,

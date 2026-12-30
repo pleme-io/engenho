@@ -362,6 +362,11 @@ def promises()
       ],
       [
         :truth,
+        "what a policy audits is in the record of the api",
+        "What it found, and the annotations it asked for."
+      ],
+      [
+        :truth,
         "a policy written as expressions may change an object",
         "A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch."
       ],

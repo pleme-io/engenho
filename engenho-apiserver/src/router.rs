@@ -632,7 +632,7 @@ async fn audit_middleware(
     let method = req.method().as_str().to_ascii_lowercase();
     let path = req.uri().path().to_owned();
     let received = chrono::Utc::now();
-    let response = next.run(req).await;
+    let (response, notes) = engenho_controllers::warned::noting(next.run(req)).await;
     let response_code = response.status().as_u16();
     let extensions = response.extensions();
     let info = extensions.get::<crate::coords::RequestInfo>();
@@ -658,6 +658,7 @@ async fn audit_middleware(
             .get::<crate::impersonation::ActedAs>()
             .map(|whom| &whom.0),
         authorization: extensions.get::<crate::audit::Authorization>().copied(),
+        notes: Some(&notes),
         classified: info.is_some(),
         response_code,
         stage: if long_running {

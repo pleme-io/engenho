@@ -123,6 +123,8 @@ struct Policy {
     variables: Vec<Condition>,
     validations: Vec<Validation>,
     changes: Vec<Change>,
+    /// What it wants kept in the record of the API: a key and its expression.
+    notes: Vec<(String, String)>,
     /// `reinvocationPolicy` is `IfNeeded`.
     again: bool,
     /// `failurePolicy` is not `Ignore`.
@@ -155,6 +157,9 @@ impl Policy {
                 })
                 .collect(),
             changes: rows(spec, "mutations").filter_map(Change::read).collect(),
+            notes: rows(spec, "auditAnnotations")
+                .filter_map(|one| Some((owned(one, "key")?, owned(one, "valueExpression")?)))
+                .collect(),
             again: text(spec, "reinvocationPolicy") == Some("IfNeeded"),
             strict: text(spec, "failurePolicy") != Some("Ignore"),
         })
@@ -192,18 +197,40 @@ impl Binding {
     }
 }
 
+impl Binding {
+    /// What is kept in the record of the API about `broken`.
+    fn found(&self, policy: &str, broken: &Broken) -> Value {
+        let does = [
+            (self.denies, "Deny"),
+            (self.warns, "Warn"),
+            (self.audits, "Audit"),
+        ];
+        let actions: Vec<&str> = does.iter().filter(|d| d.0).map(|d| d.1).collect();
+        serde_json::json!({
+            "message": broken.said,
+            "policy": policy,
+            "binding": self.name,
+            "expressionIndex": broken.at,
+            "validationActions": actions,
+        })
+    }
+}
+
 /// Why a policy does not hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Broken {
     refusal: Refusal,
     said: String,
+    /// Which of its validations it is.
+    at: usize,
 }
 
 impl Broken {
-    fn unanswered(said: String) -> Self {
+    fn unanswered(said: String, at: usize) -> Self {
         Self {
             refusal: Refusal::Invalid,
             said,
+            at,
         }
     }
 }
@@ -266,30 +293,38 @@ impl Composed {
     }
 }
 
+/// What a policy says about one request.
+#[derive(Default)]
+struct Judged {
+    broken: Vec<Broken>,
+    /// What it wants kept in the record, by its own keys.
+    notes: Vec<(String, String)>,
+}
+
 /// What is broken of `policy`, with one parameter object or none.
-fn judge(policy: &Policy, shown: &Shown, param: Option<&Value>) -> Vec<Broken> {
+fn judge(policy: &Policy, shown: &Shown, param: Option<&Value>) -> Judged {
     match weigh(policy, shown, param) {
-        Ok(broken) => broken,
-        Err(_) if !policy.strict => Vec::new(),
-        Err(why) => vec![Broken::unanswered(why.to_string())],
+        Ok(judged) => judged,
+        Err(_) if !policy.strict => Judged::default(),
+        Err(why) => Judged {
+            broken: vec![Broken::unanswered(why.to_string(), 0)],
+            notes: Vec::new(),
+        },
     }
 }
 
-fn weigh(
-    policy: &Policy,
-    shown: &Shown,
-    param: Option<&Value>,
-) -> Result<Vec<Broken>, ExpressionError> {
+fn weigh(policy: &Policy, shown: &Shown, param: Option<&Value>) -> Result<Judged, ExpressionError> {
     let mut scope = shown.scope(&shown.object, param)?;
     if !Condition::all_hold(&policy.conditions, &scope)? {
-        return Ok(Vec::new());
+        return Ok(Judged::default());
     }
     let composed = Composed::into(policy, &mut scope);
     let mut broken = Vec::new();
-    for one in &policy.validations {
+    for (at, one) in policy.validations.iter().enumerate() {
         match scope.holds(&one.expression) {
             Ok(true) => {}
             Ok(false) => broken.push(Broken {
+                at,
                 refusal: one.refusal,
                 said: one
                     .message_expression
@@ -303,11 +338,33 @@ fn weigh(
             Err(_) if !policy.strict => {}
             Err(e) => broken.push(Broken::unanswered(
                 composed.unanswered(&one.expression, &e.to_string()),
+                at,
             )),
         }
     }
-    Ok(broken)
+    let mut notes = Vec::new();
+    for (key, expression) in &policy.notes {
+        match scope.json(expression) {
+            Ok(Value::String(text)) if !text.trim().is_empty() => {
+                let kept = text.char_indices().map(|(at, c)| at + c.len_utf8());
+                let end = kept.take_while(|end| *end <= NOTE_BYTES).last();
+                notes.push((key.clone(), text[..end.unwrap_or_default()].to_string()));
+            }
+            Err(e) if policy.strict => {
+                let why = composed.unanswered(expression, &e.to_string());
+                broken.push(Broken::unanswered(why, 0));
+            }
+            _ => {}
+        }
+    }
+    Ok(Judged { broken, notes })
 }
+
+/// How long a note may be, as upstream cuts it.
+const NOTE_BYTES: usize = 10 * 1024;
+
+/// Under what the record of the API keeps what a policy that audits found.
+pub const FOUND: &str = "validation.policy.admission.k8s.io/validation_failure";
 
 /// What the changes of `policy` make of the object. `None` when its
 /// conditions do not hold.
@@ -582,10 +639,15 @@ impl PolicyPlugin {
                     continue;
                 }
             };
-            for broken in params
-                .iter()
-                .flat_map(|param| judge(policy, &shown, param.as_ref()))
-            {
+            let judged = params.iter().map(|p| judge(policy, &shown, p.as_ref()));
+            for broken in judged.flat_map(|judged| {
+                if self.asks == Asks::Enforce {
+                    for (key, text) in judged.notes {
+                        warned::note([&policy.name, "/", &key].concat(), text);
+                    }
+                }
+                judged.broken
+            }) {
                 if binding.warns && self.asks == Asks::Enforce {
                     warned::warn(
                         [
@@ -598,6 +660,9 @@ impl PolicyPlugin {
                         ]
                         .concat(),
                     );
+                }
+                if binding.audits && self.asks == Asks::Enforce {
+                    warned::note(FOUND, binding.found(&policy.name, &broken).to_string());
                 }
                 if binding.audits {
                     tracing::info!(policy = %policy.name, binding = %binding.name, object = %request.key.label(), who = %request.user_info.username, said = %broken.said, "a policy does not hold");
@@ -860,6 +925,7 @@ mod tests {
             version: "v1".into(),
         };
         judge(&policy(spec), &shown, param)
+            .broken
             .into_iter()
             .map(|b| b.said)
             .collect()
@@ -887,6 +953,32 @@ mod tests {
             said(spec, &object, Some(&param)),
             ["at most 5", "fewer", "failed expression: variables.n == 1"]
         );
+    }
+
+    #[test]
+    fn a_policy_says_what_the_record_keeps() {
+        let shown = Shown {
+            object: json!({ "spec": { "replicas": 7 } }),
+            old: Value::Null,
+            request: json!({ "operation": "CREATE" }),
+            namespace: Value::Null,
+            version: "v1".into(),
+        };
+        let spec = json!({
+            "auditAnnotations": [
+                { "key": "size", "valueExpression": "'replicas ' + string(object.spec.replicas)" },
+                { "key": "nothing", "valueExpression": "object.spec.replicas > 9 ? 'many' : null" }
+            ]
+        });
+        let judged = judge(&policy(spec), &shown, None);
+        assert!(judged.broken.is_empty());
+        assert_eq!(
+            judged.notes,
+            [("size".to_string(), "replicas 7".to_string())]
+        );
+        let failing =
+            json!({ "auditAnnotations": [{ "key": "a", "valueExpression": "object.none.b" }] });
+        assert_eq!(judge(&policy(failing), &shown, None).broken.len(), 1);
     }
 
     #[test]

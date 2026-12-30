@@ -132,7 +132,8 @@ Every create, update and delete is put to the admission webhooks installed in th
 | ✅ a policy | a `ValidatingAdmissionPolicy` in force through a binding, judged here: its variables, its parameter object, its conditions; `Deny`, `Warn` and `Audit`. One whose expressions cannot be read is refused when it is written |
 | ✅ a policy that changes | a `MutatingAdmissionPolicy`, in `v1beta1` as Kubernetes 1.34 serves it: an `ApplyConfiguration` merged as a server-side apply merges, or a `JSONPatch`. Asked before the webhooks, and not again about what they changed |
 | ✅ a warning | what a webhook or a policy says beside its answer reaches whoever asked, as a `Warning` header |
-| ⚪ not yet | a policy's `auditAnnotations`; `status.typeChecking` |
+| ✅ what it keeps | what a binding with `Audit` found, and the policy's `auditAnnotations`, in the API's record, under upstream's annotations |
+| ⚪ not yet | `status.typeChecking` |
 | ✅ a status engenho writes itself | what its kubelet, scheduler and controllers write is put to a rule that names it, `pods/status`, under the names upstream has for them. A refusal is tried again later. The first registration of a node, before anything can answer, is not |
 
 `runtime.admission_webhooks` is `enforce` by default. `audit` asks each one as a dry run while the write goes on, and logs once each thing it would have refused or changed: read that log before enforcing on a system that ran without this. `off` asks none. `runtime.admission_policies` is the same choice about the policies.
