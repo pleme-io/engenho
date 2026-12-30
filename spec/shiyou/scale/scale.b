@@ -642,7 +642,7 @@ def rungs()
     },
     {
       name: :close,
-      owes: 2,
+      owes: 1,
       gives: "a pod reaches what it declared and nothing else"
     },
     {
@@ -939,12 +939,6 @@ def owed()
         []
       ],
       [
-        :close,
-        "a pod with no way out cannot ask for a name outside either",
-        "A name is a way out: what is asked reaches whoever answers.",
-        []
-      ],
-      [
         :environment,
         "a second environment on one host meets nothing of the first",
         "Not its pods, not its names, not its store.",
@@ -960,7 +954,7 @@ def owed()
         :environment,
         "an airgap is off until it is asked for and then closed before anything starts",
         "Turned on by the declaration alone; the road out is never made, so there is nothing to shut.",
-        ["a pod with no way out cannot ask for a name outside either"]
+        []
       ],
       [
         :environment,

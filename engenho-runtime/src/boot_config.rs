@@ -198,6 +198,7 @@ pub(crate) struct PodAddresses {
     pub(crate) node_prefix: u8,
     pub(crate) cni_config: Option<PathBuf>,
     pub(crate) native: engenho_config::NativePods,
+    pub(crate) told_names: bool,
     /// This node's own, told by what watches the nodes.
     pub(crate) own: engenho_controllers::pod_network::OwnRange,
     pub(crate) walls: std::sync::Arc<engenho_controllers::policy_walls::PolicyWalls>,
@@ -298,6 +299,7 @@ impl BootConfig {
             native_pods,
             policy,
             policy_covers,
+            pod_names,
             dns,
             dns_listen_addr,
             cluster_domain,
@@ -471,6 +473,7 @@ impl BootConfig {
                 node_prefix: *node_prefix,
                 cni_config: cni_config.clone(),
                 native: *native_pods,
+                told_names: *pod_names == engenho_config::PodNames::System,
                 own: engenho_controllers::pod_network::OwnRange::default(),
                 walls: walls(node_name, pod_cidr, *policy, *policy_covers),
             },

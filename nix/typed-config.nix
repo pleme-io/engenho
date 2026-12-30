@@ -841,6 +841,8 @@ in
         "What is done with the rules a network policy asks for. `computed` (engenho's default): they are worked out and the policy says nothing holds them. `enforce`: they are in the kernel of the pod's node before its first program runs.";
       policyCovers = optional (types.enum [ "selected" "all" ])
         "Which pods the rules hold. `selected` (engenho's default): those a policy selects. `all`: every one, so what no policy allows does not pass.";
+      podNames = optional (types.enum [ "system" "none" ])
+        "Whom a native pod with a network of its own is told to ask for a name. `system` (engenho's default): what its `dnsPolicy` says. `none`: nobody but whom its own `dnsConfig` names.";
       dns = optional (types.enum [ "auto" "on" "off" ])
         "Whether this daemon answers the names of the system. `auto` (engenho's default): where it runs as root and routes Services.";
       dnsListenAddr = optional types.str "Where it answers (default `169.254.20.10:53`, an address engenho puts on the machine).";
@@ -1160,6 +1162,7 @@ in
         native_pods = cfg.networking.nativePods;
         policy = cfg.networking.policy;
         policy_covers = cfg.networking.policyCovers;
+        pod_names = cfg.networking.podNames;
         dns = cfg.networking.dns;
         dns_listen_addr = cfg.networking.dnsListenAddr;
         cluster_domain = cfg.networking.clusterDomain;

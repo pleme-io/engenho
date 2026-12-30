@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 122 | 115 | 5 | 2 |
+| 123 | 114 | 5 | 2 |
 
 ```mermaid
 flowchart LR
@@ -34,7 +34,7 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 |  | wave | owes | gives | tried on | what you see at the end |
 |---|---|---|---|---|---|
 | ⚪ | raise | 0 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
-| ⚪ | close | 3 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
+| ⚪ | close | 2 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
 | ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
 | ⚪ | airgap | 9 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
 | ⚪ | rehearse | 11 | the whole way to a cloud and back, on the simulated one | the simulated cloud | every step is cut once, and the cloud is empty after each |
@@ -641,7 +641,7 @@ flowchart TD
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
-  close["close · 2<br/>a pod reaches what it declared and nothing else"]
+  close["close · 1<br/>a pod reaches what it declared and nothing else"]
   environment["environment · 11<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
   leave["leave · 0<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
@@ -653,7 +653,6 @@ flowchart TD
   split["split · 4<br/>one system writes faster than one log allows"]
   etcd_face["etcd_face · 1<br/>someone else's control plane keeps its state here"]
   boot --> environment
-  close --> environment
   breathe --> abroad
   environment --> abroad
   boot --> warm
@@ -732,7 +731,6 @@ flowchart TD
 ### close: a pod reaches what it declared and nothing else
 
 - ⚪ **every setting of a pod's network is turned from the chart and starts where nothing changes**. The settings, the option of the module and the value of the chart are compared, name by name.
-- ⚪ **a pod with no way out cannot ask for a name outside either**. A name is a way out: what is asked reaches whoever answers.
 
 ### environment: one declaration raises a whole environment, closed if it asks, and leaves nothing behind
 
@@ -1102,6 +1100,7 @@ Each is held by a test of the same name.
 | judgement | A node that holds no network policy says so and runs the pod. One that carries `kakoi.pleme.io/network` starts only where its network is enforced, whatever the node enforces otherwise. |
 | hands | Where `networking.native_pods` is `own`, a native pod has an interface, ports and an address of its own, out of its node's range, and keeps them while engenho starts again. The setting starts as `host`. |
 | hands | Where `networking.policy` is `enforce`, the rules of a pod with a network of its own are in the kernel before its first program runs, and follow the policies, pods and namespaces afterwards. The setting starts as `computed`, and then the policy says that nothing holds it. |
+| truth | A name is a way out: what is asked reaches whoever answers. A pod that may send only to the system is refused every name that is not the system's, and a pod whose network is not its machine's does not see the machine's own name sockets. |
 | judgement | What a pod needs is read from its image, never written by hand. |
 | judgement | A silent node is told as unknown, once, where everyone can see it. |
 | faces | A disruption budget stops an eviction and is named in the refusal. |

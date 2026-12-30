@@ -85,6 +85,7 @@ pub use engenho_controllers::node_lease;
 pub mod enclosure_gate;
 pub mod kakoi;
 pub mod pod_link;
+pub mod pod_names;
 pub mod pod_sandbox;
 pub mod pod_volume;
 pub mod podman_api;

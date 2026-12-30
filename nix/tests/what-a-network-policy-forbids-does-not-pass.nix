@@ -8,6 +8,8 @@ let
 
   serves = port: [ "httpd" "-f" "-p" (toString port) "-h" "${site}" ];
 
+  getent = "${pkgs.getent}/bin/getent";
+
   # Asks before anything else and keeps the answer.
   asksFirst = pkgs.writeShellScriptBin "asks-first" ''
     if ${pkgs.busybox}/bin/wget -T 3 -qO- "http://$1:8080/"; then echo passed; else echo shut; fi
@@ -88,6 +90,14 @@ let
         egress = [ { to = [ { podSelector = of "far-friend"; } ]; } ];
       })
     ];
+    names = [
+      (policy "stranger" {
+        podSelector = of "stranger";
+        policyTypes = [ "Egress" ];
+        egress = [ { to = [ { ipBlock.cidr = "169.254.20.10/32"; } ]; ports = [ { port = 53; protocol = "UDP"; } ]; } ];
+      })
+    ];
+    mute = [ (pod "mute" "ant" { } { metadata.annotations."kakoi.pleme.io/access" = builtins.toJSON { effects = [ "clock" ]; }; }) ];
     early = [
       (policy "early" { podSelector = of "early"; policyTypes = [ "Egress" ]; })
     ];
@@ -115,9 +125,22 @@ pkgs.testers.runNixOSTest {
       (parts.memberOf { system = "two"; inherit members name nodes; })
     ];
     virtualisation = { memorySize = 2048; cores = 2; diskSize = 4096; };
-    system.extraDependencies = [ pkgs.busybox asksFirst site ];
+    system.extraDependencies = [ pkgs.busybox pkgs.getent asksFirst site ];
     specialisation.off.configuration.services.engenho.config.networking.policy = lib.mkForce "computed";
-    networking.firewall.allowedTCPPorts = [ 8099 ];
+    networking.firewall.allowedTCPPorts = [ 8099 53 ];
+    networking.firewall.allowedUDPPorts = [ 53 ];
+    # The one resolver outside the system that both machines ask.
+    networking.nameservers = [ nodes.bee.networking.primaryIPAddress ];
+    services.dnsmasq = lib.mkIf (name == "bee") {
+      enable = true;
+      resolveLocalQueries = false;
+      settings = {
+        no-resolv = true;
+        bind-interfaces = true;
+        listen-address = nodes.bee.networking.primaryIPAddress;
+        address = "/outside.test/192.0.2.7";
+      };
+    };
     systemd.services.of-the-machine = {
       wantedBy = [ "multi-user.target" ];
       serviceConfig.ExecStart = "${pkgs.busybox}/bin/httpd -f -p 8099 -h ${site}";
@@ -234,6 +257,23 @@ pkgs.testers.runNixOSTest {
         stops("stranger", f"{ANT}:8099")
         passes("stranger", f"{far}:8080")
         passes("friend", f"{server}:8080")
+
+    with subtest("a name outside is a way out, for the resolver of a pod and for its machine's sockets"):
+        def finds(by, name):
+            return K + f"exec {by} -c {by} -- sh -c '${getent} ahostsv4 {name}'"
+
+        ant.succeed("${getent} ahostsv4 outside.test | grep 192.0.2.7")
+        until(ant, finds("friend", "outside.test") + " | grep 192.0.2.7")
+        until(ant, finds("friend", "server.default.svc.cluster.local"))
+        ant.succeed(K + "apply -f ${files.names}")
+        until(ant, finds("stranger", "server.default.svc.cluster.local"))
+        ant.succeed("systemctl restart nscd.service")
+        ant.succeed("${getent} ahostsv4 outside.test | grep 192.0.2.7")
+        ant.wait_until_fails(finds("stranger", "outside.test"), timeout=60)
+        ant.fail(finds("stranger", "outside.test"))
+        ant.succeed(K + "apply -f ${files.mute}")
+        until(ant, K + "wait --for=jsonpath='{.status.phase}'=Running pod/mute --timeout=20s")
+        ant.fail(finds("mute", "outside.test"))
 
     with subtest("no pod gets a packet out before its rules are there"):
         ant.succeed(K + "apply -f ${files.early}")

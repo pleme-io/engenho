@@ -85,6 +85,15 @@ def hidden_paths()
 end
 
 @doc """
+name_sockets: Where the host answers names over a socket. What it asks leaves from the host's network, so a pod whose network is another one never sees these.
+
+    member?("/run/nscd", name_sockets) #=> true
+"""
+def name_sockets()
+  %w[/run/nscd /run/avahi-daemon]
+end
+
+@doc """
 under?: Whether a path is the base or below it.
 
     under?("/var/lib/x", "/var/lib") #=> true
@@ -96,16 +105,17 @@ def under?(path, base)
 end
 
 @doc """
-hide_list: The hidden paths that do not hold or sit inside one of the container's own volumes.
+hide_list: The hidden paths that do not hold or sit inside one of the container's own volumes, and the name sockets where it is refused the network.
 
-    hide_list(["/var/lib/app"]) == without(hidden_paths, "/var/lib") #=> true
+    hide_list(["/var/lib/app"], nil) == without(hidden_paths, "/var/lib") #=> true
+    last(hide_list([], {"effects" => ["clock"]})) #=> "/run/avahi-daemon"
 """
-def hide_list(volumes)
+def hide_list(volumes, access)
   filter(
     fn(hidden)
       not any?((v) -> under?(v, hidden) or under?(hidden, v), volumes)
     end,
-    hidden_paths
+    append(hidden_paths, named_if(not effect?(access, "network"), name_sockets))
   )
 end
 
@@ -1295,10 +1305,11 @@ def verdict_text(refused, ids, confine, warnings, facts?)
         landlock_of(facts, own, scratch_list(own))
       end,
       "hide" => if confine
-        hide_list(visible_paths(facts, own))
+        hide_list(visible_paths(facts, own), access)
       else
         []
       end,
+      "name_sockets" => name_sockets,
       "scratch" => if confine
         scratch_list(own)
       else
@@ -1860,7 +1871,7 @@ test "the sockets a host service answers on are hidden, and a pod's own volume s
     (p) -> member?(p, hidden_paths),
     %w[/run/engenho /run/tailscale /run/systemd /run/udev]
   )
-  assert not member?("/run/engenho", hide_list(["/run/engenho/x"]))
+  assert not member?("/run/engenho", hide_list(["/run/engenho/x"], nil))
 end
 
 test "a kept capability stays enclosed and filtered, and anything else still needs a grant"
@@ -2201,6 +2212,30 @@ test "a contradiction is refused even with a grant"
     }
   )
   assert v.refused == "runAsNonRoot and runAsUser 0 contradict"
+end
+
+test "a pod that asks for its network to be enforced starts where policies are held, and not on its machine's network"
+  asks = fn(held, of_the_host)
+    answer(
+      {
+        "can_enforce" => true,
+        "network" => "enforce",
+        "holds_networks" => held,
+        "declared" => {"host_network" => of_the_host}
+      }
+    )
+  end
+  assert asks(true, false).refused.nil?
+  assert contains?(asks(true, true).refused, "shares its machine's network")
+  assert contains?(asks(false, false).refused, "holds no network policy")
+end
+
+test "a pod refused the network does not see where its machine answers names"
+  shut = answer(enforced({"access" => {"effects" => ["clock"]}}))
+  assert member?("/run/nscd", shut.hide)
+  open = answer(enforced({"declared" => {}}))
+  assert not member?("/run/nscd", open.hide)
+  assert member?("/run/nscd", open.name_sockets)
 end
 
 test "an enclosed container hides the host's private paths, except where its own volume lives"

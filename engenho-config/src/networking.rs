@@ -136,6 +136,17 @@ pub enum PolicyCovers {
     All,
 }
 
+/// Whom a native pod with a network of its own is told to ask for a name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PodNames {
+    /// What its `dnsPolicy` says: the system, where this daemon answers.
+    #[default]
+    System,
+    /// Nobody but whom its own `dnsConfig` names.
+    None,
+}
+
 /// Whether this daemon answers the names of the system.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,6 +219,9 @@ pub struct NetworkingConfig {
     /// Which pods the rules hold, where they are enforced.
     #[serde(default)]
     pub policy_covers: PolicyCovers,
+    /// Whom a native pod with a network of its own is told to ask for a name.
+    #[serde(default)]
+    pub pod_names: PodNames,
     /// Whether this daemon answers the names of the system.
     #[serde(default)]
     pub dns: DnsMode,
@@ -232,6 +246,7 @@ impl TieredConfig for NetworkingConfig {
             native_pods: NativePods::Host,
             policy: PolicyMode::Computed,
             policy_covers: PolicyCovers::Selected,
+            pod_names: PodNames::System,
             dns: DnsMode::Auto,
             dns_listen_addr: default_dns_listen_addr(),
             cluster_domain: default_cluster_domain(),
@@ -252,6 +267,7 @@ impl TieredConfig for NetworkingConfig {
             native_pods: NativePods::Host,
             policy: PolicyMode::Computed,
             policy_covers: PolicyCovers::Selected,
+            pod_names: PodNames::System,
             dns: DnsMode::Auto,
             dns_listen_addr: default_dns_listen_addr(),
             cluster_domain: default_cluster_domain(),
@@ -282,6 +298,7 @@ impl TieredConfig for NetworkingConfig {
             native_pods: self.native_pods,
             policy: self.policy,
             policy_covers: self.policy_covers,
+            pod_names: self.pod_names,
             dns: self.dns,
             dns_listen_addr: self.dns_listen_addr,
             cluster_domain: self.cluster_domain,
@@ -503,8 +520,12 @@ mod tests {
         };
         let starts = NetworkingConfig::prescribed_default();
         assert_eq!(
-            (starts.policy, starts.policy_covers),
-            (PolicyMode::Computed, PolicyCovers::Selected)
+            (starts.policy, starts.policy_covers, starts.pod_names),
+            (
+                PolicyMode::Computed,
+                PolicyCovers::Selected,
+                PodNames::System
+            )
         );
         assert!(
             with(PodNetworkMode::NodeRanges, PolicyMode::Enforce)

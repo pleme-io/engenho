@@ -82,6 +82,32 @@ pub struct PodRules {
     pub leaving: Option<BTreeSet<Way>>,
 }
 
+impl PodRules {
+    /// Whether the pod may send to anything that is neither in `ours`, the
+    /// ranges of the system, nor on its own machine.
+    #[must_use]
+    pub fn leads_out(&self, ours: &[Cidr]) -> bool {
+        const ITS_MACHINE: [Cidr; 2] = [
+            Cidr {
+                network: Ipv4Addr::new(169, 254, 0, 0),
+                prefix: 16,
+            },
+            Cidr {
+                network: Ipv4Addr::new(127, 0, 0, 0),
+                prefix: 8,
+            },
+        ];
+        let inside = |block: Cidr| {
+            ours.iter()
+                .chain(&ITS_MACHINE)
+                .any(|range| range.prefix <= block.prefix && range.contains(block.network))
+        };
+        self.leaving
+            .as_ref()
+            .is_none_or(|ways| ways.iter().any(|way| !way.other.is_some_and(inside)))
+    }
+}
+
 /// The rules of every pod of a node, by its address.
 pub type NodeRules = BTreeMap<Ipv4Addr, PodRules>;
 
@@ -576,6 +602,31 @@ mod tests {
         let one = rules_of(&objects, here(false), &BTreeMap::new());
         assert_eq!(one[&first], shut);
         assert_eq!(one[&Ipv4Addr::new(10, 0, 0, 2)], PodRules::default());
+    }
+
+    #[test]
+    fn a_way_out_leaves_the_system() {
+        let ours = [cidr("10.0.0.0/16"), cidr("10.96.0.0/12")];
+        let to = |egress: Value| {
+            let all = json!({"podSelector": {}, "policyTypes": ["Egress"], "egress": egress});
+            own(all).leads_out(&ours)
+        };
+        assert!(PodRules::default().leads_out(&ours), "nothing holds it");
+        assert!(!to(json!([])));
+        assert!(!to(json!([{"to": [{"podSelector": {}}]}])));
+        for block in ["169.254.20.10/32", "10.96.0.10/32", "10.0.0.0/16"] {
+            assert!(
+                !to(json!([{"to": [{"ipBlock": {"cidr": block}}]}])),
+                "{block}"
+            );
+        }
+        for block in ["10.0.0.0/8", "192.168.1.0/24", "0.0.0.0/0"] {
+            assert!(
+                to(json!([{"to": [{"ipBlock": {"cidr": block}}]}])),
+                "{block}"
+            );
+        }
+        assert!(to(json!([{"ports": [{"port": 53, "protocol": "UDP"}]}])));
     }
 
     #[test]

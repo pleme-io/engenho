@@ -389,6 +389,8 @@
           in
           lib.mkIf (cfg.daemon.enable or false) {
             systemd.services.engenho-daemon.path = lib.mkIf (cfg.config.networking.datapathMode != "compute_only" || ownNetwork || cfg.config.networking.policy == "enforce") [ pkgs.iptables ];
+            # A directory that is removed takes with it what covers it in a pod.
+            systemd.services.nscd.serviceConfig.RuntimeDirectoryPreserve = lib.mkIf config.services.nscd.enable "yes";
             networking.firewall.interfaces."epod+" = lib.mkIf ownNetwork {
               allowedTCPPorts = [ 53 (lib.toInt (lib.last (lib.splitString ":" listenAddr))) ];
               allowedUDPPorts = [ 53 ];

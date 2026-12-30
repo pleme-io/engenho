@@ -2467,6 +2467,8 @@ fn native_network(boot: &BootConfig) -> engenho_kubelet::config_bridge::NativeNe
         all: boot.pods.all,
         range: boot.pods.own.clone(),
         apiserver,
+        names: boot.names.as_ref().and_then(|names| names.for_pods()),
+        told_names: boot.pods.told_names,
         walls: boot.pods.walls.clone(),
     }
 }
@@ -4878,6 +4880,7 @@ pub(crate) fn listener_task(
                 store,
                 domain,
                 ours.into_iter().flatten().collect(),
+                boot.pods.walls.clone(),
             );
             ChildTask::new(
                 beat.clone(),

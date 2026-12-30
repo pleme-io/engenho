@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -277,6 +277,8 @@ pub struct PolicyWalls {
     filter: Arc<dyn PacketFilter>,
     store: Mutex<Weak<StoreMesh>>,
     told: Mutex<BTreeMap<String, Ipv4Addr>>,
+    /// The rules as they were last settled.
+    settled: Mutex<NodeRules>,
     turn: tokio::sync::Mutex<()>,
     cleared: AtomicBool,
 }
@@ -301,6 +303,7 @@ impl PolicyWalls {
             filter,
             store: Mutex::new(Weak::new()),
             told: Mutex::default(),
+            settled: Mutex::default(),
             turn: tokio::sync::Mutex::default(),
             cleared: AtomicBool::new(false),
         }
@@ -310,6 +313,29 @@ impl PolicyWalls {
     #[must_use]
     pub const fn hold_pods(&self) -> bool {
         self.holds.is_some()
+    }
+
+    /// Whether whoever is at `address` may send to anything beyond `ours`, the
+    /// ranges of the system. Only a pod that is held here may not; one whose
+    /// rules cannot be known is taken for one.
+    pub async fn lets_out(&self, address: IpAddr, ours: &[Cidr]) -> bool {
+        let (Some(holds), IpAddr::V4(address)) = (self.holds, address.to_canonical()) else {
+            return true;
+        };
+        if !holds.range.contains(address) {
+            return true;
+        }
+        let known = || {
+            self.settled
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&address)
+                .map(|rules| rules.leads_out(ours))
+        };
+        if let Some(said) = known() {
+            return said;
+        }
+        self.settle(holds).await.is_ok() && known().unwrap_or(false)
     }
 
     /// Say where the objects are.
@@ -403,6 +429,10 @@ impl PolicyWalls {
             &told,
         );
         let changed = self.filter.settle(Some(&rules)).await?;
+        self.settled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&rules);
         if changed {
             tracing::info!(
                 pods = rules.len(),

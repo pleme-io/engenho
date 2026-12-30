@@ -42,6 +42,29 @@ impl PodDnsConfig {
         self.nameservers.is_empty() && self.searches.is_empty() && self.options.is_empty()
     }
 
+    /// The text of a resolv.conf that says this.
+    #[must_use]
+    pub fn to_resolv_conf(&self) -> String {
+        let mut text = String::new();
+        let mut line = |words: &[&str]| {
+            text.push_str(&words.join(" "));
+            text.push('\n');
+        };
+        let all = |first, words: &[String]| -> Option<String> {
+            (!words.is_empty()).then(|| [first, " ", &words.join(" ")].concat())
+        };
+        if let Some(searches) = all("search", &self.searches) {
+            line(&[&searches]);
+        }
+        for server in &self.nameservers {
+            line(&["nameserver", server]);
+        }
+        if let Some(options) = all("options", &self.options) {
+            line(&[&options]);
+        }
+        text
+    }
+
     /// The servers, searches and options a resolv.conf names.
     #[must_use]
     pub fn from_resolv_conf(text: &str) -> Self {
@@ -85,6 +108,44 @@ impl SystemNames {
             options: vec!["ndots:5".into()],
         }
     }
+}
+
+/// The resolver a pod in `namespace` is given, as upstream's kubelet builds it.
+///
+/// `ClusterFirst`, the default, asks `names`, what answers the names of the
+/// system. `Default`, `ClusterFirst` in the network of the node, and any
+/// policy while nothing answers get the node's own, which is `None` when the
+/// pod adds nothing. A pod's `dnsConfig` is added to either; an option it
+/// names takes the place of one that was there. Under `dnsPolicy: None` it is
+/// the whole resolver.
+#[must_use]
+pub fn resolver_of(
+    namespace: &str,
+    sandbox: &PodSandboxSpec,
+    host_network: bool,
+    host_resolv: &str,
+    names: Option<&SystemNames>,
+) -> Option<PodDnsConfig> {
+    let pod = &sandbox.dns;
+    let node = || PodDnsConfig::from_resolv_conf(host_resolv);
+    let asks_the_system = match sandbox.dns_policy.as_str() {
+        "ClusterFirst" => !host_network,
+        "ClusterFirstWithHostNet" => true,
+        _ => false,
+    };
+    let mut out = match names.filter(|_| asks_the_system) {
+        Some(names) => names.resolver(namespace, node()),
+        None if sandbox.dns_policy == "None" => PodDnsConfig::default(),
+        None if pod.is_empty() => return None,
+        None => node(),
+    };
+    let word = |option: &str| option.split(':').next().unwrap_or_default().to_owned();
+    let named: Vec<String> = pod.options.iter().map(|option| word(option)).collect();
+    out.options.retain(|option| !named.contains(&word(option)));
+    out.nameservers.extend(pod.nameservers.iter().cloned());
+    out.searches.extend(pod.searches.iter().cloned());
+    out.options.extend(pod.options.iter().cloned());
+    Some(out)
 }
 
 /// The pod-level facts a sandbox is built from.

@@ -1,7 +1,8 @@
 //! The names of the system, answered by every node from its own copy of the
 //! history. Nothing is kept beside the store, so a name is as new as the
 //! store is, and a node that lost the others still answers. A name that is not
-//! the system's is asked of the machine's own resolver.
+//! the system's is asked of the machine's own resolver, but not for a pod that
+//! may send nothing outside: whoever is asked learns what was asked.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Weak};
@@ -9,6 +10,7 @@ use std::time::Duration;
 
 use engenho_cni::Cidr;
 use engenho_controllers::dns::srv_records_for_service;
+use engenho_controllers::policy_walls::PolicyWalls;
 use engenho_kubelet::pod_sandbox::PodDnsConfig;
 use engenho_store::StoreMesh;
 use engenho_store::resource::ResourceKey;
@@ -62,6 +64,7 @@ pub(crate) struct ClusterDns {
     store: Weak<StoreMesh>,
     domain: String,
     ours: Vec<Cidr>,
+    walls: Arc<PolicyWalls>,
 }
 
 /// An address behind a Service, and the name it has there.
@@ -108,11 +111,18 @@ fn srv(port: u16, target: &str) -> Option<RData> {
 
 impl ClusterDns {
     /// Names under `domain`; an address in one of `ours` has its name here.
-    pub(crate) fn new(store: &Arc<StoreMesh>, domain: &str, ours: Vec<Cidr>) -> Self {
+    /// `walls` say which pods may ask outside.
+    pub(crate) fn new(
+        store: &Arc<StoreMesh>,
+        domain: &str,
+        ours: Vec<Cidr>,
+        walls: Arc<PolicyWalls>,
+    ) -> Self {
         Self {
             store: Arc::downgrade(store),
             domain: domain.trim_matches('.').to_lowercase(),
             ours,
+            walls,
         }
     }
 
@@ -308,7 +318,7 @@ impl ClusterDns {
     }
 
     /// The whole answer, or `None` when the name is somebody else's.
-    async fn answer(&self, query: &Message, road: Road) -> Option<Message> {
+    async fn answer(&self, query: &Message, road: Road, out: bool) -> Option<Message> {
         let mut said = Message::response(query.metadata.id, query.metadata.op_code);
         said.metadata.recursion_desired = query.metadata.recursion_desired;
         said.metadata.recursion_available = true;
@@ -361,7 +371,7 @@ impl ClusterDns {
                 .map(|one| Record::from_rdata(asked.name().clone(), KEPT, one)),
         );
         if let Some(to) = alias.filter(|_| kind != RecordType::CNAME) {
-            said.add_answers(self.follow(to, kind, road).await);
+            said.add_answers(self.follow(to, kind, road, out).await);
         }
         if said.answers.is_empty() {
             said.add_authorities(self.authority());
@@ -370,7 +380,7 @@ impl ClusterDns {
     }
 
     /// Where an alias leads: a resolver in a pod does not ask again.
-    async fn follow(&self, to: Name, kind: RecordType, road: Road) -> Vec<Record> {
+    async fn follow(&self, to: Name, kind: RecordType, road: Road, out: bool) -> Vec<Record> {
         let mut query = Message::query();
         query.metadata.recursion_desired = true;
         query.add_query(hickory_proto::op::Query::query(to.clone(), kind));
@@ -385,8 +395,8 @@ impl ClusterDns {
                     .map(|one| Record::from_rdata(to.clone(), KEPT, one))
                     .collect();
             }
-            Found::Missing => return Vec::new(),
-            Found::Elsewhere => drop(store),
+            Found::Elsewhere if out => drop(store),
+            Found::Missing | Found::Elsewhere => return Vec::new(),
         }
         let Ok(bytes) = query.to_vec() else {
             return Vec::new();
@@ -407,21 +417,24 @@ impl ClusterDns {
         Some(Record::from_rdata(zone, KEPT, RData::SOA(soa)))
     }
 
-    /// The bytes to send back; none for what is no question.
-    async fn reply(&self, asked: &[u8], road: Road) -> Option<Vec<u8>> {
+    /// The bytes to send back to whoever is at `from`; none for what is no
+    /// question.
+    async fn reply(&self, asked: &[u8], road: Road, from: IpAddr) -> Option<Vec<u8>> {
         let query = Message::from_vec(asked).ok()?;
         if query.metadata.message_type != MessageType::Query {
             return None;
         }
-        let Some(said) = self.answer(&query, road).await else {
-            if let Some(theirs) = ask_the_machines(asked, road).await {
+        let out = self.walls.lets_out(from, &self.ours).await;
+        let Some(said) = self.answer(&query, road, out).await else {
+            if out && let Some(theirs) = ask_the_machines(asked, road).await {
                 return Some(theirs);
             }
-            let mut said = Message::error_msg(
-                query.metadata.id,
-                query.metadata.op_code,
-                ResponseCode::ServFail,
-            );
+            let why = if out {
+                ResponseCode::ServFail
+            } else {
+                ResponseCode::Refused
+            };
+            let mut said = Message::error_msg(query.metadata.id, query.metadata.op_code, why);
             said.add_queries(query.queries);
             return said.to_vec().ok();
         };
@@ -478,13 +491,13 @@ impl ClusterDns {
                     }
                     let (dns, udp, bytes) = (self.clone(), udp.clone(), asked[..len].to_vec());
                     open.spawn(async move {
-                        if let Some(said) = dns.reply(&bytes, Road::Udp).await {
+                        if let Some(said) = dns.reply(&bytes, Road::Udp, from.ip()).await {
                             let _ = udp.send_to(&said, from).await;
                         }
                     });
                 }
                 got = tcp.accept() => {
-                    let (stream, _) = match got {
+                    let (stream, from) = match got {
                         Ok(got) => got,
                         Err(why) => return why,
                     };
@@ -492,16 +505,16 @@ impl ClusterDns {
                         continue;
                     }
                     let dns = self.clone();
-                    open.spawn(async move { dns.talk(stream).await });
+                    open.spawn(async move { dns.talk(stream, from.ip()).await });
                 }
                 Some(_) = open.join_next() => {}
             }
         }
     }
 
-    async fn talk(&self, mut stream: TcpStream) {
+    async fn talk(&self, mut stream: TcpStream, from: IpAddr) {
         while let Ok(Some(asked)) = timeout(IDLE, read_one(&mut stream)).await {
-            let Some(said) = self.reply(&asked, Road::Tcp).await else {
+            let Some(said) = self.reply(&asked, Road::Tcp, from).await else {
                 return;
             };
             if !matches!(timeout(IDLE, write_one(&mut stream, &said)).await, Ok(true)) {
@@ -578,6 +591,7 @@ async fn ask(at: SocketAddr, query: &[u8], road: Road) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engenho_controllers::policy_walls::{Holds, KnownFilter};
     use engenho_store::{Reason, ResourceCommand};
     use hickory_proto::op::Query;
     use serde_json::json;
@@ -588,6 +602,10 @@ mod tests {
             Some(ns) => ResourceKey::namespaced("", "v1", kind, ns, name),
             None => ResourceKey::cluster_scoped("", "v1", kind, name),
         };
+        write(store, key, value).await;
+    }
+
+    async fn write(store: &StoreMesh, key: ResourceKey, value: Value) {
         store
             .propose(ResourceCommand::Put {
                 key,
@@ -618,12 +636,27 @@ mod tests {
         store
     }
 
+    const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
     fn dns(store: &Arc<StoreMesh>) -> ClusterDns {
+        held(store, None)
+    }
+
+    fn held(store: &Arc<StoreMesh>, range: Option<&str>) -> ClusterDns {
+        let walls = PolicyWalls::new(
+            "here".into(),
+            range.map(|range| Holds {
+                every: false,
+                range: Cidr::parse(range).expect("a range"),
+            }),
+            Arc::new(KnownFilter::default()),
+        );
+        walls.read_from(store);
         let ours = ["10.96.0.0/12", "10.244.0.0/16"]
             .iter()
             .map(|text| Cidr::parse(text).expect("a range"))
             .collect();
-        ClusterDns::new(store, "cluster.local", ours)
+        ClusterDns::new(store, "cluster.local", ours, Arc::new(walls))
     }
 
     fn asks(name: &str, kind: RecordType) -> Message {
@@ -634,7 +667,7 @@ mod tests {
     }
 
     async fn said(dns: &ClusterDns, name: &str, kind: RecordType) -> (ResponseCode, Vec<String>) {
-        let answer = dns.answer(&asks(name, kind), Road::Udp).await;
+        let answer = dns.answer(&asks(name, kind), Road::Udp, true).await;
         let answer = answer.unwrap_or_else(|| panic!("{name} is ours"));
         assert_eq!(answer.authorities.is_empty(), !answer.answers.is_empty());
         let mut all: Vec<String> = answer.answers.iter().map(|r| r.data.to_string()).collect();
@@ -735,9 +768,68 @@ mod tests {
             "notcluster.local.",
             "1.1.168.192.in-addr.arpa.",
         ] {
-            let answer = dns.answer(&asks(name, RecordType::A), Road::Udp).await;
+            let answer = dns
+                .answer(&asks(name, RecordType::A), Road::Udp, true)
+                .await;
             assert!(answer.is_none(), "{name}");
         }
+        crate::etcd_facade::tests::stop(store).await;
+    }
+
+    #[tokio::test]
+    async fn a_pod_with_no_way_out_cannot_ask_for_a_name_outside_either() {
+        let store = system().await;
+        for (name, at) in [("shut", 5), ("open", 6)] {
+            let key = ResourceKey::namespaced("", "v1", "Pod", "shop", name);
+            let value = json!({
+                "apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": name, "namespace": "shop", "uid": name, "labels": {"app": name}},
+                "spec": {"nodeName": "here", "containers": [{"name": "a", "image": "a"}]},
+                "status": {"phase": "Running", "podIP": Ipv4Addr::new(10, 244, 1, at).to_string()}
+            });
+            write(&store, key, value).await;
+        }
+        let policy = json!({
+            "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+            "metadata": {"name": "p", "namespace": "shop"},
+            "spec": {
+                "podSelector": {"matchLabels": {"app": "shut"}}, "policyTypes": ["Egress"],
+                "egress": [{"to": [{"ipBlock": {"cidr": "169.254.20.10/32"}}]}]
+            }
+        });
+        let key = ResourceKey::namespaced("networking.k8s.io", "v1", "NetworkPolicy", "shop", "p");
+        write(&store, key, policy).await;
+        let away = json!({"spec": {"type": "ExternalName", "externalName": "example.com"}});
+        put(&store, "Service", Some("shop"), "outside", away).await;
+
+        let dns = held(&store, Some("10.244.0.0/16"));
+        let from = |last| IpAddr::V4(Ipv4Addr::new(10, 244, 1, last));
+        let shut = async |name: &str| {
+            let bytes = asks(name, RecordType::A).to_vec().expect("bytes");
+            let said = dns.reply(&bytes, Road::Udp, from(5)).await.expect("said");
+            let said = Message::from_vec(&said).expect("a message");
+            (said.metadata.response_code, said.answers.len())
+        };
+        assert_eq!(shut("example.com.").await, (ResponseCode::Refused, 0));
+        assert_eq!(
+            shut("web.shop.svc.cluster.local.").await,
+            (ResponseCode::NoError, 1),
+            "the names of the system are no way out"
+        );
+        assert_eq!(
+            shut("outside.shop.svc.cluster.local.").await,
+            (ResponseCode::NoError, 1),
+            "where an alias leads is not asked"
+        );
+        for (last, out) in [(5, false), (6, true), (7, false)] {
+            assert_eq!(
+                dns.walls.lets_out(from(last), &dns.ours).await,
+                out,
+                "{last}"
+            );
+        }
+        assert!(dns.walls.lets_out(HERE, &dns.ours).await);
+        assert!(self::dns(&store).walls.lets_out(from(5), &dns.ours).await);
         crate::etcd_facade::tests::stop(store).await;
     }
 
@@ -753,7 +845,7 @@ mod tests {
         let query = asks("db.shop.svc.cluster.local.", RecordType::A);
         let bytes = query.to_vec().expect("bytes");
         for (road, whole) in [(Road::Udp, false), (Road::Tcp, true)] {
-            let said = dns.reply(&bytes, road).await.expect("a reply");
+            let said = dns.reply(&bytes, road, HERE).await.expect("a reply");
             let said = Message::from_vec(&said).expect("a message");
             assert_eq!(said.metadata.truncation, !whole);
             assert_eq!(said.answers.len(), if whole { 199 } else { 0 });
@@ -762,7 +854,7 @@ mod tests {
         let mut answer = query;
         answer.metadata.message_type = MessageType::Response;
         let bytes = answer.to_vec().expect("bytes");
-        assert_eq!(dns.reply(&bytes, Road::Udp).await, None);
+        assert_eq!(dns.reply(&bytes, Road::Udp, HERE).await, None);
         crate::etcd_facade::tests::stop(store).await;
     }
 }

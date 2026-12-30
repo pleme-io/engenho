@@ -302,6 +302,11 @@ def promises()
         "Where `networking.policy` is `enforce`, the rules of a pod with a network of its own are in the kernel before its first program runs, and follow the policies, pods and namespaces afterwards. The setting starts as `computed`, and then the policy says that nothing holds it."
       ],
       [
+        :truth,
+        "a pod with no way out cannot ask for a name outside either",
+        "A name is a way out: what is asked reaches whoever answers. A pod that may send only to the system is refused every name that is not the system's, and a pod whose network is not its machine's does not see the machine's own name sockets."
+      ],
+      [
         :judgement,
         "a nix image needs the native runtime and any other image needs oci",
         "What a pod needs is read from its image, never written by hand."

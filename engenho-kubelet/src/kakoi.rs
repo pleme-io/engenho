@@ -230,6 +230,10 @@ pub struct Verdict {
     /// Paths covered with an empty read-only filesystem.
     #[serde(default)]
     pub hide: Vec<String>,
+    /// The host's directories where names are answered, kept from a pod whose
+    /// network is not the host's.
+    #[serde(default)]
+    pub name_sockets: Vec<String>,
     /// Directories given a fresh private filesystem.
     #[serde(default)]
     pub scratch: Vec<String>,
@@ -271,14 +275,17 @@ impl Verdict {
 
 impl Verdict {
     /// Whether a process entered under `self` runs under what `other` decides.
-    /// A warning describes the node; it encloses nothing.
+    /// A warning describes the node, and the name sockets go with the network a
+    /// pod started in; neither encloses anything.
     #[must_use]
     pub fn encloses_as(&self, other: &Self) -> bool {
         Self {
             warnings: Vec::new(),
+            name_sockets: Vec::new(),
             ..self.clone()
         } == Self {
             warnings: Vec::new(),
+            name_sockets: Vec::new(),
             ..other.clone()
         }
     }
@@ -935,7 +942,7 @@ pub fn enter_on_exec(
     verdict: &Verdict,
     volumes: &[Volume],
     private: Option<crate::private_mounts::Prepared>,
-    network: Option<std::fs::File>,
+    network: Option<crate::pod_names::Room>,
 ) -> std::io::Result<()> {
     use rustix::mount::{MountFlags, MountPropagationFlags};
     use rustix::thread::UnshareFlags;
@@ -1080,16 +1087,8 @@ pub fn enter_on_exec(
 /// Go into the network of the pod, when it has one of its own. It is made
 /// before any of its processes, and is not one of the enclosure's namespaces.
 #[cfg(target_os = "linux")]
-fn go_into(network: Option<&std::fs::File>) -> std::io::Result<()> {
-    use std::os::fd::AsFd;
-
-    if let Some(network) = network {
-        rustix::thread::move_into_link_name_space(
-            network.as_fd(),
-            Some(rustix::thread::LinkNameSpaceType::Network),
-        )?;
-    }
-    Ok(())
+fn go_into(network: Option<&crate::pod_names::Room>) -> std::io::Result<()> {
+    network.map_or(Ok(()), crate::pod_names::Room::enter)
 }
 
 /// The account change `std` makes for `Command::uid` and `Command::gid`, made in
@@ -1198,7 +1197,7 @@ pub fn join_on_exec(
     verdict: &Verdict,
     container_pid: Option<u32>,
     private: Option<std::fs::File>,
-    network: Option<std::fs::File>,
+    network: Option<crate::pod_names::Room>,
 ) -> std::io::Result<()> {
     use rustix::thread::{LinkNameSpaceType, move_into_link_name_space};
     use std::os::fd::AsFd;
@@ -1314,7 +1313,7 @@ pub fn enter_on_exec(
     verdict: &Verdict,
     _volumes: &[Volume],
     private: Option<crate::private_mounts::Prepared>,
-    network: Option<std::fs::File>,
+    network: Option<crate::pod_names::Room>,
 ) -> std::io::Result<()> {
     if private.is_some() || network.is_some() {
         return Err(std::io::Error::new(
@@ -1342,7 +1341,7 @@ pub fn join_on_exec(
     verdict: &Verdict,
     _container_pid: Option<u32>,
     private: Option<std::fs::File>,
-    network: Option<std::fs::File>,
+    network: Option<crate::pod_names::Room>,
 ) -> std::io::Result<()> {
     if private.is_some() || network.is_some() {
         return Err(std::io::Error::new(

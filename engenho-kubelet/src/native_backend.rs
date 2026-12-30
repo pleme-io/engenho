@@ -802,12 +802,6 @@ fn abandon(
     store.forget(id);
 }
 
-fn namespace_file(link: Option<&PodLink>) -> Result<Option<std::fs::File>, NativeError> {
-    link.map(|link| std::fs::File::open(&link.namespace))
-        .transpose()
-        .map_err(|why| NativeError::Network(why.to_string()))
-}
-
 fn detached_stdio() -> crate::stream::AttachPoint {
     let (feed, stdout) = crate::stream::fanout();
     drop(feed);
@@ -950,6 +944,8 @@ pub struct OwnNetwork {
     pub given: bool,
     /// Where such a pod finds the API server: the loopback is its own.
     pub apiserver: Option<(String, u16)>,
+    /// Whom such a pod asks for a name.
+    pub names: crate::pod_names::PodNames,
     /// What holds such a pod to the network policies.
     pub walls: Arc<engenho_controllers::policy_walls::PolicyWalls>,
 }
@@ -1107,7 +1103,31 @@ impl NativeBackend {
             .hold(uid, link.address)
             .await
             .map_err(|why| NativeError::Network(why.to_string()))?;
+        own.names
+            .tell(spec)
+            .map_err(|why| NativeError::Network(why.to_string()))?;
         Ok(Some(link))
+    }
+
+    /// What a process of `pod` goes into when its network is its own.
+    fn room_of(
+        &self,
+        pod: &str,
+        link: Option<&PodLink>,
+        verdict: &Verdict,
+    ) -> Result<Option<crate::pod_names::Room>, NativeError> {
+        let (Some(own), Some(link)) = (&self.own_network, link) else {
+            return match link {
+                None => Ok(None),
+                Some(_) => Err(NativeError::Network(
+                    "this node no longer knows the networks of its pods".into(),
+                )),
+            };
+        };
+        own.names
+            .room(pod, link, &verdict.name_sockets)
+            .map(Some)
+            .map_err(|why| NativeError::Network(why.to_string()))
     }
 
     /// Whether a new pod with a network of its own is held to the policies.
@@ -1134,6 +1154,9 @@ impl NativeBackend {
                     .filter(|c| !c.is_reaped())
                     .map(|c| c.pod_uid.clone()),
             );
+        }
+        if let Err(why) = own.names.keep_only(&kept) {
+            tracing::warn!(error = %why, "whom a pod that is gone asked for names was not taken away; the next pass does");
         }
         if let Err(why) = own.links.keep_only(&kept).await {
             tracing::warn!(error = %why, "the network of a pod that is gone was not taken away; the next pass does");
@@ -1916,7 +1939,7 @@ impl ContainerRuntime for NativeBackend {
         self.hand_over_volumes(spec, &verdict)?;
 
         let link = self.network_of(spec, &verdict).await?;
-        let network = namespace_file(link.as_ref())?;
+        let network = self.room_of(&spec.pod.uid, link.as_ref(), &verdict)?;
         let env = self.env_of(spec, link.as_ref());
         let id = Self::container_id(spec);
         // ── ★ ONE PROCESS PER ID ───────────────────────────────────────────
@@ -2320,7 +2343,7 @@ impl NativeBackend {
         argv: &[String],
     ) -> Result<(tokio::process::Command, PathBuf), NativeError> {
         let target = self.exec_target(container_id, argv)?;
-        let (verdict, pid, env, working_dir, private_mounts, link) = {
+        let (verdict, pid, env, working_dir, private_mounts, link, pod_uid) = {
             let guard = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
             let container =
                 guard
@@ -2335,6 +2358,7 @@ impl NativeBackend {
                 container.working_dir.clone(),
                 container.private_mounts,
                 container.link.clone(),
+                container.pod_uid.clone(),
             )
         };
         let spawn_error = |e: std::io::Error| NativeError::Spawn {
@@ -2353,7 +2377,7 @@ impl NativeBackend {
             None
         };
         let mut cmd = workload_command(&target, argv.iter().skip(1), &env, true);
-        let network = namespace_file(link.as_ref())?;
+        let network = self.room_of(&pod_uid, link.as_ref(), &verdict)?;
         crate::kakoi::join_on_exec(&mut cmd, &verdict, pid, private, network)
             .map_err(spawn_error)?;
         start_in(&mut cmd, working_dir.as_deref()).map_err(spawn_error)?;

@@ -45,6 +45,7 @@ known where the others are out of reach.
 | `pod_network` | `node_ranges` | `off`: somebody else sees to it, and engenho's routes are taken away |
 | `pod_cidr` | `10.244.0.0/16` | what the ranges are cut from; it does not change once ranges are given |
 | `node_prefix` | `24` | about 250 pods a node, and 256 nodes in the default range |
+| `pod_names` | `system` | whom a native pod with its own network asks: what its `dnsPolicy` says; `none`: only whom its `dnsConfig` names |
 | `dns` | `auto` | the daemon answers names where it runs as root and routes Services; `on`, `off` |
 | `dns_listen_addr` | `169.254.20.10:53` | engenho puts a link-local address on the machine; any other must be there |
 | `cluster_domain` | `cluster.local` | what every name ends in |
@@ -65,7 +66,8 @@ With `native_pods: own`:
 | ✅ | the address and the network stay while engenho starts again |
 | ✅ | a pod that runs keeps the network it started with; the setting is for the next one |
 | ➖ | a pod with `hostNetwork: true` has its machine's network |
-| ➖ | names: the machine's own resolver, where a pod can reach it |
+| ✅ | it has a resolv.conf of its own, and does not see the machine's `nscd` |
+| ⚠️ | where `/etc/resolv.conf` is a link into `/run/systemd`, an enclosed pod has none |
 | ❌ | `hostPort` of a native pod |
 
 A pod's network is `/run/netns/engenho-…-<uid>`, so `ip netns exec` goes into it.
@@ -79,6 +81,7 @@ With `policy: enforce`:
 | ✅ | what a pod sends to its own machine is held too |
 | ✅ | a pod with `kakoi.pleme.io/network: enforce` is shut but for what a policy allows |
 | ✅ | a rule that cannot be read allows nothing |
+| ✅ | a pod that may send to the system only gets the system's names only; any other is refused |
 | ➖ | what the machine itself sends its pods passes, as upstream has it |
 | ➖ | a pod of a container runtime is held as soon as it has an address, not before it starts |
 | ❌ | a pod that shares its machine's network is held by nothing |

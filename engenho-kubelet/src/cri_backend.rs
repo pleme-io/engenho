@@ -39,7 +39,7 @@ use crate::backend::{
 };
 use crate::cri::{Endpoint, RunState, v1};
 use crate::error::KubeletError;
-use crate::pod_sandbox::{PodDnsConfig, SystemNames};
+use crate::pod_sandbox::{SystemNames, resolver_of};
 
 /// Where CRI runtimes are told to write container logs, and where this
 /// backend reads them back from.
@@ -965,39 +965,20 @@ fn namespace_options(c: &crate::backend::Confinement) -> v1::NamespaceOption {
     }
 }
 
-/// The resolver a pod is given, as upstream's kubelet builds it.
-///
-/// `ClusterFirst`, the default, asks `names`, what answers the names of the
-/// system. `Default`, `ClusterFirst` in the network of the node, and any
-/// policy while nothing answers get the node's own: `None` lets the runtime
-/// copy its resolv.conf. A pod's `dnsConfig` is added to either; an option it
-/// names takes the place of one that was there. Under `dnsPolicy: None` it is
-/// the whole resolver.
+/// The resolver a pod is given; `None` lets the runtime copy the node's.
 fn dns_config(
     key: &PodKey,
     spec: &ContainerSpec,
     host_resolv: &str,
     names: Option<&SystemNames>,
 ) -> Option<v1::DnsConfig> {
-    let pod = &spec.sandbox.dns;
-    let node = || PodDnsConfig::from_resolv_conf(host_resolv);
-    let asks_the_system = match spec.sandbox.dns_policy.as_str() {
-        "ClusterFirst" => !spec.confinement.host_network,
-        "ClusterFirstWithHostNet" => true,
-        _ => false,
-    };
-    let mut out = match names.filter(|_| asks_the_system) {
-        Some(names) => names.resolver(&key.namespace, node()),
-        None if spec.sandbox.dns_policy == "None" => PodDnsConfig::default(),
-        None if pod.is_empty() => return None,
-        None => node(),
-    };
-    let word = |option: &str| option.split(':').next().unwrap_or_default().to_owned();
-    let named: Vec<String> = pod.options.iter().map(|option| word(option)).collect();
-    out.options.retain(|option| !named.contains(&word(option)));
-    out.nameservers.extend(pod.nameservers.iter().cloned());
-    out.searches.extend(pod.searches.iter().cloned());
-    out.options.extend(pod.options.iter().cloned());
+    let out = resolver_of(
+        &key.namespace,
+        &spec.sandbox,
+        spec.confinement.host_network,
+        host_resolv,
+        names,
+    )?;
     Some(v1::DnsConfig {
         servers: out.nameservers,
         searches: out.searches,
