@@ -835,6 +835,8 @@ in
       nodePrefix = optional types.ints.unsigned "How large a node's range is (default 24).";
       cniConfig = optional types.str
         "Where to write the CNI file that attaches pods to this node's range, such as `/etc/cni/net.d/10-engenho.conflist`. Unset, none is written.";
+      nativePods = optional (types.enum [ "host" "own" ])
+        "Whose network a native pod stands in. `host` (engenho's default): its machine's, with every port of it. `own`: an interface of its own and an address out of this node's range.";
       dns = optional (types.enum [ "auto" "on" "off" ])
         "Whether this daemon answers the names of the system. `auto` (engenho's default): where it runs as root and routes Services.";
       dnsListenAddr = optional types.str "Where it answers (default `169.254.20.10:53`, an address engenho puts on the machine).";
@@ -1151,6 +1153,7 @@ in
         pod_cidr = cfg.networking.podCidr;
         node_prefix = cfg.networking.nodePrefix;
         cni_config = cfg.networking.cniConfig;
+        native_pods = cfg.networking.nativePods;
         dns = cfg.networking.dns;
         dns_listen_addr = cfg.networking.dnsListenAddr;
         cluster_domain = cfg.networking.clusterDomain;

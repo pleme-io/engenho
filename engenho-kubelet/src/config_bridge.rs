@@ -70,6 +70,12 @@ pub enum BackendRefused {
          which only Linux has; select `bound`"
     )]
     OutliveUnsupported,
+    /// `networking.native_pods: own` where no pod can be given a network.
+    #[error(
+        "`networking.native_pods: own` is refused on this platform: only Linux \
+         gives a process a network of its own; select `host`"
+    )]
+    OwnNetworkUnsupported,
     /// A `cri` runtime bound to an endpoint that is not a unix socket path.
     #[error(
         "the CRI endpoint {0:?} is not a unix socket (`unix:///path` or an absolute \
@@ -79,6 +85,49 @@ pub enum BackendRefused {
     /// The records of outliving native workloads cannot be kept.
     #[error("the native backend cannot keep its workload records: {0}")]
     NativeSurvival(String),
+}
+
+/// What a native pod with a network of its own is given.
+#[derive(Clone, Debug)]
+pub struct NativeNetwork {
+    /// Whether new pods get one.
+    pub own: bool,
+    /// The range every node's is cut from.
+    pub all: Option<engenho_cni::Cidr>,
+    /// This node's range.
+    pub range: engenho_controllers::pod_network::OwnRange,
+    /// Where such a pod finds the API server.
+    pub apiserver: Option<(String, u16)>,
+}
+
+#[cfg(target_os = "linux")]
+fn own_network(
+    network: NativeNetwork,
+    data_dir: Option<&std::path::Path>,
+) -> Result<Option<crate::native_backend::OwnNetwork>, BackendRefused> {
+    let whose = data_dir.unwrap_or_else(|| std::path::Path::new("/"));
+    Ok(Some(crate::native_backend::OwnNetwork {
+        links: Arc::new(crate::pod_link::KernelLinks::new(
+            network.all,
+            network.range,
+            engenho_cni::ipam::LeaseStore::for_network("/var/lib/cni", "engenho"),
+            "/run/netns".into(),
+            whose,
+        )),
+        given: network.own,
+        apiserver: network.apiserver,
+    }))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn own_network(
+    network: NativeNetwork,
+    _data_dir: Option<&std::path::Path>,
+) -> Result<Option<crate::native_backend::OwnNetwork>, BackendRefused> {
+    if network.own {
+        return Err(BackendRefused::OwnNetworkUnsupported);
+    }
+    Ok(None)
 }
 
 /// Where the native backend keeps container logs.
@@ -183,6 +232,7 @@ pub fn make_container_runtime_on_node(
         engenho_config::NativeSlices::default(),
         engenho_config::NativeSeatbelt::default(),
         crate::native_backend::SHARED_LOOPBACK,
+        None,
         native_lifetime,
         None,
     )
@@ -216,6 +266,7 @@ pub fn make_container_runtime_with_classes(
     native_slices: engenho_config::NativeSlices,
     native_seatbelt: engenho_config::NativeSeatbelt,
     native_pod_ip: std::net::IpAddr,
+    native_network: Option<NativeNetwork>,
     native_lifetime: crate::native_survival::WorkloadLifetime,
     data_dir: Option<&std::path::Path>,
 ) -> Result<Arc<dyn ContainerRuntime>, BackendRefused> {
@@ -234,6 +285,7 @@ pub fn make_container_runtime_with_classes(
             native_slices,
             native_seatbelt,
             native_pod_ip,
+            native_network.clone(),
             lifetime,
             data_dir,
         )
@@ -266,6 +318,7 @@ fn make_one_runtime(
     native_slices: engenho_config::NativeSlices,
     native_seatbelt: engenho_config::NativeSeatbelt,
     native_pod_ip: std::net::IpAddr,
+    native_network: Option<NativeNetwork>,
     native_lifetime: crate::native_survival::WorkloadLifetime,
     data_dir: Option<&std::path::Path>,
 ) -> Result<Arc<dyn ContainerRuntime>, BackendRefused> {
@@ -395,6 +448,14 @@ fn make_one_runtime(
             .with_pod_ip(native_pod_ip)
             .with_lifetime(native_lifetime)
             .map_err(|e| BackendRefused::NativeSurvival(e.to_string()))?;
+            let own = match native_network {
+                Some(network) => own_network(network, data_dir)?,
+                None => None,
+            };
+            let b = match own {
+                Some(own) => b.with_own_network(own),
+                None => b,
+            };
             Arc::new(match apiserver {
                 Some((h, p)) => b.with_kubernetes_service(h, p),
                 None => b,
@@ -514,6 +575,7 @@ mod tests {
             engenho_config::NativeSlices::default(),
             engenho_config::NativeSeatbelt::default(),
             crate::native_backend::SHARED_LOOPBACK,
+            None,
             crate::native_survival::WorkloadLifetime::Bound,
             None,
         )

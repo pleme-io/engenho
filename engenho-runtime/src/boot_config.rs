@@ -197,6 +197,9 @@ pub(crate) struct PodAddresses {
     pub(crate) all: Option<engenho_cni::Cidr>,
     pub(crate) node_prefix: u8,
     pub(crate) cni_config: Option<PathBuf>,
+    pub(crate) native: engenho_config::NativePods,
+    /// This node's own, told by what watches the nodes.
+    pub(crate) own: engenho_controllers::pod_network::OwnRange,
 }
 
 impl BootConfig {
@@ -291,6 +294,7 @@ impl BootConfig {
             pod_cidr,
             node_prefix,
             cni_config,
+            native_pods,
             dns,
             dns_listen_addr,
             cluster_domain,
@@ -463,6 +467,8 @@ impl BootConfig {
                 },
                 node_prefix: *node_prefix,
                 cni_config: cni_config.clone(),
+                native: *native_pods,
+                own: engenho_controllers::pod_network::OwnRange::default(),
             },
             names: match dns {
                 engenho_config::DnsMode::On => true,

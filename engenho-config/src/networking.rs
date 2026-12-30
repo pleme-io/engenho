@@ -101,6 +101,18 @@ pub enum PodNetworkMode {
     Off,
 }
 
+/// Whose network a native pod stands in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativePods {
+    /// The one of its machine, with every port of it.
+    #[default]
+    Host,
+    /// Its own: an interface, and an address out of this node's range. A pod
+    /// with `hostNetwork` still has the machine's.
+    Own,
+}
+
 /// Whether this daemon answers the names of the system.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -163,6 +175,10 @@ pub struct NetworkingConfig {
     /// for the container runtime to read. Absent, none is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cni_config: Option<std::path::PathBuf>,
+    /// Whose network a native pod stands in. A pod that runs keeps what it
+    /// started with.
+    #[serde(default)]
+    pub native_pods: NativePods,
     /// Whether this daemon answers the names of the system.
     #[serde(default)]
     pub dns: DnsMode,
@@ -184,6 +200,7 @@ impl TieredConfig for NetworkingConfig {
             pod_cidr: String::new(),
             node_prefix: default_node_prefix(),
             cni_config: None,
+            native_pods: NativePods::Host,
             dns: DnsMode::Auto,
             dns_listen_addr: default_dns_listen_addr(),
             cluster_domain: default_cluster_domain(),
@@ -201,6 +218,7 @@ impl TieredConfig for NetworkingConfig {
             pod_cidr: default_pod_cidr(),
             node_prefix: default_node_prefix(),
             cni_config: None,
+            native_pods: NativePods::Host,
             dns: DnsMode::Auto,
             dns_listen_addr: default_dns_listen_addr(),
             cluster_domain: default_cluster_domain(),
@@ -228,6 +246,7 @@ impl TieredConfig for NetworkingConfig {
             },
             node_prefix: self.node_prefix,
             cni_config: self.cni_config.or_else(|| base.cni_config.clone()),
+            native_pods: self.native_pods,
             dns: self.dns,
             dns_listen_addr: self.dns_listen_addr,
             cluster_domain: self.cluster_domain,
@@ -278,6 +297,12 @@ impl NetworkingConfig {
             return Err(refused(
                 "networking.cluster_domain",
                 "a domain in lower case, such as cluster.local",
+            ));
+        }
+        if self.native_pods == NativePods::Own && self.pod_network == PodNetworkMode::Off {
+            return Err(refused(
+                "networking.native_pods",
+                "own takes addresses out of this node's range, and networking.pod_network is off",
             ));
         }
         if self.pod_network == PodNetworkMode::NodeRanges {
@@ -403,6 +428,29 @@ mod tests {
             };
             assert!(off.validate().is_ok(), "nobody cuts it");
         }
+    }
+
+    #[test]
+    fn a_pod_has_a_network_of_its_own_only_where_there_is_a_range() {
+        let with = |pod_network, native_pods| NetworkingConfig {
+            pod_network,
+            native_pods,
+            ..NetworkingConfig::prescribed_default()
+        };
+        assert_eq!(
+            NetworkingConfig::prescribed_default().native_pods,
+            NativePods::Host
+        );
+        assert!(
+            with(PodNetworkMode::NodeRanges, NativePods::Own)
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            with(PodNetworkMode::Off, NativePods::Own)
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]

@@ -292,6 +292,11 @@ def promises()
         "A node that holds no network policy says so and runs the pod. One that carries `kakoi.pleme.io/network` starts only where its network is enforced, whatever the node enforces otherwise."
       ],
       [
+        :hands,
+        "a pod has a network of its own",
+        "Where `networking.native_pods` is `own`, a native pod has an interface, ports and an address of its own, out of its node's range, and keeps them while engenho starts again. The setting starts as `host`."
+      ],
+      [
         :judgement,
         "a nix image needs the native runtime and any other image needs oci",
         "What a pod needs is read from its image, never written by hand."

@@ -2437,6 +2437,32 @@ const fn kubelet_backend_kind(kind: CfgBackendKind) -> KubeletBackendKind {
 }
 
 /// Construct the container backend from the operator's config choice.
+/// What native pods with a network of their own are given. The loopback is
+/// theirs, so they find the API server where the other machines do.
+fn native_network(boot: &BootConfig) -> engenho_kubelet::config_bridge::NativeNetwork {
+    let own = boot.pods.native == engenho_config::NativePods::Own;
+    let listens = boot.listen_addr.parse::<SocketAddr>().ok();
+    let apiserver = listens.filter(|at| !at.ip().is_loopback()).and_then(|at| {
+        let named = boot
+            .member_ip()
+            .or_else(|| advertised_ip(&boot.advertise_address));
+        let bound = Some(at.ip()).filter(|ip| !ip.is_unspecified());
+        Some((bound.or(named)?.to_string(), at.port()))
+    });
+    if own && apiserver.is_none() {
+        warn!(
+            listen_addr = %boot.listen_addr,
+            "a pod with a network of its own cannot reach the API server there, and is told of none"
+        );
+    }
+    engenho_kubelet::config_bridge::NativeNetwork {
+        own,
+        all: boot.pods.all,
+        range: boot.pods.own.clone(),
+        apiserver,
+    }
+}
+
 fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, RuntimeError> {
     let kind = kubelet_backend_kind(boot.kubelet_backend);
     // A node-level fact, set once here rather than resolved per pod — and it
@@ -2505,6 +2531,7 @@ fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, Runtime
             boot.native_slices,
             boot.native_seatbelt,
             boot.native_pod_ip(),
+            Some(native_network(boot)),
             match boot.native_workloads {
                 engenho_config::NativeWorkloads::Bound => {
                     engenho_kubelet::native_survival::WorkloadLifetime::Bound
@@ -4748,7 +4775,8 @@ impl Parts {
                     self.boot.pods.all,
                     this_machines_routes(),
                     self.boot.pods.cni_config.clone(),
-                ),
+                )
+                .telling(self.boot.pods.own.clone()),
             ),
             // Kubelet: bound Pod → container via the backend.
             Driver::Kubelet => self.watch(

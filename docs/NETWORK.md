@@ -49,10 +49,24 @@ known where the others are out of reach.
 | `dns_listen_addr` | `169.254.20.10:53` | engenho puts a link-local address on the machine; any other must be there |
 | `cluster_domain` | `cluster.local` | what every name ends in |
 | `cni_config` | none | for example `/etc/cni/net.d/10-engenho.conflist`; it needs the plugins `bridge`, `host-local` and `portmap` |
+| `native_pods` | `host` | `own`: a native pod has an interface and an address of its own, out of its node's range (Linux) |
 
-A native pod has no network of its own. It is found where its machine is:
+By default a native pod has no network of its own. It is found where its machine is:
 `runtime.native_pod_address` is `auto` (the machine's address in a shared
 system, the loopback on a machine that is alone), `node` or `loopback`.
+
+With `native_pods: own`:
+
+| | |
+| --- | --- |
+| ✅ | two pods on one machine use the same port, and each has its own loopback |
+| ✅ | the address and the network stay while engenho starts again |
+| ✅ | a pod that runs keeps the network it started with; the setting is for the next one |
+| ➖ | a pod with `hostNetwork: true` has its machine's network |
+| ➖ | names: the machine's own resolver, where a pod can reach it |
+| ❌ | `hostPort` of a native pod |
+
+A pod's network is `/run/netns/engenho-…-<uid>`, so `ip netns exec` goes into it.
 
 ## What it needs, and what it does not do
 
@@ -64,7 +78,8 @@ system, the loopback on a machine that is alone), `node` or `loopback`.
 | ❌ | a Mac routes nothing; its native pods are found at its address |
 | ❌ | IPv6 ranges |
 
-Proof: `nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix`, and
+Proof: `nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix`,
+`nix/tests/a-pod-has-a-network-of-its-own.nix`, and
 `a_service_name_resolves_on_every_node` in `engenho/tests/joins_a_system.rs`.
 
 Up: [the spec](../spec/MAP.md) § Reach. Across: [JOINING.md](JOINING.md),

@@ -382,11 +382,17 @@
             workloadStopSeconds = if runtime.workloadStopSeconds == null then 15 else runtime.workloadStopSeconds;
             cri = runtime.kubeletBackend == "cri"
               || lib.any (c: c.backend == "cri") (if runtime.runtimeClasses == null then [ ] else runtime.runtimeClasses);
+            ownNetwork = cfg.config.networking.nativePods == "own";
+            listenAddr = if runtime.listenAddr == null then "127.0.0.1:6443" else runtime.listenAddr;
             killMode = if outlive then "process" else "control-group";
             serviceConfig = config.systemd.services.engenho-daemon.serviceConfig;
           in
           lib.mkIf (cfg.daemon.enable or false) {
-            systemd.services.engenho-daemon.path = lib.mkIf (cfg.config.networking.datapathMode != "compute_only") [ pkgs.iptables ];
+            systemd.services.engenho-daemon.path = lib.mkIf (cfg.config.networking.datapathMode != "compute_only" || ownNetwork) [ pkgs.iptables ];
+            networking.firewall.interfaces."epod+" = lib.mkIf ownNetwork {
+              allowedTCPPorts = [ 53 (lib.toInt (lib.last (lib.splitString ":" listenAddr))) ];
+              allowedUDPPorts = [ 53 ];
+            };
             networking.firewall.interfaces.engenho0 = lib.mkIf (cfg.config.networking.cniConfig != null) {
               allowedTCPPorts = [ 53 ];
               allowedUDPPorts = [ 53 ];
@@ -661,6 +667,11 @@
             after = self;
           };
           a-pod-on-one-machine-reaches-a-pod-on-another = import ./nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
+          a-pod-has-a-network-of-its-own = import ./nix/tests/a-pod-has-a-network-of-its-own.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;

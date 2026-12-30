@@ -930,6 +930,7 @@ pub fn enter_on_exec(
     verdict: &Verdict,
     volumes: &[Volume],
     private: Option<crate::private_mounts::Prepared>,
+    network: Option<std::fs::File>,
 ) -> std::io::Result<()> {
     use rustix::mount::{MountFlags, MountPropagationFlags};
     use rustix::thread::UnshareFlags;
@@ -938,7 +939,7 @@ pub fn enter_on_exec(
     let host_mounts_are = crate::private_mounts::HostMounts::of(v.enclosed, v.holds_writes());
     if !v.enclosed && !v.no_new_privs && !v.clear_caps {
         let Some(private) = private else {
-            if v.fs_group.is_none() {
+            if v.fs_group.is_none() && network.is_none() {
                 if let Some(uid) = v.uid {
                     cmd.uid(uid);
                 }
@@ -949,13 +950,17 @@ pub fn enter_on_exec(
             }
             #[allow(unsafe_code)]
             unsafe {
-                cmd.pre_exec(move || become_ids(v.uid, v.gid, v.fs_group));
+                cmd.pre_exec(move || {
+                    go_into(network.as_ref())?;
+                    become_ids(v.uid, v.gid, v.fs_group)
+                });
             }
             return Ok(());
         };
         #[allow(unsafe_code)]
         unsafe {
             cmd.pre_exec(move || {
+                go_into(network.as_ref())?;
                 private.enter(host_mounts_are)?;
                 become_ids(v.uid, v.gid, v.fs_group)
             });
@@ -1004,6 +1009,7 @@ pub fn enter_on_exec(
     #[allow(unsafe_code)]
     unsafe {
         cmd.pre_exec(move || {
+            go_into(network.as_ref())?;
             if let Some(private) = &private {
                 private.enter(host_mounts_are)?;
             }
@@ -1062,6 +1068,21 @@ pub fn enter_on_exec(
             }
             become_declared(&v, &steps)
         });
+    }
+    Ok(())
+}
+
+/// Go into the network of the pod, when it has one of its own. It is made
+/// before any of its processes, and is not one of the enclosure's namespaces.
+#[cfg(target_os = "linux")]
+fn go_into(network: Option<&std::fs::File>) -> std::io::Result<()> {
+    use std::os::fd::AsFd;
+
+    if let Some(network) = network {
+        rustix::thread::move_into_link_name_space(
+            network.as_fd(),
+            Some(rustix::thread::LinkNameSpaceType::Network),
+        )?;
     }
     Ok(())
 }
@@ -1172,6 +1193,7 @@ pub fn join_on_exec(
     verdict: &Verdict,
     container_pid: Option<u32>,
     private: Option<std::fs::File>,
+    network: Option<std::fs::File>,
 ) -> std::io::Result<()> {
     use rustix::thread::{LinkNameSpaceType, move_into_link_name_space};
     use std::os::fd::AsFd;
@@ -1179,7 +1201,7 @@ pub fn join_on_exec(
     let v = verdict.clone();
     if !v.enclosed && !v.no_new_privs && !v.clear_caps {
         let Some(private) = private else {
-            if v.fs_group.is_none() {
+            if v.fs_group.is_none() && network.is_none() {
                 if let Some(uid) = v.uid {
                     cmd.uid(uid);
                 }
@@ -1190,13 +1212,17 @@ pub fn join_on_exec(
             }
             #[allow(unsafe_code)]
             unsafe {
-                cmd.pre_exec(move || become_ids(v.uid, v.gid, v.fs_group));
+                cmd.pre_exec(move || {
+                    go_into(network.as_ref())?;
+                    become_ids(v.uid, v.gid, v.fs_group)
+                });
             }
             return Ok(());
         };
         #[allow(unsafe_code)]
         unsafe {
             cmd.pre_exec(move || {
+                go_into(network.as_ref())?;
                 move_into_link_name_space(private.as_fd(), Some(LinkNameSpaceType::Mount))?;
                 rustix::process::chdir(c"/")?;
                 become_ids(v.uid, v.gid, v.fs_group)
@@ -1221,6 +1247,7 @@ pub fn join_on_exec(
     #[allow(unsafe_code)]
     unsafe {
         cmd.pre_exec(move || {
+            go_into(network.as_ref())?;
             if let Some(private) = &private {
                 move_into_link_name_space(private.as_fd(), Some(LinkNameSpaceType::Mount))?;
                 rustix::process::chdir(c"/")?;
@@ -1282,11 +1309,12 @@ pub fn enter_on_exec(
     verdict: &Verdict,
     _volumes: &[Volume],
     private: Option<crate::private_mounts::Prepared>,
+    network: Option<std::fs::File>,
 ) -> std::io::Result<()> {
-    if private.is_some() {
+    if private.is_some() || network.is_some() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "a mount namespace is a Linux facility",
+            "a namespace is a Linux facility",
         ));
     }
     if let Some(uid) = verdict.uid {
@@ -1309,14 +1337,15 @@ pub fn join_on_exec(
     verdict: &Verdict,
     _container_pid: Option<u32>,
     private: Option<std::fs::File>,
+    network: Option<std::fs::File>,
 ) -> std::io::Result<()> {
-    if private.is_some() {
+    if private.is_some() || network.is_some() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "a mount namespace is a Linux facility",
+            "a namespace is a Linux facility",
         ));
     }
-    enter_on_exec(cmd, verdict, &[], None)
+    enter_on_exec(cmd, verdict, &[], None, None)
 }
 
 #[cfg(test)]

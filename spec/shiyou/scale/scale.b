@@ -642,7 +642,7 @@ def rungs()
     },
     {
       name: :close,
-      owes: 4,
+      owes: 3,
       gives: "a pod reaches what it declared and nothing else"
     },
     {
@@ -934,21 +934,15 @@ def owed()
       ],
       [
         :close,
-        "a pod has a network of its own",
-        "A pod that may reach out has its own interface and address; today it shares the host's.",
-        []
-      ],
-      [
-        :close,
         "every setting of a pod's network is turned from the chart and starts where nothing changes",
         "The settings, the option of the module and the value of the chart are compared, name by name.",
-        ["a pod has a network of its own"]
+        []
       ],
       [
         :close,
         "what a network policy forbids does not pass",
         "The rules are in the kernel before the pod's first program runs, and a packet is what says so.",
-        ["a pod has a network of its own"]
+        []
       ],
       [
         :close,
