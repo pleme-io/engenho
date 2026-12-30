@@ -33,6 +33,7 @@ impl StoreBackedHandler {
     /// `key` as the client named it.
     pub(super) fn asked_key(&self, key: &ResourceKey) -> ResourceKey {
         ResourceKey {
+            group: self.group.clone(),
             version: self.version.clone(),
             ..key.clone()
         }
@@ -40,7 +41,7 @@ impl StoreBackedHandler {
 
     async fn turned(
         &self,
-        written_in: &str,
+        written_in: String,
         into: &str,
         mut objects: Vec<Value>,
     ) -> Result<Vec<Value>, ApiError> {
@@ -50,33 +51,38 @@ impl StoreBackedHandler {
         for object in objects.iter_mut().filter_map(Value::as_object_mut) {
             object
                 .entry("apiVersion")
-                .or_insert_with(|| api_version(&self.group, written_in).into());
+                .or_insert_with(|| written_in.clone().into());
             object
                 .entry("kind")
                 .or_insert_with(|| self.kind.clone().into());
         }
         presented
             .converter
-            .convert(
-                &presented.versions.strategy,
-                &api_version(&self.group, into),
-                objects,
-            )
+            .convert(&presented.versions.strategy, into, objects)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))
     }
 
     /// Stored objects, in the version this handler serves.
     pub(super) async fn all_shown(&self, objects: Vec<Value>) -> Result<Vec<Value>, ApiError> {
-        self.turned(self.kept_version(), &self.version, objects)
-            .await
+        let kept = api_version(self.kept_group(), self.kept_version());
+        let served = api_version(&self.group, &self.version);
+        let mut shown = self.turned(kept, &served, objects).await?;
+        // A default a schema was given after an object was stored is that
+        // object's too.
+        if let Some(schema) = self.crd_schema.as_ref().filter(|_| self.fills_on_read) {
+            for object in &mut shown {
+                crate::schema_validation::apply_defaults(schema, object);
+            }
+        }
+        Ok(shown)
     }
 
     pub(super) async fn entries_shown(
         &self,
         entries: Vec<(ResourceKey, Value)>,
     ) -> Result<Vec<(ResourceKey, Value)>, ApiError> {
-        if self.presented.is_none() {
+        if self.presented.is_none() && !self.fills_on_read {
             return Ok(entries);
         }
         let (keys, objects): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
@@ -95,9 +101,9 @@ impl StoreBackedHandler {
         let Some(presented) = &self.presented else {
             return Ok(object);
         };
-        one(self
-            .turned(&self.version, &presented.versions.stored, vec![object])
-            .await?)
+        let served = api_version(&self.group, &self.version);
+        let stored = api_version(self.kept_group(), &presented.versions.stored);
+        one(self.turned(served, &stored, vec![object]).await?)
     }
 }
 

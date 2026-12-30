@@ -53,6 +53,11 @@ const DEPENDENTS_ATTEMPTS: usize = 5;
 pub trait ResourceHandler: Send + Sync + 'static {
     fn group(&self) -> &str;
     fn version(&self) -> &str;
+    /// The group in the store keys of this kind: this one, except for the
+    /// second name of a built-in kind.
+    fn kept_group(&self) -> &str {
+        self.group()
+    }
     /// The version in the store keys of this kind: this one, except for a
     /// custom kind whose versions are one set of objects.
     fn kept_version(&self) -> &str {
@@ -819,7 +824,12 @@ impl StoreBackedHandler {
     }
 
     async fn refuse_unreadable_secrets(&self, namespace: Option<&str>) -> Result<(), ApiError> {
-        let scope = ListScope::new(&self.group, &self.version, &self.kind, namespace);
+        let scope = ListScope::new(
+            self.kept_group(),
+            self.kept_version(),
+            &self.kind,
+            namespace,
+        );
         let faults = self.store.secret_faults(scope).await;
         match faults.first() {
             Some((key, fault)) => Err(unreadable_secret(key, *fault, faults.len())),
@@ -916,6 +926,66 @@ impl StoreBackedHandler {
             .with_subresources(d.subresources)
     }
 
+    /// The handler of the second name `twin` is served under.
+    #[must_use]
+    pub fn for_twin(store: Arc<StoreMesh>, twin: Twin) -> Option<Self> {
+        let (group, version) = twin.kept();
+        let row = RESOURCE_CATALOG
+            .iter()
+            .find(|d| (d.group, d.version, d.kind) == (group, version, twin.kind()))?;
+        let converter = Arc::new(Converter::at_home());
+        let mut handler =
+            Self::from_descriptor(store, row).with_versions(twin.versions(), converter);
+        (handler.group, handler.version) = (twin.also().0.into(), twin.also().1.into());
+        Some(handler)
+    }
+
+    /// One page of what is kept, as it was at `at`, or as it is now.
+    ///
+    /// # Errors
+    /// [`ApiError::ListExpired`] when the history back to `at` is gone.
+    async fn page(
+        &self,
+        namespace: Option<&str>,
+        after: Option<&ResourceKey>,
+        limit: usize,
+        at: Option<Revision>,
+    ) -> Result<PageAtRevision, ApiError> {
+        let scope = ListScope::new(
+            self.kept_group(),
+            self.kept_version(),
+            &self.kind,
+            namespace,
+        );
+        let consistency = at.map_or(ReadConsistency::Latest, ReadConsistency::Exact);
+        let read = self
+            .store
+            .list_page_consistent(
+                scope,
+                after,
+                limit,
+                consistency,
+                crate::list_floor::WAIT_FOR_REVISION,
+            )
+            .await;
+        read.map_err(|refused| match (refused, after) {
+            (ReadRefused::Expired { .. }, Some(after)) => ApiError::ListExpired {
+                message: "The provided continue parameter is too old to display a consistent list \
+                          result. You can start a new list without the continue parameter, or use \
+                          the continue token in this response to retrieve the remainder of the \
+                          results. Continuing with the provided token results in an inconsistent \
+                          list - objects that were created, modified, or deleted between the time \
+                          the first chunk was returned and now may show up in the list."
+                    .into(),
+                resume: ContinueToken::new(Revision::default(), after.clone()).encode(),
+            },
+            (ReadRefused::NotLinearizable { .. }, _) => {
+                ApiError::ServiceUnavailable(refused.to_string())
+            }
+            _ => ApiError::Gone(refused.to_string()),
+        })
+    }
+
     fn key(&self, namespace: Option<&str>, name: &str) -> Result<ResourceKey, ApiError> {
         if self.namespaced != namespace.is_some() {
             return Err(ApiError::BadRequest(format!(
@@ -931,10 +1001,19 @@ impl StoreBackedHandler {
             )));
         }
         Ok(match namespace {
-            Some(ns) => {
-                ResourceKey::namespaced(&self.group, self.kept_version(), &self.kind, ns, name)
-            }
-            None => ResourceKey::cluster_scoped(&self.group, self.kept_version(), &self.kind, name),
+            Some(ns) => ResourceKey::namespaced(
+                self.kept_group(),
+                self.kept_version(),
+                &self.kind,
+                ns,
+                name,
+            ),
+            None => ResourceKey::cluster_scoped(
+                self.kept_group(),
+                self.kept_version(),
+                &self.kind,
+                name,
+            ),
         })
     }
 }
@@ -946,6 +1025,12 @@ impl ResourceHandler for StoreBackedHandler {
     }
     fn version(&self) -> &str {
         &self.version
+    }
+    fn kept_group(&self) -> &str {
+        self.presented
+            .as_ref()
+            .and_then(|p| p.versions.kept_group.as_deref())
+            .unwrap_or(&self.group)
     }
     fn kept_version(&self) -> &str {
         self.presented
@@ -1366,7 +1451,12 @@ impl ResourceHandler for StoreBackedHandler {
         // (the store is GVK-keyed).
         let (entries, rv) = self
             .store
-            .list_at_revision(&self.group, self.kept_version(), &self.kind, namespace)
+            .list_at_revision(
+                self.kept_group(),
+                self.kept_version(),
+                &self.kind,
+                namespace,
+            )
             .await;
         let entries = self.entries_shown(entries).await?;
         let items: Vec<Value> = entries
@@ -1397,19 +1487,11 @@ impl ResourceHandler for StoreBackedHandler {
         // cursor), selector-filter, no continuation. The snapshot rev is
         // captured here (or reused from the token).
         if limit == 0 {
-            let (entries, snap, _next, _remaining) = self
-                .store
-                .list_page_at_revision(
-                    &self.group,
-                    self.kept_version(),
-                    &self.kind,
-                    namespace,
-                    cursor.as_ref(),
-                    0,
-                )
-                .await;
-            let entries = self.entries_shown(entries).await?;
-            let rv = series_snapshot.unwrap_or(snap);
+            let page = self
+                .page(namespace, cursor.as_ref(), 0, snapshot_rv)
+                .await?;
+            let entries = self.entries_shown(page.items).await?;
+            let rv = page.revision;
             let items: Vec<Value> = entries
                 .into_iter()
                 .filter(|(_, v)| sel.matches(v))
@@ -1440,20 +1522,16 @@ impl ResourceHandler for StoreBackedHandler {
         let chunk = limit.max(1);
 
         loop {
-            let (entries, snap, next, remaining) = self
-                .store
-                .list_page_at_revision(
-                    &self.group,
-                    self.kept_version(),
-                    &self.kind,
-                    namespace,
-                    cursor.as_ref(),
-                    chunk,
-                )
-                .await;
-            if snapshot_rv.is_none() {
-                snapshot_rv = Some(snap);
-            }
+            let PageAtRevision {
+                items: entries,
+                revision,
+                next,
+                remaining,
+            } = self
+                .page(namespace, cursor.as_ref(), chunk, snapshot_rv)
+                .await?;
+            // Every further page is read as things were at the first one.
+            snapshot_rv = Some(revision);
             store_tail_remaining = remaining;
 
             let store_page_empty = entries.is_empty();
@@ -1957,12 +2035,14 @@ fn scope_status_patch(
 /// hand-written handler construction.
 #[must_use]
 pub fn handlers_from_catalog(store: Arc<StoreMesh>) -> Vec<Arc<dyn ResourceHandler>> {
+    let twins = Twin::ALL
+        .iter()
+        .filter_map(|twin| StoreBackedHandler::for_twin(store.clone(), *twin));
     RESOURCE_CATALOG
         .iter()
-        .map(|d| {
-            Arc::new(StoreBackedHandler::from_descriptor(store.clone(), d))
-                as Arc<dyn ResourceHandler>
-        })
+        .map(|d| StoreBackedHandler::from_descriptor(store.clone(), d))
+        .chain(twins)
+        .map(|handler| Arc::new(handler) as Arc<dyn ResourceHandler>)
         .collect()
 }
 
@@ -1977,9 +2057,14 @@ pub fn handlers_from_catalog_with_admission(
     store: Arc<StoreMesh>,
     admission: Arc<AdmissionChain>,
 ) -> Vec<Arc<dyn ResourceHandler>> {
+    let twins = Twin::ALL
+        .iter()
+        .filter_map(|twin| StoreBackedHandler::for_twin(store.clone(), *twin));
     RESOURCE_CATALOG
         .iter()
-        .map(|d| {
+        .map(|d| StoreBackedHandler::from_descriptor(store.clone(), d))
+        .chain(twins)
+        .map(|handler| {
             Arc::new(
                 StoreBackedHandler::from_descriptor(store.clone(), d)
                     .with_admission(admission.clone())
@@ -2010,6 +2095,7 @@ pub fn handlers_from_catalog_with_admission(
 
 use engenho_controllers::crd_conversion::Converter;
 use engenho_controllers::outbound::StoreServiceResolver;
+use engenho_controllers::twin::Twin;
 use engenho_controllers::{CrdHandlerSpec, DynamicHandlerSink};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};

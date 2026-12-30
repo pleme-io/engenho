@@ -116,6 +116,7 @@ pub mod store_resolver;
 pub mod sweep;
 pub mod tiered_build;
 pub mod tiered_reconciler;
+pub mod twin;
 pub mod volume_snapshot;
 pub mod warned;
 pub mod watch_driver;

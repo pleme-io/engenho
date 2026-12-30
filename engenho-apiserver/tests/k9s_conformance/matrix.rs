@@ -946,11 +946,9 @@ pub const ROWS: &[Row] = &[
             path: "/apis/events.k8s.io/v1/namespaces/k9s/events?limit=500",
             accept: None,
         },
-        expect: Expected::Absent {
-            reason: "events.k8s.io/v1 is not served (it would be a second projection of core Events, regarding/note for involvedObject/message); k9s resolves :events through discovery and falls back to v1 events",
-            degrade: Degrade::NotDiscovered {
-                group: "events.k8s.io",
-            },
+        expect: Expected::Object {
+            status: 200,
+            kind: "EventList",
         },
     },
     Row {

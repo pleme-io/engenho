@@ -2185,8 +2185,8 @@ async fn watch_response(
                     // non-matching object advances the shared revision
                     // but is dropped here.
                     if !gvk_ns_matches(
-                        &ev.key,
-                        st.handler.group(),
+                        &change.key,
+                        st.handler.kept_group(),
                         st.handler.kept_version(),
                         st.handler.kind(),
                         st.namespace.as_deref(),
