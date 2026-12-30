@@ -172,7 +172,7 @@ impl StoreBackedHandler {
                     AdmissionDecision::Unanswered(why) => return Err(ApiError::Internal(why)),
                 };
             }
-            if part == Part::Status && self.crd_schema.is_some() {
+            if matches!(part, Part::Status | Part::Scale) && self.crd_schema.is_some() {
                 self.default_and_validate(&mut next, &key.name, Some(&shown))?;
             }
             if dry_run.is_dry() {

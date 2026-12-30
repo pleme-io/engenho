@@ -738,6 +738,14 @@ enum CensusCommand {
 enum CensusSource {
     /// `--kubeconfig <path>`: LIST through the apiserver it names.
     Apiserver(PathBuf),
+    /// `--manifests <dir>` with `--kubeconfig <path>`: the files of a node,
+    /// judged by the kinds that apiserver holds.
+    Declared {
+        /// The files.
+        dir: PathBuf,
+        /// Whose kinds.
+        kubeconfig: PathBuf,
+    },
     /// `--data-dir <dir>`: a copy of a stopped node's data directory.
     DataDir(PathBuf),
 }
@@ -759,6 +767,8 @@ enum CensusUsage {
     NoSource,
     /// Both `--kubeconfig` and `--data-dir`.
     TwoSources,
+    /// `--manifests` without the apiserver whose kinds judge them.
+    ManifestsNeedKinds,
     /// `--list` with another flag.
     ListTakesNothing,
 }
@@ -779,7 +789,7 @@ impl fmt::Display for CensusUsage {
             }
             Self::UnknownFlag(flag) => write!(
                 f,
-                "census: unknown flag {flag:?} (supported: --predicate, --kubeconfig, --data-dir, --list)"
+                "census: unknown flag {flag:?} (supported: --predicate, --kubeconfig, --manifests, --data-dir, --list)"
             ),
             Self::Repeated(flag) => write!(f, "census: {flag} given twice"),
             Self::NoPredicate => {
@@ -792,6 +802,10 @@ impl fmt::Display for CensusUsage {
             Self::TwoSources => {
                 f.write_str("census: --kubeconfig and --data-dir are two sources; name one")
             }
+            Self::ManifestsNeedKinds => f.write_str(
+                "census: --manifests <dir> is judged by the kinds of an apiserver: name it with \
+                 --kubeconfig <path>",
+            ),
             Self::ListTakesNothing => f.write_str("census: --list takes no other flag"),
         }
     }
@@ -806,6 +820,7 @@ impl CensusCommand {
         let mut predicate: Option<Predicate> = None;
         let mut kubeconfig: Option<PathBuf> = None;
         let mut data_dir: Option<PathBuf> = None;
+        let mut manifests: Option<PathBuf> = None;
         while let Some(flag) = args.next() {
             match flag.as_str() {
                 "--list" => list = true,
@@ -833,8 +848,27 @@ impl CensusCommand {
                         return Err(CensusUsage::Repeated("--data-dir"));
                     }
                 }
+                "--manifests" => {
+                    let path = args
+                        .next()
+                        .ok_or(CensusUsage::MissingValue("--manifests"))?;
+                    if manifests.replace(PathBuf::from(path)).is_some() {
+                        return Err(CensusUsage::Repeated("--manifests"));
+                    }
+                }
                 _ => return Err(CensusUsage::UnknownFlag(flag)),
             }
+        }
+        if let Some(dir) = manifests {
+            return match (list, predicate, kubeconfig, data_dir) {
+                (true, ..) => Err(CensusUsage::ListTakesNothing),
+                (false, None, ..) => Err(CensusUsage::NoPredicate),
+                (false, Some(predicate), Some(kubeconfig), None) => Ok(Self::Run {
+                    predicate,
+                    source: CensusSource::Declared { dir, kubeconfig },
+                }),
+                (false, Some(_), ..) => Err(CensusUsage::ManifestsNeedKinds),
+            };
         }
         match (list, predicate, kubeconfig, data_dir) {
             (true, None, None, None) => Ok(Self::List),
@@ -879,6 +913,11 @@ async fn run_census(command: CensusCommand) -> anyhow::Result<()> {
     let report = match source {
         CensusSource::Apiserver(kubeconfig) => {
             let source = ApiSource::from_kubeconfig(&kubeconfig).await?;
+            census::run(predicate, &source).await?
+        }
+        CensusSource::Declared { dir, kubeconfig } => {
+            let kinds = ApiSource::from_kubeconfig(&kubeconfig).await?;
+            let source = census::DeclaredSource::open(kinds, &dir).map_err(anyhow::Error::msg)?;
             census::run(predicate, &source).await?
         }
         CensusSource::DataDir(dir) => {
@@ -1248,6 +1287,27 @@ mod tests {
 
     /// A predicate outside the catalog is refused, and the refusal names the
     /// catalog: there is no string the census would evaluate instead.
+    #[test]
+    fn census_reads_declared_files_by_the_kinds_of_an_apiserver() {
+        let p = "stored-would-reject";
+        assert_eq!(
+            census(&["--predicate", p, "--manifests", "/m", "--kubeconfig", "/k"]),
+            Ok(CensusCommand::Run {
+                predicate: Predicate::from_name(p).unwrap(),
+                source: CensusSource::Declared {
+                    dir: PathBuf::from("/m"),
+                    kubeconfig: PathBuf::from("/k"),
+                },
+            })
+        );
+        for alone in [
+            &["--predicate", p, "--manifests", "/m"][..],
+            &["--predicate", p, "--manifests", "/m", "--data-dir", "/d"],
+        ] {
+            assert_eq!(census(alone), Err(CensusUsage::ManifestsNeedKinds));
+        }
+    }
+
     #[test]
     fn census_refuses_a_predicate_outside_the_catalog() {
         let err = census(&["--predicate", "spec.replicas > 3", "--data-dir", "/d"]).unwrap_err();

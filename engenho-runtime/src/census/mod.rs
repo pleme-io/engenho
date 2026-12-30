@@ -64,7 +64,7 @@ use engenho_types::error::KubeError;
 use serde_json::Value;
 
 pub use rbac::{Dim, GrantedResource, LostGrant, SubjectRef, Via};
-pub use source::{ApiSource, DataDirSource, Source};
+pub use source::{ApiSource, DataDirSource, DeclaredSource, Source};
 
 /// Declare the predicate enum, its run list, its names, its plan rows and
 /// its summaries from ONE list, so a declared predicate is a runnable one.
