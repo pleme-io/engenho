@@ -226,17 +226,7 @@ async fn joined(dir: &Path, its_dir: &Path) -> (Runtime, Api, ApiServer, Arc<Ato
         }),
     )
     .await;
-    api.make(
-        "/api/v1/namespaces/default/endpoints",
-        &json!({
-            "apiVersion": "v1", "kind": "Endpoints", "metadata": { "name": "things" },
-            "subsets": [{
-                "addresses": [{ "ip": "127.0.0.1" }],
-                "ports": [{ "name": "https", "port": its.local_addr().port() }]
-            }]
-        }),
-    )
-    .await;
+    support::answers_here(&rt, "things", its.local_addr().port()).await;
     api.until(API_SERVICE, |o| available(o) == Some(true)).await;
     (rt, api, its, asked)
 }

@@ -65,17 +65,70 @@ impl Violation {
 #[must_use]
 pub fn validate(group: &str, version: &str, kind: &str, body: &Value) -> Vec<Violation> {
     let mut found = shape(group, version, kind, body);
-    found.extend(what_leads_out(group, kind, body));
+    found.extend(brought(group, kind, body));
     found
+}
+
+/// What is judged apart from the rest, so that a stored object which has it
+/// already can still be changed: an update answers for what it brings.
+#[must_use]
+pub fn brought(group: &str, kind: &str, body: &Value) -> Vec<Violation> {
+    let mut found = what_leads_out(group, kind, body);
+    match (group, kind) {
+        ("", "Endpoints") => {
+            for (s, subset) in list(body, "subsets") {
+                for field in ["addresses", "notReadyAddresses"] {
+                    for (i, address) in list(subset, field) {
+                        let at = format!("subsets[{s}].{field}[{i}].ip");
+                        found.extend(no_endpoint(at, &address["ip"], None));
+                    }
+                }
+            }
+        }
+        ("discovery.k8s.io", "EndpointSlice") => {
+            let family = body["addressType"].as_str();
+            for (e, endpoint) in list(body, "endpoints").filter(|_| family != Some("FQDN")) {
+                for (i, address) in list(endpoint, "addresses") {
+                    let at = format!("endpoints[{e}].addresses[{i}]");
+                    found.extend(no_endpoint(at, address, family));
+                }
+            }
+        }
+        _ => {}
+    }
+    found
+}
+
+/// Why `address` is no address traffic may be sent to: upstream's
+/// `ValidateEndpointIP`. An address of the machine itself, or of its link,
+/// would hand whoever writes it what only the machine may reach.
+fn no_endpoint(at: String, address: &Value, family: Option<&str>) -> Option<Violation> {
+    use std::net::IpAddr;
+    let said = address.as_str().unwrap_or_default();
+    let why = match said.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+        Err(_) => "must be a valid IP address",
+        Ok(IpAddr::V6(_)) if family == Some("IPv4") => "must be a valid IPv4 address",
+        Ok(IpAddr::V4(_)) if family == Some("IPv6") => "must be a valid IPv6 address",
+        Ok(ip) if ip.is_unspecified() => "may not be unspecified (0.0.0.0 or ::)",
+        Ok(ip) if ip.is_loopback() => "may not be in the loopback range (127.0.0.0/8, ::1/128)",
+        Ok(IpAddr::V4(ip)) if ip.is_link_local() => {
+            "may not be in the link-local range (169.254.0.0/16, fe80::/10)"
+        }
+        Ok(IpAddr::V6(ip)) if ip.is_unicast_link_local() => {
+            "may not be in the link-local range (169.254.0.0/16, fe80::/10)"
+        }
+        Ok(ip) if ip.is_multicast() => "may not be in the multicast range (224.0.0.0/4, ff00::/8)",
+        Ok(_) => return None,
+    };
+    Some(Violation::new(
+        at,
+        format!("Invalid value: {said:?}: {why}"),
+    ))
 }
 
 /// The strings of `body` that become a name or a path on a machine and would
 /// lead out of the directory they belong in.
-///
-/// Apart from the rest, so that a stored object which has one already can
-/// still be changed: an update answers for what it brings.
-#[must_use]
-pub fn what_leads_out(group: &str, kind: &str, body: &Value) -> Vec<Violation> {
+fn what_leads_out(group: &str, kind: &str, body: &Value) -> Vec<Violation> {
     let mut found = Vec::new();
     if group.is_empty() && ["ConfigMap", "Secret"].contains(&kind) {
         for field in ["data", "binaryData", "stringData"] {
@@ -460,6 +513,45 @@ mod tests {
         for kind in ["ConfigMap", "Secret"] {
             assert_eq!(validate("", "v1", kind, &keys).len(), 1, "{kind}");
         }
+    }
+
+    #[test]
+    fn an_endpoint_is_never_the_machine_itself_or_its_link() {
+        let wrong = [
+            "127.0.0.1",
+            "127.9.9.9",
+            "::1",
+            "169.254.169.254",
+            "fe80::1",
+            "0.0.0.0",
+            "::",
+            "224.0.0.1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "x",
+            "",
+        ];
+        for (ip, good) in wrong
+            .map(|ip| (ip, false))
+            .into_iter()
+            .chain([("10.0.0.7", true)])
+        {
+            for field in ["addresses", "notReadyAddresses"] {
+                let body = json!({"subsets": [{field: [{"ip": "10.0.0.1"}, {"ip": ip}]}]});
+                let found = validate("", "v1", "Endpoints", &body);
+                assert_eq!(found.is_empty(), good, "{field} {ip}: {found:?}");
+                assert!(good || found[0].field == format!("subsets[0].{field}[1].ip"));
+            }
+            let slice = |family: &str| {
+                let body = json!({"addressType": family, "endpoints": [{"addresses": [ip]}]});
+                validate("discovery.k8s.io", "v1", "EndpointSlice", &body).is_empty()
+            };
+            assert_eq!(slice("IPv4"), good, "{ip}");
+            assert!(!slice("IPv6"), "{ip}");
+        }
+        let named = json!({"addressType": "FQDN", "endpoints": [{"addresses": ["a.example"]}]});
+        assert!(validate("discovery.k8s.io", "v1", "EndpointSlice", &named).is_empty());
     }
 
     #[test]
