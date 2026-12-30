@@ -352,6 +352,11 @@ def promises()
       ],
       [
         :truth,
+        "who acts as somebody has the rights of that person and both are recorded",
+        "`kubectl --as`: every part of whom it names is a right of its own, and the headers are never passed over."
+      ],
+      [
+        :truth,
         "a policy written as expressions may change an object",
         "A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch."
       ],

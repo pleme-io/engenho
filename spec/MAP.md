@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 119 | 117 | 6 | 2 |
+| 120 | 117 | 6 | 2 |
 
 ```mermaid
 flowchart LR
@@ -1049,6 +1049,7 @@ Each is held by a test of the same name.
 | truth | Whoever writes, a controller too; a node may only log what one would have said while it is brought across. |
 | truth | And about a scale, an eviction and a token: what is written or opened under an object is put to the guards whose rules name that part. |
 | truth | `ValidatingAdmissionPolicy`, judged in the process; a warning reaches whoever asked. |
+| truth | `kubectl --as`: every part of whom it names is a right of its own, and the headers are never passed over. |
 | truth | A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch. |
 | truth | What the kubelet, the scheduler and the controllers write into one is put to it, under upstream's names for them. |
 | hands | With less than the declared room left on its disk, what makes or grows an object is refused by name, and a person is told before that. |

@@ -1,0 +1,185 @@
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/api.rs"]
+mod api;
+mod support;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use api::Api;
+use engenho_config::{AdmissionWebhooks, EngenhoConfig, Impersonation, KubeletBackendKind};
+use engenho_kubelet::FakeBackend;
+use engenho_runtime::Runtime;
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use shikumi::TieredConfig;
+
+const RBAC: &str = "/apis/rbac.authorization.k8s.io/v1";
+const MAPS: &str = "/api/v1/namespaces/default/configmaps";
+
+async fn boot(dir: &Path, edit: impl FnOnce(&mut EngenhoConfig)) -> (Runtime, Api) {
+    let mut cfg = EngenhoConfig::prescribed_default();
+    cfg.runtime.listen_addr = "127.0.0.1:0".into();
+    support::place(&mut cfg, dir);
+    cfg.runtime.node_name = "node-A".into();
+    cfg.runtime.kubelet_backend = KubeletBackendKind::Fake;
+    cfg.runtime.leadership_timeout_seconds = 10;
+    cfg.runtime.tls.enabled = false;
+    edit(&mut cfg);
+    let rt = Runtime::start_with_backend(cfg, Arc::new(FakeBackend::new()))
+        .await
+        .unwrap();
+    let api = Api::of(rt.local_addr(), dir);
+    (rt, api)
+}
+
+impl Api {
+    async fn as_whom(
+        &self,
+        whom: &[(&str, &str)],
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> (StatusCode, Value) {
+        let mut request = self.request(method, path);
+        for (name, value) in whom {
+            request = request.header(*name, *value);
+        }
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let answer = request.send().await.unwrap();
+        (answer.status(), answer.json().await.unwrap_or(Value::Null))
+    }
+}
+
+fn role(kind: &str, name: &str, rules: Value) -> Value {
+    json!({ "apiVersion": "rbac.authorization.k8s.io/v1", "kind": kind,
+            "metadata": { "name": name }, "rules": rules })
+}
+
+fn binding(name: &str, role: &str, user: &str) -> Value {
+    json!({ "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
+            "metadata": { "name": name },
+            "roleRef": { "apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": role },
+            "subjects": [{ "apiGroup": "rbac.authorization.k8s.io", "kind": "User", "name": user }] })
+}
+
+fn map(name: &str) -> Value {
+    json!({ "apiVersion": "v1", "kind": "ConfigMap", "metadata": { "name": name } })
+}
+
+const JANE: [(&str, &str); 1] = [("Impersonate-User", "jane")];
+
+async fn grant(api: &Api, name: &str, user: &str, rules: Value) {
+    let roles = [RBAC, "/clusterroles"].concat();
+    let bindings = [RBAC, "/clusterrolebindings"].concat();
+    api.make(&roles, &role("ClusterRole", name, rules)).await;
+    api.make(&bindings, &binding(name, name, user)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn who_acts_as_somebody_has_the_rights_of_that_person_and_both_are_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, api) = boot(dir.path(), |_| {}).await;
+    let (status, said) = api.as_whom(&JANE, Method::GET, MAPS, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{said}");
+    assert!(
+        said["message"].as_str().unwrap().contains("User \"jane\""),
+        "{said}"
+    );
+
+    let read =
+        json!([{ "verbs": ["list", "create"], "apiGroups": [""], "resources": ["configmaps"] }]);
+    grant(&api, "maps", "jane", read).await;
+    let (status, said) = api
+        .as_whom(&JANE, Method::POST, MAPS, Some(&map("hers")))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+
+    let masters = [
+        ("Impersonate-User", "jane"),
+        ("Impersonate-Group", "system:masters"),
+    ];
+    let secrets = "/api/v1/namespaces/default/secrets";
+    let (status, _) = api.as_whom(&masters, Method::GET, secrets, None).await;
+    assert_eq!(status, StatusCode::OK, "a group is acted as too");
+    let account = [("Impersonate-User", "system:serviceaccount:default:web")];
+    let review = "/apis/authentication.k8s.io/v1/selfsubjectreviews";
+    let ask = json!({ "apiVersion": "authentication.k8s.io/v1", "kind": "SelfSubjectReview" });
+    let (_, said) = api
+        .as_whom(&account, Method::POST, review, Some(&ask))
+        .await;
+    assert_eq!(
+        said["status"]["userInfo"]["username"], account[0].1,
+        "{said}"
+    );
+    let groups = &said["status"]["userInfo"]["groups"];
+    assert!(
+        groups
+            .to_string()
+            .contains("system:serviceaccounts:default"),
+        "{said}"
+    );
+    let alone = [("Impersonate-Group", "system:masters")];
+    let (status, _) = api.as_whom(&alone, Method::GET, secrets, None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+
+    let log = dir.path().join("audit/audit.log");
+    for _ in 0..200 {
+        let lines = std::fs::read_to_string(&log).unwrap_or_default();
+        let both = lines
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .any(|e| {
+                e["impersonatedUser"]["username"] == "jane"
+                    && e["verb"] == "create"
+                    && e["user"]["username"] == "engenho-admin"
+            });
+        if both {
+            rt.shutdown().await.unwrap();
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the record does not name both");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nobody_acts_as_somebody_without_the_right_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, api) = boot(dir.path(), |_| {}).await;
+    let answer = api
+        .client
+        .get(["http://", &api.at.to_string(), MAPS].concat())
+        .header("Impersonate-User", "engenho-admin")
+        .header("Impersonate-Group", "system:masters")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    let said: Value = answer.json().await.unwrap();
+    assert!(
+        said["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot impersonate resource \"users\""),
+        "{said}"
+    );
+    rt.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn impersonation_that_is_refused_is_never_passed_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, api) = boot(dir.path(), |cfg| {
+        cfg.runtime.impersonation = Impersonation::Refused
+    })
+    .await;
+    let (status, said) = api.as_whom(&JANE, Method::GET, MAPS, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{said}");
+    assert_eq!(api.send(Method::GET, MAPS, None).await.0, StatusCode::OK);
+    rt.shutdown().await.unwrap();
+}

@@ -46,6 +46,7 @@ pub mod fairness;
 pub mod field_validation;
 pub mod handler;
 pub mod health;
+pub mod impersonation;
 pub mod list_floor;
 pub mod metrics;
 pub mod object_body;
@@ -104,6 +105,7 @@ pub use handler::{
     handlers_from_catalog_with_admission,
 };
 pub use health::{ChildLiveness, DrainState, LivenessSource, VersionInfo};
+pub use impersonation::Impersonation;
 pub use metrics::{
     LastTick, MetricsSnapshot, MetricsSource, ObjectCount, ProofSeen, ReconcileCount,
     ReconcileResult, TieSeen,

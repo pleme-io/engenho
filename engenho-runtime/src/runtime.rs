@@ -555,6 +555,10 @@ impl Runtime {
             engenho_config::NewestReads::Majority => engenho_apiserver::NewestReads::Majority,
             engenho_config::NewestReads::Member => engenho_apiserver::NewestReads::Member,
         })
+        .with_impersonation(match boot.impersonation {
+            engenho_config::Impersonation::Served => engenho_apiserver::Impersonation::Served,
+            engenho_config::Impersonation::Refused => engenho_apiserver::Impersonation::Refused,
+        })
         .with_batch_protobuf(match boot.batch_protobuf {
             engenho_config::BatchProtobuf::Served => engenho_apiserver::BatchProtobuf::Served,
             engenho_config::BatchProtobuf::Refused => engenho_apiserver::BatchProtobuf::Refused,

@@ -137,6 +137,12 @@ Every create, update and delete is put to the admission webhooks installed in th
 
 `runtime.admission_webhooks` is `enforce` by default. `audit` asks each one as a dry run while the write goes on, and logs once each thing it would have refused or changed: read that log before enforcing on a system that ran without this. `off` asks none. `runtime.admission_policies` is the same choice about the policies.
 
+## Who may ask, and as whom
+
+| | |
+|---|---|
+| ✅ acting as somebody | `Impersonate-User`, `-Group`, `-Uid` and `-Extra-*`: who asks holds the verb `impersonate` on every part, or gets a 403. The request then has the rights of that person, and the record names both. `runtime.impersonation: refused` answers each such request 403; the headers are never passed over |
+
 ## Whose turn it is
 
 `runtime.requests_at_once` requests run at once on a member (600, upstream's sum). The seats are shared out by the cluster's `PriorityLevelConfiguration`s, and a `FlowSchema` says which level a request belongs to. A new cluster gets upstream's levels and schemas; one that is there already is left as it was set.

@@ -169,6 +169,7 @@ pub struct RouterState {
     /// a kind with no vendored message.
     pub batch_protobuf: BatchProtobuf,
     pub newest_reads: NewestReads,
+    pub impersonation: crate::impersonation::Impersonation,
 }
 
 /// Whether `batch/v1` (`Job`, `CronJob`) is served as protobuf.
@@ -269,7 +270,14 @@ impl RouterState {
             api_face: engenho_types::ApiFace::VENDORED,
             batch_protobuf: BatchProtobuf::Served,
             newest_reads: NewestReads::Majority,
+            impersonation: crate::impersonation::Impersonation::Served,
         }
+    }
+
+    #[must_use]
+    pub fn with_impersonation(mut self, served: crate::impersonation::Impersonation) -> Self {
+        self.impersonation = served;
+        self
     }
 
     #[must_use]
@@ -524,6 +532,7 @@ pub fn build(state: RouterState) -> Router {
     // and still gets a typed answer).
     let authenticator = state.authenticator.clone();
     let authorizer = state.authorizer.clone();
+    let act_as = (state.authorizer.clone(), state.impersonation);
     let audit_log = state.audit_log.clone();
     let batch_protobuf = state.batch_protobuf;
     let aggregator = state.aggregator.clone();
@@ -547,10 +556,11 @@ pub fn build(state: RouterState) -> Router {
     //      `watch`) into `Extension<RequestInfo>`; upstream runs
     //      `WithRequestInfo` before authentication too.
     //   2. authn — populates `Extension<UserInfo>`.
-    //   3. fairness — holds the request until that user has a seat for it.
-    //   4. authz — judges the stored RequestInfo as that user.
+    //   3. impersonation — makes it whom the request asks to act as.
+    //   4. fairness — holds the request until that user has a seat for it.
+    //   5. authz — judges the stored RequestInfo as that user.
     //
-    // All four wrap the WHOLE route table (discovery + SAR + health + the
+    // All five wrap the WHOLE route table (discovery + SAR + health + the
     // fallback), and every route comes from `route_table`, so no route can be
     // reached without a classification. Dispatch reads the same stored value
     // (the `ResourceCoords` / `RequestInfo` extractors), so what authz judged
@@ -572,6 +582,12 @@ pub fn build(state: RouterState) -> Router {
         None => router,
     };
     let router = router
+        .layer(axum::middleware::from_fn(
+            move |req: axum::http::Request<Body>, next: axum::middleware::Next| {
+                let (authorizer, served) = act_as.clone();
+                crate::impersonation::act_as(authorizer, served, req, next)
+            },
+        ))
         .layer(axum::middleware::from_fn(
             move |req: axum::http::Request<Body>, next: axum::middleware::Next| {
                 let authenticator = authenticator.clone();
@@ -638,6 +654,9 @@ async fn audit_middleware(
         path: &path,
         object,
         user: extensions.get::<UserInfo>(),
+        acted_as: extensions
+            .get::<crate::impersonation::ActedAs>()
+            .map(|whom| &whom.0),
         authorization: extensions.get::<crate::audit::Authorization>().copied(),
         classified: info.is_some(),
         response_code,

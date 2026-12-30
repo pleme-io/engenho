@@ -408,6 +408,13 @@ in
         both are left alone, and what would have been refused is logged once.
         `off`: neither is read.
       '';
+      impersonation = optional (types.enum [ "served" "refused" ]) ''
+        Whether a request may act as somebody else (`kubectl --as`).
+        `served`, the default: who holds the verb `impersonate` on whom it
+        names is judged as that person, as upstream does. `refused`: such a
+        request is answered 403.
+      '';
+      '';
       requestsAtOnce = optional types.ints.unsigned ''
         How many API requests a node runs at once. They are shared out among
         the priority levels, and a request with no seat waits its turn. An
@@ -1064,6 +1071,7 @@ in
         requests_at_once = cfg.runtime.requestsAtOnce;
         admission_policies = cfg.runtime.admissionPolicies;
         namespace_limits = cfg.runtime.namespaceLimits;
+        impersonation = cfg.runtime.impersonation;
         stored_crds = cfg.runtime.storedCrds;
         batch_protobuf = cfg.runtime.batchProtobuf;
         deletion_generation = cfg.runtime.deletionGeneration;

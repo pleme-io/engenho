@@ -121,6 +121,8 @@ pub struct AuditRequest<'a> {
     pub object: Option<ObjectRef<'a>>,
     /// Who asked. `None` when authentication refused the request.
     pub user: Option<&'a UserInfo>,
+    /// Whom the request was made as, when that was another.
+    pub acted_as: Option<&'a UserInfo>,
     /// What authorization said. `None` when it never ran.
     pub authorization: Option<Authorization>,
     /// Whether the request could be classified at all.
@@ -159,6 +161,16 @@ struct EventUser<'a> {
     groups: Option<&'a [String]>,
 }
 
+impl<'a> EventUser<'a> {
+    fn of(user: Option<&'a UserInfo>) -> Self {
+        Self {
+            username: user.map(|u| u.username.as_str()),
+            uid: user.map(|u| u.uid.as_str()),
+            groups: user.map(|u| u.groups.as_slice()),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct ResponseStatus {
     code: u16,
@@ -184,6 +196,8 @@ pub struct Event<'a> {
     request_uri: &'a str,
     verb: &'a str,
     user: EventUser<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    impersonated_user: Option<EventUser<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     object_ref: Option<ObjectRef<'a>>,
     response_status: ResponseStatus,
@@ -219,11 +233,8 @@ pub fn event<'a>(
         stage: req.stage,
         request_uri: req.path,
         verb: req.verb,
-        user: EventUser {
-            username: req.user.map(|u| u.username.as_str()),
-            uid: req.user.map(|u| u.uid.as_str()),
-            groups: req.user.map(|u| u.groups.as_slice()),
-        },
+        user: EventUser::of(req.user),
+        impersonated_user: req.acted_as.map(|whom| EventUser::of(Some(whom))),
         object_ref: req.object,
         response_status: ResponseStatus {
             code: req.response_code,
@@ -606,6 +617,7 @@ mod tests {
             path: "/api/v1/namespaces/default/things/x",
             object: Some(object),
             user: Some(user),
+            acted_as: None,
             authorization: Some(Authorization::Allow),
             classified: true,
             response_code: 200,

@@ -245,6 +245,17 @@ pub enum NewestReads {
     Member,
 }
 
+/// Whether a request may act as somebody else (`kubectl --as`).
+///
+/// `Served`, the default, is upstream's behaviour: who holds the verb
+/// `impersonate` on whom it names is judged as that person. `Refused` answers
+/// such a request 403. The headers are never passed over: the request would
+/// then run with the rights of who sent it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum Impersonation {}
+
 /// Who may come through the etcd door. It shows every object there is, Secrets
 /// included, so `Certificate`, the default, asks for a client certificate the
 /// system's CA signed and lets in who may read everything by RBAC. `Anyone`
@@ -913,6 +924,9 @@ pub struct RuntimeConfig {
     /// namespace.
     #[serde(default)]
     pub namespace_limits: AdmissionWebhooks,
+    /// Whether a request may act as somebody else.
+    #[serde(default)]
+    pub impersonation: Impersonation,
     #[allow(missing_docs)]
     #[serde(default)]
     pub stored_crds: StoredCrds,
@@ -1114,6 +1128,7 @@ impl TieredConfig for RuntimeConfig {
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
+            impersonation: Impersonation::Served,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1224,6 +1239,7 @@ impl TieredConfig for RuntimeConfig {
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
+            impersonation: Impersonation::Served,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1334,6 +1350,7 @@ impl TieredConfig for RuntimeConfig {
             admission_webhooks: self.admission_webhooks,
             admission_policies: self.admission_policies,
             namespace_limits: self.namespace_limits,
+            impersonation: self.impersonation,
             stored_crds: self.stored_crds,
             batch_protobuf: self.batch_protobuf,
             deletion_generation: self.deletion_generation,
@@ -1716,6 +1733,7 @@ mod tests {
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
+            impersonation: Impersonation::Served,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
