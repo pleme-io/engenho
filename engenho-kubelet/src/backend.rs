@@ -1102,6 +1102,15 @@ pub enum Readoption {
 /// The pluggable container runtime trait. Pure runtime —
 /// host-effecting; no I/O in trait shape, but every method
 /// performs side-effecting work on the host.
+/// What [`ContainerRuntime::finish`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Finished {
+    /// The containers that were running and were asked to stop.
+    pub asked: usize,
+    /// Those of them still there when the time was up.
+    pub left: usize,
+}
+
 #[async_trait]
 pub trait ContainerRuntime: Send + Sync {
     /// Stable identifier for telemetry.
@@ -1138,6 +1147,15 @@ pub trait ContainerRuntime: Send + Sync {
     ) -> Result<(), KubeletError> {
         let _ = bound_pods;
         Ok(())
+    }
+
+    /// Stop what would otherwise end with this process, and wait until it has.
+    /// Each container has its pod's grace period, and never more than
+    /// `within`. A runtime whose containers another program holds, or that
+    /// hands them to the next daemon, stops none.
+    async fn finish(&self, within: std::time::Duration) -> Result<Finished, KubeletError> {
+        let _ = within;
+        Ok(Finished::default())
     }
 
     /// Remove the logs of every pod not in `pods`, each named
@@ -1410,6 +1428,8 @@ struct FakeState {
     /// The bound pod uids of every [`ContainerRuntime::release_unclaimed`]
     /// call, in order.
     releases: Vec<BTreeSet<String>>,
+    /// The time every [`ContainerRuntime::finish`] call gave, in order.
+    finishes: Vec<std::time::Duration>,
     /// The pods of every [`ContainerRuntime::forget_logs`] call, in order.
     logs_kept_for: Vec<BTreeSet<String>>,
 }
@@ -1543,6 +1563,11 @@ impl FakeBackend {
     /// The bound pod uids of every `release_unclaimed` call, in order.
     pub async fn releases(&self) -> Vec<BTreeSet<String>> {
         self.inner.lock().await.releases.clone()
+    }
+
+    /// The time every `finish` call gave, in order.
+    pub async fn finishes(&self) -> Vec<std::time::Duration> {
+        self.inner.lock().await.finishes.clone()
     }
 
     /// The pods of every `forget_logs` call, in order.
@@ -1722,6 +1747,11 @@ impl ContainerRuntime for FakeBackend {
     async fn release_unclaimed(&self, bound_pods: &BTreeSet<String>) -> Result<(), KubeletError> {
         self.inner.lock().await.releases.push(bound_pods.clone());
         Ok(())
+    }
+
+    async fn finish(&self, within: std::time::Duration) -> Result<Finished, KubeletError> {
+        self.inner.lock().await.finishes.push(within);
+        Ok(Finished::default())
     }
 
     async fn forget_logs(&self, pods: &BTreeSet<String>) -> Result<usize, KubeletError> {

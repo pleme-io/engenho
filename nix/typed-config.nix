@@ -606,6 +606,13 @@ in
         share the host's loopback, so a bind alone protects nothing.
       '';
 
+      workloadStopSeconds = optional types.ints.unsigned ''
+        The most time a stop of the daemon gives the workloads that end with
+        it. Each has its pod's grace period and never more than this; 0 gives
+        none. The systemd unit waits 30 seconds longer than this before it
+        kills. Unset: engenho's default (15).
+      '';
+
       certRotation = optional (types.enum [ "renew" "off" ]) ''
         Whether this node renews its leaf certificates while it serves. `renew`,
         engenho's default: the server leaf lasts 90 days and the admin client
@@ -1055,6 +1062,7 @@ in
         api_audit = cfg.runtime.apiAudit;
         cert_rotation = cfg.runtime.certRotation;
         native_workloads = cfg.runtime.nativeWorkloads;
+        workload_stop_seconds = cfg.runtime.workloadStopSeconds;
         health_reasons = cfg.runtime.healthReasons;
         token_holders = cfg.runtime.tokenHolders;
         owner_collection = cfg.runtime.ownerCollection;

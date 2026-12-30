@@ -49,6 +49,10 @@
 //!
 //! ## ★ Why a restart cannot run a workload twice
 //!
+//! Before any of it, a daemon that is told to stop stops its workloads itself
+//! ([`NativeBackend::finish`]): each has its pod's grace period, bounded by
+//! `runtime.workload_stop_seconds`, to write down what it holds.
+//!
 //! Two lifetimes, chosen by `runtime.native_workloads`
 //! ([`WorkloadLifetime`]). Under `outlive` (Linux) a workload survives the
 //! daemon: it is recorded on disk by its pid, start time and boot
@@ -87,9 +91,8 @@
 //!   the new boot builds a new backend. Every workload is spawned with
 //!   `kill_on_drop`, so dropping the backend's table SIGKILLs every live
 //!   process it still owns. `SIGKILL` and not a graceful stop because a
-//!   `Drop` cannot wait out a grace period; a graceful drain belongs to the
-//!   kubelet stopping its pods before shutdown, and this is the floor under
-//!   it. A process already handed to its termination task is reaped by that
+//!   `Drop` cannot wait out a grace period; the graceful stop is
+//!   [`NativeBackend::finish`], and this is the floor under it. A process already handed to its termination task is reaped by that
 //!   task, which owns it, and is unaffected.
 //!
 //! Tier-honest: the first is eval-rejected (a Nix assertion), the third is
@@ -98,8 +101,8 @@
 //! cgroup kill on Linux and by none of the others.
 
 use crate::backend::{
-    Confinement, ContainerRuntime, ContainerSpec, ContainerStatus, ExecOutcome, LogOptions,
-    LogRead, Readoption, Resources,
+    Confinement, ContainerRuntime, ContainerSpec, ContainerStatus, ExecOutcome, Finished,
+    LogOptions, LogRead, Readoption, Resources,
 };
 use crate::cgroup::{
     CgroupPlan, CgroupTree, Cgroups, ResourceEnforcement, SliceName, Unenforceable,
@@ -936,6 +939,12 @@ pub struct NativeBackend {
     kubernetes_service: Option<(String, u16)>,
 }
 
+/// How long a killed process has to be gone once its time to stop is up.
+const REAP_AFTER_KILL: Duration = Duration::from_secs(1);
+
+/// How often [`NativeBackend::finish`] looks whether every workload has ended.
+const FINISH_LOOK_EVERY: Duration = Duration::from_millis(20);
+
 impl Drop for NativeBackend {
     fn drop(&mut self) {
         if self.survival.is_none() {
@@ -1691,6 +1700,46 @@ impl ContainerRuntime for NativeBackend {
             retire_unclaimed(&mut guard, &id);
         }
         Ok(())
+    }
+
+    async fn finish(&self, within: Duration) -> Result<Finished, KubeletError> {
+        if self.survival.is_some() {
+            return Ok(Finished::default());
+        }
+        let asked: Vec<String> = {
+            let mut guard = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
+            let mut asked = Vec::new();
+            for (id, mut container) in std::mem::take(&mut *guard) {
+                if !container.is_reaped() {
+                    asked.push(id.clone());
+                    container.grace = container.grace.min(within);
+                    container = container.stopping();
+                }
+                guard.insert(id, container);
+            }
+            asked
+        };
+        let until = tokio::time::Instant::now() + within + REAP_AFTER_KILL;
+        loop {
+            let left = {
+                let mut guard = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
+                let mut left = 0;
+                for id in &asked {
+                    if let Some(container) = guard.get_mut(id) {
+                        container.settle(id)?;
+                        left += usize::from(!container.is_reaped());
+                    }
+                }
+                left
+            };
+            if left == 0 || tokio::time::Instant::now() >= until {
+                return Ok(Finished {
+                    asked: asked.len(),
+                    left,
+                });
+            }
+            tokio::time::sleep(FINISH_LOOK_EVERY).await;
+        }
     }
 
     async fn confinement_warnings(&self, spec: &ContainerSpec) -> Vec<String> {
@@ -2735,6 +2784,83 @@ mod tests {
         assert_eq!(b.readoption(), Readoption::Cannot);
     }
 
+    fn holding(child: tokio::process::Child, grace: Duration, log: &Path) -> NativeContainer {
+        NativeContainer {
+            log_path: log.to_path_buf(),
+            log: None,
+            program: PathBuf::from("/bin/sh"),
+            grace,
+            verdict: Verdict::default(),
+            env: std::collections::BTreeMap::new(),
+            working_dir: None,
+            process: Process::Live(child),
+            leaf: None,
+            stdio: detached_stdio(),
+            log_written: Vec::new(),
+            pumps: Vec::new(),
+            recorded: None,
+            unclaimed: None,
+            private_mounts: false,
+        }
+    }
+
+    /// One workload writes down what it holds when it is told to stop, and one
+    /// never stops: the first has its time, the second is killed when the
+    /// daemon's is up, not its pod's.
+    #[tokio::test]
+    async fn a_workload_writes_down_what_it_holds_before_the_daemon_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("kept");
+        let script = [
+            "trap 'sleep 0.5; echo all > ",
+            &kept.display().to_string(),
+            "; exit 0' TERM; echo ready; while :; do sleep 0.05; done",
+        ]
+        .concat();
+        let b = NativeBackend::new(Isolation::HostProcess, dir.path(), Cgroups::Off);
+        let writes = shell_ready(&script).await;
+        let stays = shell_ready("trap '' TERM; echo ready; exec sleep 30").await;
+        let pids = [writes.id().unwrap(), stays.id().unwrap()];
+        for (id, child) in [("ns_writes_c", writes), ("ns_stays_c", stays)] {
+            let held = holding(child, Duration::from_secs(600), &dir.path().join("log"));
+            b.state.lock().unwrap().insert(id.to_string(), held);
+        }
+
+        let begun = std::time::Instant::now();
+        let done = b.finish(Duration::from_secs(3)).await.expect("finish");
+
+        assert_eq!(done, Finished { asked: 2, left: 0 });
+        assert!(begun.elapsed() < Duration::from_secs(10));
+        assert_eq!(std::fs::read_to_string(&kept).expect("written"), "all\n");
+        assert!(pids.iter().all(|pid| !process_is_alive(*pid)));
+        assert_eq!(
+            b.finish(Duration::from_secs(3)).await.unwrap(),
+            Finished::default(),
+            "what has ended is not asked twice"
+        );
+    }
+
+    /// A workload that outlives its daemon is not stopped with it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_workload_that_outlives_the_daemon_is_not_asked_to_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = NativeBackend::new(Isolation::HostProcess, dir.path(), Cgroups::Off)
+            .with_lifetime(crate::native_survival::WorkloadLifetime::Outlive {
+                state: dir.path().join("native"),
+            })
+            .expect("the state directory opens");
+        let child = shell_ready("echo ready; exec sleep 30").await;
+        let pid = child.id().expect("running");
+        let held = holding(child, Duration::from_secs(1), &dir.path().join("log"));
+        b.state.lock().unwrap().insert("ns_pod_c".to_string(), held);
+        assert_eq!(
+            b.finish(Duration::from_secs(1)).await.unwrap(),
+            Finished::default()
+        );
+        assert!(process_is_alive(pid));
+    }
+
     #[tokio::test]
     async fn a_bound_backend_makes_no_record_and_releases_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -2748,23 +2874,7 @@ mod tests {
         let pid = child.id().expect("running");
         b.state.lock().unwrap().insert(
             "ns_pod_c".to_string(),
-            NativeContainer {
-                log_path: dir.path().join("log"),
-                log: None,
-                program: PathBuf::from("/bin/sh"),
-                grace: Duration::from_secs(1),
-                verdict: Verdict::default(),
-                env: std::collections::BTreeMap::new(),
-                working_dir: None,
-                process: Process::Live(child),
-                leaf: None,
-                stdio: detached_stdio(),
-                log_written: Vec::new(),
-                pumps: Vec::new(),
-                recorded: None,
-                unclaimed: None,
-                private_mounts: false,
-            },
+            holding(child, Duration::from_secs(1), &dir.path().join("log")),
         );
         for bound in [
             std::collections::BTreeSet::new(),

@@ -101,6 +101,22 @@ impl ContainerRuntime for RuntimeClassRouter {
         Ok(())
     }
 
+    async fn finish(
+        &self,
+        within: std::time::Duration,
+    ) -> Result<crate::backend::Finished, KubeletError> {
+        let every = std::iter::once(&self.default).chain(self.classes.values());
+        let ended =
+            futures_util::future::join_all(every.map(|runtime| runtime.finish(within))).await;
+        let mut all = crate::backend::Finished::default();
+        for one in ended {
+            let one = one?;
+            all.asked += one.asked;
+            all.left += one.left;
+        }
+        Ok(all)
+    }
+
     async fn forget_logs(&self, pods: &BTreeSet<String>) -> Result<usize, KubeletError> {
         let mut gone = self.default.forget_logs(pods).await?;
         for runtime in self.classes.values() {

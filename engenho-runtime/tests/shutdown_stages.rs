@@ -108,6 +108,22 @@ async fn a_failed_stop_has_already_quiesced_the_store() {
     release(held).await;
 }
 
+/// The stop gives the workloads their time, as long as the config says and
+/// once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_lets_the_workloads_finish() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = config(tmp.path());
+    cfg.runtime.workload_stop_seconds = 7;
+    let backend = Arc::new(engenho_kubelet::backend::FakeBackend::new());
+    let rt = Runtime::start_with_backend(cfg, backend.clone())
+        .await
+        .expect("runtime boots");
+    assert!(backend.finishes().await.is_empty());
+    rt.shutdown().await.expect("a clean stop");
+    assert_eq!(backend.finishes().await, vec![Duration::from_secs(7)]);
+}
+
 /// A client holding a WATCH open across the stop does not keep the store.
 ///
 /// Measured 2026-09-19, before the fix: axum 0.7's `serve` and axum-server

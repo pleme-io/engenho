@@ -331,6 +331,7 @@ fn build() -> Vec<LeafSpec> {
         api_audit => restart,
         cert_rotation => restart,
         native_workloads => restart,
+        workload_stop_seconds => restart,
         health_reasons => restart,
         token_holders => restart,
         owner_collection => restart,

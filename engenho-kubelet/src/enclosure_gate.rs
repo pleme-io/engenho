@@ -129,6 +129,13 @@ impl ContainerRuntime for EnclosureGate {
         self.inner.release_unclaimed(claimants).await
     }
 
+    async fn finish(
+        &self,
+        within: std::time::Duration,
+    ) -> Result<crate::backend::Finished, KubeletError> {
+        self.inner.finish(within).await
+    }
+
     async fn forget_logs(
         &self,
         pods: &std::collections::BTreeSet<String>,

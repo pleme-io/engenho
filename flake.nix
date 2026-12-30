@@ -379,6 +379,7 @@
             native = runtime.kubeletBackend == "native";
             nativeDelegated = native && runtime.nativeCgroups != "off";
             outlive = native && runtime.nativeWorkloads == "outlive";
+            workloadStopSeconds = if runtime.workloadStopSeconds == null then 15 else runtime.workloadStopSeconds;
             cri = runtime.kubeletBackend == "cri"
               || lib.any (c: c.backend == "cri") (if runtime.runtimeClasses == null then [ ] else runtime.runtimeClasses);
             killMode = if outlive then "process" else "control-group";
@@ -401,6 +402,7 @@
             systemd.services.engenho-daemon.serviceConfig = {
               Delegate = lib.mkIf nativeDelegated "yes";
               KillMode = lib.mkIf outlive (lib.mkOverride 90 "process");
+              TimeoutStopSec = lib.mkIf (native && !outlive) (lib.mkDefault (workloadStopSeconds + 30));
               DelegateSubgroup = lib.mkIf (outlive && nativeDelegated) "supervisor";
             };
             systemd.services.engenho-daemon.wants = lib.mkIf (outlive && nativeDelegated) [ "engenho-workloads.service" ];
@@ -674,6 +676,11 @@
             package = self.packages.${system}.default;
             maker = environmentBase.packages.${system}.default;
             chart = environmentChart system;
+          };
+          a-service-finishes-before-engenho-ends = import ./nix/tests/a-service-finishes-before-engenho-ends.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
           };
           native-outlive-vm = import ./nix/tests/native-outlive-vm.nix {
             pkgs = pkgsFor system;

@@ -68,6 +68,7 @@ def stages()
           native-delegation
           a-disk-the-host-unmounts-is-free
           native-cgroups-vm
+          a-service-finishes-before-engenho-ends
           native-outlive-vm
           two-versions-of-engenho-share-one-system-while-it-is-upgraded
           two-versions-serve-one-system-while-links-are-cut

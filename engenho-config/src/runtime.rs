@@ -880,6 +880,11 @@ pub struct RuntimeConfig {
     #[allow(missing_docs)]
     #[serde(default)]
     pub native_workloads: NativeWorkloads,
+    /// The most time a stop of the daemon gives the workloads that end with it.
+    /// Each has its pod's grace period and never more than this; 0 gives none.
+    /// The service manager must wait longer than this before it kills.
+    #[serde(default = "workload_stop_seconds")]
+    pub workload_stop_seconds: u32,
     #[allow(missing_docs)]
     #[serde(default)]
     pub health_reasons: HealthReasons,
@@ -1019,6 +1024,10 @@ const fn store_copy_every_seconds() -> u32 {
     300
 }
 
+const fn workload_stop_seconds() -> u32 {
+    15
+}
+
 const fn store_copies_kept() -> u32 {
     48
 }
@@ -1105,6 +1114,7 @@ impl TieredConfig for RuntimeConfig {
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
             native_workloads: NativeWorkloads::Bound,
+            workload_stop_seconds: workload_stop_seconds(),
             health_reasons: HealthReasons::Withheld,
             token_holders: TokenHolders::Enforce,
             owner_collection: OwnerCollection::Every,
@@ -1215,6 +1225,7 @@ impl TieredConfig for RuntimeConfig {
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
             native_workloads: NativeWorkloads::Bound,
+            workload_stop_seconds: workload_stop_seconds(),
             health_reasons: HealthReasons::Named,
             token_holders: TokenHolders::Enforce,
             owner_collection: OwnerCollection::Every,
@@ -1325,6 +1336,7 @@ impl TieredConfig for RuntimeConfig {
             api_audit: self.api_audit,
             cert_rotation: self.cert_rotation,
             native_workloads: self.native_workloads,
+            workload_stop_seconds: self.workload_stop_seconds,
             health_reasons: self.health_reasons,
             token_holders: self.token_holders,
             owner_collection: self.owner_collection,
@@ -1707,6 +1719,7 @@ mod tests {
             api_audit: ApiAudit::Record,
             cert_rotation: CertRotation::Renew,
             native_workloads: NativeWorkloads::Bound,
+            workload_stop_seconds: workload_stop_seconds(),
             health_reasons: HealthReasons::Withheld,
             token_holders: TokenHolders::Enforce,
             owner_collection: OwnerCollection::Every,

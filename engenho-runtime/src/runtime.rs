@@ -1040,7 +1040,9 @@ impl Runtime {
     }
 
     /// Graceful shutdown, one [`ShutdownStage`] at a time: abort + await
-    /// every child task, stop the apiserver (2s grace), quiesce the store's
+    /// every child task, let the workloads that end with the daemon finish
+    /// (`runtime.workload_stop_seconds`), stop the apiserver (2s grace),
+    /// quiesce the store's
     /// own background tasks, flush its durable image, then take sole
     /// ownership and terminate it.
     ///
@@ -1095,6 +1097,18 @@ impl Runtime {
         children.stop().await;
         if let Some(talking) = talking {
             talking.stop().await;
+        }
+        match parts.backend.finish(parts.boot.workload_stop).await {
+            Ok(done) if done.left > 0 => warn!(
+                asked = done.asked,
+                left = done.left,
+                "workloads were still there when their time to stop was up"
+            ),
+            Ok(done) => info!(
+                asked = done.asked,
+                "the workloads that end with the daemon have ended"
+            ),
+            Err(e) => error!(error = %e, "the workloads could not be stopped before the daemon"),
         }
         drop(parts);
         let drivers_awaited = Arc::strong_count(&store);
