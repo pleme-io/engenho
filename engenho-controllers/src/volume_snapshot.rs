@@ -126,9 +126,13 @@ pub fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let target = dst.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
             copy_dir_recursive(&entry.path(), &target)?;
-        } else {
+        } else if kind.is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, &target)?;
+        } else if kind.is_file() {
             std::fs::copy(entry.path(), &target)?;
         }
     }
@@ -393,6 +397,24 @@ impl SnapshotEnv for FakeSnapshotEnv {
 
     fn size_bytes(&self, _path: &str) -> Result<u64, String> {
         Ok(0)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod a_copy {
+    #[test]
+    fn of_a_volume_carries_its_links_and_not_what_they_point_to() {
+        let at = std::env::temp_dir().join(format!("engenho-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        let (host, src, dst) = (at.join("host"), at.join("src"), at.join("dst"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(&host, b"of the host").unwrap();
+        std::fs::write(src.join("mine"), b"mine").unwrap();
+        std::os::unix::fs::symlink(&host, src.join("link")).unwrap();
+        super::copy_dir_recursive(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(dst.join("mine")).unwrap(), b"mine");
+        assert_eq!(std::fs::read_link(dst.join("link")).unwrap(), host);
+        std::fs::remove_dir_all(&at).unwrap();
     }
 }
 

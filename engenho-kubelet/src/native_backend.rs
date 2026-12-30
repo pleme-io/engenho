@@ -426,6 +426,23 @@ enum Admission {
     Bounded(Arc<CgroupTree>, CgroupPlan, Option<SliceName>),
 }
 
+/// Give `path` itself away, never what a link there points to: the tree is one
+/// a workload writes.
+fn chown_here(
+    path: &Path,
+    owner: Option<rustix::fs::Uid>,
+    group: Option<rustix::fs::Gid>,
+) -> std::io::Result<()> {
+    let itself = rustix::fs::AtFlags::SYMLINK_NOFOLLOW;
+    Ok(rustix::fs::chownat(
+        rustix::fs::CWD,
+        path,
+        owner,
+        group,
+        itself,
+    )?)
+}
+
 fn chown_tree(path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
     #[allow(unsafe_code)]
     let (owner, group) = unsafe {
@@ -434,7 +451,7 @@ fn chown_tree(path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
             rustix::fs::Gid::from_raw(gid),
         )
     };
-    rustix::fs::chown(path, Some(owner), Some(group))?;
+    chown_here(path, Some(owner), Some(group))?;
     if path.is_dir() && !path.is_symlink() {
         for entry in std::fs::read_dir(path)? {
             chown_tree(&entry?.path(), uid, gid)?;
@@ -449,7 +466,7 @@ fn give_to_group(path: &Path, gid: u32, read_only: bool) -> std::io::Result<()> 
     if meta.file_type().is_symlink() {
         return Ok(());
     }
-    rustix::fs::chown(path, None, Some(rustix::fs::Gid::from_raw(gid)))?;
+    chown_here(path, None, Some(rustix::fs::Gid::from_raw(gid)))?;
     let mut mask = if read_only { 0o440 } else { 0o660 };
     if meta.is_dir() {
         mask |= 0o2110;
@@ -3309,6 +3326,15 @@ mod tests {
     fn gid_of(path: &Path) -> u32 {
         use std::os::unix::fs::MetadataExt;
         std::fs::symlink_metadata(path).expect("stat").gid()
+    }
+
+    #[test]
+    fn a_link_in_the_tree_is_given_away_itself() {
+        let root = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("/nowhere/at/all", root.path().join("link")).unwrap();
+        let (uid, gid) = (rustix::process::getuid(), rustix::process::getgid());
+        chown_tree(root.path(), uid.as_raw(), gid.as_raw())
+            .expect("the link is changed, and what it names is not asked for");
     }
 
     #[test]

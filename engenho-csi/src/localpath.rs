@@ -116,6 +116,10 @@ impl LocalPathDriver {
     /// Read a volume's record.
     #[must_use]
     pub fn record(&self, volume_id: &str) -> Option<VolumeRecord> {
+        let one_name = [std::path::Component::Normal(volume_id.as_ref())];
+        if !Path::new(volume_id).components().eq(one_name) || volume_id.contains('/') {
+            return None;
+        }
         let bytes = std::fs::read(self.record_path(volume_id)).ok()?;
         serde_json::from_slice(&bytes).ok()
     }
@@ -543,6 +547,26 @@ impl pb::node_server::Node for LocalPathDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_volume_id_never_names_a_record_elsewhere() {
+        let at = tempfile::tempdir().unwrap();
+        let driver = LocalPathDriver::new(at.path().join("root"), "n");
+        std::fs::create_dir_all(driver.volumes_dir()).unwrap();
+        let record = VolumeRecord {
+            volume_id: "x".into(),
+            name: "x".into(),
+            capacity_bytes: 0,
+            data_path: "/etc".into(),
+        };
+        let bytes = serde_json::to_vec(&record).unwrap();
+        std::fs::write(at.path().join("root/planted.json"), &bytes).unwrap();
+        std::fs::write(driver.record_path("x"), &bytes).unwrap();
+        assert!(driver.record("x").is_some());
+        assert!(driver.record("../planted").is_none());
+        let planted = at.path().join("root/planted");
+        assert!(driver.record(planted.to_str().unwrap()).is_none());
+    }
 
     #[test]
     fn the_volume_id_is_derived_from_the_name_so_retries_are_idempotent() {
