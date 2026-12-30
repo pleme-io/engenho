@@ -1200,3 +1200,68 @@ async fn an_empty_census_says_so() {
         "{printed}"
     );
 }
+
+#[tokio::test]
+async fn what_a_node_would_refuse_is_named_with_its_rule_and_what_stands_well_is_not() {
+    let node = json!({"metadata": {"name": "n", "labels": {"kubernetes.io/os": "linux"}}});
+    let pod = |name: &str, spec: Value| {
+        let mut spec = spec;
+        spec["nodeName"] = json!("n");
+        json!({"metadata": {"name": name, "namespace": "ns"}, "spec": spec})
+    };
+    let claim = |name: &str| json!({"metadata": {"name": name, "namespace": "ns"}, "spec": {"volumeName": "pv"}});
+    let ns = |name: &str, label: &str| json!({"metadata": {"name": name, "labels": {"kubernetes.io/metadata.name": label}}});
+    let snapshot = |name: &str| {
+        json!({"metadata": {"name": name, "namespace": "ns"},
+               "status": {"boundVolumeSnapshotContentName": "content"}})
+    };
+    let of = |kind: &str| Gvk::new("snapshot.storage.k8s.io", "v1", kind);
+    let source = Fixture::default()
+        .with(Builtin::Node.gvk(), vec![node])
+        .with(
+            Builtin::Pod.gvk(),
+            vec![
+                pod("fine", json!({"os": {"name": "linux"}, "containers": [{"name": "a_b"}, {}]})),
+                pod("climbs", json!({"volumes": [{"name": "../x"}]})),
+                pod("other", json!({"os": {"name": "windows"}})),
+            ],
+        )
+        .with(
+            Builtin::PersistentVolume.gvk(),
+            vec![json!({"metadata": {"name": "pv"},
+                        "spec": {"claimRef": {"namespace": "ns", "name": "its"}}})],
+        )
+        .with(Builtin::PersistentVolumeClaim.gvk(), vec![claim("its"), claim("not")])
+        .with(Builtin::Namespace.gvk(), vec![ns("a", "a"), ns("b", "a")])
+        .with(
+            Builtin::Deployment.gvk(),
+            vec![json!({"metadata": {"name": "root", "namespace": "ns"},
+                "spec": {"template": {"metadata": {"annotations": {"kakoi.pleme.io/root": "why"}}}}})],
+        )
+        .with(of("VolumeSnapshot"), vec![snapshot("its"), snapshot("not")])
+        .with(
+            of("VolumeSnapshotContent"),
+            vec![json!({"metadata": {"name": "content"},
+                "spec": {"volumeSnapshotRef": {"namespace": "ns", "name": "its"}}})],
+        );
+    let report = census(Predicate::NodeWouldRefuse, &source).await;
+    let found: Vec<(String, String)> = report
+        .matches()
+        .iter()
+        .map(|m| {
+            let named = m.subject.to_string();
+            let named = named.rsplit(['/', ' ']).next().unwrap().to_owned();
+            (m.finding.reason().to_string(), named)
+        })
+        .collect();
+    let want = [
+        ("name", "climbs"),
+        ("os", "other"),
+        ("claim", "not"),
+        ("namespace-label", "b"),
+        ("root-grant", "root"),
+        ("snapshot", "not"),
+    ]
+    .map(|(rule, name)| (rule.to_owned(), name.to_owned()));
+    assert_eq!(found, want);
+}

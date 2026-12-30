@@ -127,6 +127,12 @@ census_predicates! {
     /// structural schema would refuse today.
     StoredWouldReject => "stored-would-reject", "T4.4/T4.5",
         "stored objects defaulting + validation + CRD schema would refuse";
+    /// What stands today and a node, or the next write by somebody else,
+    /// would refuse: names that are no names of files, a pod of another
+    /// system, a claim on the volume of another, a snapshot with the content
+    /// of another, a namespace labelled as another, a pod under a root grant.
+    NodeWouldRefuse => "node-would-refuse", "rows 72-78",
+        "pods, claims, snapshots and namespaces the newer rules stop or change";
     /// Disagreements the store's boot found in its own durable image
     /// ([`engenho_store::ImageTripwire`]). A data directory only.
     StoreImageInconsistent => "store-image-inconsistent", "T3.4",
@@ -215,6 +221,12 @@ enum Builtin {
     Role,
     RoleBinding,
     CustomResourceDefinition,
+    PersistentVolume,
+    PersistentVolumeClaim,
+    CronJob,
+    DaemonSet,
+    Job,
+    StatefulSet,
 }
 
 impl Builtin {
@@ -233,6 +245,12 @@ impl Builtin {
             Self::CustomResourceDefinition => {
                 ("apiextensions.k8s.io", "v1", "CustomResourceDefinition")
             }
+            Self::PersistentVolume => ("", "v1", "PersistentVolume"),
+            Self::PersistentVolumeClaim => ("", "v1", "PersistentVolumeClaim"),
+            Self::CronJob => ("batch", "v1", "CronJob"),
+            Self::DaemonSet => ("apps", "v1", "DaemonSet"),
+            Self::Job => ("batch", "v1", "Job"),
+            Self::StatefulSet => ("apps", "v1", "StatefulSet"),
         };
         Gvk::new(group, version, kind)
     }
@@ -342,6 +360,13 @@ pub enum Finding {
     SchemaInvalid(SchemaViolation),
     StructuralInvalid(FieldCause),
     StructuralPruned(String),
+    /// [`Predicate::NodeWouldRefuse`].
+    Refused {
+        /// Which rule, the count key.
+        rule: &'static str,
+        /// What of the object it is about.
+        what: String,
+    },
     /// [`Predicate::StoreImageInconsistent`].
     ImageInconsistent {
         /// Which disagreement.
@@ -388,6 +413,7 @@ impl fmt::Display for Finding {
             Self::StructuralPruned(path) => {
                 write!(f, "schema: {path}: unknown field, pruned on the next write")
             }
+            Self::Refused { rule, what } => write!(f, "{rule}: {what}"),
             Self::ImageInconsistent { kind, hits } => write!(f, "{kind}: {hits} hit(s)"),
             Self::SubresourceLost(lost) => write!(f, "{lost}"),
         }
@@ -408,6 +434,7 @@ impl fmt::Display for Reason<'_> {
             Finding::SchemaInvalid(v) => f.write_str(&v.path),
             Finding::StructuralInvalid(c) => f.write_str(&c.field),
             Finding::StructuralPruned(path) => f.write_str(path),
+            Finding::Refused { rule, .. } => f.write_str(rule),
             Finding::ImageInconsistent { kind, .. } => f.write_str(kind.reason()),
             Finding::SubresourceLost(lost) => write!(f, "{}", lost.resource()),
         }
@@ -779,6 +806,44 @@ async fn run_at<S: Source + ?Sized>(
                     }
                     Err(e) => return Err(e),
                 }
+            }
+            found
+        }
+        Predicate::NodeWouldRefuse => {
+            let nodes = report.read(source, &Builtin::Node.gvk()).await?;
+            let pods = report.read(source, &Builtin::Pod.gvk()).await?;
+            let mut found = predicates::pods_refused(&nodes, &pods);
+            let volumes = report
+                .read(source, &Builtin::PersistentVolume.gvk())
+                .await?;
+            let claims = report
+                .read(source, &Builtin::PersistentVolumeClaim.gvk())
+                .await?;
+            found.extend(predicates::claims_of_another(&claims, &volumes));
+            let namespaces = report.read(source, &Builtin::Namespace.gvk()).await?;
+            found.extend(predicates::namespaces_called_another(&namespaces));
+            for kind in [
+                Builtin::Pod,
+                Builtin::Deployment,
+                Builtin::DaemonSet,
+                Builtin::StatefulSet,
+                Builtin::Job,
+                Builtin::CronJob,
+            ] {
+                let gvk = kind.gvk();
+                let objects = source.list(&gvk).await?;
+                found.extend(predicates::under_a_root_grant(&gvk, &objects));
+            }
+            let kinds = source.kinds().await?;
+            let of = |kind: &str| kinds.iter().find(|k| k.kind == kind);
+            if let (Some(snapshot), Some(content)) =
+                (of("VolumeSnapshot"), of("VolumeSnapshotContent"))
+            {
+                let snapshots = report.read(source, snapshot).await?;
+                let contents = report.read(source, content).await?;
+                found.extend(predicates::snapshots_of_another(
+                    snapshot, &snapshots, &contents,
+                ));
             }
             found
         }

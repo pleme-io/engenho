@@ -149,6 +149,129 @@ pub(super) fn deployment_would_roll(deployments: &[Value], replicasets: &[Value]
     found
 }
 
+fn refused(gvk: &Gvk, object: &Value, rule: &'static str, what: String) -> Match {
+    Match {
+        subject: Subject::object(gvk, object),
+        finding: Finding::Refused { rule, what },
+    }
+}
+
+/// Pods a kubelet would not start again, or would fail: a volume or container
+/// name that is no name of a file, and a pod of another system than its
+/// node's. A pod that is over is started by nobody.
+pub(super) fn pods_refused(nodes: &[Value], pods: &[Value]) -> Vec<Match> {
+    let gvk = Builtin::Pod.gvk();
+    let mut found = Vec::new();
+    for pod in pods {
+        if matches!(text_at(pod, "/status/phase"), Some("Succeeded" | "Failed")) {
+            continue;
+        }
+        for list in ["volumes", "initContainers", "containers"] {
+            for one in pod["spec"][list].as_array().into_iter().flatten() {
+                let name = one["name"].as_str().unwrap_or("unnamed");
+                if !engenho_types::inside::is_one_name(name) {
+                    found.push(refused(&gvk, pod, "name", format!("{list} {name:?}")));
+                }
+            }
+        }
+        let of = text_at(pod, "/spec/os/name");
+        let at = text_at(pod, "/spec/nodeName");
+        let node = nodes
+            .iter()
+            .find(|n| at.is_some() && text_at(n, "/metadata/name") == at);
+        let here = node.and_then(|n| n["metadata"]["labels"]["kubernetes.io/os"].as_str());
+        if let (Some(of), Some(here)) = (of, here)
+            && of != here
+        {
+            found.push(refused(&gvk, pod, "os", format!("{of} on {here}")));
+        }
+    }
+    found
+}
+
+/// Claims whose volume says that it is held by another claim.
+pub(super) fn claims_of_another(claims: &[Value], volumes: &[Value]) -> Vec<Match> {
+    let gvk = Builtin::PersistentVolumeClaim.gvk();
+    let mut found = Vec::new();
+    for claim in claims {
+        let Some(named) = text_at(claim, "/spec/volumeName") else {
+            continue;
+        };
+        for volume in volumes
+            .iter()
+            .filter(|v| text_at(v, "/metadata/name") == Some(named))
+        {
+            if engenho_controllers::pv_binder::is_anothers(volume, claim) {
+                let by = volume["spec"]["claimRef"].to_string();
+                found.push(refused(
+                    &gvk,
+                    claim,
+                    "claim",
+                    format!("{named} is held by {by}"),
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// Snapshots whose content says that it is of another snapshot.
+pub(super) fn snapshots_of_another(
+    gvk: &Gvk,
+    snapshots: &[Value],
+    contents: &[Value],
+) -> Vec<Match> {
+    let mut found = Vec::new();
+    for snapshot in snapshots {
+        let Some(named) = text_at(snapshot, "/status/boundVolumeSnapshotContentName") else {
+            continue;
+        };
+        let content = contents
+            .iter()
+            .find(|c| text_at(c, "/metadata/name") == Some(named));
+        let of = content.map(|c| &c["spec"]["volumeSnapshotRef"]);
+        let meta = &snapshot["metadata"];
+        if of.is_none_or(|of| of["namespace"] != meta["namespace"] || of["name"] != meta["name"]) {
+            found.push(refused(
+                gvk,
+                snapshot,
+                "snapshot",
+                format!("content {named}"),
+            ));
+        }
+    }
+    found
+}
+
+/// Namespaces whose label says another name. The next write puts it right.
+pub(super) fn namespaces_called_another(namespaces: &[Value]) -> Vec<Match> {
+    let gvk = Builtin::Namespace.gvk();
+    namespaces
+        .iter()
+        .filter_map(|ns| {
+            let said = ns["metadata"]["labels"].get("kubernetes.io/metadata.name")?;
+            (*said != ns["metadata"]["name"])
+                .then(|| refused(&gvk, ns, "namespace-label", said.to_string()))
+        })
+        .collect()
+}
+
+/// What runs under a root grant: a change of it needs a holder from now on.
+pub(super) fn under_a_root_grant(gvk: &Gvk, objects: &[Value]) -> Vec<Match> {
+    let places = ["", "/spec/template", "/spec/jobTemplate/spec/template"];
+    let mut found = Vec::new();
+    for object in objects {
+        for place in places {
+            let pod = object.pointer(place).unwrap_or(&Value::Null);
+            let grant = &pod["metadata"]["annotations"][engenho_kubelet::kakoi::GRANT_ANNOTATION];
+            if let Some(why) = grant.as_str() {
+                found.push(refused(gvk, object, "root-grant", why.to_owned()));
+            }
+        }
+    }
+    found
+}
+
 /// Each served CRD version's structural schema, unwrapped exactly as the
 /// apiserver's handler gets it: [`CrdController::extract_entries`], then
 /// [`CrdHandlerSpec::from`]. A schema that is not an object carries no
