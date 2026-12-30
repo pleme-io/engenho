@@ -29,16 +29,6 @@
 
 use serde_json::Value;
 
-use crate::fit::{NodeResources, PodRequests, pod_requests};
-
-/// A pod already running on the candidate node.
-#[derive(Debug, Clone)]
-pub struct Victim<'a> {
-    pub pod: &'a Value,
-    pub priority: i64,
-    pub requests: PodRequests,
-}
-
 /// The priority a pod is scheduled at.
 ///
 /// Upstream resolves `spec.priorityClassName` to a number at admission and
@@ -85,69 +75,50 @@ pub fn may_preempt(pod: &Value) -> bool {
 
 /// The outcome of a preemption attempt on one node.
 #[derive(Debug, Clone, PartialEq)]
-pub enum PreemptionPlan {
-    /// Evicting these pods, in this order, makes room.
-    Evict(Vec<String>),
-    /// Nothing on this node can be evicted to make room.
+pub enum PreemptionPlan<'a> {
+    /// Ending these pods makes room.
+    Evict(Vec<&'a Value>),
+    /// Nothing on this node can be ended to make room.
     Infeasible,
 }
 
-/// Plan the minimal eviction that would let `incoming` fit on a node.
+/// The fewest pods of `running`, all on one node, whose end lets `incoming` in.
 ///
-/// `free` is the node's currently-free capacity; `running` is every pod
-/// bound there.
+/// `fits` says whether it is let in while only the given ones stay. All that
+/// matter less are taken away first; then, the one that matters most first,
+/// each is given back that leaves room, as upstream does. What has to go is
+/// what could not be given back.
 #[must_use]
-pub fn plan(incoming: &Value, free: &NodeResources, running: &[Victim<'_>]) -> PreemptionPlan {
+pub fn plan<'a>(
+    incoming: &Value,
+    running: &[&'a Value],
+    fits: impl Fn(&[&'a Value]) -> bool,
+) -> PreemptionPlan<'a> {
     if !may_preempt(incoming) {
         return PreemptionPlan::Infeasible;
     }
-    let need = pod_requests(incoming);
-    if need.unparseable {
-        // An unparseable request can never be shown to fit, so evicting for
-        // it would destroy work for a placement that might still fail.
+    let mine = priority_of(incoming);
+    let (mut lesser, mut staying): (Vec<&Value>, Vec<&Value>) = running
+        .iter()
+        .copied()
+        .partition(|pod| priority_of(pod) < mine && !is_preemption_exempt(pod));
+    if !fits(&staying) {
         return PreemptionPlan::Infeasible;
     }
-    let my_priority = priority_of(incoming);
-
-    // Only strictly-lower-priority, non-exempt pods are candidates.
-    let mut candidates: Vec<&Victim<'_>> = running
-        .iter()
-        .filter(|v| v.priority < my_priority && !is_preemption_exempt(v.pod))
-        .collect();
-
-    // Lowest priority first; ties broken by name so the same cluster state
-    // always yields the same plan.
-    candidates.sort_by(|a, b| {
-        a.priority
-            .cmp(&b.priority)
-            .then_with(|| pod_name(a.pod).cmp(&pod_name(b.pod)))
-    });
-
-    let mut cpu = free.cpu_milli;
-    let mut mem = free.mem_milli;
-    let mut evicted = Vec::new();
-    for v in candidates {
-        if cpu >= need.cpu_milli && mem >= need.mem_milli {
-            break; // already enough — evict no more than necessary
+    lesser.sort_by_key(|pod| (std::cmp::Reverse(priority_of(pod)), pod_name(pod)));
+    let mut victims = Vec::new();
+    for pod in lesser {
+        staying.push(pod);
+        if !fits(&staying) {
+            staying.pop();
+            victims.push(pod);
         }
-        cpu += v.requests.cpu_milli;
-        mem += v.requests.mem_milli;
-        evicted.push(pod_name(v.pod));
     }
-
-    if cpu >= need.cpu_milli && mem >= need.mem_milli {
-        PreemptionPlan::Evict(evicted)
-    } else {
-        // Even evicting everything eligible does not make room. Reporting
-        // Infeasible rather than a partial eviction matters: a partial one
-        // destroys work and STILL leaves the pod Pending.
-        PreemptionPlan::Infeasible
-    }
+    PreemptionPlan::Evict(victims)
 }
 
 fn pod_name(pod: &Value) -> String {
-    pod.get("metadata")
-        .and_then(|m| m.get("name"))
+    pod.pointer("/metadata/name")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
@@ -156,6 +127,7 @@ fn pod_name(pod: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fit::{NodeResources, pod_requests};
     use serde_json::json;
 
     fn pod(name: &str, priority: Option<i64>, cpu: &str, mem: &str) -> Value {
@@ -170,11 +142,21 @@ mod tests {
         p
     }
 
-    fn victim(p: &Value) -> Victim<'_> {
-        Victim {
-            pod: p,
-            priority: priority_of(p),
-            requests: pod_requests(p),
+    fn victim(p: &Value) -> &Value {
+        p
+    }
+
+    /// The names of what [`super::plan`] ends on a node with `free` left.
+    fn plan(incoming: &Value, free: &NodeResources, running: &[&Value]) -> Option<Vec<String>> {
+        let all: i128 = running.iter().map(|p| pod_requests(p).cpu_milli).sum();
+        let need = pod_requests(incoming).cpu_milli;
+        let fits = |staying: &[&Value]| {
+            let held: i128 = staying.iter().map(|p| pod_requests(p).cpu_milli).sum();
+            free.cpu_milli + all - held >= need
+        };
+        match super::plan(incoming, running, fits) {
+            PreemptionPlan::Evict(gone) => Some(gone.into_iter().map(pod_name).collect()),
+            PreemptionPlan::Infeasible => None,
         }
     }
 
@@ -198,7 +180,7 @@ mod tests {
                 &free(2000, 4 * 1024 * 1024 * 1024 * 1000),
                 &[victim(&low)]
             ),
-            PreemptionPlan::Evict(vec![]),
+            Some(vec![]),
             "room already exists ⇒ an EMPTY eviction set, not a victim"
         );
     }
@@ -210,10 +192,7 @@ mod tests {
         // makes progress.
         let incoming = pod("new", Some(100), "2", "1Gi");
         let peer = pod("peer", Some(100), "2", "1Gi");
-        assert_eq!(
-            plan(&incoming, &free(0, 0), &[victim(&peer)]),
-            PreemptionPlan::Infeasible
-        );
+        assert_eq!(plan(&incoming, &free(0, 0), &[victim(&peer)]), None);
     }
 
     #[test]
@@ -223,13 +202,10 @@ mod tests {
         let lower = pod("lower", Some(1), "4", "0");
         // The higher-priority pod is not a candidate even though evicting
         // it would free plenty.
-        assert_eq!(
-            plan(&incoming, &free(0, 0), &[victim(&higher)]),
-            PreemptionPlan::Infeasible
-        );
+        assert_eq!(plan(&incoming, &free(0, 0), &[victim(&higher)]), None);
         assert_eq!(
             plan(&incoming, &free(0, 0), &[victim(&lower)]),
-            PreemptionPlan::Evict(vec!["lower".to_string()])
+            Some(vec!["lower".to_string()])
         );
     }
 
@@ -246,7 +222,7 @@ mod tests {
             &free(0, 0),
             &[victim(&a), victim(&b), victim(&c)],
         ) {
-            PreemptionPlan::Evict(v) => assert_eq!(v.len(), 1, "one is enough, got {v:?}"),
+            Some(v) => assert_eq!(v.len(), 1, "one is enough, got {v:?}"),
             other => panic!("expected an eviction, got {other:?}"),
         }
     }
@@ -261,7 +237,7 @@ mod tests {
         let low = pod("low", Some(1), "1", "0");
         assert_eq!(
             plan(&incoming, &free(0, 0), &[victim(&mid), victim(&low)]),
-            PreemptionPlan::Evict(vec!["low".to_string()]),
+            Some(vec!["low".to_string()]),
             "the cheapest victim must be chosen"
         );
         // Ties break by name, both orders of the input.
@@ -280,10 +256,7 @@ mod tests {
         let mut incoming = pod("new", Some(1000), "1", "0");
         incoming["spec"]["preemptionPolicy"] = json!("Never");
         let low = pod("low", Some(1), "4", "0");
-        assert_eq!(
-            plan(&incoming, &free(0, 0), &[victim(&low)]),
-            PreemptionPlan::Infeasible
-        );
+        assert_eq!(plan(&incoming, &free(0, 0), &[victim(&low)]), None);
     }
 
     #[test]
@@ -297,7 +270,7 @@ mod tests {
         low["spec"]["preemptionPolicy"] = json!("Never");
         assert_eq!(
             plan(&incoming, &free(0, 0), &[victim(&low)]),
-            PreemptionPlan::Evict(vec!["low".to_string()])
+            Some(vec!["low".to_string()])
         );
     }
 
@@ -307,10 +280,7 @@ mod tests {
         let incoming = pod("new", Some(100), "1", "0");
         let mut dying = pod("dying", Some(1), "4", "0");
         dying["metadata"]["deletionTimestamp"] = json!("2026-08-29T21:00:00Z");
-        assert_eq!(
-            plan(&incoming, &free(0, 0), &[victim(&dying)]),
-            PreemptionPlan::Infeasible
-        );
+        assert_eq!(plan(&incoming, &free(0, 0), &[victim(&dying)]), None);
     }
 
     #[test]
@@ -319,10 +289,7 @@ mod tests {
         // Pending — the worst of both outcomes.
         let incoming = pod("new", Some(100), "8", "0");
         let low = pod("low", Some(1), "1", "0");
-        assert_eq!(
-            plan(&incoming, &free(0, 0), &[victim(&low)]),
-            PreemptionPlan::Infeasible
-        );
+        assert_eq!(plan(&incoming, &free(0, 0), &[victim(&low)]), None);
     }
 
     #[test]
@@ -332,9 +299,6 @@ mod tests {
         let plain = pod("plain", None, "1", "0");
         assert_eq!(priority_of(&plain), 0);
         let other = pod("other", None, "4", "0");
-        assert_eq!(
-            plan(&plain, &free(0, 0), &[victim(&other)]),
-            PreemptionPlan::Infeasible
-        );
+        assert_eq!(plan(&plain, &free(0, 0), &[victim(&other)]), None);
     }
 }

@@ -1321,11 +1321,29 @@ async fn seed_cluster(
     //    moments of a cluster's life should provision like any other, not
     //    hang until something happens to seed a class later.
     seed_default_storage_class(store).await?;
+    seed_priority_classes(store).await?;
     //    Then the snapshot CRDs, so the VolumeSnapshot controller spawned
     //    below is watching kinds this cluster actually serves.
     seed_snapshot_crds(store).await?;
     if boot.requests_at_once > 0 {
         seed_priority_levels(store).await?;
+    }
+    Ok(())
+}
+
+/// Give a cluster the two classes every system has.
+async fn seed_priority_classes(store: &StoreMesh) -> Result<(), RuntimeError> {
+    use engenho_controllers::priority::{GIVEN, given};
+    for (name, value, says) in GIVEN {
+        let key = ResourceKey::cluster_scoped("scheduling.k8s.io", "v1", "PriorityClass", name);
+        if store.get(&key).await.is_some() {
+            continue;
+        }
+        let mut class = given(name, value, says);
+        stamp_creation_timestamp_value(&mut class);
+        store
+            .propose(ResourceCommand::put(key, class, Reason::Operator))
+            .await?;
     }
     Ok(())
 }
@@ -4275,20 +4293,25 @@ struct Parts {
     _following: Option<engenho_store::OwnedTask>,
 }
 
+fn asks(set: engenho_config::AdmissionWebhooks) -> engenho_controllers::admission_webhook::Asks {
+    use engenho_config::AdmissionWebhooks;
+    use engenho_controllers::admission_webhook::Asks;
+    match set {
+        AdmissionWebhooks::Enforce => Asks::Enforce,
+        AdmissionWebhooks::Audit => Asks::Audit,
+        AdmissionWebhooks::Off => Asks::Off,
+    }
+}
+
 /// What a write is put to, in this order. The quota goes last: nothing after
 /// it may refuse what it set aside room for.
 fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> Vec<Arc<dyn AdmissionWebhook>> {
     use engenho_apiserver::webhook_admission::{installed_webhooks, policies_in_force};
-    use engenho_config::AdmissionWebhooks;
     use engenho_controllers::admission::Half;
-    use engenho_controllers::admission_webhook::Asks;
     use engenho_controllers::limit_range::LimitRangePlugin;
     use engenho_controllers::resource_quota::ResourceQuotaPlugin;
-    let asks = |set: AdmissionWebhooks| match set {
-        AdmissionWebhooks::Enforce => Asks::Enforce,
-        AdmissionWebhooks::Audit => Asks::Audit,
-        AdmissionWebhooks::Off => Asks::Off,
-    };
+    use engenho_controllers::runtime_class::RuntimeClassPlugin;
+    use engenho_controllers::service_account::ServiceAccountPlugin;
     let limits = asks(boot.namespace_limits);
     let range = |half| Arc::new(LimitRangePlugin::new(store.clone(), half, limits));
     let webhooks =
@@ -4301,6 +4324,20 @@ fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> Vec<Arc<dyn AdmissionWeb
         ))
     };
     vec![
+        Arc::new(ServiceAccountPlugin::new(store.clone())),
+        Arc::new(RuntimeClassPlugin::new(
+            store.clone(),
+            engenho_config::RESERVED_RUNTIME_CLASSES
+                .iter()
+                .map(ToString::to_string)
+                .chain(boot.runtime_classes.iter().map(|class| class.name.clone()))
+                .collect(),
+            asks(boot.runtime_class_admission),
+        )),
+        Arc::new(engenho_controllers::priority::PriorityPlugin::new(
+            store.clone(),
+            asks(boot.priority_admission),
+        )),
         range(Half::Fill),
         policies(Half::Fill),
         webhooks(Half::Fill),
@@ -4358,7 +4395,9 @@ impl Parts {
         // an unimplemented strategy or a zero tick — never a silent
         // fallback). Held in an Arc so the scheduler child wraps a clone of
         // it rather than consuming it.
-        let scheduler = Arc::new(ConfiguredSchedulerLoop(scheduler));
+        let scheduler = Arc::new(ConfiguredSchedulerLoop(
+            scheduler.with_event_sink(events.clone()),
+        ));
         let kubelet = build_kubelet(
             boot,
             store,
@@ -4402,10 +4441,10 @@ impl Parts {
     fn renew(&self, child: Child) -> Result<Renewal, RuntimeError> {
         Ok(match child {
             Child::Driver(Driver::Scheduler) => {
-                Renewal::Scheduler(Arc::new(ConfiguredSchedulerLoop(Scheduler::from_config(
-                    self.store.clone(),
-                    &self.boot.scheduler,
-                )?)))
+                Renewal::Scheduler(Arc::new(ConfiguredSchedulerLoop(
+                    Scheduler::from_config(self.store.clone(), &self.boot.scheduler)?
+                        .with_event_sink(self.events.clone()),
+                )))
             }
             Child::Driver(Driver::Kubelet) => Renewal::Kubelet(build_kubelet(
                 &self.boot,
@@ -4856,7 +4895,8 @@ impl Parts {
             Driver::NodeLifecycle => self.watch(
                 driver,
                 engenho_controllers::node_lifecycle::NodeLifecycleController::new(store.clone())
-                    .moving_pods_after(self.boot.pods_move_after),
+                    .moving_pods_after(self.boot.pods_move_after)
+                    .ending_the_untolerated(asks(self.boot.taint_eviction)),
             ),
             Driver::Leaving => self.watch(
                 driver,
@@ -6654,7 +6694,10 @@ mod tests {
     /// `pending-scheduler-into-parts`: `ConfiguredSchedulerLoop` wraps the
     /// scheduler because `ConfiguredScheduler` does not hand its `Scheduler`
     /// out; it goes when engenho-scheduler adds `into_parts`.
-    const FORWARDING_NEWTYPES: &[(&str, &str)] = &[("engenho_runtime", "ConfiguredSchedulerLoop")];
+    const FORWARDING_NEWTYPES: &[(&str, &str)] = &[
+        ("engenho_runtime", "ConfiguredSchedulerLoop"),
+        ("engenho_controllers", "ReplicaSetController"),
+    ];
 
     #[tokio::test]
     async fn every_controller_type_is_spawned_or_dormant() {

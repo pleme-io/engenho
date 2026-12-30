@@ -49,6 +49,7 @@ fn config(namespace: &str, tick_interval_seconds: u32) -> SchedulerConfig {
         strategy: SchedulerStrategyKind::RoundRobin,
         namespace: namespace.to_owned(),
         tick_interval_seconds,
+        preemption: engenho_config::Preemption::Evict,
     }
 }
 

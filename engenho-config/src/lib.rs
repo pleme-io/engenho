@@ -160,7 +160,7 @@ pub use runtime::{
     NewestReads, OwnerCollection, PodProxy, RESERVED_RUNTIME_CLASSES, RuntimeClassBinding,
     RuntimeConfig, SecretsAtRest, StoreShape, StoredCrds, TokenHolders,
 };
-pub use scheduler::{SchedulerConfig, SchedulerStrategyKind};
+pub use scheduler::{Preemption, SchedulerConfig, SchedulerStrategyKind};
 pub use teia::TeiaConfig;
 pub use tls::TlsConfig;
 

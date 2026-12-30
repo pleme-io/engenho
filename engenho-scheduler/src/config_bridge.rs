@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use engenho_config::{SchedulerConfig, SchedulerStrategyKind};
+use engenho_controllers::event_recorder::EventSink;
 use engenho_controllers::{WatchDriver, WatchDriverConfig};
 use engenho_store::StoreMesh;
 
@@ -39,6 +40,13 @@ impl ConfiguredScheduler {
     #[must_use]
     pub fn scheduler(&self) -> &Scheduler {
         &self.scheduler
+    }
+
+    /// Say on each pod where it went, or why nowhere.
+    #[must_use]
+    pub fn with_event_sink(mut self, events: Arc<dyn EventSink>) -> Self {
+        self.scheduler = self.scheduler.with_event_sink(events);
+        self
     }
 
     /// How long the scheduler's driver waits with no Pod or Node event
@@ -99,13 +107,14 @@ impl Scheduler {
             strategy,
             namespace,
             tick_interval_seconds,
+            preemption,
         } = cfg;
         let strategy = strategy_for(*strategy)?;
         let scope = NamespaceScope::from_name(namespace);
         let tick =
             NonZeroU32::new(*tick_interval_seconds).ok_or(SchedulerError::ZeroTickInterval)?;
         Ok(ConfiguredScheduler {
-            scheduler: Scheduler::assemble(store, strategy, scope),
+            scheduler: Scheduler::assemble(store, strategy, scope).with_preemption(*preemption),
             fallback_interval: Duration::from_secs(u64::from(tick.get())),
         })
     }
@@ -155,6 +164,7 @@ mod tests {
             strategy,
             namespace: String::new(),
             tick_interval_seconds: 5,
+            preemption: engenho_config::Preemption::Evict,
         }
     }
 

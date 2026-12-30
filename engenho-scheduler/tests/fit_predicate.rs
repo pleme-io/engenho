@@ -175,7 +175,7 @@ async fn over_request_pod_stays_pending_with_unschedulable_status() {
         .and_then(Value::as_str);
     assert_eq!(
         message,
-        Some("0/1 nodes are available: 1 node(s) had insufficient cpu/memory.")
+        Some("0/1 nodes are available: 1 node(s) had insufficient resources.")
     );
 
     teardown(store, sched).await;

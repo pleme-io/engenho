@@ -100,6 +100,8 @@ filter_plugins! {
     Capability,
     /// The pod tolerates every `NoSchedule` / `NoExecute` taint on the node.
     TaintToleration,
+    /// The ports of the machine that the pod asks for are free.
+    NodePorts,
     /// The pod's requests fit the node's remaining capacity in the ledger.
     Resources,
     /// The pod's `DoNotSchedule` spread constraints hold with it there.
@@ -154,12 +156,19 @@ impl FilterPlugin {
                 Some(taint) => Err(Rejection::UntoleratedTaint { key: taint.key }),
                 None => Ok(()),
             },
+            Self::NodePorts => refuse_unless(
+                node.name()
+                    .is_some_and(|name| ledger.has_ports_for(name, pod)),
+                Rejection::PortsTaken,
+            ),
             Self::Resources => {
                 if req.unparseable {
                     Err(Rejection::UnreadableRequests)
                 } else {
                     refuse_unless(
-                        node.name().is_some_and(|name| ledger.fits(name, req)),
+                        node.name().is_some_and(|name| {
+                            ledger.fits(name, req) && ledger.fits_beside(name, pod)
+                        }),
                         Rejection::InsufficientResources,
                     )
                 }
@@ -216,6 +225,8 @@ pub enum Rejection {
         /// The taint's key.
         key: String,
     },
+    /// [`FilterPlugin::NodePorts`]: a port it asks for is taken.
+    PortsTaken,
     /// [`FilterPlugin::Resources`]: the requests do not fit what is left.
     InsufficientResources,
     /// [`FilterPlugin::Resources`]: a request could not be read, so the pod
@@ -248,6 +259,7 @@ impl Rejection {
             Self::NodeAffinityMismatch => FilterPlugin::NodeAffinity,
             Self::MissingCapability { .. } => FilterPlugin::Capability,
             Self::UntoleratedTaint { .. } => FilterPlugin::TaintToleration,
+            Self::PortsTaken => FilterPlugin::NodePorts,
             Self::InsufficientResources | Self::UnreadableRequests => FilterPlugin::Resources,
             Self::SpreadExceeded | Self::SpreadUnlabelled => FilterPlugin::PodTopologySpread,
             Self::AffinityUnsatisfied
@@ -279,7 +291,10 @@ impl fmt::Display for Rejection {
             Self::UntoleratedTaint { key } => {
                 write!(f, "node(s) had untolerated taint {{{key}}}")
             }
-            Self::InsufficientResources => f.write_str("node(s) had insufficient cpu/memory"),
+            Self::PortsTaken => {
+                f.write_str("node(s) didn't have free ports for the requested pod ports")
+            }
+            Self::InsufficientResources => f.write_str("node(s) had insufficient resources"),
             Self::UnreadableRequests => {
                 f.write_str("node(s) could not fit the Pod's unreadable resource requests")
             }
@@ -559,8 +574,8 @@ mod tests {
     #[test]
     fn plugins_run_in_the_documented_order_under_their_own_names() {
         use FilterPlugin::{
-            Capability, Cordon, InterPodAffinity, NodeAffinity, NodeName, NodeReady, NodeSelector,
-            PodTopologySpread, Resources, TaintToleration,
+            Capability, Cordon, InterPodAffinity, NodeAffinity, NodeName, NodePorts, NodeReady,
+            NodeSelector, PodTopologySpread, Resources, TaintToleration,
         };
         assert_eq!(
             FilterPlugin::ALL,
@@ -572,6 +587,7 @@ mod tests {
                 NodeAffinity,
                 Capability,
                 TaintToleration,
+                NodePorts,
                 Resources,
                 PodTopologySpread,
                 InterPodAffinity
@@ -588,6 +604,7 @@ mod tests {
                 "NodeAffinity",
                 "Capability",
                 "TaintToleration",
+                "NodePorts",
                 "Resources",
                 "PodTopologySpread",
                 "InterPodAffinity"

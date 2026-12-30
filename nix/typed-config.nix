@@ -408,6 +408,25 @@ in
         both are left alone, and what would have been refused is logged once.
         `off`: neither is read.
       '';
+      runtimeClassAdmission = optional (types.enum [ "enforce" "audit" "off" ]) ''
+        The same about a pod's `runtimeClassName`. `enforce` (engenho's
+        default): one that is neither a `RuntimeClass` nor in `runtimeClasses`
+        is refused, and the pod gets the overhead and the node selector its
+        class declares. `audit`: what would be refused is logged. `off`: the
+        name is not looked at until the pod starts.
+      '';
+      priorityAdmission = optional (types.enum [ "enforce" "audit" "off" ]) ''
+        The same about a pod's `priorityClassName`. `enforce` (engenho's
+        default): one that names no `PriorityClass` is refused, and a pod gets
+        the number of its class, which the scheduler goes by. `audit`: what
+        would be refused is logged. `off`: a pod has the priority it states.
+      '';
+      taintEviction = optional (types.enum [ "enforce" "audit" "off" ]) ''
+        The same about a `NoExecute` taint. `enforce` (engenho's default): the
+        pods of its machine that do not tolerate it are ended, and each that
+        tolerates it for a time when that is over. `audit`: what would end is
+        logged. `off`: such a taint only keeps new pods away.
+      '';
       impersonation = optional (types.enum [ "served" "refused" ]) ''
         Whether a request may act as somebody else (`kubectl --as`).
         `served`, the default: who holds the verb `impersonate` on whom it
@@ -784,6 +803,11 @@ in
       namespace = optional types.str
         "Restrict scheduling to one namespace. Empty = all.";
       tickIntervalSeconds = optional types.ints.unsigned "Scheduler tick period.";
+      preemption = optional (types.enum [ "evict" "never" ]) ''
+        What a pod that finds no room does to pods that matter less. `evict`
+        (engenho's default): as few of them as make room are ended, unless it
+        says `preemptionPolicy: Never`. `never`: it waits for room.
+      '';
     };
 
     controllers = {
@@ -1110,6 +1134,9 @@ in
         history_answered_seconds = cfg.runtime.historyAnsweredSeconds;
         admission_policies = cfg.runtime.admissionPolicies;
         namespace_limits = cfg.runtime.namespaceLimits;
+        runtime_class_admission = cfg.runtime.runtimeClassAdmission;
+        priority_admission = cfg.runtime.priorityAdmission;
+        taint_eviction = cfg.runtime.taintEviction;
         fixed_fields = cfg.runtime.fixedFields;
         local_volumes = cfg.runtime.localVolumes;
         pod_security = cfg.runtime.podSecurity;
@@ -1165,6 +1192,7 @@ in
         strategy = cfg.scheduler.strategy;
         namespace = cfg.scheduler.namespace;
         tick_interval_seconds = cfg.scheduler.tickIntervalSeconds;
+        preemption = cfg.scheduler.preemption;
       };
       controllers = {
         enable = cfg.controllers.enable;

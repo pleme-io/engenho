@@ -43,10 +43,14 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use engenho_types::curated_enums::PodPhase;
+use engenho_types::host_ports::{self, HostPort};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::fit::{NodeResources, PodRequests, fits, node_allocatable, pod_requests};
+use crate::fit::{
+    NodeResources, Others, PodRequests, fits, node_allocatable, other_allocatable, other_requests,
+    others_fit, pod_requests,
+};
 
 /// Whether a bound pod still holds its requests on its node.
 ///
@@ -130,6 +134,14 @@ pub struct NodeLedger {
     /// Signed balance per node name. Private, so the only writers are
     /// [`Self::seed`] and [`Self::debit`], and the only clamp is on read.
     balances: BTreeMap<String, Balance>,
+    /// What is left there beside cpu and memory, and the ports that are taken.
+    beside: BTreeMap<String, Beside>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Beside {
+    others: Others,
+    ports: Vec<HostPort>,
 }
 
 impl NodeLedger {
@@ -150,24 +162,58 @@ impl NodeLedger {
         N: IntoIterator<Item = &'a Value>,
         P: IntoIterator<Item = &'a Value>,
     {
-        let mut ledger = Self {
-            balances: nodes
-                .into_iter()
-                .filter_map(|n| {
-                    node_name_of(n)
-                        .map(|name| (name.to_owned(), Balance::opening(node_allocatable(n))))
-                })
-                .collect(),
-        };
+        let mut ledger = Self::default();
+        for node in nodes {
+            let Some(name) = node_name_of(node) else {
+                continue;
+            };
+            let balance = Balance::opening(node_allocatable(node));
+            ledger.balances.insert(name.to_owned(), balance);
+            let beside = Beside {
+                others: other_allocatable(node),
+                ports: Vec::new(),
+            };
+            ledger.beside.insert(name.to_owned(), beside);
+        }
         for pod in pods {
             let Some(node) = bound_node_of(pod) else {
                 continue;
             };
             if holds_capacity(pod).holds() {
-                ledger.debit(node, &pod_requests(pod));
+                ledger.place(node, pod);
             }
         }
         ledger
+    }
+
+    /// Charge everything `pod` takes to `node`.
+    pub fn place(&mut self, node: &str, pod: &Value) {
+        self.debit(node, &pod_requests(pod));
+        if let Some(beside) = self.beside.get_mut(node) {
+            for (name, amount) in other_requests(pod) {
+                if let Some(left) = beside.others.get_mut(&name) {
+                    *left -= amount;
+                }
+            }
+            beside.ports.extend(host_ports::wanted(pod));
+        }
+    }
+
+    /// Whether `node` has what `pod` asks for beside cpu and memory.
+    #[must_use]
+    pub fn fits_beside(&self, node: &str, pod: &Value) -> bool {
+        self.beside
+            .get(node)
+            .is_some_and(|beside| others_fit(&beside.others, &other_requests(pod)))
+    }
+
+    /// Whether the ports of the machine that `pod` asks for are free there.
+    #[must_use]
+    pub fn has_ports_for(&self, node: &str, pod: &Value) -> bool {
+        let wanted = host_ports::wanted(pod);
+        self.beside
+            .get(node)
+            .is_none_or(|beside| !host_ports::clash(&wanted, &beside.ports))
     }
 
     /// Charge `req` to `node`. Used for a pod bound during this pass, so a

@@ -4,23 +4,30 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use engenho_controllers::condition::{ConditionStatus, DesiredCondition, upsert_condition};
 use engenho_controllers::error::ErrorScope;
+use engenho_controllers::event_recorder::{
+    EventSink, NullEventSink, Reason as Told, record_pod_event,
+};
 use engenho_controllers::node_lease::{heard_lease, too_soon_to_tell};
+use engenho_controllers::status::{StatusEdit, edit_status_cas};
 use engenho_controllers::{
     BindOutcome, Binding, Controller, ControllerError, DEFAULT_SCHEDULER, PodSchedulingState,
     ReconcileOutcome, ReconcileReport, StatusEditOutcome, StoreCasEnv, bind_cas, mark_gated_cas,
     mark_unschedulable_cas,
 };
-use engenho_store::{StoreMesh, command::Reason, resource::ResourceKey};
+use engenho_store::command::{Reason, ResourceCommand};
+use engenho_store::{StoreMesh, resource::ResourceKey};
 use serde_json::Value;
 use tracing::{debug, info, warn};
 
 use crate::affinity::Around;
 use crate::error::SchedulerError;
-use crate::filter::{Filtered, filter};
+use crate::filter::{Filtered, admit, filter};
 use crate::fit::pod_requests;
-use crate::ledger::{NodeLedger, node_name_of};
+use crate::ledger::{NodeLedger, holds_capacity, node_name_of};
 use crate::observed::ObservedNode;
+use crate::preemption::{self, PreemptionPlan};
 use crate::scope::NamespaceScope;
 use crate::strategy::SchedulingStrategy;
 
@@ -31,6 +38,8 @@ pub struct Scheduler {
     /// Which pods this scheduler places.
     scope: NamespaceScope,
     silence: std::time::Duration,
+    preemption: engenho_config::Preemption,
+    events: Arc<dyn EventSink>,
 }
 
 impl Scheduler {
@@ -59,6 +68,8 @@ impl Scheduler {
             strategy,
             scope,
             silence: engenho_controllers::node_lease::GRACE_PERIOD,
+            preemption: engenho_config::Preemption::default(),
+            events: Arc::new(NullEventSink),
         }
     }
 
@@ -68,6 +79,126 @@ impl Scheduler {
     pub fn with_silence(mut self, silence: std::time::Duration) -> Self {
         self.silence = silence;
         self
+    }
+
+    /// What a pod that finds no room does to pods that matter less.
+    #[must_use]
+    pub fn with_preemption(mut self, preemption: engenho_config::Preemption) -> Self {
+        self.preemption = preemption;
+        self
+    }
+
+    /// Say on each pod where it went, or why nowhere.
+    #[must_use]
+    pub fn with_event_sink(mut self, events: Arc<dyn EventSink>) -> Self {
+        self.events = events;
+        self
+    }
+
+    async fn tell(&self, key: &ResourceKey, pod: &Value, reason: Told, says: String) {
+        record_pod_event(
+            self.events.as_ref(),
+            key.namespace.as_deref().unwrap_or("default"),
+            &key.name,
+            pod.pointer("/metadata/uid").and_then(Value::as_str),
+            reason,
+            says,
+            DEFAULT_SCHEDULER,
+            &engenho_types::time::now_rfc3339_utc(),
+        )
+        .await;
+    }
+
+    /// End as few pods that matter less as make room for `pod`, on the node
+    /// where that costs least. The node it is to have; nothing when there is
+    /// none, or when somebody already goes there for it.
+    async fn make_room(
+        &self,
+        pod: (&ResourceKey, &Value),
+        nodes: &[ObservedNode],
+        all: &[(ResourceKey, Value)],
+        around: &Around<'_>,
+    ) -> Result<Option<String>, SchedulerError> {
+        let (key, pod) = pod;
+        if self.preemption == engenho_config::Preemption::Never || !preemption::may_preempt(pod) {
+            return Ok(None);
+        }
+        let mine = preemption::priority_of(pod);
+        let on = |node: &str| {
+            let holds = |held: &&(ResourceKey, Value)| {
+                held.1.pointer("/spec/nodeName").and_then(Value::as_str) == Some(node)
+                    && holds_capacity(&held.1).holds()
+            };
+            all.iter().filter(holds).map(|(_, held)| held).collect()
+        };
+        let given = pod
+            .pointer("/status/nominatedNodeName")
+            .and_then(Value::as_str);
+        if let Some(given) = given {
+            let there: Vec<&Value> = on(given);
+            let goes = |held: &&Value| {
+                preemption::is_preemption_exempt(held) && preemption::priority_of(held) < mine
+            };
+            if there.iter().any(goes) {
+                return Ok(Some(given.to_owned()));
+            }
+        }
+        let request = pod_requests(pod);
+        let rules = around.rules(pod);
+        let mut best: Option<(i64, usize, &str, Vec<&Value>)> = None;
+        for node in nodes {
+            let Some(name) = node.name() else { continue };
+            let there: Vec<&Value> = on(name);
+            let fits = |staying: &[&Value]| {
+                let ledger = NodeLedger::seed([node.value()], staying.iter().copied());
+                admit(pod, &request, node, &ledger, &rules).is_ok()
+            };
+            let PreemptionPlan::Evict(gone) = preemption::plan(pod, &there, fits) else {
+                continue;
+            };
+            let highest = gone.iter().map(|p| preemption::priority_of(p)).max();
+            let cost = (highest.unwrap_or(i64::MIN), gone.len());
+            if best.as_ref().is_none_or(|(p, n, ..)| cost < (*p, *n)) {
+                best = Some((cost.0, cost.1, name, gone));
+            }
+        }
+        let Some((.., node, gone)) = best else {
+            return Ok(None);
+        };
+        for victim in gone {
+            let named = |(_, held): &&(ResourceKey, Value)| std::ptr::eq(held, victim);
+            let Some((victim, _)) = all.iter().find(named) else {
+                continue;
+            };
+            info!(pod = %key.label(), victim = %victim.label(), node, "making room");
+            let ended = of_one_pod(victim, self.end(victim).await)?;
+            if ended.is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(node.to_owned()))
+    }
+
+    /// Say of a pod why it goes, and delete it with the time it asks for.
+    async fn end(&self, victim: &ResourceKey) -> Result<(), ControllerError> {
+        let env = StoreCasEnv::new(&self.store, Reason::Scheduler);
+        let now = engenho_types::time::now_rfc3339_utc();
+        let says = DesiredCondition {
+            condition_type: "DisruptionTarget",
+            status: ConditionStatus::True,
+            reason: "PreemptionByScheduler",
+            message: format!(
+                "{DEFAULT_SCHEDULER}: preempting to accommodate a higher priority pod"
+            ),
+        };
+        edit_status_cas(&env, victim, |live| {
+            let fields = upsert_condition(live, &says, &now)?.into_status_fields();
+            Ok(fields.map_or(StatusEdit::Current, StatusEdit::Write))
+        })
+        .await?;
+        let delete = ResourceCommand::delete(victim.clone(), Reason::Scheduler);
+        self.store.propose(delete).await?;
+        Ok(())
     }
 
     /// The store this scheduler reads and writes.
@@ -138,6 +269,14 @@ impl Scheduler {
         let env = StoreCasEnv::new(&self.store, Reason::Scheduler);
         let now = engenho_types::time::now_rfc3339_utc();
 
+        // Who matters most is placed first, and of those who was here first.
+        let mut pods = pods;
+        pods.sort_by_key(|(key, pod)| {
+            let since = pod.pointer("/metadata/creationTimestamp");
+            let since = since.and_then(Value::as_str).unwrap_or_default().to_owned();
+            let priority = std::cmp::Reverse(preemption::priority_of(pod));
+            (priority, since, key.name.clone())
+        });
         for (pod_key, pod_value) in &pods {
             let pod = match PodSchedulingState::of(pod_key, pod_value, DEFAULT_SCHEDULER) {
                 PodSchedulingState::Schedulable(pod) => pod,
@@ -169,8 +308,27 @@ impl Scheduler {
                     let why = diagnosis.to_string();
                     let marked =
                         mark_unschedulable_cas(&env, &pod, DEFAULT_SCHEDULER, why, &now).await;
+                    let room = self.make_room((pod_key, pod_value), &observed, &all_pods, &around);
+                    if let Some(node) = room.await? {
+                        // Its room is its own: nobody who matters less gets it.
+                        ledger.place(&node, pod_value);
+                        around.place(pod_value, &node);
+                        let told = edit_status_cas(&env, pod_key, |live| {
+                            Ok(match live.pointer("/status/nominatedNodeName") {
+                                Some(held) if held == node.as_str() => StatusEdit::Current,
+                                _ => StatusEdit::Write(serde_json::Map::from_iter([(
+                                    "nominatedNodeName".to_owned(),
+                                    Value::from(node.clone()),
+                                )])),
+                            })
+                        });
+                        of_one_pod(pod_key, told.await)?;
+                    }
                     if of_one_pod(pod_key, marked)?.is_some_and(StatusEditOutcome::changed) {
                         report.unschedulable_written += 1;
+                        let why = diagnosis.to_string();
+                        self.tell(pod_key, pod_value, Told::FailedScheduling, why)
+                            .await;
                         warn!(
                             pod = %pod_key.label(),
                             %diagnosis,
@@ -198,7 +356,14 @@ impl Scheduler {
             match of_one_pod(pod_key, bound)? {
                 Some(BindOutcome::Bound(binding)) => {
                     // A later pod in this same tick finds what this one took.
-                    ledger.debit(binding.node_name(), &req);
+                    ledger.place(binding.node_name(), pod_value);
+                    let says = format!(
+                        "Successfully assigned {}/{} to {}",
+                        pod_key.namespace.as_deref().unwrap_or("default"),
+                        pod_key.name,
+                        binding.node_name()
+                    );
+                    self.tell(pod_key, pod_value, Told::Scheduled, says).await;
                     around.place(pod_value, binding.node_name());
                     report.bound.push(binding);
                 }

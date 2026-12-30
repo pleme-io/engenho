@@ -29,7 +29,7 @@
 //!   for each pending pod:
 //!     filter(pod, nodes): every FilterPlugin, in order
 //!       NodeReady → Cordon → NodeName → NodeSelector → NodeAffinity
-//!         → Capability → TaintToleration → Resources
+//!         → Capability → TaintToleration → NodePorts → Resources
 //!         → PodTopologySpread → InterPodAffinity
 //!         ↓
 //!     Feasible(set)     → SchedulingStrategy::pick(pod, &set) -> String

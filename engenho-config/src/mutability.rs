@@ -227,6 +227,7 @@ fn build() -> Vec<LeafSpec> {
         strategy => restart,
         namespace => restart,
         tick_interval_seconds => restart,
+        preemption => restart,
     });
     section!(rows, "controllers", ControllersConfig {
         enable,
@@ -344,6 +345,9 @@ fn build() -> Vec<LeafSpec> {
         admission_webhooks => restart,
         admission_policies => restart,
         namespace_limits => restart,
+        runtime_class_admission => restart,
+        priority_admission => restart,
+        taint_eviction => restart,
         impersonation => restart,
         rbac_escalation => restart,
         pod_security => restart,

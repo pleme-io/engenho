@@ -17,6 +17,21 @@ pub struct SchedulerConfig {
     /// is `WatchDriver`; this fires when the watch stream goes
     /// silent.)
     pub tick_interval_seconds: u32,
+    /// What a pod that finds no room does to pods that matter less.
+    #[serde(default)]
+    pub preemption: Preemption,
+}
+
+/// What a pod that finds no room does to pods that matter less.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preemption {
+    /// As few of them as make room are ended, unless it says that it waits
+    /// (`preemptionPolicy: Never`).
+    #[default]
+    Evict,
+    /// None is ended: it waits for room.
+    Never,
 }
 
 /// Closed enum of scheduling strategies.
@@ -37,6 +52,7 @@ impl TieredConfig for SchedulerConfig {
             strategy: SchedulerStrategyKind::RoundRobin,
             namespace: String::new(),
             tick_interval_seconds: 0,
+            preemption: Preemption::Evict,
         }
     }
 
@@ -45,6 +61,7 @@ impl TieredConfig for SchedulerConfig {
             strategy: SchedulerStrategyKind::RoundRobin,
             namespace: String::new(),
             tick_interval_seconds: 5,
+            preemption: Preemption::Evict,
         }
     }
 
@@ -61,6 +78,7 @@ impl TieredConfig for SchedulerConfig {
             } else {
                 self.tick_interval_seconds
             },
+            preemption: self.preemption,
         }
     }
 }
@@ -128,6 +146,7 @@ mod tests {
             strategy: SchedulerStrategyKind::RoundRobin,
             namespace: String::new(),
             tick_interval_seconds: 5,
+            preemption: Preemption::Evict,
         };
         cfg.validate().unwrap();
     }
@@ -145,6 +164,7 @@ mod tests {
                 strategy: kind,
                 namespace: String::new(),
                 tick_interval_seconds: 5,
+                preemption: Preemption::Evict,
             };
             match cfg.validate() {
                 Err(ConfigError::InvalidField { field, .. }) => {

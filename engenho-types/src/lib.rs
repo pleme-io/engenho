@@ -77,6 +77,7 @@ pub mod error;
     reason = "generated from upstream OpenAPI descriptions, whose `[x]`-style text is prose, not links"
 )]
 pub mod generated_v1_34;
+pub mod host_ports;
 pub mod informer;
 pub mod kind;
 pub mod meta;

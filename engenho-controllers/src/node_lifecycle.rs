@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use engenho_store::StoreMesh;
 use engenho_store::resource::ResourceKey;
 
+use crate::admission_webhook::Asks;
 use crate::controller::{Controller, ReconcileOutcome, ReconcileReport, ReconcileResult};
 use crate::effect::{Effect, Refusal};
 use crate::error::ControllerError;
@@ -12,6 +13,7 @@ use crate::node_lease::{GRACE_PERIOD, heard_lease};
 use crate::node_readiness::{ReadinessPublish, publish_ready};
 use crate::reads::{DeclaresReads, Reads, gvk};
 use crate::silent_node::{PODS_MOVE_AFTER, Silent};
+use crate::taint_eviction::TaintEviction;
 
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
@@ -19,6 +21,7 @@ pub struct NodeLifecycleController {
     store: Arc<StoreMesh>,
     silence: Duration,
     silent: Silent,
+    tainted: TaintEviction,
 }
 
 impl NodeLifecycleController {
@@ -28,6 +31,7 @@ impl NodeLifecycleController {
             store,
             silence: GRACE_PERIOD,
             silent: Silent::new(PODS_MOVE_AFTER),
+            tainted: TaintEviction::new(Asks::Enforce),
         }
     }
 
@@ -35,6 +39,13 @@ impl NodeLifecycleController {
     #[must_use]
     pub fn moving_pods_after(mut self, stay: Duration) -> Self {
         self.silent = Silent::new(stay);
+        self
+    }
+
+    /// Whether a `NoExecute` taint ends the pods that do not tolerate it.
+    #[must_use]
+    pub fn ending_the_untolerated(mut self, asks: Asks) -> Self {
+        self.tainted = TaintEviction::new(asks);
         self
     }
 
@@ -88,13 +99,11 @@ impl Controller for NodeLifecycleController {
             .silent
             .look(&self.store, self.silence, &mut report)
             .await?;
+        let due = self.tainted.look(&self.store, &mut report).await?;
+        let again = again.then_some(LOOK_AGAIN).into_iter().chain(due).min();
         Ok(ReconcileOutcome::new(
             report,
-            if again {
-                ReconcileResult::Requeue(LOOK_AGAIN)
-            } else {
-                ReconcileResult::Done
-            },
+            again.map_or(ReconcileResult::Done, ReconcileResult::Requeue),
         ))
     }
 }

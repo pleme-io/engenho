@@ -965,6 +965,20 @@ pub struct RuntimeConfig {
     /// namespace.
     #[serde(default)]
     pub namespace_limits: AdmissionWebhooks,
+
+    /// Whether a pod whose `runtimeClassName` nobody declared, neither as a
+    /// `RuntimeClass` nor in `runtime_classes`, is refused, and whether one
+    /// whose class is declared gets its overhead and its node selector.
+    #[serde(default)]
+    pub runtime_class_admission: AdmissionWebhooks,
+    /// The same choice about a pod's `priorityClassName`: one that names no
+    /// `PriorityClass` is refused, and a pod gets the number of its class.
+    #[serde(default)]
+    pub priority_admission: AdmissionWebhooks,
+    /// The same choice about a `NoExecute` taint: it ends the pods of its
+    /// machine that do not tolerate it, or not for that long.
+    #[serde(default)]
+    pub taint_eviction: AdmissionWebhooks,
     /// Whether a request may act as somebody else.
     #[serde(default)]
     pub impersonation: Impersonation,
@@ -1188,6 +1202,9 @@ impl TieredConfig for RuntimeConfig {
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
+            runtime_class_admission: AdmissionWebhooks::Enforce,
+            priority_admission: AdmissionWebhooks::Enforce,
+            taint_eviction: AdmissionWebhooks::Enforce,
             impersonation: Impersonation::Served,
             rbac_escalation: AdmissionWebhooks::Enforce,
             pod_security: AdmissionWebhooks::Enforce,
@@ -1305,6 +1322,9 @@ impl TieredConfig for RuntimeConfig {
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
+            runtime_class_admission: AdmissionWebhooks::Enforce,
+            priority_admission: AdmissionWebhooks::Enforce,
+            taint_eviction: AdmissionWebhooks::Enforce,
             impersonation: Impersonation::Served,
             rbac_escalation: AdmissionWebhooks::Enforce,
             pod_security: AdmissionWebhooks::Enforce,
@@ -1422,6 +1442,9 @@ impl TieredConfig for RuntimeConfig {
             admission_webhooks: self.admission_webhooks,
             admission_policies: self.admission_policies,
             namespace_limits: self.namespace_limits,
+            runtime_class_admission: self.runtime_class_admission,
+            priority_admission: self.priority_admission,
+            taint_eviction: self.taint_eviction,
             impersonation: self.impersonation,
             rbac_escalation: self.rbac_escalation,
             pod_security: self.pod_security,
@@ -1811,6 +1834,9 @@ mod tests {
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
+            runtime_class_admission: AdmissionWebhooks::Enforce,
+            priority_admission: AdmissionWebhooks::Enforce,
+            taint_eviction: AdmissionWebhooks::Enforce,
             impersonation: Impersonation::Served,
             rbac_escalation: AdmissionWebhooks::Enforce,
             pod_security: AdmissionWebhooks::Enforce,

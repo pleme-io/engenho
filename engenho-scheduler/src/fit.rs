@@ -153,6 +153,47 @@ pub fn pod_requests(pod: &Value) -> PodRequests {
     }
 }
 
+/// What a pod asks for and a node has beside cpu and memory: extended
+/// resources, storage, and its place among the node's pods.
+pub type Others = std::collections::BTreeMap<String, i128>;
+
+const PLACES: &str = "pods";
+
+/// What `pod` asks for beside cpu and memory. Every pod takes one place.
+#[must_use]
+pub fn other_requests(pod: &Value) -> Others {
+    let mut asked = effective(pod, Side::Requests, None).amounts;
+    asked.retain(|name, amount| !matches!(name.as_str(), "cpu" | "memory") && *amount > 0);
+    asked.insert(PLACES.to_owned(), 1000);
+    asked
+}
+
+/// What `node` has beside cpu and memory.
+#[must_use]
+pub fn other_allocatable(node: &Value) -> Others {
+    let mut all = Others::new();
+    for list in ["capacity", "allocatable"] {
+        for (name, _) in node["status"][list].as_object().into_iter().flatten() {
+            let amount = quantity_milli(node["status"].get(list), name).unwrap_or(0);
+            all.insert(name.clone(), amount);
+        }
+    }
+    all.retain(|name, _| !matches!(name.as_str(), "cpu" | "memory"));
+    all
+}
+
+/// Whether `left` holds `asked`. A node that does not name an extended
+/// resource (`example.com/gpu`) has none of it. One that does not name a
+/// resource of Kubernetes' own, such as `ephemeral-storage`, says nothing of
+/// it, and is not held to it.
+#[must_use]
+pub fn others_fit(left: &Others, asked: &Others) -> bool {
+    asked.iter().all(|(name, amount)| match left.get(name) {
+        Some(left) => left >= amount,
+        None => !name.contains('/'),
+    })
+}
+
 /// Does `free` capacity hold `req`? Per-dimension AND: cpu free ≥ cpu
 /// request AND memory free ≥ memory request. An unparseable request
 /// never fits.
