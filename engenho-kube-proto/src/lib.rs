@@ -182,6 +182,22 @@ fn package_for_api_version(api_version: &str) -> Option<&'static str> {
         // `no protobuf serialization for apiVersion="batch/v1" kind="Job"`
         // (measured on plo 2026-11-15).
         "batch/v1" => Some("k8s.io.api.batch.v1"),
+        "admissionregistration.k8s.io/v1" => Some("k8s.io.api.admissionregistration.v1"),
+        "autoscaling/v1" => Some("k8s.io.api.autoscaling.v1"),
+        "autoscaling/v2" => Some("k8s.io.api.autoscaling.v2"),
+        "certificates.k8s.io/v1" => Some("k8s.io.api.certificates.v1"),
+        "discovery.k8s.io/v1" => Some("k8s.io.api.discovery.v1"),
+        "events.k8s.io/v1" => Some("k8s.io.api.events.v1"),
+        "flowcontrol.apiserver.k8s.io/v1" => Some("k8s.io.api.flowcontrol.v1"),
+        "networking.k8s.io/v1" => Some("k8s.io.api.networking.v1"),
+        "node.k8s.io/v1" => Some("k8s.io.api.node.v1"),
+        "policy/v1" => Some("k8s.io.api.policy.v1"),
+        "scheduling.k8s.io/v1" => Some("k8s.io.api.scheduling.v1"),
+        "storage.k8s.io/v1" => Some("k8s.io.api.storage.v1"),
+        "apiextensions.k8s.io/v1" => {
+            Some("k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1")
+        }
+        "apiregistration.k8s.io/v1" => Some("k8s.io.kube_aggregator.pkg.apis.apiregistration.v1"),
         _ => None,
     }
 }

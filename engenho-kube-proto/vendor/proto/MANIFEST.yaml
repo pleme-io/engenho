@@ -95,11 +95,95 @@ files:
     group: authorization.k8s.io
     version: v1
     description: "authorization v1 — SubjectAccessReview family (kubectl auth can-i)"
-    blake3: "8e1f71c58a2c94e9ecc67e30ec663050c7b5c62bd58c9439fa57e09512da386b"
-    bytes: 11656
+    blake3: "5cdf78c6d8e25178c0917349ecbc447883561fb28cdc6d10dfe5110ca31e25c0"
+    bytes: 16482
   - path: k8s.io/api/batch/v1/generated.proto
     group: batch
     version: v1
     description: "batch v1 — Job, CronJob (client-go 0.35 creates a Job as protobuf and never retries a 415 in JSON)"
     blake3: "3616ff518b86fb74036c8c89a4cba68daaa7ad64a5a662592253a90a6e203471"
     bytes: 29060
+  - path: k8s.io/api/admissionregistration/v1/generated.proto
+    group: admissionregistration.k8s.io
+    version: v1
+    description: "admissionregistration.k8s.io/v1, from tag v1.34.13"
+    blake3: "8814678b75a0ee6f345667a948214e64708b5ddc3d8c93a29346f74f0bba60f1"
+    bytes: 53001
+  - path: k8s.io/api/autoscaling/v1/generated.proto
+    group: autoscaling
+    version: v1
+    description: "autoscaling/v1, from tag v1.34.13"
+    blake3: "40c996e71f52e1bb701a5e82f2daf89722fae214a90fbff002c1bfcf836e5e2d"
+    bytes: 22286
+  - path: k8s.io/api/autoscaling/v2/generated.proto
+    group: autoscaling
+    version: v2
+    description: "autoscaling/v2, from tag v1.34.13"
+    blake3: "b57e60327a48c598472fce2c9c9e0863e5261c872a5df7a374d4d55d191fb26d"
+    bytes: 22728
+  - path: k8s.io/api/certificates/v1/generated.proto
+    group: certificates.k8s.io
+    version: v1
+    description: "certificates.k8s.io/v1, from tag v1.34.13"
+    blake3: "b00386ac0817966c9f80884dae950bd35a6e48836bead714a4017dc49b7c19c2"
+    bytes: 12124
+  - path: k8s.io/api/discovery/v1/generated.proto
+    group: discovery.k8s.io
+    version: v1
+    description: "discovery.k8s.io/v1, from tag v1.34.13"
+    blake3: "912f5095eb7b52e48f5e7b3c52dfe292aab9925d55a9295a5f32459cd91630b6"
+    bytes: 9488
+  - path: k8s.io/api/events/v1/generated.proto
+    group: events.k8s.io
+    version: v1
+    description: "events.k8s.io/v1, from tag v1.34.13"
+    blake3: "8a71a390701482bed3c13a35d2c500a1ff0aeb5d14e8f19357b70c7242dcba67"
+    bytes: 5670
+  - path: k8s.io/api/flowcontrol/v1/generated.proto
+    group: flowcontrol.apiserver.k8s.io
+    version: v1
+    description: "flowcontrol.apiserver.k8s.io/v1, from tag v1.34.13"
+    blake3: "e1202a908a3255e583decc3992164fc09e145e17214c0870ceb75e1765a3b1f4"
+    bytes: 22155
+  - path: k8s.io/api/networking/v1/generated.proto
+    group: networking.k8s.io
+    version: v1
+    description: "networking.k8s.io/v1, from tag v1.34.13"
+    blake3: "4c3049194a17b949d04d36ce831dc6d7564bb36a97082671ddf8eac1d47bc678"
+    bytes: 29722
+  - path: k8s.io/api/node/v1/generated.proto
+    group: node.k8s.io
+    version: v1
+    description: "node.k8s.io/v1, from tag v1.34.13"
+    blake3: "aef646b414f8bd16096656c94056bd8d30e2a408a0c6a31a55d6281298e70db1"
+    bytes: 4480
+  - path: k8s.io/api/policy/v1/generated.proto
+    group: policy
+    version: v1
+    description: "policy/v1, from tag v1.34.13"
+    blake3: "8acf6d6425111d560f066169af4f4de6e6c9516fb24abd007bcf36e49767be45"
+    bytes: 8064
+  - path: k8s.io/api/scheduling/v1/generated.proto
+    group: scheduling.k8s.io
+    version: v1
+    description: "scheduling.k8s.io/v1, from tag v1.34.13"
+    blake3: "1d40497c4644dc1a679443b5eaaf2d1b7a86b39608dfc5e6e84f3e0eb59e548c"
+    bytes: 2875
+  - path: k8s.io/api/storage/v1/generated.proto
+    group: storage.k8s.io
+    version: v1
+    description: "storage.k8s.io/v1, from tag v1.34.13"
+    blake3: "b9ad63f02f7464e037d5d4996dcf2d13f2fd52bf460c9821dbb14f98f2a73376"
+    bytes: 28396
+  - path: k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1/generated.proto
+    group: apiextensions.k8s.io
+    version: v1
+    description: "apiextensions.k8s.io/v1, from tag v1.34.13"
+    blake3: "0dddbcce4cbb343766731c460c72d0a730bcaecdf02ebb1379783e90dbd2c9cf"
+    bytes: 39897
+  - path: k8s.io/kube-aggregator/pkg/apis/apiregistration/v1/generated.proto
+    group: apiregistration.k8s.io
+    version: v1
+    description: "apiregistration.k8s.io/v1, from tag v1.34.13"
+    blake3: "84248b438f536e8c3035ad905671b5739454602cdc8518215259ce99d5d8b9a0"
+    bytes: 6389

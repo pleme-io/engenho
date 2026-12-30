@@ -65,9 +65,9 @@
 //!
 //! Not losses, and so not variants: `null` and an absent field are the same
 //! Go value; a JSON-number `Quantity` is sent as its decimal text, which Go
-//! parses to the same quantity; a decoded body keeps the zero values Go wrote
-//! for non-pointer fields (`generateName: ""`), which the descriptor cannot
-//! tell apart from pointer fields and which Go reads back identically.
+//! parses to the same quantity; a zero Go writes for a field it leaves out of
+//! its JSON (`phase: ""`) is left out here too ([`leaves_out`]), so that what
+//! was never said is never read as said.
 //!
 //! ## Stored shapes from the old codec
 //!
@@ -78,7 +78,7 @@
 //! leader-election loop wrote last week stays readable over protobuf.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -131,11 +131,17 @@ pub enum Special {
     /// A Go `[]string` named type (`ExtraValue`, `Verbs`), which
     /// go-to-protobuf masks as `{repeated string items}`: the bare array.
     StringList,
+    /// `apiextensions.JSONSchemaPropsOrBool`: a schema, `true` or `false`.
+    SchemaOrBool,
+    /// `apiextensions.JSONSchemaPropsOrArray`: a schema or a list of them.
+    SchemaOrArray,
+    /// `apiextensions.JSONSchemaPropsOrStringArray`: a schema or names.
+    SchemaOrStrings,
 }
 
 impl Special {
     /// Every special message.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Time,
         Self::MicroTime,
         Self::Quantity,
@@ -143,6 +149,9 @@ impl Special {
         Self::RawExtension,
         Self::FieldsV1,
         Self::StringList,
+        Self::SchemaOrBool,
+        Self::SchemaOrArray,
+        Self::SchemaOrStrings,
     ];
 
     /// The full protobuf names of the messages this type is.
@@ -153,12 +162,25 @@ impl Special {
             Self::MicroTime => &["k8s.io.apimachinery.pkg.apis.meta.v1.MicroTime"],
             Self::Quantity => &["k8s.io.apimachinery.pkg.api.resource.Quantity"],
             Self::IntOrString => &["k8s.io.apimachinery.pkg.util.intstr.IntOrString"],
-            Self::RawExtension => &["k8s.io.apimachinery.pkg.runtime.RawExtension"],
+            Self::RawExtension => &[
+                "k8s.io.apimachinery.pkg.runtime.RawExtension",
+                "k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.JSON",
+            ],
             Self::FieldsV1 => &["k8s.io.apimachinery.pkg.apis.meta.v1.FieldsV1"],
             Self::StringList => &[
                 "k8s.io.api.authentication.v1.ExtraValue",
                 "k8s.io.api.authorization.v1.ExtraValue",
+                "k8s.io.api.certificates.v1.ExtraValue",
                 "k8s.io.apimachinery.pkg.apis.meta.v1.Verbs",
+            ],
+            Self::SchemaOrBool => {
+                &["k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.JSONSchemaPropsOrBool"]
+            }
+            Self::SchemaOrArray => {
+                &["k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.JSONSchemaPropsOrArray"]
+            }
+            Self::SchemaOrStrings => &[
+                "k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.JSONSchemaPropsOrStringArray",
             ],
         }
     }
@@ -178,12 +200,11 @@ impl Special {
 /// `(parent message, proto field name)`.
 ///
 /// The descriptors cannot say this (go-to-protobuf leaves no mark), so it is
-/// the census of `json:",inline"` in upstream v1.34.0's `types.go` for
-/// core/v1, apps/v1, rbac/v1, authorization/v1, authentication/v1,
-/// coordination/v1 and meta/v1, `TypeMeta` excluded (the wrapper carries it).
+/// the census of `json:",inline"` in upstream v1.34.13's `types.go` for every
+/// group the descriptors hold, `TypeMeta` excluded (the wrapper carries it).
 /// Vendoring another group means re-taking it:
 /// `awk '/^type [A-Za-z]+ struct/{s=$2} /json:",inline"/ && !/TypeMeta/{print s": "$0}' types.go`.
-pub const INLINE: [(&str, &str); 11] = [
+pub const INLINE: [(&str, &str); 15] = [
     ("k8s.io.api.core.v1.Volume", "volumeSource"),
     (
         "k8s.io.api.core.v1.PersistentVolumeSpec",
@@ -219,7 +240,112 @@ pub const INLINE: [(&str, &str); 11] = [
         "k8s.io.api.core.v1.EphemeralContainer",
         "ephemeralContainerCommon",
     ),
+    (
+        "k8s.io.api.admissionregistration.v1.NamedRuleWithOperations",
+        "ruleWithOperations",
+    ),
+    (
+        "k8s.io.api.admissionregistration.v1.RuleWithOperations",
+        "rule",
+    ),
+    ("k8s.io.api.networking.v1.IngressRule", "ingressRuleValue"),
+    (
+        "k8s.io.api.storage.v1.VolumeAttachmentSource",
+        "inlineVolumeSpec",
+    ),
 ];
+
+const SCHEMA: &str = "k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.JSONSchemaProps";
+
+/// Every field whose JSON name is not its name on the wire, from the same
+/// `types.go`: `(message, proto field name, JSON name)`.
+const NAMED_APART: [(&str, &str, &str); 16] = [
+    (
+        "k8s.io.api.admissionregistration.v1.Validation",
+        "Expression",
+        "expression",
+    ),
+    (
+        "k8s.io.api.admissionregistration.v1.Variable",
+        "Name",
+        "name",
+    ),
+    (
+        "k8s.io.api.admissionregistration.v1.Variable",
+        "Expression",
+        "expression",
+    ),
+    (
+        "k8s.io.api.admissionregistration.v1.ValidatingWebhookConfiguration",
+        "Webhooks",
+        "webhooks",
+    ),
+    (
+        "k8s.io.api.admissionregistration.v1.MutatingWebhookConfiguration",
+        "Webhooks",
+        "webhooks",
+    ),
+    (
+        "k8s.io.api.authentication.v1.BoundObjectReference",
+        "uID",
+        "uid",
+    ),
+    (
+        "k8s.io.api.networking.v1.IngressClassParametersReference",
+        "aPIGroup",
+        "apiGroup",
+    ),
+    (SCHEMA, "schema", "$schema"),
+    (SCHEMA, "ref", "$ref"),
+    (
+        SCHEMA,
+        "xKubernetesPreserveUnknownFields",
+        "x-kubernetes-preserve-unknown-fields",
+    ),
+    (
+        SCHEMA,
+        "xKubernetesEmbeddedResource",
+        "x-kubernetes-embedded-resource",
+    ),
+    (
+        SCHEMA,
+        "xKubernetesIntOrString",
+        "x-kubernetes-int-or-string",
+    ),
+    (
+        SCHEMA,
+        "xKubernetesListMapKeys",
+        "x-kubernetes-list-map-keys",
+    ),
+    (SCHEMA, "xKubernetesListType", "x-kubernetes-list-type"),
+    (SCHEMA, "xKubernetesMapType", "x-kubernetes-map-type"),
+    (SCHEMA, "xKubernetesValidations", "x-kubernetes-validations"),
+];
+
+/// What a field is called in JSON.
+fn json_name(field: &FieldDescriptor) -> String {
+    let parent = field.parent_message();
+    NAMED_APART
+        .iter()
+        .find(|(message, name, _)| parent.full_name() == *message && field.name() == *name)
+        .map_or_else(
+            || field.json_name().to_owned(),
+            |(_, _, json)| (*json).to_owned(),
+        )
+}
+
+/// The field of `desc` that JSON calls `key`.
+fn field_called(desc: &MessageDescriptor, key: &str) -> Option<FieldDescriptor> {
+    let apart = NAMED_APART
+        .iter()
+        .find(|(message, _, json)| desc.full_name() == *message && key == *json);
+    match apart {
+        Some((_, name, _)) => desc.get_field_by_name(name),
+        None => desc
+            .get_field_by_json_name(key)
+            .filter(|field| json_name(field) == key),
+    }
+}
 
 /// Whether a field is a Go inline embed ([`INLINE`]).
 fn is_inline(field: &FieldDescriptor) -> bool {
@@ -227,6 +353,39 @@ fn is_inline(field: &FieldDescriptor) -> bool {
     INLINE
         .iter()
         .any(|(message, name)| parent.full_name() == *message && field.name() == *name)
+}
+
+/// Every field that is no pointer and is tagged `omitempty` in upstream
+/// v1.34.13's `types.go`: `<message>.<json name>`. The wire always carries
+/// one, a zero included, and the descriptors do not say which they are.
+const OMITTED: &str = include_str!("proto_omitted.txt");
+
+/// Whether upstream's JSON says nothing of this value: the zero of an
+/// [`OMITTED`] field.
+fn leaves_out(field: &FieldDescriptor, value: &Wire) -> bool {
+    static FIELDS: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
+    let is_zero = match value {
+        Wire::Bool(b) => !b,
+        Wire::I32(n) => *n == 0,
+        Wire::I64(n) => *n == 0,
+        Wire::U32(n) => *n == 0,
+        Wire::U64(n) => *n == 0,
+        Wire::F32(x) => *x == 0.0,
+        Wire::F64(x) => *x == 0.0,
+        Wire::String(s) => s.is_empty(),
+        Wire::Bytes(_) | Wire::EnumNumber(_) | Wire::Message(_) | Wire::List(_) | Wire::Map(_) => {
+            false
+        }
+    };
+    is_zero
+        && FIELDS.get_or_init(|| OMITTED.lines().collect()).contains(
+            format!(
+                "{}.{}",
+                field.parent_message().full_name(),
+                json_name(field)
+            )
+            .as_str(),
+        )
 }
 
 /// The message an inline field embeds.
@@ -251,7 +410,7 @@ fn accepts_key(desc: &MessageDescriptor, key: &str) -> bool {
                 .as_message()
                 .is_some_and(|inner| accepts_key(inner, key))
         } else {
-            field.json_name() == key
+            json_name(&field) == key
         }
     })
 }
@@ -670,7 +829,7 @@ fn message_to_json(
         losses.insert(KnownLossy::UnknownWireField);
     }
     if let Some(special) = Special::of(&msg.descriptor()) {
-        return special_to_json(special, msg, at);
+        return special_to_json(special, msg, at, losses);
     }
     let mut out = Map::new();
     let mut inlined = Vec::new();
@@ -691,8 +850,11 @@ fn message_to_json(
             inlined.push(fields);
             continue;
         }
-        let name = field.json_name();
-        let at = at.field(name);
+        if leaves_out(&field, value) {
+            continue;
+        }
+        let name = json_name(&field);
+        let at = at.field(&name);
         let json = match value {
             Wire::List(items) => {
                 let kind = field.kind();
@@ -715,7 +877,7 @@ fn message_to_json(
             | Wire::EnumNumber(_)
             | Wire::Message(_)) => single_to_json(&field.kind(), single, &at, losses)?,
         };
-        out.insert(name.to_owned(), json);
+        out.insert(name.clone(), json);
     }
     for fields in inlined {
         for (name, json) in fields {
@@ -797,6 +959,7 @@ fn special_to_json(
     special: Special,
     msg: &DynamicMessage,
     at: &At<'_>,
+    losses: &mut Losses,
 ) -> Result<Value, TranscodeError> {
     match special {
         Special::Time => time_to_json(msg, Precision::Seconds, at),
@@ -855,6 +1018,52 @@ fn special_to_json(
                 ))),
             },
         },
+        Special::SchemaOrBool => match schema_in(msg, at, losses)? {
+            Some(schema) => Ok(schema),
+            None => Ok(Value::Bool(
+                present(msg, "allows")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            )),
+        },
+        Special::SchemaOrArray => match present(msg, "jSONSchemas").as_deref() {
+            Some(Wire::List(all)) if !all.is_empty() => all
+                .iter()
+                .enumerate()
+                .map(|(i, one)| match one {
+                    Wire::Message(one) => message_to_json(one, &at.index(i), losses),
+                    other => Err(at.index(i).problem(FieldProblem::Descriptor(
+                        if matches!(other, Wire::String(_)) {
+                            "a string among schemas"
+                        } else {
+                            "something else among schemas"
+                        },
+                    ))),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::Array),
+            _ => Ok(schema_in(msg, at, losses)?.unwrap_or(Value::Null)),
+        },
+        Special::SchemaOrStrings => match present(msg, "property").as_deref() {
+            Some(Wire::List(names)) if !names.is_empty() => Ok(names
+                .iter()
+                .filter_map(|name| name.as_str())
+                .map(|name| Value::String(name.to_owned()))
+                .collect()),
+            _ => Ok(schema_in(msg, at, losses)?.unwrap_or(Value::Null)),
+        },
+    }
+}
+
+/// The schema inside one of the messages that hold a schema or something else.
+fn schema_in(
+    msg: &DynamicMessage,
+    at: &At<'_>,
+    losses: &mut Losses,
+) -> Result<Option<Value>, TranscodeError> {
+    match present(msg, "schema").as_deref() {
+        Some(Wire::Message(schema)) => message_to_json(schema, at, losses).map(Some),
+        _ => Ok(None),
     }
 }
 
@@ -979,9 +1188,7 @@ fn json_to_message(
     let mut inline_objects: Vec<Map<String, Value>> = vec![Map::new(); inline_fields.len()];
     let mut msg = DynamicMessage::new(desc.clone());
     for (key, item) in object {
-        let own = desc
-            .get_field_by_json_name(key)
-            .filter(|field| !is_inline(field));
+        let own = field_called(desc, key).filter(|field| !is_inline(field));
         let Some(field) = own else {
             // A key of an inline embed's struct travels in that embed.
             if let Some(slot) = inline_fields.iter().position(|field| {
@@ -1281,8 +1488,57 @@ fn special_from_json(
             }
             set_named(&mut msg, "items", Wire::List(out))?;
         }
+        Special::SchemaOrBool | Special::SchemaOrArray | Special::SchemaOrStrings => match value {
+            Value::Object(_) => {
+                let schema = schema_message(desc, value, at, losses)?;
+                if special == Special::SchemaOrBool {
+                    set_named(&mut msg, "allows", Wire::Bool(true))?;
+                }
+                set_named(&mut msg, "schema", schema)?;
+            }
+            Value::Bool(allows) if special == Special::SchemaOrBool => {
+                set_named(&mut msg, "allows", Wire::Bool(*allows))?;
+            }
+            Value::Array(all) if special == Special::SchemaOrArray => {
+                let all = all
+                    .iter()
+                    .enumerate()
+                    .map(|(i, one)| schema_message(desc, one, &at.index(i), losses))
+                    .collect::<Result<Vec<_>, _>>()?;
+                set_named(&mut msg, "jSONSchemas", Wire::List(all))?;
+            }
+            Value::Array(names) if special == Special::SchemaOrStrings => {
+                let names = names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|name| Wire::String(name.to_owned()))
+                    .collect();
+                set_named(&mut msg, "property", Wire::List(names))?;
+            }
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_) => {
+                return Err(at.shape(Expected::Object, value));
+            }
+        },
     }
     Ok(msg)
+}
+
+/// `value` as the schema that a message of `desc` holds.
+fn schema_message(
+    desc: &MessageDescriptor,
+    value: &Value,
+    at: &At<'_>,
+    losses: &mut Losses,
+) -> Result<Wire, TranscodeError> {
+    let schema = desc
+        .get_field_by_name("schema")
+        .and_then(|field| field.kind().as_message().cloned())
+        .ok_or_else(|| at.problem(FieldProblem::Descriptor("a message with no schema in it")))?;
+    json_to_message(&schema, value, Level::Nested, at, losses).map(Wire::Message)
 }
 
 /// A time as `(seconds, nanos)`, or `None` for the zero time (whose protobuf

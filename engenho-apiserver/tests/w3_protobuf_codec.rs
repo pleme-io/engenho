@@ -598,9 +598,9 @@ fn micro_time_truncates_to_the_microsecond() {
     );
 }
 
-/// kubectl's real bytes: every non-pointer ObjectMeta field Go wrote comes
-/// back as its zero value, `generation` as a NUMBER, and the empty `Time`
-/// message as `null` (the old codec gave `"0"` and `{}`).
+/// kubectl's real bytes: the zeros Go writes for what nobody said are left
+/// out, as upstream's JSON leaves them out, and the empty `Time` message is
+/// `null` (the old codec gave `{}`).
 #[test]
 fn kubectls_configmap_decodes_with_numbers_and_a_null_time() {
     let decoded = proto_transcode::decode(KUBECTL_CONFIGMAP).expect("kubectl's bytes decode");
@@ -611,18 +611,58 @@ fn kubectls_configmap_decodes_with_numbers_and_a_null_time() {
             "kind": "ConfigMap",
             "metadata": {
                 "name": "demo",
-                "generateName": "",
-                "namespace": "",
-                "selfLink": "",
-                "uid": "",
-                "resourceVersion": "",
-                "generation": 0,
                 "creationTimestamp": null
             },
             "data": { "hello": "engenho" }
         })
     );
     assert!(decoded.losses.is_empty());
+}
+
+/// A zero says nothing where upstream's field is no pointer, and is an answer
+/// where it is one: `replicas: 0` stays and `phase: ""` goes.
+#[test]
+fn a_zero_is_kept_only_where_somebody_said_it() {
+    let namespace = wire::go_frame(
+        "v1",
+        "Namespace",
+        &[msg(1, &[string(1, "n")]), msg(3, &[string(1, "")])],
+    );
+    let decoded = proto_transcode::decode(&namespace).expect("decodes").value;
+    assert_eq!(decoded["status"], json!({}));
+
+    let claim = wire::go_frame(
+        "v1",
+        "PersistentVolumeClaim",
+        &[msg(2, &[string(3, ""), string(5, "")])],
+    );
+    let decoded = proto_transcode::decode(&claim).expect("decodes").value;
+    assert_eq!(decoded["spec"], json!({ "storageClassName": "" }));
+}
+
+/// Every field the decoder may leave out is a field of the wire.
+#[test]
+fn what_is_left_out_is_named_as_the_wire_names_it() {
+    let known: Vec<_> = include_str!("../src/proto_omitted.txt")
+        .lines()
+        .filter_map(|line| line.rsplit_once('.'))
+        .filter_map(|(message, field)| {
+            let (api, kind) = message
+                .strip_prefix("k8s.io.api.core.v1.")
+                .map(|k| ("v1", k))?;
+            message_for_gvk(&Gvk::new(api, kind))
+                .ok()
+                .map(|m| (m, field))
+        })
+        .collect();
+    assert!(!known.is_empty());
+    for (message, field) in known {
+        assert!(
+            message.fields().any(|f| f.json_name() == field),
+            "{}.{field}",
+            message.full_name()
+        );
+    }
 }
 
 /// A `Time`'s nanos are not read (`Time.Unmarshal` keeps whole seconds), and
@@ -747,18 +787,14 @@ fn an_embedded_document_that_is_not_json_is_refused() {
 
 #[test]
 fn a_kind_with_no_message_is_uncataloged_both_ways() {
-    let frame = wire::go_frame(
-        "networking.k8s.io/v1",
-        "IngressClass",
-        &[msg(1, &[string(1, "x")])],
-    );
+    let frame = wire::go_frame("made.up/v1", "IngressClass", &[msg(1, &[string(1, "x")])]);
     assert!(matches!(
         proto_transcode::decode(&frame),
         Err(TranscodeError::Uncataloged { .. })
     ));
     assert!(matches!(
         proto_transcode::encode(
-            &Gvk::new("networking.k8s.io/v1", "IngressClass"),
+            &Gvk::new("made.up/v1", "IngressClass"),
             &json!({ "metadata": { "name": "x" } })
         ),
         Err(TranscodeError::Uncataloged { .. })
@@ -1265,6 +1301,7 @@ fn every_covered_kind_round_trips_exactly_as_object_and_list() {
     assert_eq!(
         listless,
         [
+            "LocalSubjectAccessReview",
             "SelfSubjectAccessReview",
             "SelfSubjectRulesReview",
             "SubjectAccessReview",
@@ -1273,7 +1310,7 @@ fn every_covered_kind_round_trips_exactly_as_object_and_list() {
     );
     assert_eq!(
         cells,
-        31 + 27,
+        56 + 51,
         "every covered kind, and every list upstream defines"
     );
 }
@@ -1322,11 +1359,9 @@ fn every_payload_row_names_a_covered_kind() {
     }
 }
 
-/// The coverage census, pinned: 31 served kinds have a vendored message and
-/// 26 do not. The 26 are answered in JSON when the client takes JSON (every
-/// client-go client does) and refused with 415 as a protobuf request body.
-/// Vendoring a group into engenho-kube-proto moves kinds from the second
-/// list to the first, and this test is where that is recorded.
+/// Every kind that is served has a message, so a client that writes protobuf
+/// and nothing else can write each of them. The one without is of a version
+/// whose descriptors are not vendored.
 #[test]
 fn the_protobuf_coverage_census() {
     let mut uncovered: Vec<String> = RESOURCE_CATALOG
@@ -1335,38 +1370,68 @@ fn the_protobuf_coverage_census() {
         .map(|d| [d.api_version, "/", d.kind].concat())
         .collect();
     uncovered.sort();
-    assert_eq!(covered_kinds().len(), 31);
     assert_eq!(
         uncovered,
         [
-            "admissionregistration.k8s.io/v1/MutatingWebhookConfiguration",
-            "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy",
-            "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicyBinding",
-            "admissionregistration.k8s.io/v1/ValidatingWebhookConfiguration",
             "admissionregistration.k8s.io/v1beta1/MutatingAdmissionPolicy",
             "admissionregistration.k8s.io/v1beta1/MutatingAdmissionPolicyBinding",
-            "apiextensions.k8s.io/v1/CustomResourceDefinition",
-            "apiregistration.k8s.io/v1/APIService",
-            "authorization.k8s.io/v1/LocalSubjectAccessReview",
-            "autoscaling/v2/HorizontalPodAutoscaler",
-            "certificates.k8s.io/v1/CertificateSigningRequest",
-            "discovery.k8s.io/v1/EndpointSlice",
-            "flowcontrol.apiserver.k8s.io/v1/FlowSchema",
-            "flowcontrol.apiserver.k8s.io/v1/PriorityLevelConfiguration",
-            "networking.k8s.io/v1/IPAddress",
-            "networking.k8s.io/v1/Ingress",
-            "networking.k8s.io/v1/IngressClass",
-            "networking.k8s.io/v1/NetworkPolicy",
-            "node.k8s.io/v1/RuntimeClass",
-            "policy/v1/PodDisruptionBudget",
-            "scheduling.k8s.io/v1/PriorityClass",
-            "storage.k8s.io/v1/CSIDriver",
-            "storage.k8s.io/v1/CSINode",
-            "storage.k8s.io/v1/CSIStorageCapacity",
-            "storage.k8s.io/v1/StorageClass",
-            "storage.k8s.io/v1/VolumeAttachment",
         ]
     );
+}
+
+/// A CRD crosses the wire as upstream writes it: a schema that is a bool, a
+/// schema or a list, names with a dash or a `$`, and a value that is JSON.
+#[test]
+fn a_custom_resource_definition_keeps_its_schema_over_protobuf() {
+    let crd = json!({
+        "apiVersion": "apiextensions.k8s.io/v1",
+        "kind": "CustomResourceDefinition",
+        "metadata": { "name": "foos.example.com" },
+        "spec": { "group": "example.com", "scope": "Namespaced",
+            "names": { "plural": "foos", "kind": "Foo" },
+            "versions": [{ "name": "v1", "served": true, "storage": true, "schema": {
+                "openAPIV3Schema": {
+                    "type": "object",
+                    "x-kubernetes-preserve-unknown-fields": true,
+                    "properties": {
+                        "open": { "type": "object", "additionalProperties": true },
+                        "shut": { "type": "object", "additionalProperties": false },
+                        "map": { "type": "object", "additionalProperties": { "type": "string" } },
+                        "list": { "type": "array", "items": { "type": "integer" },
+                            "x-kubernetes-list-type": "set" },
+                        "said": { "type": "string", "default": "a", "enum": ["a", "b"] },
+                    },
+                } } }],
+        },
+    });
+    let gvk = Gvk::new("apiextensions.k8s.io/v1", "CustomResourceDefinition");
+    let encoded = proto_transcode::encode(&gvk, &crd).expect("encodes");
+    assert!(encoded.losses.is_empty(), "{:?}", encoded.losses);
+    let back = proto_transcode::decode(&encoded.bytes).expect("decodes");
+    assert_eq!(back.value, crd);
+}
+
+/// A webhook's rules are inline and its list is named with a capital on the
+/// wire; neither may show.
+#[test]
+fn a_webhook_configuration_keeps_its_rules_over_protobuf() {
+    let hooks = json!({
+        "apiVersion": "admissionregistration.k8s.io/v1",
+        "kind": "ValidatingWebhookConfiguration",
+        "metadata": { "name": "w" },
+        "webhooks": [{ "name": "a.example.com", "clientConfig": { "url": "https://x" },
+            "rules": [{ "operations": ["CREATE"], "apiGroups": [""], "apiVersions": ["v1"],
+                "resources": ["pods"] }],
+            "sideEffects": "None", "admissionReviewVersions": ["v1"] }],
+    });
+    let gvk = Gvk::new(
+        "admissionregistration.k8s.io/v1",
+        "ValidatingWebhookConfiguration",
+    );
+    let encoded = proto_transcode::encode(&gvk, &hooks).expect("encodes");
+    assert!(encoded.losses.is_empty(), "{:?}", encoded.losses);
+    let back = proto_transcode::decode(&encoded.bytes).expect("decodes");
+    assert_eq!(back.value, hooks);
 }
 
 // ── the descriptor-side gates ───────────────────────────────────────────────
@@ -1425,7 +1490,8 @@ fn every_reachable_masked_string_list_is_special() {
         masked_seen,
         [
             "k8s.io.api.authentication.v1.ExtraValue",
-            "k8s.io.api.authorization.v1.ExtraValue"
+            "k8s.io.api.authorization.v1.ExtraValue",
+            "k8s.io.api.certificates.v1.ExtraValue"
         ]
     );
 }
@@ -1436,7 +1502,8 @@ fn every_reachable_masked_string_list_is_special() {
 /// someone reads its Go marshaller and files it.
 #[test]
 fn every_reachable_apimachinery_message_is_classified() {
-    const PLAIN: [&str; 7] = [
+    const PLAIN: [&str; 8] = [
+        "k8s.io.apimachinery.pkg.apis.meta.v1.FieldSelectorRequirement",
         "k8s.io.apimachinery.pkg.apis.meta.v1.ObjectMeta",
         "k8s.io.apimachinery.pkg.apis.meta.v1.ListMeta",
         "k8s.io.apimachinery.pkg.apis.meta.v1.OwnerReference",
@@ -1498,7 +1565,7 @@ fn every_inline_embed_is_a_message_field_in_the_pool() {
         .expect("the pool")
         .parent_pool()
         .clone();
-    assert_eq!(INLINE.len(), 11, "the v1.34.0 json:\",inline\" census");
+    assert_eq!(INLINE.len(), 15, "the v1.34.0 json:\",inline\" census");
     for (message, field) in INLINE {
         let desc = pool
             .get_message_by_name(message)
@@ -1713,7 +1780,9 @@ async fn a_protobuf_job_create_is_stored_and_reads_back() {
     assert_eq!(stored["spec"]["backoffLimit"], 2);
     assert_eq!(
         stored["spec"]["template"]["spec"]["containers"][0],
-        json!({"name": "probe", "image": "alpine"})
+        json!({"name": "probe", "image": "alpine", "imagePullPolicy": "Always",
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File"})
     );
     assert_eq!(stored["spec"]["template"]["spec"]["restartPolicy"], "Never");
 }
@@ -1768,12 +1837,14 @@ async fn an_uncovered_kind_falls_back_to_json() {
     let client = reqwest::Client::new();
 
     let resp = client
-        .post(format!("{base}/apis/networking.k8s.io/v1/ingressclasses"))
+        .post(format!(
+            "{base}/apis/admissionregistration.k8s.io/v1beta1/mutatingadmissionpolicies"
+        ))
         .header("Content-Type", "application/json")
         .json(&json!({
-            "apiVersion": "networking.k8s.io/v1", "kind": "IngressClass",
+            "apiVersion": "admissionregistration.k8s.io/v1beta1", "kind": "MutatingAdmissionPolicy",
             "metadata": { "name": "nginx" },
-            "spec": { "controller": "k8s.io/ingress-nginx" }
+            "spec": { "reinvocationPolicy": "Never" }
         }))
         .send()
         .await
@@ -1786,8 +1857,8 @@ async fn an_uncovered_kind_falls_back_to_json() {
     );
 
     for url in [
-        format!("{base}/apis/networking.k8s.io/v1/ingressclasses/nginx"),
-        format!("{base}/apis/networking.k8s.io/v1/ingressclasses"),
+        format!("{base}/apis/admissionregistration.k8s.io/v1beta1/mutatingadmissionpolicies/nginx"),
+        format!("{base}/apis/admissionregistration.k8s.io/v1beta1/mutatingadmissionpolicies"),
     ] {
         let resp = client
             .get(&url)
@@ -1803,7 +1874,8 @@ async fn an_uncovered_kind_falls_back_to_json() {
         );
         let body: Value = resp.json().await.unwrap();
         assert!(
-            body["kind"] == "IngressClass" || body["kind"] == "IngressClassList",
+            body["kind"] == "MutatingAdmissionPolicy"
+                || body["kind"] == "MutatingAdmissionPolicyList",
             "{body}"
         );
 
@@ -1831,11 +1903,13 @@ async fn a_protobuf_body_for_an_uncovered_kind_is_415() {
     let (_store, server) = boot().await;
     let base = format!("http://{}", server.local_addr());
     let resp = reqwest::Client::new()
-        .post(format!("{base}/apis/networking.k8s.io/v1/ingressclasses"))
+        .post(format!(
+            "{base}/apis/admissionregistration.k8s.io/v1beta1/mutatingadmissionpolicies"
+        ))
         .header("Content-Type", CONTENT_TYPE_PROTOBUF)
         .body(wire::go_frame(
-            "networking.k8s.io/v1",
-            "IngressClass",
+            "admissionregistration.k8s.io/v1beta1",
+            "MutatingAdmissionPolicy",
             &[msg(1, &[string(1, "nginx")])],
         ))
         .send()
@@ -1957,9 +2031,9 @@ async fn wildcards_admit_the_json_fallback() {
     let base = format!("http://{}", server.local_addr());
     let client = reqwest::Client::new();
     client
-        .post(format!("{base}/apis/networking.k8s.io/v1/ingressclasses"))
+        .post(format!("{base}/apis/admissionregistration.k8s.io/v1beta1/mutatingadmissionpolicies"))
         .json(
-            &json!({ "apiVersion": "networking.k8s.io/v1", "kind": "IngressClass",
+            &json!({ "apiVersion": "admissionregistration.k8s.io/v1beta1", "kind": "MutatingAdmissionPolicy",
             "metadata": { "name": "nginx" } }),
         )
         .send()
@@ -1971,7 +2045,7 @@ async fn wildcards_admit_the_json_fallback() {
     ] {
         let resp = client
             .get(format!(
-                "{base}/apis/networking.k8s.io/v1/ingressclasses/nginx"
+                "{base}/apis/admissionregistration.k8s.io/v1beta1/mutatingadmissionpolicies/nginx"
             ))
             .header("Accept", accept)
             .send()
@@ -2107,8 +2181,8 @@ async fn negotiation_follows_upstreams_ranking() {
                 "metadata": { "name": "plain" }, "data": { "k": "v" } }),
         ),
         (
-            format!("{base}/apis/networking.k8s.io/v1/ingressclasses"),
-            json!({ "apiVersion": "networking.k8s.io/v1", "kind": "IngressClass",
+            format!("{base}/apis/admissionregistration.k8s.io/v1beta1/mutatingadmissionpolicies"),
+            json!({ "apiVersion": "admissionregistration.k8s.io/v1beta1", "kind": "MutatingAdmissionPolicy",
                 "metadata": { "name": "nginx" } }),
         ),
     ] {
@@ -2116,7 +2190,8 @@ async fn negotiation_follows_upstreams_ranking() {
         assert_eq!(resp.status(), reqwest::StatusCode::CREATED, "{url}");
     }
     let built_in = format!("{base}/api/v1/namespaces/default/configmaps/plain");
-    let no_protobuf = format!("{base}/apis/networking.k8s.io/v1/ingressclasses/nginx");
+    let no_protobuf =
+        format!("{base}/apis/admissionregistration.k8s.io/v1beta1/mutatingadmissionpolicies/nginx");
 
     let mut failures = Vec::new();
     for (row, (accept, want_built_in, want_no_protobuf)) in NEGOTIATION.iter().enumerate() {
