@@ -1661,6 +1661,55 @@ pub fn prepare_sub_paths(mounts: &[ResolvedMount]) -> Result<(), VolumeResolveEr
     Ok(())
 }
 
+/// Make the place of each mount that lies inside a volume of files the
+/// kubelet wrote. Such a volume is mounted read-only, so the runtime cannot
+/// make it, and upstream's kubelet does (`MakeNestedMountpoints`).
+///
+/// # Errors
+///
+/// [`VolumeResolveError::Materialize`] for a path that climbs (`..`) or a
+/// directory that cannot be made.
+pub fn prepare_nested(mounts: &[ResolvedMount]) -> Result<(), VolumeResolveError> {
+    let mut paths: Vec<&Path> = mounts.iter().map(|m| Path::new(&m.mount_path)).collect();
+    paths.sort_unstable();
+    for m in mounts {
+        let (MountSource::Materialized(_), BindSource::Path(root), None) =
+            (&m.source, m.source.bind_source(), &m.sub_path)
+        else {
+            continue;
+        };
+        if !root.is_dir() {
+            continue;
+        }
+        let mut above: Option<&Path> = None;
+        for path in &paths {
+            let inside = path
+                .strip_prefix(&m.mount_path)
+                .ok()
+                .filter(|rel| !rel.as_os_str().is_empty());
+            let Some(rel) = inside else { continue };
+            if above.is_some_and(|a| path.starts_with(a) && *path != a) {
+                continue;
+            }
+            above = Some(path);
+            let climbs = |c| !matches!(c, std::path::Component::Normal(_));
+            if rel.components().any(climbs) {
+                return Err(VolumeResolveError::Materialize(format!(
+                    "mountPath {} must not climb",
+                    path.display()
+                )));
+            }
+            let at = root.join(rel);
+            if std::fs::symlink_metadata(&at).is_err() {
+                std::fs::create_dir_all(&at).map_err(|e| {
+                    VolumeResolveError::Materialize(format!("mkdir {}: {e}", at.display()))
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
 // =================================================================
 // PodmanVolumeMaterializer — the real host-side materializer
 // =================================================================
@@ -2751,6 +2800,42 @@ mod tests {
         // emptyDir (NamedVolume) defaults read-write.
         let scratch = mounts.iter().find(|m| m.mount_path == "/data").unwrap();
         assert!(!scratch.read_only);
+    }
+
+    #[test]
+    fn a_mount_inside_a_volume_of_files_has_its_place_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let written = |name: &str| {
+            let at = dir.path().join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            MountSource::Materialized(MaterializedDir::written_at(at))
+        };
+        let mount = |source: MountSource, at: &str| ResolvedMount {
+            source,
+            mount_path: at.into(),
+            read_only: true,
+            sub_path: None,
+        };
+        let outer = dir.path().join("outer");
+        prepare_nested(&[
+            mount(written("deeper"), "/etc/app/more/deeper"),
+            mount(written("inner"), "/etc/app/more"),
+            mount(written("outer"), "/etc/app"),
+            mount(written("beside"), "/etc/application"),
+        ])
+        .unwrap();
+        assert!(outer.join("more").is_dir());
+        assert!(
+            !outer.join("more/deeper").exists(),
+            "that one lies in the inner volume"
+        );
+        assert!(dir.path().join("inner/deeper").is_dir());
+        assert_eq!(std::fs::read_dir(&outer).unwrap().count(), 1);
+        let climbs = [
+            mount(written("outer"), "/a"),
+            mount(written("inner"), "/a/../b"),
+        ];
+        assert!(prepare_nested(&climbs).is_err());
     }
 
     #[test]

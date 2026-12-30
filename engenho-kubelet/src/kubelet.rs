@@ -722,6 +722,12 @@ impl LocalPod {
             .or_else(|| self.ephemeral.get(name))
     }
 }
+
+fn prepare_mounts(mounts: &[crate::pod_volume::ResolvedMount]) -> Result<(), VolumeResolveError> {
+    prepare_sub_paths(mounts)?;
+    crate::pod_volume::prepare_nested(mounts)
+}
+
 /// Where a pod's status names what ran, in the order it is stopped.
 const EVERY_STATUS: [&str; 3] = [
     "ephemeralContainerStatuses",
@@ -4441,7 +4447,7 @@ impl Kubelet {
             // → identical argv to before this brick.
             if let Some(cjson) = Self::container_json(value, &cname) {
                 match container_mounts(cjson, &resolved)
-                    .and_then(|mounts| prepare_sub_paths(&mounts).map(|()| mounts))
+                    .and_then(|mounts| prepare_mounts(&mounts).map(|()| mounts))
                 {
                     Ok(mut mounts) => {
                         // Append the projected ServiceAccount credentials.
@@ -5740,7 +5746,7 @@ impl Kubelet {
         spec.host_add = cluster_ip_hosts.to_vec();
         if let Some(cjson) = Self::container_json_in(value, "initContainers", cname) {
             spec.mounts = container_mounts(cjson, resolved)
-                .and_then(|mounts| prepare_sub_paths(&mounts).map(|()| mounts))
+                .and_then(|mounts| prepare_mounts(&mounts).map(|()| mounts))
                 .map_err(|e| KubeletError::InvalidPod {
                     pod: cname.to_string(),
                     reason: format!("init container volume: {e}"),

@@ -387,6 +387,11 @@ def promises()
       ],
       [
         :truth,
+        "a mount inside a volume of files has its place there",
+        "Such a volume is read-only, so the kubelet makes the place before the runtime needs it."
+      ],
+      [
+        :truth,
         "a policy written as expressions may change an object",
         "A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch."
       ],
