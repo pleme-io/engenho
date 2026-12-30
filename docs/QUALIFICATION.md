@@ -40,7 +40,7 @@ skip the step quietly.
 | a native pod's `resources` bound it | Linux: yes, in a delegated cgroup v2 leaf. macOS: **no**, and the pod gets a `ResourcesNotEnforced` Warning | row 29 |
 | two native pods read one fixed absolute path with their own volumes | Linux with a root daemon and `runtime.native_mounts` on (`off` by default): yes. Otherwise **no**: a volume is honoured only at its own host path | row 48 |
 | in-place pod resize (`pods/{name}/resize`) | **no** | row 17 |
-| RBAC authorization (a Role grants exactly what it says) | **no** | row 19 |
+| RBAC authorization (a Role grants exactly what it says) | yes | row 19 |
 | a CRD's `openAPIV3Schema` checked on create | **no** | row 20 |
 
 ## Backlog (source-mapped at b3492a8)

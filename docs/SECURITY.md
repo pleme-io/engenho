@@ -213,7 +213,7 @@ Under `runtime.native_workloads: outlive` a process enters its enclosure once, w
 
 ## What this does not do yet
 
-- **The network is not yet per pod.** A pod with the network effect, which is every pod with no access value, shares the host's network, so it can reach whatever listens on loopback. Each surface engenho itself listens on is gated above; a workload's own listener must authenticate.
+- **The network is not yet per native pod.** A native pod with the network effect, which is every pod with no access value, shares the host's network, so it can reach whatever listens on loopback. Each surface engenho itself listens on is gated above; a workload's own listener must authenticate.
 - **Pathname sockets on a kernel below Landlock ABI 9 (7.1).** plo runs 6.12.93, ABI 6, so a host socket the pod's account may open stays reachable unless its directory is hidden. `kakoi::hidden_paths` hides engenho's, tailscale's, systemd's, udev's, dhcpcd's, dbus's and the nix daemon's; `/run/nscd` stays. On ABI 9 the domain reaches only sockets under its volumes and scratch. That half is built and has no kernel to run on yet.
 - **A kernel below Landlock ABI 6** leaves abstract sockets and signals unscoped, and one with no Landlock leaves every file rule unheld. Each is a `ConfinementNotEnforced` event naming what is missing, never a refused pod.
 - **A pod with no access** may run what it wrote to a volume or its scratch, since a chart's ConfigMap script and an init container's copied tool are real workloads. An access value closes that.

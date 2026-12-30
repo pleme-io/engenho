@@ -84,6 +84,7 @@ system, the loopback on a machine that is alone), `node` or `loopback`.
 | ❌ | IPv6 ranges |
 
 Proof: `nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix`, and
+`the_filter_drops_what_no_way_lets_through`,
 `a_service_name_resolves_on_every_node` in `engenho/tests/joins_a_system.rs`.
 
 Up: [the spec](../spec/MAP.md) § Reach. Across: [JOINING.md](JOINING.md),

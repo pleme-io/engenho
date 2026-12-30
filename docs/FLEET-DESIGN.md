@@ -401,6 +401,32 @@ evaluation, and one with no `vendor/openapi/<gitVersion>/` fails a test.
   rendered and applied against several faces in one run, answers "does this chart
   work on the versions and providers it claims" before any real cluster is
   involved.
+- **Which versions, measured 2026-12-30.** Upstream's documents of 1.33.0,
+  1.34.0 and 1.35.0, for the twelve groups engenho vendors:
+
+  | Step | Fields added | Taken away | Defaults changed | Resources added |
+  |---|---|---|---|---|
+  | 1.33 to 1.34 | 6 | none | 1 (`Scale.spec.replicas` 0) | `volumeattributesclasses` v1 |
+  | 1.34 to 1.35 | 6 | none | none | none |
+
+  So a second set of generated types is not needed: today 104 files name
+  `generated_v1_34`, and none of them has to change. The types come from the
+  newest version, and a face is what an older one does not know yet:
+  1. `engenho-kube-codegen` reads one directory per version and writes a table,
+     `since`: each field and resource with the version it came in. Its input is
+     `vendor/openapi/<version>/`, as now.
+  2. The write border drops a field its face does not know, with upstream's
+     warning, or refuses it under `fieldValidation=Strict`; a read leaves it
+     out; discovery and the OpenAPI documents leave out the resource.
+  3. `runtime.api_version: "1.33" | "1.34" | "1.35"` picks the face, 1.34 by
+     default. Another value is refused at start by name, with those there are.
+  4. `engenho-diff` runs the same requests against a kind node of that version.
+
+  Hard-wired today: `ApiFace::VENDORED`, the thirteen `include_str!` of
+  `openapi_v3.rs`, and the protobuf descriptors, which keep unknown fields only
+  as losses. Rough size: 700 lines and 25 vendored files, most of it in 1 and 2.
+  What a version does beyond its schema stays with the oracle: the checks of pod
+  security and of admission policies are those of 1.34 whatever face is shown.
 - **Tier.** Schema and discovery per face are exact. Behaviour that differs
   between Kubernetes versions beyond schema (defaulting changes, feature gates) is
   **only mitigated**; its ceiling is the versions the `engenho-diff` oracle has
