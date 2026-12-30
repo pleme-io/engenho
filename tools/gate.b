@@ -187,7 +187,8 @@ def killed?(log)
       "exit code 137",
       "exit code 143",
       "No space left on device",
-      "required system or feature not available"
+      "required system or feature not available",
+      "the machine was held up and its times say nothing"
     ]
   )
 end
@@ -492,6 +493,22 @@ end
 test "a builder that has not what a build asks for says nothing about the change"
   assert verdict_of(1, "Reason: required system or feature not available") ==
     :blind
+end
+
+test "a time taken on a machine that was held up is blind and a slow store is red"
+  assert verdict_of(
+    1,
+    "1000 objects, 4 times: the machine was held up and its times say nothing: [write_p99_ms 82 is over 30]"
+  ) == :blind
+  assert verdict_of(
+    1,
+    join_lines(
+      [
+        "1000 objects: measured again, the machine was late too",
+        "1000 objects: [write_p99_ms 82 is over 30]"
+      ]
+    )
+  ) == :fail
 end
 
 test "a builder that named its failure is red though the line to it broke"

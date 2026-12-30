@@ -1,4 +1,7 @@
+use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use engenho_store::{InProcessRouter, StoreMesh, default_config};
@@ -13,6 +16,12 @@ const DEFAULT_SIZES: &str = "1000";
 const SMALLEST: usize = 1000;
 const SERIAL_WRITES: usize = 256;
 const CONCURRENT_WRITES: usize = 2048;
+const NAP: Duration = Duration::from_millis(5);
+/// How late the slowest 1 % of the witness may be on a machine that can judge a time.
+const HELD_UP_MS: f64 = 10.0;
+const TRIES: usize = 4;
+/// `tools/gate.b` reads these words: nothing was learned about the store.
+const NOT_JUDGED: &str = "the machine was held up and its times say nothing";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StoreSize {
@@ -32,6 +41,51 @@ struct StoreSize {
     disk_mib: f64,
     start_ms: f64,
     objects_after_start: usize,
+    /// How late the slowest 1 % of the witness was while the store was measured.
+    machine_late_ms: f64,
+}
+
+/// Naps and puts a few bytes on the store's disk until it is told to stop, and
+/// says how late that ended: the processor and the disk, without the store.
+struct Witness {
+    stop: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<Vec<Duration>>,
+}
+
+impl Witness {
+    fn start(dir: &Path) -> Self {
+        let mut file = std::fs::File::create(dir.join("witness")).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let told = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let mut late = Vec::new();
+            while !told.load(Ordering::Relaxed) {
+                let began = Instant::now();
+                std::thread::sleep(NAP);
+                file.write_all(&[0; 512]).unwrap();
+                file.sync_data().unwrap();
+                late.push(began.elapsed().saturating_sub(NAP));
+            }
+            late
+        });
+        Self { stop, thread }
+    }
+
+    fn late_ms(self) -> f64 {
+        self.stop.store(true, Ordering::Relaxed);
+        let mut late = self.thread.join().unwrap();
+        late.sort_unstable();
+        late.get(late.len() * 99 / 100).copied().map_or(0.0, ms)
+    }
+}
+
+/// What one measurement says of the store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Verdict {
+    Good,
+    Worse(Vec<String>),
+    /// Only times were over, on a machine that was held up itself.
+    MeasureAgain(Vec<String>),
 }
 
 /// The worst a store may measure. What is counted (bytes, memory) sits close to
@@ -92,6 +146,19 @@ impl Held {
 }
 
 impl StoreSize {
+    fn verdict(&self, limits: &Limits, held: Held) -> Verdict {
+        let worse = self.worse_than(limits, held);
+        if worse.is_empty() {
+            Verdict::Good
+        } else if self.machine_late_ms > HELD_UP_MS
+            && self.worse_than(limits, Held::ToItsCounts).is_empty()
+        {
+            Verdict::MeasureAgain(worse)
+        } else {
+            Verdict::Worse(worse)
+        }
+    }
+
     fn worse_than(&self, limits: &Limits, held: Held) -> Vec<String> {
         #[allow(clippy::cast_precision_loss)]
         let objects = self.objects as f64;
@@ -197,6 +264,8 @@ async fn measure(objects: usize) -> StoreSize {
 
     let fill = all_of(0..objects, |i| put(&store, i, 0)).await;
 
+    let witness_dir = tempfile::tempdir().unwrap();
+    let witness = Witness::start(witness_dir.path());
     let mut serial = Vec::with_capacity(SERIAL_WRITES);
     let written = bytes_written();
     for n in 0..SERIAL_WRITES {
@@ -235,6 +304,7 @@ async fn measure(objects: usize) -> StoreSize {
     let started = Instant::now();
     let store = open(dir.path()).await;
     let start = started.elapsed();
+    let machine_late_ms = witness.late_ms();
     let after = store
         .list_at_revision("", "v1", "Pod", Some("default"))
         .await
@@ -260,6 +330,7 @@ async fn measure(objects: usize) -> StoreSize {
         disk_mib: disk as f64 / (1024.0 * 1024.0),
         start_ms: ms(start),
         objects_after_start: after,
+        machine_late_ms,
     }
 }
 
@@ -285,27 +356,98 @@ fn the_store_says_how_fast_and_how_large_it_can_be() {
             objects >= SMALLEST,
             "{objects} objects is too few to measure"
         );
-        let answer = answers.path().join(objects.to_string());
-        let ran = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "one_size", "--ignored", "--nocapture"])
-            .env(CHILD, format!("{objects} {}", answer.display()))
-            .status()
-            .unwrap();
+        let mut held_up = Vec::new();
+        for _ in 0..TRIES {
+            let said = measured_alone(objects, &answers.path().join(objects.to_string()));
+            assert_eq!(said.objects_after_start, objects);
+            assert!(said.object_bytes > 1024 && said.disk_mib > 0.0);
+            assert!(
+                said.write_p50_ms <= said.write_p99_ms && said.write_p99_ms <= said.write_max_ms
+            );
+            assert!(said.writes_per_second > 0.0 && said.start_ms > 0.0);
+            assert_eq!(said.memory_mib.is_some(), cfg!(target_os = "linux"));
+            match said.verdict(limits(&said.shape), Held::of_this_build()) {
+                Verdict::Good => {
+                    held_up.clear();
+                    break;
+                }
+                Verdict::Worse(worse) => panic!("{objects} objects: {worse:?}"),
+                Verdict::MeasureAgain(worse) => {
+                    println!(
+                        "{objects} objects: measured again, the machine was late too: {worse:?}"
+                    );
+                    held_up = worse;
+                }
+            }
+        }
         assert!(
-            ran.success(),
-            "the store did not hold {objects} objects: {ran}"
+            held_up.is_empty(),
+            "{objects} objects, {TRIES} times: {NOT_JUDGED}: {held_up:?}"
         );
-        let line = std::fs::read_to_string(&answer).unwrap();
-        let said: StoreSize = serde_json::from_str(&line).unwrap();
-        println!("STORE_SIZE {line}");
-        assert_eq!(said.objects_after_start, objects);
-        assert!(said.object_bytes > 1024 && said.disk_mib > 0.0);
-        assert!(said.write_p50_ms <= said.write_p99_ms && said.write_p99_ms <= said.write_max_ms);
-        assert!(said.writes_per_second > 0.0 && said.start_ms > 0.0);
-        assert_eq!(said.memory_mib.is_some(), cfg!(target_os = "linux"));
-        let worse = said.worse_than(limits(&said.shape), Held::of_this_build());
-        assert!(worse.is_empty(), "{objects} objects: {worse:?}");
     }
+}
+
+/// One size, in a process of its own: its memory is not another's.
+fn measured_alone(objects: usize, answer: &Path) -> StoreSize {
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "one_size", "--ignored", "--nocapture"])
+        .env(CHILD, format!("{objects} {}", answer.display()))
+        .status()
+        .unwrap();
+    assert!(
+        ran.success(),
+        "the store did not hold {objects} objects: {ran}"
+    );
+    let line = std::fs::read_to_string(answer).unwrap();
+    println!("STORE_SIZE {line}");
+    serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn a_machine_that_was_held_up_is_not_a_slow_store() {
+    let stalled = StoreSize {
+        shape: "records".into(),
+        objects: 1000,
+        object_bytes: 1194,
+        fill_seconds: 6.3,
+        write_p50_ms: 1.37,
+        write_p99_ms: 82.6,
+        write_max_ms: 84.7,
+        writes_per_second: 121.8,
+        kib_written_per_write: Some(3.3),
+        get_us: 12.7,
+        list_ms: 20.5,
+        memory_mib: Some(127.2),
+        memory_peak_mib: Some(126.2),
+        disk_mib: 32.0,
+        start_ms: 203.0,
+        objects_after_start: 1000,
+        machine_late_ms: 70.0,
+    };
+    let said = |s: &StoreSize| s.verdict(&RECORDS, Held::ToItsTimesToo);
+    assert!(matches!(said(&stalled), Verdict::MeasureAgain(_)));
+    let free = StoreSize {
+        machine_late_ms: 0.3,
+        ..stalled.clone()
+    };
+    assert!(
+        matches!(said(&free), Verdict::Worse(_)),
+        "the store is slow"
+    );
+    let heavy = StoreSize {
+        kib_written_per_write: Some(60.0),
+        ..stalled.clone()
+    };
+    assert!(
+        matches!(said(&heavy), Verdict::Worse(_)),
+        "what is counted is judged on any machine"
+    );
+    let good = StoreSize {
+        write_p99_ms: 4.0,
+        write_max_ms: 6.0,
+        ..stalled
+    };
+    assert_eq!(said(&good), Verdict::Good);
 }
 
 #[test]
@@ -327,6 +469,7 @@ fn a_slower_store_is_refused_before_it_ships() {
         disk_mib: 172.0,
         start_ms: 3145.0,
         objects_after_start: 100_000,
+        machine_late_ms: 0.2,
     };
     assert!(good.worse_than(&RECORDS, Held::ToItsTimesToo).is_empty());
     type Harm = (&'static str, fn(&mut StoreSize));
