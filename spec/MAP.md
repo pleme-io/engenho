@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 123 | 117 | 6 | 2 |
+| 124 | 117 | 6 | 2 |
 
 ```mermaid
 flowchart LR
@@ -1053,6 +1053,7 @@ Each is held by a test of the same name.
 | truth | A role or a binding is written by who holds every right in it, or the verb `escalate` or `bind`. |
 | truth | Pod security as Kubernetes 1.34 checks it: refused, warned of, or kept in the record. |
 | truth | What it found, and the annotations it asked for. |
+| truth | A pod with a network of its own is told of the Service `kubernetes`, which leads to the server of its own machine. |
 | truth | A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch. |
 | truth | What the kubelet, the scheduler and the controllers write into one is put to it, under upstream's names for them. |
 | hands | With less than the declared room left on its disk, what makes or grows an object is refused by name, and a person is told before that. |

@@ -372,6 +372,11 @@ def promises()
       ],
       [
         :truth,
+        "a pod finds the api server under a name and an address the certificate holds",
+        "A pod with a network of its own is told of the Service `kubernetes`, which leads to the server of its own machine."
+      ],
+      [
+        :truth,
         "a policy written as expressions may change an object",
         "A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch."
       ],

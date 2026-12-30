@@ -212,6 +212,33 @@ impl BootConfig {
         crate::membership::advertised(bind, &self.advertise_address).map(|at| at.ip())
     }
 
+    /// The address of the Service `kubernetes`: the first there is.
+    pub(crate) fn api_service_ip(&self) -> Option<String> {
+        engenho_controllers::cluster_ip::ClusterIpAllocator::new(&self.service_cidr)
+            .ok()?
+            .allocate()
+            .ok()
+            .map(|ip| ip.to_string())
+    }
+
+    /// Where a pod with a network of its own finds the API server of this
+    /// machine; none where it listens on the loopback only.
+    pub(crate) fn api_at(&self) -> Option<std::net::SocketAddrV4> {
+        let (host, port) = self.listen_addr.rsplit_once(':')?;
+        let bound: std::net::IpAddr = host.trim_matches(['[', ']']).parse().ok()?;
+        let at = if bound.is_unspecified() {
+            crate::runtime::advertised_ip(&self.advertise_address).or_else(|| self.member_ip())?
+        } else {
+            bound
+        };
+        match at {
+            std::net::IpAddr::V4(at) if !at.is_loopback() => {
+                Some(std::net::SocketAddrV4::new(at, port.parse().ok()?))
+            }
+            _ => None,
+        }
+    }
+
     /// What a native pod says its address is. It shares the network of its
     /// machine, so it is found where the machine is.
     pub(crate) fn native_pod_ip(&self) -> std::net::IpAddr {

@@ -1423,7 +1423,12 @@ async fn issue_pki(
     // rather than a certificate that serves happily and verifies for
     // nobody. See `RuntimeError::ExtraSan` for why this is checked here
     // and not lazily at handshake time.
-    let extra_sans = server_sans(extra_sans, &boot.advertise_address)?;
+    let mut extra_sans = server_sans(extra_sans, &boot.advertise_address)?;
+    for san in service_sans(boot) {
+        if !extra_sans.contains(&san) {
+            extra_sans.push(san);
+        }
+    }
     // OPTIONAL client-cert verifier (allow_unauthenticated): existing
     // token/anonymous kubectl keeps connecting; a presented cert is
     // verified against the CA before the handshake completes.
@@ -2354,16 +2359,21 @@ fn apiserver_reachability_of(kind: CfgBackendKind, boot: &BootConfig) -> Apiserv
             host: "127.0.0.1".to_string(),
             port,
         },
-        // ★ CRI: HONESTLY UNKNOWN, NOT GUESSED. A pod under containerd/CRI-O
-        // is on a CNI-managed network, not podman's bridge, so
-        // `PODMAN_HOST_GATEWAY` is simply the wrong host — and engenho does
-        // not yet attach pods to any network under CRI (`run_chain` has no
-        // production caller), so there is no address to name. `Unknown`
-        // injects nothing and warns, which leaves in-cluster config failing to
-        // CONSTRUCT and the client falling back to a kubeconfig. That is the
-        // rule this function already states for an unparseable port: a guessed
-        // address is worse than none, because it removes the fallback and turns
-        // a clear failure into a connection timeout.
+        // A pod of a container runtime has a network of its own, and no name
+        // of this machine works there. The service VIP does, where engenho
+        // routes Services and knows an address of its own API server that is
+        // no loopback. Anywhere else nothing is said, and a client falls back
+        // to a kubeconfig.
+        CfgBackendKind::Cri
+            if boot.enable.service_routing
+                && boot.datapath_mode.resolve(cfg!(target_os = "linux"))
+                    != engenho_config::ResolvedDatapath::ComputeOnly =>
+        {
+            match (boot.api_at(), boot.api_service_ip()) {
+                (Some(_), Some(ip)) => ApiserverReachability::ServiceVip { ip, port: 443 },
+                _ => ApiserverReachability::Unknown,
+            }
+        }
         CfgBackendKind::Cri => ApiserverReachability::Unknown,
         // Nothing is dialled under the fake backend, so there is nothing to
         // be reachable. Injecting the conventional VIP keeps the env shape
@@ -3430,6 +3440,17 @@ fn server_sans(
     Ok(sans)
 }
 
+/// What a pod calls the API server: the address of the Service `kubernetes`
+/// and its full names.
+fn service_sans(boot: &BootConfig) -> Vec<SanEntry> {
+    let mut names = vec!["kubernetes.default.svc".to_string()];
+    if let Some(served) = &boot.names {
+        names.push(["kubernetes.default.svc.", &served.domain].concat());
+    }
+    names.extend(boot.api_service_ip());
+    names.iter().filter_map(|n| n.parse().ok()).collect()
+}
+
 /// The host half of `advertise_address`, or `None` when nothing is advertised.
 ///
 /// Accepts `host`, `host:port`, `[v6]:port` and a bare IPv6 literal. The port is
@@ -4485,7 +4506,8 @@ impl Parts {
                 );
                 self.watch(
                     driver,
-                    ServiceRoutingController::new(store.clone(), backend, ns()),
+                    ServiceRoutingController::new(store.clone(), backend, ns())
+                        .leading_to_the_api(self.boot.api_at()),
                 )
             }
             Driver::Gc => self.watch(
@@ -6794,6 +6816,33 @@ mod advertised_address {
             sans(&cfg).expect("sans").is_empty(),
             "a node-local apiserver must gain no SANs from this path"
         );
+    }
+
+    #[test]
+    fn a_pod_finds_the_api_server_under_a_name_and_an_address_the_certificate_holds() {
+        let mut c = EngenhoConfig::prescribed_default();
+        c.networking.service_cidr = "10.43.0.0/16".into();
+        c.networking.cluster_domain = "house.internal".into();
+        c.networking.dns = engenho_config::DnsMode::On;
+        c.networking.datapath_mode = engenho_config::DatapathMode::Iptables;
+        c.runtime.listen_addr = "0.0.0.0:6443".into();
+        c.runtime.kubelet_backend = engenho_config::KubeletBackendKind::Cri;
+        let read = |c: &EngenhoConfig| BootConfig::read(c).expect("the runtime runs this config");
+        let boot = read(&c);
+        let sans = super::service_sans(&boot);
+        for name in [
+            "10.43.0.1",
+            "kubernetes.default.svc",
+            "kubernetes.default.svc.house.internal",
+        ] {
+            assert!(sans.contains(&name.parse().unwrap()), "{name}: {sans:?}");
+        }
+        let told = |boot: &BootConfig| super::apiserver_reachability(boot).injectable();
+        assert_eq!(told(&boot), None, "it knows no address of its own");
+        c.runtime.advertise_address = "10.0.0.7".into();
+        assert_eq!(told(&read(&c)), Some(("10.43.0.1".to_string(), 443)));
+        c.networking.datapath_mode = engenho_config::DatapathMode::ComputeOnly;
+        assert_eq!(told(&read(&c)), None, "nothing leads there");
     }
 
     #[test]

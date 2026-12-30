@@ -946,7 +946,11 @@ pub struct ServiceRoutingController {
     store: Arc<StoreMesh>,
     backend: Arc<dyn ServiceRouter>,
     namespace: Option<String>,
+    own_api: Option<std::net::SocketAddrV4>,
 }
+
+/// The Service every pod finds the API server under.
+const API: &str = "default/kubernetes";
 
 impl ServiceRoutingController {
     /// Construct a controller for `backend`, optionally namespace-scoped.
@@ -960,7 +964,25 @@ impl ServiceRoutingController {
             store,
             backend,
             namespace,
+            own_api: None,
         }
+    }
+
+    /// Lead the Service `default/kubernetes`, which selects no pod, to the API
+    /// server of this machine at `at`.
+    #[must_use]
+    pub fn leading_to_the_api(mut self, at: Option<std::net::SocketAddrV4>) -> Self {
+        self.own_api = at;
+        self
+    }
+
+    /// The Endpoints of `id` where nobody wrote any.
+    fn own_endpoints(&self, id: &str) -> Option<serde_json::Value> {
+        let at = self.own_api.filter(|_| id == API)?;
+        Some(serde_json::json!({ "subsets": [{
+            "addresses": [{ "ip": at.ip().to_string() }],
+            "ports": [{ "name": "https", "port": at.port(), "protocol": "TCP" }]
+        }] }))
     }
 
     /// Build the canonical [`ServiceRoute`] from a Service + matching Endpoints.
@@ -1116,7 +1138,8 @@ impl Controller for ServiceRoutingController {
             .into_iter()
             .filter_map(|(k, svc)| {
                 let id = Self::service_id(k.namespace.as_deref().unwrap_or("default"), &k.name);
-                let eps = endpoints_by_id.get(&id);
+                let own = self.own_endpoints(&id);
+                let eps = endpoints_by_id.get(&id).or(own.as_ref());
                 Self::build_route(&svc, eps, &id).map(|r| (id, r))
             })
             .collect();
@@ -1659,6 +1682,39 @@ mod tests {
         store.initialize_singleton().await.unwrap();
         assert!(store.wait_for_leadership(Duration::from_secs(3)).await);
         store
+    }
+
+    #[tokio::test]
+    async fn the_kubernetes_service_leads_to_the_api_server_of_the_machine() {
+        use engenho_store::{ResourceKey, command::Reason, command::ResourceCommand};
+        let store = live_store().await;
+        let service = serde_json::json!({
+            "metadata": { "name": "kubernetes", "namespace": "default" },
+            "spec": { "clusterIP": "10.96.0.1", "ports": [{ "name": "https", "port": 443, "targetPort": 6443 }] }
+        });
+        let key = ResourceKey::namespaced("", "v1", "Service", "default", "kubernetes");
+        store
+            .propose(ResourceCommand::put(key, service, Reason::Operator))
+            .await
+            .unwrap();
+        for (at, want) in [
+            (None, vec![]),
+            (
+                Some("10.0.0.7:6443".parse().unwrap()),
+                vec!["10.0.0.7".to_string()],
+            ),
+        ] {
+            let backend = Arc::new(FakeRouter::new());
+            ServiceRoutingController::new(store.clone(), backend.clone(), None)
+                .leading_to_the_api(at)
+                .tick()
+                .await
+                .unwrap();
+            let routes = backend.list().await.unwrap();
+            let route = &routes["default/kubernetes"];
+            assert_eq!(route.endpoints.iter().cloned().collect::<Vec<_>>(), want);
+            assert_eq!(route.ports[0].target_port, 6443);
+        }
     }
 
     /// The off-Linux dev path: a `FakeRouter` (compute-only) backend
