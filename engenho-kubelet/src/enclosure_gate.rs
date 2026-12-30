@@ -364,13 +364,19 @@ mod tests {
     fn a_program_that_did_not_answer_refuses_only_under_enforce() {
         let failed = || Some(Err("no program".to_string()));
         assert!(
-            refusal(NativeSecurity::Enforce, failed())
+            refusal(NativeSecurity::Enforce, false, failed())
                 .expect("refused")
                 .contains("no program")
         );
-        assert_eq!(refusal(NativeSecurity::Audit, failed()), None);
-        assert_eq!(refusal(NativeSecurity::Off, failed()), None);
-        assert_eq!(refusal(NativeSecurity::Enforce, None), None);
+        assert_eq!(refusal(NativeSecurity::Audit, false, failed()), None);
+        assert_eq!(refusal(NativeSecurity::Off, false, failed()), None);
+        assert_eq!(refusal(NativeSecurity::Enforce, false, None), None);
+        for mode in [NativeSecurity::Audit, NativeSecurity::Off] {
+            assert!(
+                refusal(mode, true, failed()).is_some(),
+                "nobody can say that its network is enforced"
+            );
+        }
         assert!(warnings(NativeSecurity::Audit, failed())[0].contains("no program"));
         assert!(warnings(NativeSecurity::Enforce, failed()).is_empty());
         assert!(warnings(NativeSecurity::Off, failed()).is_empty());
