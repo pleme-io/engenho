@@ -1136,7 +1136,7 @@ def system_account_warning(declared)
 end
 
 @doc """
-network_conflict: Why a pod's hostNetwork and its access disagree, or nil. Every pod with the network effect shares the host's network today, so hostNetwork alone changes nothing and is not refused.
+network_conflict: Why a pod's hostNetwork and its access disagree, or nil. hostNetwork alone is what a pod may ask for, and is not refused.
 
     network_conflict({"declared" => {"host_network" => true}, "access" => {"effects" => ["clock"]}}) #=> "hostNetwork and an access without the network effect contradict"
     network_conflict({"declared" => {"host_network" => true}}) #=> nil
@@ -1151,10 +1151,12 @@ def network_conflict(facts)
 end
 
 @doc """
-open_reason: What leaves this container's network open on this node, or nil where it gets an empty one. No node holds a network policy yet, so a pod that may use the network is open.
+open_reason: What leaves this container's network open on this node, or nil where it gets an empty one or is held to the network policies. A pod that shares its machine's network is held to none.
 
     open_reason({"can_enforce" => true, "access" => {"effects" => ["clock"]}}) #=> nil
     open_reason({"can_enforce" => true}) #=> "its access may use the network, and this node holds no network policy"
+    open_reason({"can_enforce" => true, "holds_networks" => true}) #=> nil
+    open_reason({"holds_networks" => true, "declared" => {"host_network" => true}}) #=> "it shares its machine's network, which no policy holds"
     open_reason({"mode" => "audit", "can_enforce" => true, "access" => {"effects" => []}}) #=> "this node's native_security is audit, which holds nothing"
 """
 def open_reason(facts)
@@ -1162,7 +1164,11 @@ def open_reason(facts)
   if field(facts, "runtime_gate", false)
     "the container runtime that runs it is not told to cut it off"
   elsif effect?(field(facts, "access", nil), "network")
-    "its access may use the network, and this node holds no network policy"
+    if not field(facts, "holds_networks", false)
+      "its access may use the network, and this node holds no network policy"
+    elsif field(field(facts, "declared", {}), "host_network", false)
+      "it shares its machine's network, which no policy holds"
+    end
   elsif mode != "enforce"
     "this node's native_security is #{mode}, which holds nothing"
   elsif seatbelt_held?(facts)

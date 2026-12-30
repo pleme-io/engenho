@@ -98,6 +98,8 @@ pub struct NativeNetwork {
     pub range: engenho_controllers::pod_network::OwnRange,
     /// Where such a pod finds the API server.
     pub apiserver: Option<(String, u16)>,
+    /// What holds such a pod to the network policies.
+    pub walls: Arc<engenho_controllers::policy_walls::PolicyWalls>,
 }
 
 #[cfg(target_os = "linux")]
@@ -116,6 +118,7 @@ fn own_network(
         )),
         given: network.own,
         apiserver: network.apiserver,
+        walls: network.walls,
     }))
 }
 

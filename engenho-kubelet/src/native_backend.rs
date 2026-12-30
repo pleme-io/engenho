@@ -950,6 +950,8 @@ pub struct OwnNetwork {
     pub given: bool,
     /// Where such a pod finds the API server: the loopback is its own.
     pub apiserver: Option<(String, u16)>,
+    /// What holds such a pod to the network policies.
+    pub walls: Arc<engenho_controllers::policy_walls::PolicyWalls>,
 }
 
 /// Runs containers as native host processes out of Nix closures.
@@ -1086,17 +1088,33 @@ impl NativeBackend {
                 .map(|c| c.link.clone())
         };
         if let Some(link) = beside {
+            if link.is_none() && self.holds_networks() && spec.confinement.network.is_some() {
+                return Err(NativeError::Network(
+                    "a container of it runs in the network of the machine since before it was to be enforced".into(),
+                ));
+            }
             return Ok(link);
         }
-        match self.own_network.as_ref().filter(|own| own.given) {
-            None => Ok(None),
-            Some(own) => own
-                .links
-                .attach(uid)
-                .await
-                .map(Some)
-                .map_err(|why| NativeError::Network(why.to_string())),
-        }
+        let Some(own) = self.own_network.as_ref().filter(|own| own.given) else {
+            return Ok(None);
+        };
+        let link = own
+            .links
+            .attach(uid)
+            .await
+            .map_err(|why| NativeError::Network(why.to_string()))?;
+        own.walls
+            .hold(uid, link.address)
+            .await
+            .map_err(|why| NativeError::Network(why.to_string()))?;
+        Ok(Some(link))
+    }
+
+    /// Whether a new pod with a network of its own is held to the policies.
+    fn holds_networks(&self) -> bool {
+        self.own_network
+            .as_ref()
+            .is_some_and(|own| own.given && own.walls.hold_pods())
     }
 
     /// Take the networks of pods that are neither in `bound` nor running yet.
@@ -1264,6 +1282,8 @@ impl NativeBackend {
             .filter(|v| v.read_only)
             .map(|v| v.path)
             .collect();
+        let mut node = Node::measured(self.security, self.seatbelt, self.cgroups.default_bounds());
+        node.holds_networks = self.holds_networks();
         kakoi
             .enclose(
                 Asked {
@@ -1273,7 +1293,7 @@ impl NativeBackend {
                     read_only_volumes: &read_only,
                     resources: &spec.resources,
                 },
-                &Node::measured(self.security, self.seatbelt, self.cgroups.default_bounds()),
+                &node,
             )
             .await
             .map_err(NativeError::Kakoi)

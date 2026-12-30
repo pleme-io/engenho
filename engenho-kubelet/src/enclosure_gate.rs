@@ -63,6 +63,7 @@ impl EnclosureGate {
                         memory_bytes: 0,
                         landlock_abi: 0,
                         seatbelt: None,
+                        holds_networks: false,
                     },
                 )
                 .await,

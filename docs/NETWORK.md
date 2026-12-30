@@ -50,6 +50,8 @@ known where the others are out of reach.
 | `cluster_domain` | `cluster.local` | what every name ends in |
 | `cni_config` | none | for example `/etc/cni/net.d/10-engenho.conflist`; it needs the plugins `bridge`, `host-local` and `portmap` |
 | `native_pods` | `host` | `own`: a native pod has an interface and an address of its own, out of its node's range (Linux) |
+| `policy` | `computed` | `enforce`: the network policies are in the kernel of the pod's node before its first program runs (Linux) |
+| `policy_covers` | `selected` | `all`: a pod that no policy selects is shut too |
 
 By default a native pod has no network of its own. It is found where its machine is:
 `runtime.native_pod_address` is `auto` (the machine's address in a shared
@@ -68,6 +70,22 @@ With `native_pods: own`:
 
 A pod's network is `/run/netns/engenho-…-<uid>`, so `ip netns exec` goes into it.
 
+With `policy: enforce`:
+
+| | |
+| --- | --- |
+| ✅ | `from`, `to`, ports, ranges of ports and named ports, `matchExpressions`, `ipBlock` with `except` |
+| ✅ | a rule that is taken away ends the connections it had allowed |
+| ✅ | what a pod sends to its own machine is held too |
+| ✅ | a pod with `kakoi.pleme.io/network: enforce` is shut but for what a policy allows |
+| ✅ | a rule that cannot be read allows nothing |
+| ➖ | what the machine itself sends its pods passes, as upstream has it |
+| ➖ | a pod of a container runtime is held as soon as it has an address, not before it starts |
+| ❌ | a pod that shares its machine's network is held by nothing |
+
+The rules are the chains `ENGENHO-POLICY`, `ENGENHO-IN-<address>` and
+`ENGENHO-OUT-<address>`. Set back to `computed`, the next start takes them away.
+
 ## What it needs, and what it does not do
 
 | | |
@@ -79,7 +97,8 @@ A pod's network is `/run/netns/engenho-…-<uid>`, so `ip netns exec` goes into 
 | ❌ | IPv6 ranges |
 
 Proof: `nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix`,
-`nix/tests/a-pod-has-a-network-of-its-own.nix`, and
+`nix/tests/a-pod-has-a-network-of-its-own.nix`,
+`nix/tests/what-a-network-policy-forbids-does-not-pass.nix`, and
 `a_service_name_resolves_on_every_node` in `engenho/tests/joins_a_system.rs`.
 
 Up: [the spec](../spec/MAP.md) § Reach. Across: [JOINING.md](JOINING.md),

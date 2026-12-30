@@ -287,6 +287,8 @@ fn build() -> Vec<LeafSpec> {
         node_prefix => restart,
         cni_config => restart,
         native_pods => restart,
+        policy => restart,
+        policy_covers => restart,
         dns => restart,
         dns_listen_addr => restart,
         cluster_domain => restart,

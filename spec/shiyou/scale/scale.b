@@ -642,7 +642,7 @@ def rungs()
     },
     {
       name: :close,
-      owes: 3,
+      owes: 2,
       gives: "a pod reaches what it declared and nothing else"
     },
     {
@@ -940,21 +940,15 @@ def owed()
       ],
       [
         :close,
-        "what a network policy forbids does not pass",
-        "The rules are in the kernel before the pod's first program runs, and a packet is what says so.",
-        []
-      ],
-      [
-        :close,
         "a pod with no way out cannot ask for a name outside either",
         "A name is a way out: what is asked reaches whoever answers.",
-        ["what a network policy forbids does not pass"]
+        []
       ],
       [
         :environment,
         "a second environment on one host meets nothing of the first",
         "Not its pods, not its names, not its store.",
-        ["what a network policy forbids does not pass"]
+        []
       ],
       [
         :environment,
@@ -966,10 +960,7 @@ def owed()
         :environment,
         "an airgap is off until it is asked for and then closed before anything starts",
         "Turned on by the declaration alone; the road out is never made, so there is nothing to shut.",
-        [
-          "what a network policy forbids does not pass",
-          "a pod with no way out cannot ask for a name outside either"
-        ]
+        ["a pod with no way out cannot ask for a name outside either"]
       ],
       [
         :environment,

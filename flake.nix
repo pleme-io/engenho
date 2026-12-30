@@ -388,7 +388,7 @@
             serviceConfig = config.systemd.services.engenho-daemon.serviceConfig;
           in
           lib.mkIf (cfg.daemon.enable or false) {
-            systemd.services.engenho-daemon.path = lib.mkIf (cfg.config.networking.datapathMode != "compute_only" || ownNetwork) [ pkgs.iptables ];
+            systemd.services.engenho-daemon.path = lib.mkIf (cfg.config.networking.datapathMode != "compute_only" || ownNetwork || cfg.config.networking.policy == "enforce") [ pkgs.iptables ];
             networking.firewall.interfaces."epod+" = lib.mkIf ownNetwork {
               allowedTCPPorts = [ 53 (lib.toInt (lib.last (lib.splitString ":" listenAddr))) ];
               allowedUDPPorts = [ 53 ];
@@ -672,6 +672,11 @@
             package = self.packages.${system}.default;
           };
           a-pod-has-a-network-of-its-own = import ./nix/tests/a-pod-has-a-network-of-its-own.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
+          what-a-network-policy-forbids-does-not-pass = import ./nix/tests/what-a-network-policy-forbids-does-not-pass.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;

@@ -113,6 +113,29 @@ pub enum NativePods {
     Own,
 }
 
+/// What is done with the rules a network policy asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyMode {
+    /// They are worked out, and the policy says that nothing holds them.
+    #[default]
+    Computed,
+    /// They are in the kernel of the node a pod runs on, before its first
+    /// program is.
+    Enforce,
+}
+
+/// Which pods the rules hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyCovers {
+    /// Those a policy selects, as Kubernetes has it.
+    #[default]
+    Selected,
+    /// Every one: what no policy allows does not pass.
+    All,
+}
+
 /// Whether this daemon answers the names of the system.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -179,6 +202,12 @@ pub struct NetworkingConfig {
     /// started with.
     #[serde(default)]
     pub native_pods: NativePods,
+    /// What is done with the rules a network policy asks for.
+    #[serde(default)]
+    pub policy: PolicyMode,
+    /// Which pods the rules hold, where they are enforced.
+    #[serde(default)]
+    pub policy_covers: PolicyCovers,
     /// Whether this daemon answers the names of the system.
     #[serde(default)]
     pub dns: DnsMode,
@@ -201,6 +230,8 @@ impl TieredConfig for NetworkingConfig {
             node_prefix: default_node_prefix(),
             cni_config: None,
             native_pods: NativePods::Host,
+            policy: PolicyMode::Computed,
+            policy_covers: PolicyCovers::Selected,
             dns: DnsMode::Auto,
             dns_listen_addr: default_dns_listen_addr(),
             cluster_domain: default_cluster_domain(),
@@ -219,6 +250,8 @@ impl TieredConfig for NetworkingConfig {
             node_prefix: default_node_prefix(),
             cni_config: None,
             native_pods: NativePods::Host,
+            policy: PolicyMode::Computed,
+            policy_covers: PolicyCovers::Selected,
             dns: DnsMode::Auto,
             dns_listen_addr: default_dns_listen_addr(),
             cluster_domain: default_cluster_domain(),
@@ -247,6 +280,8 @@ impl TieredConfig for NetworkingConfig {
             node_prefix: self.node_prefix,
             cni_config: self.cni_config.or_else(|| base.cni_config.clone()),
             native_pods: self.native_pods,
+            policy: self.policy,
+            policy_covers: self.policy_covers,
             dns: self.dns,
             dns_listen_addr: self.dns_listen_addr,
             cluster_domain: self.cluster_domain,
@@ -303,6 +338,12 @@ impl NetworkingConfig {
             return Err(refused(
                 "networking.native_pods",
                 "own takes addresses out of this node's range, and networking.pod_network is off",
+            ));
+        }
+        if self.policy == PolicyMode::Enforce && self.pod_network == PodNetworkMode::Off {
+            return Err(refused(
+                "networking.policy",
+                "enforce knows a pod by its address in networking.pod_cidr, and networking.pod_network is off",
             ));
         }
         if self.pod_network == PodNetworkMode::NodeRanges {
@@ -448,6 +489,30 @@ mod tests {
         );
         assert!(
             with(PodNetworkMode::Off, NativePods::Own)
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_policy_is_enforced_only_where_a_pod_is_known_by_its_address() {
+        let with = |pod_network, policy| NetworkingConfig {
+            pod_network,
+            policy,
+            ..NetworkingConfig::prescribed_default()
+        };
+        let starts = NetworkingConfig::prescribed_default();
+        assert_eq!(
+            (starts.policy, starts.policy_covers),
+            (PolicyMode::Computed, PolicyCovers::Selected)
+        );
+        assert!(
+            with(PodNetworkMode::NodeRanges, PolicyMode::Enforce)
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            with(PodNetworkMode::Off, PolicyMode::Enforce)
                 .validate()
                 .is_err()
         );

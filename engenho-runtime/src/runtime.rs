@@ -270,6 +270,7 @@ impl Runtime {
         rec.enter(BootPhase::OpenStore).map_err(|e| rec.failed(e))?;
         let (store, boot_kind, gossip) = boot_store(&boot).await.map_err(|e| rec.failed(e))?;
         rec.observe(boot_kind);
+        boot.pods.walls.read_from(&store);
 
         // 3–6. Everything else is built over the store. On failure the
         //    assembly has dropped what it built and stopped the apiserver if
@@ -2455,11 +2456,18 @@ fn native_network(boot: &BootConfig) -> engenho_kubelet::config_bridge::NativeNe
             "a pod with a network of its own cannot reach the API server there, and is told of none"
         );
     }
+    if !own && boot.pods.walls.hold_pods() {
+        warn!(
+            "networking.policy is enforce and networking.native_pods is host: a native pod shares \
+             its machine's network, and no policy holds it"
+        );
+    }
     engenho_kubelet::config_bridge::NativeNetwork {
         own,
         all: boot.pods.all,
         range: boot.pods.own.clone(),
         apiserver,
+        walls: boot.pods.walls.clone(),
     }
 }
 
@@ -4634,10 +4642,8 @@ impl Parts {
             // NetworkPolicy: translate every policy into enforcer rules AND
             // record whether they are actually enforced. Without it a
             // default-deny policy applies cleanly and restricts nothing, with
-            // no object anywhere saying so. The backend is
-            // `ComputedNetworkPolicyEnforcer` because engenho runs on darwin
-            // with pods in a podman VM: there is no kernel here to install a
-            // filter into — a named, operator-visible state, not a stub.
+            // no object anywhere saying so. The walls put them into the kernel
+            // where `networking.policy` is `enforce`.
             Driver::NetworkPolicy => {
                 let enforcer = Arc::new(
                     engenho_controllers::network_policy::ComputedNetworkPolicyEnforcer::new(),
@@ -4648,6 +4654,7 @@ impl Parts {
                         store.clone(),
                         enforcer,
                     )
+                    .with_walls(self.boot.pods.walls.clone())
                     .with_event_sink(events()),
                 )
             }

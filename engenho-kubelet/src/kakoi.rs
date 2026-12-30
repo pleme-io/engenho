@@ -75,6 +75,7 @@ struct Facts<'a> {
     read_only_volumes: &'a [String],
     seatbelt: Option<Seatbelt>,
     kernel_decides: bool,
+    holds_networks: bool,
     grant: Option<&'a str>,
     access: Option<serde_json::Value>,
     access_invalid: bool,
@@ -122,6 +123,8 @@ pub struct Node {
     pub landlock_abi: u32,
     /// The macOS sandbox, `None` off macOS.
     pub seatbelt: Option<Seatbelt>,
+    /// A pod with a network of its own is held to the network policies here.
+    pub holds_networks: bool,
 }
 
 impl Node {
@@ -139,6 +142,7 @@ impl Node {
                 held,
                 ready: held != NativeSeatbelt::Off && crate::seatbelt::ready(),
             }),
+            holds_networks: false,
         }
     }
 }
@@ -347,6 +351,7 @@ impl Kakoi {
             seatbelt: node.seatbelt,
             read_only_volumes,
             kernel_decides: cfg!(target_os = "linux"),
+            holds_networks: node.holds_networks,
             grant: root_grant.as_deref(),
             access_invalid: matches!(parsed, Some(Err(_))),
             access: parsed.and_then(Result::ok),
@@ -1365,6 +1370,7 @@ mod tests {
             runtime_gate: false,
             landlock_abi: 6,
             seatbelt: None,
+            holds_networks: false,
         }
     }
 

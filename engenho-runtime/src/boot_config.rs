@@ -200,6 +200,7 @@ pub(crate) struct PodAddresses {
     pub(crate) native: engenho_config::NativePods,
     /// This node's own, told by what watches the nodes.
     pub(crate) own: engenho_controllers::pod_network::OwnRange,
+    pub(crate) walls: std::sync::Arc<engenho_controllers::policy_walls::PolicyWalls>,
 }
 
 impl BootConfig {
@@ -295,6 +296,8 @@ impl BootConfig {
             node_prefix,
             cni_config,
             native_pods,
+            policy,
+            policy_covers,
             dns,
             dns_listen_addr,
             cluster_domain,
@@ -469,6 +472,7 @@ impl BootConfig {
                 cni_config: cni_config.clone(),
                 native: *native_pods,
                 own: engenho_controllers::pod_network::OwnRange::default(),
+                walls: walls(node_name, pod_cidr, *policy, *policy_covers),
             },
             names: match dns {
                 engenho_config::DnsMode::On => true,
@@ -493,6 +497,27 @@ impl BootConfig {
     pub(crate) fn windows(&self, scheduler_fallback: Duration) -> Windows {
         Windows::new(self.fallback, self.debounce, scheduler_fallback)
     }
+}
+
+/// What holds this node's pods to the network policies.
+fn walls(
+    node_name: &str,
+    pod_cidr: &str,
+    policy: engenho_config::PolicyMode,
+    covers: engenho_config::PolicyCovers,
+) -> std::sync::Arc<engenho_controllers::policy_walls::PolicyWalls> {
+    use engenho_controllers::policy_walls::{Holds, KernelFilter, PolicyWalls};
+
+    let range = match policy {
+        engenho_config::PolicyMode::Computed => None,
+        engenho_config::PolicyMode::Enforce => engenho_cni::Cidr::parse(pod_cidr).ok(),
+    };
+    let every = covers == engenho_config::PolicyCovers::All;
+    std::sync::Arc::new(PolicyWalls::new(
+        node_name.to_owned(),
+        range.map(|range| Holds { every, range }),
+        std::sync::Arc::new(KernelFilter),
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

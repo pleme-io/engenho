@@ -297,6 +297,11 @@ def promises()
         "Where `networking.native_pods` is `own`, a native pod has an interface, ports and an address of its own, out of its node's range, and keeps them while engenho starts again. The setting starts as `host`."
       ],
       [
+        :hands,
+        "what a network policy forbids does not pass",
+        "Where `networking.policy` is `enforce`, the rules of a pod with a network of its own are in the kernel before its first program runs, and follow the policies, pods and namespaces afterwards. The setting starts as `computed`, and then the policy says that nothing holds it."
+      ],
+      [
         :judgement,
         "a nix image needs the native runtime and any other image needs oci",
         "What a pod needs is read from its image, never written by hand."
@@ -793,13 +798,6 @@ def claims()
         "write_refused(\"Txn\")",
         :there,
         "a kube apiserver we did not write runs on engenho"
-      ],
-      [
-        "a network policy is worked out and never enforced",
-        "engenho-controllers/src/network_policy.rs",
-        "No backend installs kernel rules itself",
-        :there,
-        "what a network policy forbids does not pass"
       ]
     ]
   )

@@ -58,6 +58,7 @@ use crate::meta::{ShapeError, object_mut};
 use crate::network_policy::{
     Direction, NetworkPolicyEnforcer, NetworkPolicyRule, PeerSelector, PortSpec,
 };
+use crate::policy_walls::PolicyWalls;
 use crate::reads::{DeclaresReads, Reads, gvk};
 use crate::service_router::DatapathInstall;
 use crate::status::write_part;
@@ -362,6 +363,8 @@ pub struct NetworkPolicyController {
     store: Arc<StoreMesh>,
     enforcer: Arc<dyn NetworkPolicyEnforcer>,
     events: Arc<dyn EventSink>,
+    /// What puts the rules into the kernel of this node, where something does.
+    walls: Option<Arc<PolicyWalls>>,
     /// Per-policy isolation: a policy whose annotations cannot be written
     /// gets a `FailedUpdate` Event and the others are still annotated.
     sweep: Sweep,
@@ -378,8 +381,17 @@ impl NetworkPolicyController {
             store,
             enforcer,
             events: Arc::new(NullEventSink),
+            walls: None,
             sweep: Sweep::new(COMPONENT, Reason::FailedUpdate),
         }
+    }
+
+    /// Builder: what puts the rules into the kernel. A pass settles them
+    /// first, and calls a policy installed only once they are.
+    #[must_use]
+    pub fn with_walls(mut self, walls: Arc<PolicyWalls>) -> Self {
+        self.walls = Some(walls);
+        self
     }
 
     /// Builder: wire the event sink so a computed-only policy, and a policy
@@ -468,7 +480,12 @@ impl NetworkPolicyController {
 /// The policies it translates into enforcer rules.
 impl DeclaresReads for NetworkPolicyController {
     fn reads(&self) -> Reads {
-        Reads::of(&[gvk("networking.k8s.io", "v1", "NetworkPolicy")])
+        let policies = gvk("networking.k8s.io", "v1", "NetworkPolicy");
+        if self.walls.as_ref().is_some_and(|walls| walls.hold_pods()) {
+            Reads::of(&[policies, gvk("", "v1", "Pod"), gvk("", "v1", "Namespace")])
+        } else {
+            Reads::of(&[policies])
+        }
     }
 }
 
@@ -479,7 +496,21 @@ impl Controller for NetworkPolicyController {
     }
 
     async fn tick(&self) -> Result<ReconcileOutcome, ControllerError> {
-        let datapath = self.enforcer.datapath();
+        let (datapath, settled) = match &self.walls {
+            Some(walls) => {
+                let (_, changed) = walls
+                    .keep()
+                    .await
+                    .map_err(|why| ControllerError::Internal(why.to_string()))?;
+                let datapath = if walls.hold_pods() {
+                    DatapathInstall::Installed
+                } else {
+                    self.enforcer.datapath()
+                };
+                (datapath, changed)
+            }
+            None => (self.enforcer.datapath(), false),
+        };
         let now = engenho_types::time::now_rfc3339_utc();
 
         let policies = self
@@ -522,6 +553,9 @@ impl Controller for NetworkPolicyController {
         // A reaped rule belongs to no listed policy, so the sweep did not
         // count it; the legacy counter does, for each removal that landed.
         let mut outcome = ReconcileOutcome::from(report);
+        if settled {
+            outcome.report.record(Effect::answered(true));
+        }
 
         // Reap rules whose policy is gone. A removal the enforcer refused
         // is not a change: the filter is still installed, and a deleted
