@@ -28,9 +28,18 @@
 //! allocation state is a second thing that can be wrong, and on restart
 //! the wrong one wins silently.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
+use engenho_store::StoreMesh;
+use serde_json::Value;
 use thiserror::Error;
+
+use crate::admission::{
+    AdmissionAction, AdmissionDecision, AdmissionError, AdmissionRequest, AdmissionWebhook, Refusal,
+};
 
 /// Upstream's default `--service-node-port-range`.
 pub const DEFAULT_RANGE: (u16, u16) = (30000, 32767);
@@ -140,9 +149,204 @@ pub fn wants_node_ports(service_type: &str) -> bool {
     matches!(service_type, "NodePort" | "LoadBalancer")
 }
 
+/// How long a port that was given is kept from others while the Service it was
+/// given to is on its way to the store.
+const ON_ITS_WAY: Duration = Duration::from_secs(120);
+
+/// Gives every port of a Service that is asked from outside a port on every
+/// machine, and takes it back from one that no longer is.
+pub struct NodePortDefaultingWebhook {
+    store: Arc<StoreMesh>,
+    given: Mutex<BTreeMap<(u16, String), Instant>>,
+}
+
+fn port_of(entry: &Value) -> Option<u16> {
+    entry["nodePort"]
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|n| *n != 0)
+}
+
+fn protocol_of(entry: &Value) -> String {
+    entry["protocol"].as_str().unwrap_or("TCP").to_string()
+}
+
+fn ports_of(service: &Value) -> impl Iterator<Item = &Value> {
+    service["spec"]["ports"].as_array().into_iter().flatten()
+}
+
+impl NodePortDefaultingWebhook {
+    #[allow(missing_docs)]
+    #[must_use]
+    pub fn new(store: Arc<StoreMesh>) -> Self {
+        Self {
+            store,
+            given: Mutex::default(),
+        }
+    }
+
+    /// Every port another Service has or was just given.
+    async fn held(&self, but: &AdmissionRequest) -> BTreeSet<(u16, String)> {
+        let mut held: BTreeSet<(u16, String)> = self
+            .store
+            .list("", "v1", "Service", None)
+            .await
+            .iter()
+            .filter(|(key, _)| *key != but.key)
+            .flat_map(|(_, service)| {
+                ports_of(service)
+                    .filter_map(|entry| Some((port_of(entry)?, protocol_of(entry))))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut given = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+        given.retain(|_, at| at.elapsed() < ON_ITS_WAY);
+        held.extend(given.keys().cloned());
+        held
+    }
+}
+
+/// `service` with a port on every machine for each of its ports, where its
+/// type has them. `prior` is what stood there, whose ports it keeps.
+fn with_node_ports(
+    service: &Value,
+    prior: Option<&Value>,
+    held: &BTreeSet<(u16, String)>,
+) -> Result<(Value, Vec<(u16, String)>), NodePortError> {
+    let wants = wants_node_ports(service["spec"]["type"].as_str().unwrap_or_default())
+        && service["spec"]["allocateLoadBalancerNodePorts"] != false;
+    let had: BTreeSet<(u16, String)> = prior
+        .into_iter()
+        .flat_map(ports_of)
+        .filter_map(|entry| Some((port_of(entry)?, protocol_of(entry))))
+        .collect();
+    let mut out = service.clone();
+    let mut given = Vec::new();
+    let mut allocators: BTreeMap<String, NodePortAllocator> = BTreeMap::new();
+    let entries: Vec<Value> = ports_of(service).cloned().collect();
+    for entry in &entries {
+        let protocol = protocol_of(entry);
+        let allocator = allocators.entry(protocol.clone()).or_default();
+        for (port, _) in held.iter().chain(&had).filter(|(_, p)| *p == protocol) {
+            allocator.claim(*port);
+        }
+    }
+    for (at, entry) in entries.iter().enumerate() {
+        let protocol = protocol_of(entry);
+        let asked = port_of(entry);
+        let place = &mut out["spec"]["ports"][at];
+        if !wants {
+            if asked.is_some_and(|port| had.contains(&(port, protocol)))
+                && let Some(fields) = place.as_object_mut()
+            {
+                fields.remove("nodePort");
+            }
+            continue;
+        }
+        let allocator = allocators.entry(protocol.clone()).or_default();
+        let kept = prior
+            .into_iter()
+            .flat_map(ports_of)
+            .find(|old| old["port"] == entry["port"] && protocol_of(old) == protocol)
+            .and_then(port_of);
+        let port = match asked {
+            Some(port) if had.contains(&(port, protocol.clone())) => port,
+            Some(port) => {
+                let port = allocator.allocate_specific(port)?;
+                given.push((port, protocol));
+                port
+            }
+            None => match kept {
+                Some(port) => port,
+                None => {
+                    let port = allocator.allocate()?;
+                    given.push((port, protocol));
+                    port
+                }
+            },
+        };
+        place["nodePort"] = Value::from(port);
+    }
+    Ok((out, given))
+}
+
+#[async_trait]
+impl AdmissionWebhook for NodePortDefaultingWebhook {
+    fn name(&self) -> &'static str {
+        "node-port-allocator"
+    }
+
+    async fn review(
+        &self,
+        request: &AdmissionRequest,
+    ) -> Result<AdmissionDecision, AdmissionError> {
+        let of_a_service = request.key.group.is_empty() && request.key.kind == "Service";
+        let written = matches!(
+            request.action,
+            AdmissionAction::Put | AdmissionAction::Patch
+        );
+        let (true, true, None, Some(service)) =
+            (of_a_service, written, &request.under, &request.value)
+        else {
+            return Ok(AdmissionDecision::Allow);
+        };
+        let prior = request.current.as_ref();
+        let had_any = prior.is_some_and(|prior| ports_of(prior).any(|e| port_of(e).is_some()));
+        if !had_any && !wants_node_ports(service["spec"]["type"].as_str().unwrap_or_default()) {
+            return Ok(AdmissionDecision::Allow);
+        }
+        let held = self.held(request).await;
+        match with_node_ports(service, prior, &held) {
+            Ok((next, _)) if next == *service => Ok(AdmissionDecision::Allow),
+            Ok((next, given)) => {
+                if !request.dry_run {
+                    let now = Instant::now();
+                    self.given
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .extend(given.into_iter().map(|port| (port, now)));
+                }
+                Ok(AdmissionDecision::Mutate(next))
+            }
+            Err(why @ NodePortError::Exhausted { .. }) => {
+                Ok(AdmissionDecision::Deny(why.to_string()))
+            }
+            Err(why) => Ok(AdmissionDecision::Refused(
+                Refusal::Invalid,
+                ["spec.ports[].nodePort: Invalid value: ", &why.to_string()].concat(),
+            )),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn a_service_asked_from_outside_has_a_port_on_every_machine_and_keeps_it() {
+        let service = |kind: &str, port: Value| {
+            json!({ "spec": { "type": kind, "ports": [
+                { "port": 80, "protocol": "TCP", "nodePort": port }] } })
+        };
+        let port = |service: &Value| service["spec"]["ports"][0]["nodePort"].clone();
+        let held = BTreeSet::from([(30000, "TCP".to_string()), (30001, "UDP".to_string())]);
+        let (made, given) =
+            with_node_ports(&service("NodePort", Value::Null), None, &held).unwrap();
+        assert_eq!((port(&made), given.len()), (json!(30001), 1));
+        let (again, given) =
+            with_node_ports(&service("NodePort", Value::Null), Some(&made), &held).unwrap();
+        assert_eq!((port(&again), given.len()), (json!(30001), 0));
+        let (inside, _) =
+            with_node_ports(&service("ClusterIP", json!(30001)), Some(&made), &held).unwrap();
+        assert!(port(&inside).is_null());
+        assert_eq!(
+            with_node_ports(&service("NodePort", json!(30000)), None, &held).unwrap_err(),
+            NodePortError::AlreadyAllocated { port: 30000 }
+        );
+    }
 
     #[test]
     fn the_default_range_is_upstreams() {

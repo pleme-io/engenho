@@ -443,11 +443,13 @@ impl Runtime {
             boot.service_cidr.clone(),
             Arc::new(StoreServiceIpSource::new(store.clone())),
         ));
+        let node_port_hook: Arc<dyn AdmissionWebhook> =
+            Arc::new(engenho_controllers::node_port::NodePortDefaultingWebhook::new(store.clone()));
         let root_grant_hook: Arc<dyn AdmissionWebhook> = Arc::new(
             engenho_kubelet::kakoi::RootGrantAdmission::new(boot.native_security),
         );
         let admission = Arc::new(AdmissionChain::new(
-            [cluster_ip_hook, root_grant_hook]
+            [cluster_ip_hook, node_port_hook, root_grant_hook]
                 .into_iter()
                 .chain(guards(boot, &store))
                 .collect(),
@@ -1311,6 +1313,7 @@ async fn seed_cluster(
     //    namespaces (it lives in one) and precede the apiserver bind, so
     //    the ClusterIP allocator sees .1 as held before any user Service
     //    can be created.
+    seed_service_range(store, boot).await?;
     seed_kubernetes_service(store, boot).await?;
     seed_bootstrap_rbac(store).await?;
     //    Then the default StorageClass. It must precede the apiserver bind
@@ -2928,6 +2931,33 @@ async fn seed_snapshot_crds(store: &StoreMesh) -> Result<(), RuntimeError> {
         count = kinds.len(),
         "seeded the VolumeSnapshot CRDs"
     );
+    Ok(())
+}
+
+/// Say as an object which addresses Services are given: upstream's
+/// `ServiceCIDR` named `kubernetes`.
+async fn seed_service_range(store: &StoreMesh, boot: &BootConfig) -> Result<(), RuntimeError> {
+    let key = ResourceKey::cluster_scoped("networking.k8s.io", "v1", "ServiceCIDR", "kubernetes");
+    if boot.service_cidr.is_empty() || store.get(&key).await.is_some() {
+        return Ok(());
+    }
+    let mut value = serde_json::json!({
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "ServiceCIDR",
+        "metadata": { "name": "kubernetes" },
+        "spec": { "cidrs": [boot.service_cidr] },
+        "status": { "conditions": [{
+            "type": "Ready",
+            "status": "True",
+            "reason": "",
+            "message": "Kubernetes Service CIDR is ready",
+            "lastTransitionTime": engenho_types::time::now_rfc3339_utc(),
+        }] },
+    });
+    stamp_creation_timestamp_value(&mut value);
+    store
+        .propose(ResourceCommand::put(key, value, Reason::Operator))
+        .await?;
     Ok(())
 }
 
@@ -4559,7 +4589,9 @@ impl Parts {
             ),
             Driver::Endpoints => self.watch(
                 driver,
-                EndpointsController::new(store.clone(), ns()).with_event_sink(events()),
+                EndpointsController::new(store.clone(), ns())
+                    .with_api_port(self.boot.api_at().map(|at| at.port()))
+                    .with_event_sink(events()),
             ),
             // Service routing: resolves Service + Endpoints → typed
             // ServiceRoutes and drives the platform-selected datapath
@@ -5575,6 +5607,27 @@ mod tests {
             super::apiserver_reachability_of(CfgBackendKind::PodmanApi, &boot).injectable(),
             Some((super::PODMAN_HOST_GATEWAY.to_string(), 6443))
         );
+    }
+
+    #[test]
+    fn a_cri_pod_is_told_the_service_address_only_where_it_leads_somewhere() {
+        let told = |listen: &str, advertise: &str, datapath| {
+            let mut cfg = EngenhoConfig::default();
+            cfg.runtime.kubelet_backend = CfgBackendKind::Cri;
+            cfg.runtime.listen_addr = listen.to_string();
+            cfg.runtime.advertise_address = advertise.to_string();
+            cfg.networking.service_cidr = "10.50.0.0/16".to_string();
+            cfg.networking.datapath_mode = datapath;
+            super::apiserver_reachability(&read(&cfg)).injectable()
+        };
+        use engenho_config::DatapathMode::{ComputeOnly, Iptables};
+        assert_eq!(
+            told("0.0.0.0:6443", "10.0.0.7", Iptables),
+            Some(("10.50.0.1".to_string(), 443))
+        );
+        assert_eq!(told("0.0.0.0:6443", "", Iptables), None);
+        assert_eq!(told("127.0.0.1:6443", "10.0.0.7", Iptables), None);
+        assert_eq!(told("0.0.0.0:6443", "10.0.0.7", ComputeOnly), None);
     }
 
     /// An unparseable listen address means we do not know a reachable

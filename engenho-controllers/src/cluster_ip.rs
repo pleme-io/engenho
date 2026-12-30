@@ -504,13 +504,26 @@ impl AdmissionWebhook for ClusterIpDefaultingWebhook {
         &self,
         request: &AdmissionRequest,
     ) -> Result<AdmissionDecision, AdmissionError> {
-        // Only CREATE of a Service is in scope; everything else passes.
-        if request.action != AdmissionAction::Put || !Self::is_service(&request.key) {
+        // A Service that is made, or changed into one that has an address.
+        if !matches!(
+            request.action,
+            AdmissionAction::Put | AdmissionAction::Patch
+        ) || !Self::is_service(&request.key)
+            || request.under.is_some()
+        {
             return Ok(AdmissionDecision::Allow);
         }
         let Some(svc) = &request.value else {
             return Ok(AdmissionDecision::Allow);
         };
+        if request.action == AdmissionAction::Patch
+            && classify_service(svc) == ServiceVipDisposition::AlreadyAssigned
+            && request.current.as_ref().is_some_and(|current| {
+                current.pointer("/spec/clusterIP") == svc.pointer("/spec/clusterIP")
+            })
+        {
+            return Ok(AdmissionDecision::Allow);
+        }
 
         let named = |of: &Value| {
             let ip = of.pointer("/spec/clusterIP").and_then(Value::as_str);
@@ -520,6 +533,16 @@ impl AdmissionWebhook for ClusterIpDefaultingWebhook {
         let mut allocator = ClusterIpAllocator::new(&self.cidr)
             .map_err(|e| AdmissionError::Backend(e.to_string()))?;
         let vip = match classify_service(svc) {
+            ServiceVipDisposition::ExternalName if ip_to_u32(&had).is_some() => {
+                // It gives its address back.
+                let mut without = svc.clone();
+                if let Some(spec) = without["spec"].as_object_mut() {
+                    for field in ["clusterIP", "clusterIPs", "ipFamilies", "ipFamilyPolicy"] {
+                        spec.remove(field);
+                    }
+                }
+                return Ok(AdmissionDecision::Mutate(without));
+            }
             ServiceVipDisposition::Headless | ServiceVipDisposition::ExternalName => {
                 return Ok(AdmissionDecision::Allow);
             }
@@ -578,6 +601,14 @@ impl AdmissionWebhook for ClusterIpDefaultingWebhook {
             "clusterIPs".to_string(),
             Value::Array(vec![Value::String(vip)]),
         );
+        for (field, one) in [
+            ("ipFamilies", json!(["IPv4"])),
+            ("ipFamilyPolicy", json!("SingleStack")),
+        ] {
+            if spec.get(field).is_none_or(Value::is_null) {
+                spec.insert(field.to_string(), one);
+            }
+        }
         Ok(AdmissionDecision::Mutate(mutated))
     }
 }

@@ -23,8 +23,10 @@ fn main() {
             service_port: 80,
             target_port: 8080,
             protocol: "TCP".to_string(),
+            ..PortMap::default()
         }],
         endpoints: BTreeSet::from(["10.88.0.2".to_string(), "10.88.0.3".to_string()]),
+        ..ServiceRoute::default()
     };
 
     let fragment = IptablesRouter::render_script(&route);

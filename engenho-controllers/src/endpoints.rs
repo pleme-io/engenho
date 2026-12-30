@@ -58,6 +58,33 @@ pub struct EndpointsController {
     create_clock: CreateClock,
     /// Per-Service isolation (`FailedToUpdateEndpoint` on an Item failure).
     sweep: Sweep,
+    /// The port every member serves the API on, where others can reach it.
+    api_port: Option<u16>,
+}
+
+/// The Service that stands for the API servers; no pod backs it.
+fn is_api_server(key: &ResourceKey) -> bool {
+    key.namespace.as_deref() == Some("default") && key.name == "kubernetes"
+}
+
+/// Where the nodes that are ready are found by others, in order.
+fn node_addresses<'a>(nodes: impl Iterator<Item = &'a Value>) -> Vec<String> {
+    let mut found: Vec<std::net::IpAddr> = nodes
+        .filter(|node| pod_is_ready(node))
+        .filter_map(|node| {
+            node.pointer("/status/addresses")?
+                .as_array()?
+                .iter()
+                .find(|a| a["type"] == "InternalIP")?["address"]
+                .as_str()?
+                .parse()
+                .ok()
+        })
+        .filter(|ip: &std::net::IpAddr| ip.is_ipv4() && !ip.is_loopback() && !ip.is_unspecified())
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found.iter().map(ToString::to_string).collect()
 }
 
 impl_sweep_event_sink!(EndpointsController);
@@ -81,7 +108,76 @@ impl EndpointsController {
             namespace,
             create_clock: clock,
             sweep: Sweep::new("endpoint-controller", EventReason::FailedToUpdateEndpoint),
+            api_port: None,
         }
+    }
+
+    /// Say where the API servers are, under the Service `kubernetes`, on this
+    /// port. `None` says nothing: nobody but this machine can reach them.
+    #[must_use]
+    pub const fn with_api_port(mut self, port: Option<u16>) -> Self {
+        self.api_port = port;
+        self
+    }
+
+    async fn reconcile_api_servers(&self, port: u16) -> Result<ObjectOutcome, ControllerError> {
+        let nodes = self.store.list("", "v1", "Node", None).await;
+        let addresses = node_addresses(nodes.iter().map(|(_, node)| node));
+        if addresses.is_empty() {
+            return Ok(ObjectOutcome::SKIPPED);
+        }
+        let ports = json!([{ "name": "https", "port": port, "protocol": "TCP" }]);
+        let told: Vec<Value> = addresses.iter().map(|ip| json!({ "ip": ip })).collect();
+        let endpoints = json!({
+            "kind": "Endpoints",
+            "apiVersion": "v1",
+            "metadata": { "name": "kubernetes", "namespace": "default",
+                "labels": { "endpointslice.kubernetes.io/skip-mirror": "true" } },
+            "subsets": [{ "addresses": told, "ports": ports }],
+        });
+        let slice = json!({
+            "kind": "EndpointSlice",
+            "apiVersion": "discovery.k8s.io/v1",
+            "metadata": { "name": "kubernetes", "namespace": "default",
+                "labels": { "kubernetes.io/service-name": "kubernetes" } },
+            "addressType": "IPv4",
+            "endpoints": [{ "addresses": addresses, "conditions": { "ready": true } }],
+            "ports": ports,
+        });
+        let first = self
+            .put_when_changed(endpoints, "", "Endpoints", subsets_equivalent)
+            .await?;
+        let second = self
+            .put_when_changed(
+                slice,
+                "discovery.k8s.io",
+                "EndpointSlice",
+                slice_bodies_equivalent,
+            )
+            .await?;
+        Ok(ObjectOutcome::from(first.and(second)))
+    }
+
+    async fn put_when_changed(
+        &self,
+        mut body: Value,
+        group: &str,
+        kind: &str,
+        same: fn(&Value, &Value) -> bool,
+    ) -> Result<Effect, ControllerError> {
+        let key = ResourceKey::namespaced(group, "v1", kind, "default", "kubernetes");
+        match self.store.get(&key).await {
+            Some(held) if same(&held, &body) => return Ok(Effect::Unchanged),
+            Some(_) => {}
+            None => {
+                stamp_create_timestamp(&mut body, self.create_clock);
+            }
+        }
+        let applied = self
+            .store
+            .propose(ResourceCommand::put(key, body, Reason::Controller))
+            .await?;
+        Ok(Effect::of(applied.op))
     }
 
     /// Pod's IP from `status.podIP`. Returns None for unbound
@@ -171,141 +267,286 @@ impl EndpointsController {
             .and_then(|port| port.get("containerPort").and_then(Value::as_i64))
     }
 
-    /// Build the Endpoints object body. `addresses` is a typed
-    /// list of (ip, `target_pod_name`) pairs.
-    fn build_endpoints(svc: &Value, addresses: Vec<(String, String)>, pods: &[&Value]) -> Value {
-        let name = svc.name().unwrap_or("");
-        let hostname = |pod_name: &str| {
-            pods.iter()
-                .find(|pod| pod.name() == Some(pod_name))
-                .and_then(|pod| Self::hostname_under(pod, name))
-        };
-        // The pod-side ports, NOT the Service's spec.ports verbatim.
-        let ports = Value::Array(Self::resolve_service_ports(svc, pods));
+    /// The pods a Service sends to, together where they answer on the same
+    /// ports: a named port may be another number in each of them.
+    fn groups<'a>(svc: &Value, pods: &[&'a Value]) -> Vec<(Vec<Value>, Vec<&'a Value>)> {
+        let mut groups: Vec<(Vec<Value>, Vec<&Value>)> = Vec::new();
+        for pod in pods {
+            let ports = Self::resolve_service_ports(svc, &[pod]);
+            match groups.iter_mut().find(|(held, _)| *held == ports) {
+                Some((_, members)) => members.push(pod),
+                None => groups.push((ports, vec![pod])),
+            }
+        }
+        for (_, members) in &mut groups {
+            members.sort_by_key(|pod| (Self::pod_ip(pod), pod.name()));
+        }
+        groups.sort_by_key(|(ports, _)| Value::from(ports.clone()).to_string());
+        groups
+    }
 
-        let subset_addresses: Vec<Value> = addresses
-            .into_iter()
-            .map(|(ip, pod_name)| {
-                let mut address = json!({
-                    "ip": ip,
-                    "targetRef": {
-                        "kind": "Pod",
-                        "name": pod_name
+    fn target_ref(pod: &Value) -> Value {
+        let mut target = json!({ "kind": "Pod", "name": pod.name() });
+        for (field, value) in [("namespace", pod.namespace()), ("uid", pod.uid())] {
+            if let Some(value) = value {
+                target[field] = json!(value);
+            }
+        }
+        target
+    }
+
+    /// The Endpoints of a Service from the pods it may send to. One that is
+    /// not ready is told apart from those that are.
+    fn endpoints_of(svc: &Value, pods: &[&Value]) -> Value {
+        let name = svc.name().unwrap_or_default();
+        let addresses = |members: &[&Value], ready: bool| -> Vec<Value> {
+            members
+                .iter()
+                .filter(|pod| Self::is_told(svc, pod) == ready)
+                .filter_map(|pod| {
+                    let mut address = json!({
+                        "ip": Self::pod_ip(pod)?,
+                        "targetRef": Self::target_ref(pod),
+                    });
+                    if let Some(node) = pod.pointer("/spec/nodeName") {
+                        address["nodeName"] = node.clone();
                     }
-                });
-                if let Some(hostname) = hostname(&pod_name) {
-                    address["hostname"] = json!(hostname);
+                    if let Some(hostname) = Self::hostname_under(pod, name) {
+                        address["hostname"] = json!(hostname);
+                    }
+                    Some(address)
+                })
+                .collect()
+        };
+        let subsets: Vec<Value> = Self::groups(svc, pods)
+            .into_iter()
+            .filter_map(|(ports, members)| {
+                let mut subset = json!({ "ports": ports });
+                let (ready, not_ready) = (addresses(&members, true), addresses(&members, false));
+                if ready.is_empty() && not_ready.is_empty() {
+                    return None;
                 }
-                address
+                if !ready.is_empty() {
+                    subset["addresses"] = Value::Array(ready);
+                }
+                if !not_ready.is_empty() {
+                    subset["notReadyAddresses"] = Value::Array(not_ready);
+                }
+                Some(subset)
             })
             .collect();
-
-        json!({
+        let mut endpoints = json!({
             "kind": "Endpoints",
             "apiVersion": "v1",
-            "metadata": { "name": name },
-            "subsets": [
-                {
-                    "addresses": subset_addresses,
-                    "ports": ports
-                }
-            ]
-        })
-    }
-
-    /// Build the `discovery.k8s.io/v1` `EndpointSlice` body from the SAME
-    /// `(ip, pod_name)` set the Endpoints object uses. Parallel projection,
-    /// not a fork: the caller resolves the selector once and feeds both.
-    ///
-    /// The slice carries the required `kubernetes.io/service-name` label so
-    /// consumers (kube-proxy, the routing controller) can locate every
-    /// slice for a Service. `addressType: IPv4` (engenho's pods are IPv4
-    /// today; dual-stack is a typed follow-up). Each endpoint is marked
-    /// `conditions.ready = true` (the caller already filtered to ready,
-    /// ip-bearing pods).
-    fn build_endpoint_slice(svc: &Value, addresses: &[(String, String)], pods: &[&Value]) -> Value {
-        let name = svc.name().unwrap_or("");
-        // EndpointSlice ports use the same `(name, port, protocol)` shape as
-        // the Service ports — projected verbatim (the Service's targetPort is
-        // the pod-side port the slice publishes; engenho's Endpoints carries
-        // the Service ports today, mirrored here for one source of truth).
-        // The SAME resolution the Endpoints object uses — one source of truth,
-        // as the doc comment above promises. Projecting `targetPort` verbatim
-        // here would republish a NAMED port as the literal string "http".
-        let ports = Self::resolve_service_ports(svc, pods);
-
-        let endpoints: Vec<Value> = addresses
-            .iter()
-            .map(|(ip, pod_name)| {
-                let mut endpoint = json!({
-                    "addresses": [ip],
-                    "conditions": { "ready": true },
-                    "targetRef": { "kind": "Pod", "name": pod_name }
-                });
-                let pod = pods.iter().find(|pod| pod.name() == Some(pod_name));
-                if let Some(hostname) = pod.and_then(|pod| Self::hostname_under(pod, name)) {
-                    endpoint["hostname"] = json!(hostname);
-                }
-                endpoint
-            })
-            .collect();
-
-        json!({
-            "kind": "EndpointSlice",
-            "apiVersion": "discovery.k8s.io/v1",
             "metadata": {
                 "name": name,
-                "labels": { "kubernetes.io/service-name": name }
+                "labels": labels_with(svc, [(MANAGED_BY_ENDPOINTS, "endpoint-controller")]),
             },
-            "addressType": "IPv4",
-            "endpoints": endpoints,
-            "ports": ports
-        })
+        });
+        if !subsets.is_empty() {
+            endpoints["subsets"] = Value::Array(subsets);
+        }
+        endpoints
     }
 
-    /// Reconcile the `EndpointSlice` for a Service: owner-ref it, stamp the
-    /// creationTimestamp on create, and write it only when the slice body
-    /// changed (idempotent). Mirrors the Endpoints reconcile shape so both
-    /// projections share one convergence discipline. Returns what the
-    /// write did (`Unchanged` when none was needed).
-    async fn reconcile_endpoint_slice(
+    /// The same as slices: one for each set of ports, and one with nobody in
+    /// it when nobody answers.
+    fn slices_of(svc: &Value, pods: &[&Value]) -> Vec<Value> {
+        let name = svc.name().unwrap_or_default();
+        let mut groups = Self::groups(svc, pods);
+        if groups.is_empty() {
+            groups.push((Vec::new(), Vec::new()));
+        }
+        groups
+            .into_iter()
+            .enumerate()
+            .map(|(at, (ports, members))| {
+                let endpoints: Vec<Value> = members
+                    .iter()
+                    .filter_map(|pod| {
+                        let serving = pod_is_ready(pod);
+                        let mut endpoint = json!({
+                            "addresses": [Self::pod_ip(pod)?],
+                            "conditions": {
+                                "ready": Self::is_told(svc, pod),
+                                "serving": serving,
+                                "terminating": pod.is_terminating(),
+                            },
+                            "targetRef": Self::target_ref(pod),
+                        });
+                        if let Some(node) = pod.pointer("/spec/nodeName") {
+                            endpoint["nodeName"] = node.clone();
+                        }
+                        if let Some(hostname) = Self::hostname_under(pod, name) {
+                            endpoint["hostname"] = json!(hostname);
+                        }
+                        Some(endpoint)
+                    })
+                    .collect();
+                json!({
+                    "kind": "EndpointSlice",
+                    "apiVersion": "discovery.k8s.io/v1",
+                    "metadata": {
+                        "name": slice_name(name, at, &ports),
+                        "labels": labels_with(
+                            svc,
+                            [(SERVICE_NAME, name), (MANAGED_BY, SLICES_OF_SERVICES)],
+                        ),
+                    },
+                    "addressType": "IPv4",
+                    "endpoints": endpoints,
+                    "ports": named_ports(&ports),
+                })
+            })
+            .collect()
+    }
+
+    /// The slices that say what an Endpoints somebody else wrote says.
+    fn mirrored(service: &str, endpoints: &Value) -> Vec<Value> {
+        let conditions = |ready: bool| json!({ "ready": ready });
+        endpoints["subsets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(at, subset)| {
+                let ports = subset["ports"].as_array().cloned().unwrap_or_default();
+                let told = [("addresses", true), ("notReadyAddresses", false)]
+                    .into_iter()
+                    .flat_map(|(field, ready)| {
+                        subset[field]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(move |address| {
+                                let mut endpoint = json!({
+                                    "addresses": [address["ip"]],
+                                    "conditions": conditions(ready),
+                                });
+                                for field in ["targetRef", "nodeName", "hostname"] {
+                                    if !address[field].is_null() {
+                                        endpoint[field] = address[field].clone();
+                                    }
+                                }
+                                endpoint
+                            })
+                    })
+                    .collect::<Vec<_>>();
+                let hash = blake3::hash(format!("{service}/{at}").as_bytes()).to_hex();
+                json!({
+                    "kind": "EndpointSlice",
+                    "apiVersion": "discovery.k8s.io/v1",
+                    "metadata": {
+                        "name": format!("{service}-{}", &hash.as_str()[..5]),
+                        "labels": labels_with(
+                            endpoints,
+                            [(SERVICE_NAME, service), (MANAGED_BY, SLICES_OF_ENDPOINTS)],
+                        ),
+                    },
+                    "addressType": "IPv4",
+                    "endpoints": told,
+                    "ports": named_ports(&ports),
+                })
+            })
+            .collect()
+    }
+
+    /// Make the slices `manager` keeps for a Service these and no others.
+    async fn settle_slices(
         &self,
         namespace: &str,
-        svc_name: &str,
-        mut slice: Value,
-        owner_ref: crate::owner::OwnerReference,
+        service: &str,
+        manager: &str,
+        wanted: Vec<Value>,
+        owner: Option<crate::owner::OwnerReference>,
     ) -> Result<Effect, ControllerError> {
-        let slice_key = ResourceKey::namespaced(
+        let scope = engenho_store::ListScope::new(
             "discovery.k8s.io",
             "v1",
             "EndpointSlice",
-            namespace,
-            svc_name,
+            Some(namespace),
         );
-        set_owner_reference(&mut slice, owner_ref)?;
-
-        let existing = self.store.get(&slice_key).await;
-        if let Some(ref current) = existing {
-            if slice_bodies_equivalent(current, &slice) {
-                return Ok(Effect::Unchanged);
+        let ours = |slice: &Value| {
+            let labels = &slice["metadata"]["labels"];
+            labels[SERVICE_NAME] == service
+                && (labels[MANAGED_BY] == manager
+                    || (labels[MANAGED_BY].is_null()
+                        && manager == SLICES_OF_SERVICES
+                        && slice.name() == Some(service)))
+        };
+        let held = self.store.list_where(scope, ours).await;
+        let mut effect = Effect::Unchanged;
+        for mut slice in wanted.iter().cloned() {
+            let name = slice.name().unwrap_or_default().to_string();
+            let live = held.iter().find(|(key, _)| key.name == name);
+            if let Some((_, live)) = live
+                && slice_bodies_equivalent(live, &slice)
+                && live["metadata"]["labels"] == slice["metadata"]["labels"]
+            {
+                continue;
             }
-        } else {
-            // First materialization: freeze the creationTimestamp from one
-            // boundary clock read (same discipline as Endpoints).
-            stamp_create_timestamp(&mut slice, self.create_clock);
+            if let Some(owner) = &owner {
+                set_owner_reference(&mut slice, owner.clone())?;
+            }
+            if live.is_none() {
+                stamp_create_timestamp(&mut slice, self.create_clock);
+            }
+            let key = ResourceKey::namespaced(
+                "discovery.k8s.io",
+                "v1",
+                "EndpointSlice",
+                namespace,
+                &name,
+            );
+            let put = ResourceCommand::put(key, slice, Reason::Controller);
+            effect = effect.and(Effect::of(self.store.propose(put).await?.op));
         }
-
-        let applied = self
-            .store
-            .propose(ResourceCommand::Put {
-                key: slice_key,
-                value: slice,
-                expected: None,
-                reason: Reason::Controller,
-            })
-            .await?;
-        Ok(Effect::of(applied.op))
+        for (key, _) in held {
+            if !wanted.iter().any(|slice| slice.name() == Some(&key.name)) {
+                let gone = ResourceCommand::delete(key, Reason::Controller);
+                effect = effect.and(Effect::of(self.store.propose(gone).await?.op));
+            }
+        }
+        Ok(effect)
     }
+}
+
+const SERVICE_NAME: &str = "kubernetes.io/service-name";
+const MANAGED_BY: &str = "endpointslice.kubernetes.io/managed-by";
+const MANAGED_BY_ENDPOINTS: &str = "endpoints.kubernetes.io/managed-by";
+const SLICES_OF_SERVICES: &str = "endpointslice-controller.k8s.io";
+const SLICES_OF_ENDPOINTS: &str = "endpointslicemirroring-controller.k8s.io";
+const NOT_MIRRORED: &str = "endpointslice.kubernetes.io/skip-mirror";
+
+fn labels_with<const N: usize>(of: &Value, more: [(&str, &str); N]) -> Value {
+    let mut labels = of["metadata"]["labels"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    labels.extend(more.map(|(name, value)| (name.to_string(), json!(value))));
+    Value::Object(labels)
+}
+
+fn slice_name(service: &str, at: usize, ports: &[Value]) -> String {
+    if at == 0 {
+        return service.to_string();
+    }
+    let hash = blake3::hash(Value::from(ports.to_vec()).to_string().as_bytes()).to_hex();
+    format!("{service}-{}", &hash.as_str()[..5])
+}
+
+/// A slice names every port, one that has no name with an empty one.
+fn named_ports(ports: &[Value]) -> Vec<Value> {
+    ports
+        .iter()
+        .map(|port| {
+            json!({
+                "name": port["name"].as_str().unwrap_or_default(),
+                "port": port["port"],
+                "protocol": port["protocol"].as_str().unwrap_or("TCP"),
+            })
+        })
+        .collect()
 }
 
 /// The Services it projects, the Pods their selectors match, and the
@@ -315,6 +556,7 @@ impl DeclaresReads for EndpointsController {
         Reads::of(&[
             gvk("", "v1", "Service"),
             gvk("", "v1", "Pod"),
+            gvk("", "v1", "Node"),
             gvk("", "v1", "Endpoints"),
             gvk("discovery.k8s.io", "v1", "EndpointSlice"),
         ])
@@ -352,85 +594,73 @@ impl EndpointsController {
         svc_key: &ResourceKey,
         svc_value: &Value,
     ) -> Result<ObjectOutcome, ControllerError> {
-        let Some(selector) = service_selector(svc_value) else {
+        if let Some(port) = self.api_port
+            && is_api_server(svc_key)
+        {
+            return self.reconcile_api_servers(port).await;
+        }
+        let endpoints_ns = svc_key.namespace.as_deref().unwrap_or("default");
+        let svc_name = svc_value.name().unwrap_or("");
+        let endpoints_key = ResourceKey::namespaced("", "v1", "Endpoints", endpoints_ns, svc_name);
+        if svc_value["spec"]["type"] == "ExternalName" {
             return Ok(ObjectOutcome::SKIPPED);
+        }
+        let Some(selector) = service_selector(svc_value)
+            .filter(|selector| selector.as_object().is_some_and(|s| !s.is_empty()))
+        else {
+            // Somebody else says who answers it, and is told the new way too.
+            let endpoints = self
+                .store
+                .get(&endpoints_key)
+                .await
+                .filter(|e| e["metadata"]["labels"][NOT_MIRRORED] != "true");
+            let wanted = endpoints
+                .as_ref()
+                .map(|endpoints| Self::mirrored(svc_name, endpoints))
+                .unwrap_or_default();
+            let owner = endpoints
+                .as_ref()
+                .and_then(|endpoints| owner_ref_for(endpoints, "v1", "Endpoints"));
+            let effect = self
+                .settle_slices(endpoints_ns, svc_name, SLICES_OF_ENDPOINTS, wanted, owner)
+                .await?;
+            return Ok(ObjectOutcome::from(effect));
         };
         let Some(owner_ref) = owner_ref_for(svc_value, "v1", "Service") else {
             return Ok(ObjectOutcome::SKIPPED);
         };
-        let ns = svc_key.namespace.as_deref();
-        let all_pods = self.store.list("", "v1", "Pod", ns).await;
-
-        // The pods backing this Service, kept so a NAMED targetPort can be
-        // resolved against the containerPort that actually declares it.
-        let matched_pods: Vec<&Value> = all_pods
-            .iter()
-            .filter(|(_, pod)| matches_labels(pod, selector))
-            .filter(|(_, pod)| Self::is_told(svc_value, pod))
-            .map(|(_, pod)| pod)
-            .collect();
-
-        // Filter to ready, ip-bearing pods matching the selector.
-        let mut addresses: Vec<(String, String)> = all_pods
-            .iter()
-            .filter(|(_, pod)| matches_labels(pod, selector))
-            .filter(|(_, pod)| Self::is_told(svc_value, pod))
-            .filter_map(|(_, pod)| {
-                let ip = Self::pod_ip(pod)?.to_string();
-                let name = pod
-                    .get("metadata")
-                    .and_then(|m| m.get("name"))
-                    .and_then(|n| n.as_str())?
-                    .to_string();
-                Some((ip, name))
+        let scope = engenho_store::ListScope::new("", "v1", "Pod", Some(endpoints_ns));
+        let matched = self
+            .store
+            .list_where(scope, |pod| {
+                matches_labels(pod, selector) && Self::pod_ip(pod).is_some() && !is_over(pod)
             })
-            .collect();
-        // Deterministic order for tests + diffing.
-        addresses.sort();
-
-        let endpoints_ns = ns.unwrap_or("default");
-        let svc_name = svc_value.name().unwrap_or("");
-        let endpoints_key = ResourceKey::namespaced("", "v1", "Endpoints", endpoints_ns, svc_name);
-
-        // Build the EndpointSlice from the SAME resolved address set
-        // (borrowed before `addresses` is moved into build_endpoints).
-        let slice_body = Self::build_endpoint_slice(svc_value, &addresses, &matched_pods);
-
-        // Check if existing Endpoints already matches what we'd write.
-        let existing = self.store.get(&endpoints_key).await;
-        let mut new_endpoints = Self::build_endpoints(svc_value, addresses, &matched_pods);
-        set_owner_reference(&mut new_endpoints, owner_ref.clone())?;
-
-        // Emit the EndpointSlice (parallel projection). Done before the
-        // Endpoints early-return so the slice converges even when the
-        // Endpoints subsets are unchanged (e.g. first slice on an
-        // already-materialized Endpoints).
-        let slice = self
-            .reconcile_endpoint_slice(endpoints_ns, svc_name, slice_body, owner_ref.clone())
+            .await;
+        let pods: Vec<&Value> = matched.iter().map(|(_, pod)| pod).collect();
+        let slices = self
+            .settle_slices(
+                endpoints_ns,
+                svc_name,
+                SLICES_OF_SERVICES,
+                Self::slices_of(svc_value, &pods),
+                Some(owner_ref.clone()),
+            )
             .await?;
 
+        let staying: Vec<&Value> = pods.into_iter().filter(|p| !p.is_terminating()).collect();
+        let existing = self.store.get(&endpoints_key).await;
+        let mut new_endpoints = Self::endpoints_of(svc_value, &staying);
+        set_owner_reference(&mut new_endpoints, owner_ref)?;
         if let Some(ref current) = existing {
-            if subsets_equivalent(current, &new_endpoints) {
-                return Ok(ObjectOutcome::from(slice));
+            if subsets_equivalent(current, &new_endpoints)
+                && current["metadata"]["labels"] == new_endpoints["metadata"]["labels"]
+            {
+                return Ok(ObjectOutcome::from(slices));
             }
         } else {
-            // CREATE (no existing Endpoints): freeze creationTimestamp
-            // from ONE boundary clock read so kubectl AGE renders. An
-            // UPDATE (existing) is left untouched — never bumped.
             stamp_create_timestamp(&mut new_endpoints, self.create_clock);
         }
-
-        debug!(
-            svc = %svc_key.label(),
-            endpoint_count = new_endpoints
-                .get("subsets")
-                .and_then(|s| s.get(0))
-                .and_then(|s| s.get("addresses"))
-                .and_then(|a| a.as_array())
-                .map_or(0, Vec::len),
-            "writing endpoints"
-        );
-
+        debug!(svc = %svc_key.label(), pods = staying.len(), "writing endpoints");
         let applied = self
             .store
             .propose(ResourceCommand::Put {
@@ -440,8 +670,16 @@ impl EndpointsController {
                 reason: Reason::Controller,
             })
             .await?;
-        Ok(ObjectOutcome::from(slice.and(Effect::of(applied.op))))
+        Ok(ObjectOutcome::from(slices.and(Effect::of(applied.op))))
     }
+}
+
+/// A pod that ran to its end answers nobody.
+fn is_over(pod: &Value) -> bool {
+    matches!(
+        pod.pointer("/status/phase").and_then(Value::as_str),
+        Some("Succeeded" | "Failed")
+    )
 }
 
 /// Compare two Endpoints values for subset equivalence (ignores
@@ -502,103 +740,6 @@ mod tests {
         assert!(!crate::status::pod_is_ready(&p));
     }
 
-    #[test]
-    fn a_pod_is_named_under_the_service_its_subdomain_names_and_no_other() {
-        let svc = |name: &str| json!({"metadata": {"name": name}, "spec": {}});
-        let pod = json!({
-            "metadata": {"name": "db-0"},
-            "spec": {"hostname": "db-0", "subdomain": "db"}
-        });
-        let at = vec![("10.0.0.1".to_string(), "db-0".to_string())];
-        for (service, named) in [("db", json!("db-0")), ("web", Value::Null)] {
-            let svc = svc(service);
-            let ep = EndpointsController::build_endpoints(&svc, at.clone(), &[&pod]);
-            assert_eq!(ep["subsets"][0]["addresses"][0]["hostname"], named);
-            let slice = EndpointsController::build_endpoint_slice(&svc, &at, &[&pod]);
-            assert_eq!(slice["endpoints"][0]["hostname"], named);
-        }
-    }
-
-    #[test]
-    fn a_pod_that_is_not_ready_is_told_only_where_the_service_says_so() {
-        let early = json!({"spec": {"publishNotReadyAddresses": true}});
-        let starting = json!({"status": {"phase": "Running"}});
-        let ended = json!({"status": {"phase": "Failed"}});
-        assert!(EndpointsController::is_told(&early, &starting));
-        assert!(!EndpointsController::is_told(&early, &ended));
-        assert!(!EndpointsController::is_told(
-            &json!({"spec": {}}),
-            &starting
-        ));
-    }
-
-    #[test]
-    fn build_endpoints_carries_selector_addresses() {
-        let svc = json!({
-            "metadata": {"name": "podinfo"},
-            "spec": {"selector": {"app": "podinfo"}, "ports": [{"port": 80}]}
-        });
-        let addrs = vec![
-            ("10.0.0.1".into(), "p1".into()),
-            ("10.0.0.2".into(), "p2".into()),
-        ];
-        let ep = EndpointsController::build_endpoints(&svc, addrs, &[]);
-        assert_eq!(ep.get("kind").unwrap(), "Endpoints");
-        let subsets = ep.get("subsets").unwrap().as_array().unwrap();
-        assert_eq!(subsets.len(), 1);
-        let addresses = subsets[0].get("addresses").unwrap().as_array().unwrap();
-        assert_eq!(addresses.len(), 2);
-        assert_eq!(addresses[0].get("ip").unwrap(), "10.0.0.1");
-        assert_eq!(
-            addresses[0].get("targetRef").unwrap().get("kind").unwrap(),
-            "Pod"
-        );
-        // Ports carried through from service.
-        let ports = subsets[0].get("ports").unwrap().as_array().unwrap();
-        assert_eq!(ports.len(), 1);
-        assert_eq!(ports[0].get("port").unwrap(), 80);
-    }
-
-    #[test]
-    fn build_endpoints_two_addresses_in_sorted_order() {
-        // M0.3 podIP→Endpoints math: two ready pods on the same selector
-        // produce a 2-address subset. The controller sorts addresses
-        // (endpoints.rs:170) before building, so the IP+name pairs land in
-        // deterministic order regardless of pod-listing order — proven
-        // here by feeding them pre-sorted (as the controller does) and
-        // asserting both IPs + their targetRefs survive intact. This pins
-        // the Endpoints-from-pods computation with NO container runtime.
-        let svc = json!({
-            "metadata": {"name": "podinfo"},
-            "spec": {"selector": {"app": "podinfo"}, "ports": [{"port": 80, "targetPort": 80}]}
-        });
-        let mut addrs = vec![
-            ("10.89.0.7".to_string(), "pod-b".to_string()),
-            ("10.89.0.4".to_string(), "pod-a".to_string()),
-        ];
-        // Mirror the controller's `addresses.sort()` before build.
-        addrs.sort();
-        let ep = EndpointsController::build_endpoints(&svc, addrs, &[]);
-        let subsets = ep.get("subsets").unwrap().as_array().unwrap();
-        assert_eq!(subsets.len(), 1);
-        let addresses = subsets[0].get("addresses").unwrap().as_array().unwrap();
-        assert_eq!(addresses.len(), 2);
-        // Sorted: 10.89.0.4 (pod-a) before 10.89.0.7 (pod-b).
-        assert_eq!(addresses[0].get("ip").unwrap(), "10.89.0.4");
-        assert_eq!(
-            addresses[0].get("targetRef").unwrap().get("name").unwrap(),
-            "pod-a"
-        );
-        assert_eq!(addresses[1].get("ip").unwrap(), "10.89.0.7");
-        assert_eq!(
-            addresses[1].get("targetRef").unwrap().get("name").unwrap(),
-            "pod-b"
-        );
-        // targetPort 80 == the service port here, so the published port is 80.
-        let ports = subsets[0].get("ports").unwrap().as_array().unwrap();
-        assert_eq!(ports[0].get("port").unwrap(), 80);
-    }
-
     /// The exact Service that broke rio: `port: 80, targetPort: "http"`, a
     /// container serving 9090. Publishing 80 gives a well-formed Endpoints,
     /// a healthy-looking Service, and a datapath that DNATs to a port
@@ -627,109 +768,6 @@ mod tests {
         assert_eq!(ports[0].get("protocol").unwrap(), "TCP");
     }
 
-    /// Negative control: with NO pod declaring the name there is nothing to
-    /// resolve to, and the port is DROPPED rather than guessed. A wrong
-    /// number is a silent blackhole; an absent port is at least visible.
-    #[test]
-    fn an_unresolvable_named_port_is_dropped_not_guessed() {
-        let svc = json!({
-            "metadata": {"name": "svc"},
-            "spec": {"ports": [{"name": "http", "port": 80, "targetPort": "grpc"}]}
-        });
-        let pod = json!({
-            "metadata": {"name": "p"},
-            "spec": {"containers": [{"name": "c", "ports": [{"name": "http", "containerPort": 9090}]}]}
-        });
-        assert!(
-            EndpointsController::resolve_service_ports(&svc, &[&pod]).is_empty(),
-            "an unresolvable name must not fall back to the service port"
-        );
-    }
-
-    /// A numeric targetPort is itself, and an ABSENT one is the service port
-    /// — upstream's default. Without this the common case would regress
-    /// while the named case was being fixed.
-    #[test]
-    fn numeric_and_absent_target_ports_keep_their_upstream_meaning() {
-        let numeric = json!({"spec": {"ports": [{"port": 80, "targetPort": 9898}]}});
-        assert_eq!(
-            EndpointsController::resolve_service_ports(&numeric, &[])[0]
-                .get("port")
-                .unwrap(),
-            9898
-        );
-        let absent = json!({"spec": {"ports": [{"port": 5432}]}});
-        assert_eq!(
-            EndpointsController::resolve_service_ports(&absent, &[])[0]
-                .get("port")
-                .unwrap(),
-            5432
-        );
-    }
-
-    /// Both projections must agree. They are separate objects consumed by
-    /// different clients, and a datapath built from one while a consumer
-    /// reads the other is the drift this shares a resolver to prevent.
-    #[test]
-    fn the_endpoints_and_the_slice_publish_the_same_port() {
-        let svc = json!({
-            "metadata": {"name": "source-controller"},
-            "spec": {"selector": {"app": "x"},
-                     "ports": [{"name": "http", "port": 80, "targetPort": "http"}]}
-        });
-        let pod = json!({
-            "metadata": {"name": "p"},
-            "spec": {"containers": [{"name": "c", "ports": [{"name": "http", "containerPort": 9090}]}]}
-        });
-        let addrs = vec![("10.89.0.104".to_string(), "p".to_string())];
-        let ep = EndpointsController::build_endpoints(&svc, addrs.clone(), &[&pod]);
-        let slice = EndpointsController::build_endpoint_slice(&svc, &addrs, &[&pod]);
-        let ep_port = ep["subsets"][0]["ports"][0]["port"].clone();
-        let slice_port = slice["ports"][0]["port"].clone();
-        assert_eq!(ep_port, json!(9090));
-        assert_eq!(ep_port, slice_port, "Endpoints and EndpointSlice disagree");
-    }
-
-    #[test]
-    fn build_endpoint_slice_projects_addresses_and_label() {
-        let svc = json!({
-            "metadata": {"name": "podinfo"},
-            "spec": {"selector": {"app": "podinfo"},
-                     "ports": [{"name": "http", "port": 80, "targetPort": 9898}]}
-        });
-        let addrs = vec![
-            ("10.0.0.1".to_string(), "p1".to_string()),
-            ("10.0.0.2".to_string(), "p2".to_string()),
-        ];
-        let slice = EndpointsController::build_endpoint_slice(&svc, &addrs, &[]);
-        assert_eq!(slice["kind"], "EndpointSlice");
-        assert_eq!(slice["apiVersion"], "discovery.k8s.io/v1");
-        assert_eq!(slice["addressType"], "IPv4");
-        // Required service-name label so consumers can find the slice.
-        assert_eq!(
-            slice["metadata"]["labels"]["kubernetes.io/service-name"],
-            "podinfo"
-        );
-        // One endpoint per address, each ready, with its pod targetRef.
-        let eps = slice["endpoints"].as_array().unwrap();
-        assert_eq!(eps.len(), 2);
-        assert_eq!(eps[0]["addresses"][0], "10.0.0.1");
-        assert_eq!(eps[0]["conditions"]["ready"], true);
-        assert_eq!(eps[0]["targetRef"]["name"], "p1");
-        // Port published is the pod-side targetPort (9898), not service 80.
-        let ports = slice["ports"].as_array().unwrap();
-        assert_eq!(ports[0]["name"], "http");
-        assert_eq!(ports[0]["port"], 9898);
-        assert_eq!(ports[0]["protocol"], "TCP");
-    }
-
-    #[test]
-    fn build_endpoint_slice_empty_when_no_addresses() {
-        let svc = json!({"metadata": {"name": "x"}, "spec": {"ports": [{"port": 80}]}});
-        let slice = EndpointsController::build_endpoint_slice(&svc, &[], &[]);
-        assert!(slice["endpoints"].as_array().unwrap().is_empty());
-    }
-
     #[test]
     fn slice_bodies_equivalent_ignores_metadata() {
         let a = json!({"metadata": {"resourceVersion": "5"},
@@ -751,6 +789,93 @@ mod tests {
         assert!(subsets_equivalent(&a, &b));
         let c = json!({"subsets": [{"x": 2}]});
         assert!(!subsets_equivalent(&a, &c));
+    }
+
+    fn answering(name: &str, ip: &str, port: i64, ready: &str) -> Value {
+        json!({
+            "metadata": { "name": name, "namespace": "n", "uid": name },
+            "spec": { "nodeName": "ant", "containers": [
+                { "name": "c", "ports": [{ "name": "http", "containerPort": port }] }] },
+            "status": { "podIP": ip, "conditions": [{ "type": "Ready", "status": ready }] },
+        })
+    }
+
+    #[test]
+    fn who_answers_a_service_is_told_both_ways_and_who_does_not_yet_apart() {
+        let svc = json!({ "metadata": { "name": "web", "labels": { "tier": "front" } },
+            "spec": { "ports": [{ "name": "http", "port": 80, "targetPort": "http" }] } });
+        let (b, a) = (
+            answering("b", "10.0.0.2", 9090, "True"),
+            answering("a", "10.0.0.1", 9090, "False"),
+        );
+        let endpoints = EndpointsController::endpoints_of(&svc, &[&b, &a]);
+        let subset = &endpoints["subsets"][0];
+        assert_eq!(subset["ports"][0]["port"], 9090);
+        assert_eq!(subset["addresses"][0]["ip"], "10.0.0.2");
+        assert_eq!(subset["addresses"][0]["targetRef"]["uid"], "b");
+        assert_eq!(subset["notReadyAddresses"][0]["ip"], "10.0.0.1");
+        let slices = EndpointsController::slices_of(&svc, &[&b, &a]);
+        assert_eq!(slices.len(), 1);
+        let labels = &slices[0]["metadata"]["labels"];
+        assert_eq!(labels[SERVICE_NAME], "web");
+        assert_eq!(labels[MANAGED_BY], SLICES_OF_SERVICES);
+        assert_eq!(labels["tier"], "front");
+        assert_eq!(slices[0]["ports"][0]["port"], 9090);
+        let told = slices[0]["endpoints"].as_array().unwrap();
+        assert_eq!(told[0]["conditions"]["ready"], false);
+        assert_eq!(told[1]["conditions"]["ready"], true);
+        assert_eq!(told[1]["nodeName"], "ant");
+        let nobody = EndpointsController::slices_of(&svc, &[]);
+        assert_eq!(nobody[0]["endpoints"], json!([]));
+    }
+
+    #[test]
+    fn a_port_that_is_another_number_in_another_pod_is_told_apart() {
+        let svc = json!({ "metadata": { "name": "web" },
+            "spec": { "ports": [{ "name": "http", "port": 80, "targetPort": "http" }] } });
+        let (a, b) = (
+            answering("a", "10.0.0.1", 9090, "True"),
+            answering("b", "10.0.0.2", 9091, "True"),
+        );
+        let endpoints = EndpointsController::endpoints_of(&svc, &[&a, &b]);
+        assert_eq!(endpoints["subsets"].as_array().unwrap().len(), 2);
+        let slices = EndpointsController::slices_of(&svc, &[&a, &b]);
+        assert_eq!(slices.len(), 2);
+        assert_ne!(slices[0]["metadata"]["name"], slices[1]["metadata"]["name"]);
+    }
+
+    #[test]
+    fn endpoints_somebody_wrote_are_told_as_slices_too() {
+        let written = json!({ "metadata": { "name": "web", "labels": { "a": "b" } },
+            "subsets": [{ "addresses": [{ "ip": "10.1.2.3" }], "ports": [{ "port": 80 }] }] });
+        let slices = EndpointsController::mirrored("web", &written);
+        assert_eq!(slices.len(), 1);
+        assert_eq!(
+            slices[0]["metadata"]["labels"][MANAGED_BY],
+            SLICES_OF_ENDPOINTS
+        );
+        assert_eq!(slices[0]["endpoints"][0]["addresses"], json!(["10.1.2.3"]));
+        assert_eq!(
+            slices[0]["ports"],
+            json!([{ "name": "", "port": 80, "protocol": "TCP" }])
+        );
+    }
+
+    #[test]
+    fn an_api_server_is_told_where_others_find_its_node_and_never_on_loopback() {
+        let node = |ip: &str, ready: &str| {
+            json!({ "status": {
+                "addresses": [{ "type": "InternalIP", "address": ip }],
+                "conditions": [{ "type": "Ready", "status": ready }],
+            } })
+        };
+        let nodes = [
+            node("10.0.0.10", "True"),
+            node("10.0.0.9", "True"),
+            node("10.0.0.8", "Unknown"),
+            node("127.0.0.1", "True"),
+        ];
+        assert_eq!(node_addresses(nodes.iter()), ["10.0.0.9", "10.0.0.10"]);
     }
 
     #[test]

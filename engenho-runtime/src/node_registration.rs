@@ -222,7 +222,9 @@ impl KubeletEndpointFields {
         let internal = if bound.ip().is_unspecified() {
             crate::runtime::advertised_ip(advertise_address).or(member_ip)
         } else if bound.ip().is_loopback() {
-            member_ip.or(Some(bound.ip()))
+            member_ip
+                .or_else(|| crate::runtime::advertised_ip(advertise_address))
+                .or(Some(bound.ip()))
         } else {
             Some(bound.ip())
         };
@@ -677,7 +679,9 @@ mod registration_tests {
     use engenho_store::{InProcessRouter, ResourceValue, StoreMesh, default_config};
     use serde_json::json;
 
-    use super::{HostOwned, Registered, node_key, register_node};
+    use super::{
+        HostOwned, KubeletEndpointFields, NodeAddressType, Registered, node_key, register_node,
+    };
 
     const NODE: &str = "ryn";
 
@@ -943,6 +947,17 @@ mod registration_tests {
             Some("10.0.0.8:10250")
         );
         assert_eq!(n["status"]["addresses"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn a_kubelet_on_loopback_is_on_a_node_found_where_it_is_advertised() {
+        let bound = "127.0.0.1:10250".parse().unwrap();
+        let at = |advertise| KubeletEndpointFields::derive(NODE, bound, advertise, None).addresses;
+        assert_eq!(
+            at("10.0.0.7")[0],
+            (NodeAddressType::InternalIp, "10.0.0.7".to_string())
+        );
+        assert_eq!(at("")[0].1, "127.0.0.1");
     }
 
     #[test]

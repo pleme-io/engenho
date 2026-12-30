@@ -68,10 +68,12 @@ use tokio::sync::Mutex;
 use crate::controller::{Controller, ReconcileOutcome, ReconcileReport};
 use crate::effect::Effect;
 use crate::error::ControllerError;
+use crate::node_port::wants_node_ports;
 use crate::reads::{DeclaresReads, Reads, gvk};
+use serde_json::{Value, json};
 
 /// A single routing entry — one ClusterIP:port → set of pod backends.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ServiceRoute {
     /// `namespace/name` identifier — stable across edits.
     pub service_id: String,
@@ -81,10 +83,20 @@ pub struct ServiceRoute {
     pub ports: Vec<PortMap>,
     /// Sorted set of backend Pod IPs ready to receive traffic.
     pub endpoints: BTreeSet<String>,
+    /// For how many seconds a client keeps the pod it was given; `None` picks
+    /// one anew each time.
+    #[serde(default)]
+    pub affinity: Option<u64>,
+    /// The other addresses the Service is asked at.
+    #[serde(default)]
+    pub external_ips: Vec<String>,
 }
 
+/// The label that says which Service a slice is of.
+const SERVICE_NAME: &str = "kubernetes.io/service-name";
+
 /// Per-port service-to-pod mapping.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PortMap {
     /// Operator-facing port name (e.g. "http").
     pub name: String,
@@ -94,6 +106,27 @@ pub struct PortMap {
     pub target_port: u16,
     /// Protocol; defaults to "TCP".
     pub protocol: String,
+    /// The port every machine answers it on.
+    #[serde(default)]
+    pub node_port: Option<u16>,
+    /// Who answers this port, where that is known for each port by itself;
+    /// `None` is every endpoint of the route at `target_port`.
+    #[serde(default)]
+    pub to: Option<BTreeSet<(String, u16)>>,
+}
+
+impl PortMap {
+    /// Who answers this port of `route`.
+    #[must_use]
+    pub fn answered_by(&self, route: &ServiceRoute) -> BTreeSet<(String, u16)> {
+        self.to.clone().unwrap_or_else(|| {
+            route
+                .endpoints
+                .iter()
+                .map(|ip| (ip.clone(), self.target_port))
+                .collect()
+        })
+    }
 }
 
 /// Errors a `ServiceRouter` backend may return.
@@ -394,11 +427,25 @@ impl IptablesRouter {
         chain_name("KUBE-SVC", &Self::port_key(route, port))
     }
 
-    fn sep_chain(route: &ServiceRoute, port: &PortMap, pod_ip: &str) -> String {
+    /// The chain of what comes from outside: it is given this machine's
+    /// address on the way, so that the answer comes back through it.
+    fn ext_chain(route: &ServiceRoute, port: &PortMap) -> String {
+        chain_name("KUBE-EXT", &Self::port_key(route, port))
+    }
+
+    fn sep_chain(route: &ServiceRoute, port: &PortMap, to: &(String, u16)) -> String {
         let mut key = Self::port_key(route, port);
         key.push('/');
-        key.push_str(pod_ip);
+        key.push_str(&to.0);
+        if to.1 != port.target_port {
+            key.push(':');
+            key.push_str(&to.1.to_string());
+        }
         chain_name("KUBE-SEP", &key)
+    }
+
+    fn is_asked_from_outside(route: &ServiceRoute, port: &PortMap) -> bool {
+        port.node_port.is_some() || !route.external_ips.is_empty()
     }
 
     /// Every chain `route` owns: one `KUBE-SVC` per port and one
@@ -408,8 +455,11 @@ impl IptablesRouter {
         let mut out = BTreeSet::new();
         for port in &route.ports {
             out.insert(Self::svc_chain(route, port));
-            for pod_ip in &route.endpoints {
-                out.insert(Self::sep_chain(route, port, pod_ip));
+            if Self::is_asked_from_outside(route, port) {
+                out.insert(Self::ext_chain(route, port));
+            }
+            for to in &port.answered_by(route) {
+                out.insert(Self::sep_chain(route, port, to));
             }
         }
         out
@@ -443,15 +493,49 @@ impl IptablesRouter {
                     port.service_port,
                     &chain_svc,
                 );
-                for (i, pod_ip) in route.endpoints.iter().enumerate() {
-                    let chain_ep = Self::sep_chain(route, port, pod_ip);
+                if Self::is_asked_from_outside(route, port) {
+                    let chain_ext = Self::ext_chain(route, port);
+                    script.chain(&chain_ext);
+                    kept.insert(chain_ext.clone());
+                    script.mark_all(&chain_ext, Self::TO_ITSELF);
+                    script.jump(&chain_ext, &chain_svc);
+                    for ip in &route.external_ips {
+                        script.jump_to_service_chain(ip, &proto, port.service_port, &chain_ext);
+                    }
+                }
+                let answers = port.answered_by(route);
+                // A rule may name a chain only once it is declared, and one
+                // that does not takes the whole script down with it.
+                for to in &answers {
+                    let chain_ep = Self::sep_chain(route, port, to);
                     script.chain(&chain_ep);
-                    kept.insert(chain_ep.clone());
-                    let remaining = route.endpoints.len() - i;
+                    kept.insert(chain_ep);
+                }
+                if let Some(seconds) = route.affinity {
+                    for to in &answers {
+                        let chain_ep = Self::sep_chain(route, port, to);
+                        script.jump_when_seen(&chain_svc, seconds, &chain_ep);
+                    }
+                }
+                for (i, to) in answers.iter().enumerate() {
+                    let chain_ep = Self::sep_chain(route, port, to);
+                    let remaining = answers.len() - i;
                     let probability = 1.0 / (remaining as f64);
                     script.statistic_jump(&chain_svc, probability, &chain_ep);
-                    script.mark_from(&chain_ep, pod_ip, Self::TO_ITSELF);
-                    script.dnat(&chain_ep, &proto, pod_ip, port.target_port);
+                    script.mark_from(&chain_ep, &to.0, Self::TO_ITSELF);
+                    if route.affinity.is_some() {
+                        script.see(&chain_ep, &proto);
+                    }
+                    script.dnat(&chain_ep, &proto, &to.0, to.1);
+                }
+            }
+        }
+        for route in desired.values() {
+            for port in &route.ports {
+                if let Some(node_port) = port.node_port {
+                    let chain_ext = Self::ext_chain(route, port);
+                    let proto = port.protocol.to_lowercase();
+                    script.jump_on_this_machine(&proto, node_port, &chain_ext);
                 }
             }
         }
@@ -1020,11 +1104,24 @@ impl ServiceRoutingController {
                             .and_then(|n| n.as_str())
                             .unwrap_or("TCP")
                             .to_string();
+                        let node_port = wants_node_ports(
+                            service
+                                .pointer("/spec/type")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default(),
+                        )
+                        .then(|| p.get("nodePort").and_then(Value::as_u64))
+                        .flatten()
+                        .and_then(|n| u16::try_from(n).ok())
+                        .filter(|n| *n != 0);
                         Some(PortMap {
                             name,
                             service_port,
                             target_port,
                             protocol,
+                            node_port,
+                            to: None,
+                            ..PortMap::default()
                         })
                     })
                     .collect::<Vec<_>>()
@@ -1053,7 +1150,53 @@ impl ServiceRoutingController {
             cluster_ip,
             ports,
             endpoints: endpoints_set,
+            affinity: affinity_of(service),
+            external_ips: external_ips_of(service),
+            ..ServiceRoute::default()
         })
+    }
+
+    /// The route of a Service that has slices, which say for each port of
+    /// their own who answers it.
+    fn build_route_of_slices(
+        service: &Value,
+        slices: &[&Value],
+        service_id: &str,
+    ) -> Option<ServiceRoute> {
+        let bare = json!({ "spec": service["spec"] });
+        let mut route = Self::build_route(&bare, None, service_id)?;
+        route.ports = service["spec"]["ports"]
+            .as_array()?
+            .iter()
+            .filter_map(|p| {
+                let name = p["name"].as_str().unwrap_or_default();
+                let port = |v: &Value| v.as_u64().and_then(|n| u16::try_from(n).ok());
+                let service_port = port(&p["port"])?;
+                let to = answers(slices, name);
+                Some(PortMap {
+                    name: if name.is_empty() { "default" } else { name }.to_string(),
+                    service_port,
+                    target_port: port(&p["targetPort"]).unwrap_or(service_port),
+                    protocol: p["protocol"].as_str().unwrap_or("TCP").to_string(),
+                    node_port: wants_node_ports(
+                        service["spec"]["type"].as_str().unwrap_or_default(),
+                    )
+                    .then(|| port(&p["nodePort"]))
+                    .flatten()
+                    .filter(|n| *n != 0),
+                    to: Some(to),
+                    ..PortMap::default()
+                })
+            })
+            .collect();
+        route.endpoints = route
+            .ports
+            .iter()
+            .filter_map(|p| p.to.as_ref())
+            .flatten()
+            .map(|(ip, _)| ip.clone())
+            .collect();
+        Some(route)
     }
 
     /// The pod-side port a Service port DNATs to.
@@ -1097,12 +1240,80 @@ impl ServiceRoutingController {
     }
 }
 
-/// The Services it routes and the Endpoints that back them. It reads no
-/// `EndpointSlice`: the hand list this replaced woke it on those too, for
-/// nothing.
+/// Who answers the port `name` of a Service: every endpoint that is ready, or,
+/// when none is, those that still serve while they end.
+fn answers(slices: &[&Value], name: &str) -> BTreeSet<(String, u16)> {
+    let of = |wanted: fn(&Value) -> bool| -> BTreeSet<(String, u16)> {
+        slices
+            .iter()
+            .filter(|slice| slice["addressType"] != "IPv6" && slice["addressType"] != "FQDN")
+            .filter_map(|slice| {
+                let port = slice["ports"]
+                    .as_array()?
+                    .iter()
+                    .find(|p| p["name"].as_str().unwrap_or_default() == name)?["port"]
+                    .as_u64()
+                    .and_then(|n| u16::try_from(n).ok())?;
+                let ready = slice["endpoints"]
+                    .as_array()?
+                    .iter()
+                    .filter(move |e| wanted(e));
+                Some(
+                    ready
+                        .filter_map(|e| e["addresses"].as_array())
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .filter(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
+                        .map(move |ip| (ip.to_string(), port))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .flatten()
+            .collect()
+    };
+    let ready = of(|e| e["conditions"]["ready"] != false);
+    if ready.is_empty() {
+        of(|e| e["conditions"]["serving"] == true && e["conditions"]["terminating"] == true)
+    } else {
+        ready
+    }
+}
+
+/// For how many seconds a client is sent to the pod it was sent to before.
+fn affinity_of(service: &Value) -> Option<u64> {
+    (service["spec"]["sessionAffinity"] == "ClientIP").then(|| {
+        service["spec"]["sessionAffinityConfig"]["clientIP"]["timeoutSeconds"]
+            .as_u64()
+            .unwrap_or(10_800)
+    })
+}
+
+fn external_ips_of(service: &Value) -> Vec<String> {
+    let balanced = service["status"]["loadBalancer"]["ingress"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|at| at["ip"].as_str());
+    service["spec"]["externalIPs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(balanced)
+        .filter(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
+        .map(String::from)
+        .collect()
+}
+
+/// The Services it routes, the slices that say who answers them, and the
+/// Endpoints of a Service that has no slice.
 impl DeclaresReads for ServiceRoutingController {
     fn reads(&self) -> Reads {
-        Reads::of(&[gvk("", "v1", "Service"), gvk("", "v1", "Endpoints")])
+        Reads::of(&[
+            gvk("", "v1", "Service"),
+            gvk("", "v1", "Endpoints"),
+            gvk("discovery.k8s.io", "v1", "EndpointSlice"),
+        ])
     }
 }
 
@@ -1131,6 +1342,23 @@ impl Controller for ServiceRoutingController {
             })
             .collect();
 
+        let slices = self
+            .store
+            .list(
+                "discovery.k8s.io",
+                "v1",
+                "EndpointSlice",
+                self.namespace.as_deref(),
+            )
+            .await;
+        let mut slices_by_id: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+        for (key, slice) in &slices {
+            if let Some(name) = slice["metadata"]["labels"][SERVICE_NAME].as_str() {
+                let id = Self::service_id(key.namespace.as_deref().unwrap_or("default"), name);
+                slices_by_id.entry(id).or_default().push(slice);
+            }
+        }
+
         let mut report = ReconcileReport::default();
         report.objects_examined = services.len();
 
@@ -1138,9 +1366,14 @@ impl Controller for ServiceRoutingController {
             .into_iter()
             .filter_map(|(k, svc)| {
                 let id = Self::service_id(k.namespace.as_deref().unwrap_or("default"), &k.name);
-                let own = self.own_endpoints(&id);
-                let eps = endpoints_by_id.get(&id).or(own.as_ref());
-                Self::build_route(&svc, eps, &id).map(|r| (id, r))
+                let route = match slices_by_id.get(&id) {
+                    Some(slices) => Self::build_route_of_slices(&svc, slices, &id),
+                    None => {
+                        let own = self.own_endpoints(&id);
+                        Self::build_route(&svc, endpoints_by_id.get(&id).or(own.as_ref()), &id)
+                    }
+                };
+                route.map(|r| (id, r))
             })
             .collect();
 
@@ -1274,6 +1507,7 @@ mod tests {
             cluster_ip: "10.0.0.1".into(),
             ports: vec![],
             endpoints: BTreeSet::new(),
+            ..ServiceRoute::default()
         };
         router.upsert(&route).await.unwrap();
         assert_eq!(router.route_count().await, 1);
@@ -1289,6 +1523,7 @@ mod tests {
             cluster_ip: "x".into(),
             ports: vec![],
             endpoints: BTreeSet::new(),
+            ..ServiceRoute::default()
         };
         let err = router.upsert(&route).await.unwrap_err();
         assert_eq!(err.kind(), "invalid_route");
@@ -1302,6 +1537,7 @@ mod tests {
             cluster_ip: "10.0.0.1".into(),
             ports: vec![],
             endpoints: BTreeSet::new(),
+            ..ServiceRoute::default()
         };
         router.upsert(&route).await.unwrap();
         router.remove("x").await.unwrap();
@@ -1316,6 +1552,7 @@ mod tests {
             cluster_ip: "10.0.0.1".into(),
             ports: vec![],
             endpoints: BTreeSet::new(),
+            ..ServiceRoute::default()
         };
         router.upsert(&route).await.unwrap();
         let list = router.list().await.unwrap();
@@ -1342,10 +1579,12 @@ mod tests {
                 service_port: 80,
                 target_port: 9898,
                 protocol: "TCP".into(),
+                ..PortMap::default()
             }],
             endpoints: ["10.42.0.1".to_string(), "10.42.0.2".to_string()]
                 .into_iter()
                 .collect(),
+            ..ServiceRoute::default()
         };
         let script = IpvsRouter::render_script(&route);
         assert!(script.contains("-A -t 10.96.5.1:80 -s rr"));
@@ -1363,8 +1602,10 @@ mod tests {
                 service_port: 53,
                 target_port: 53,
                 protocol: "UDP".into(),
+                ..PortMap::default()
             }],
             endpoints: ["10.42.0.5".to_string()].into_iter().collect(),
+            ..ServiceRoute::default()
         };
         let script = IpvsRouter::render_script(&route);
         assert!(script.contains("-A -u 10.96.0.10:53"));
@@ -1390,6 +1631,7 @@ mod tests {
             cluster_ip: "10.0.0.1".into(),
             ports: vec![],
             endpoints: BTreeSet::new(),
+            ..ServiceRoute::default()
         };
         let err = r.upsert(&route).await.unwrap_err();
         assert_eq!(err.kind(), "invalid_route");
@@ -1406,10 +1648,38 @@ mod tests {
                     service_port: *service_port,
                     target_port: *target_port,
                     protocol: "TCP".into(),
+                    ..PortMap::default()
                 })
                 .collect(),
             endpoints: endpoints.iter().map(|e| (*e).to_string()).collect(),
+            ..ServiceRoute::default()
         }
+    }
+
+    #[test]
+    fn a_rule_never_names_a_chain_before_it_is_declared() {
+        let mut held = route(
+            "ns/a",
+            "10.96.0.9",
+            &[(80, 8080)],
+            &["10.0.0.1", "10.0.0.2"],
+        );
+        held.affinity = Some(60);
+        held.external_ips = vec!["192.0.2.1".into()];
+        held.ports[0].node_port = Some(30001);
+        let desired = BTreeMap::from([("ns/a".to_string(), held)]);
+        let script = IptablesRouter::render_sync_script(&desired, &BTreeMap::new());
+        let mut declared = BTreeSet::new();
+        for line in script.lines() {
+            if let Some(chain) = line.strip_prefix(':') {
+                declared.insert(chain.split(' ').next().unwrap().to_string());
+            }
+            let target = line.split(' ').skip_while(|word| *word != "-j").nth(1);
+            if let Some(chain) = target.filter(|t| t.starts_with("KUBE-")) {
+                assert!(declared.contains(chain), "{line}\n{script}");
+            }
+        }
+        assert!(script.contains("--rcheck"), "{script}");
     }
 
     #[test]
@@ -1542,10 +1812,12 @@ mod tests {
                 service_port: 80,
                 target_port: 9898,
                 protocol: "TCP".into(),
+                ..PortMap::default()
             }],
             endpoints: ["10.42.0.1".to_string(), "10.42.0.2".to_string()]
                 .into_iter()
                 .collect(),
+            ..ServiceRoute::default()
         };
         let script = IptablesRouter::render_script(&route);
         assert!(script.starts_with("*nat\n"));
@@ -1649,6 +1921,7 @@ mod tests {
             cluster_ip: "10.0.0.1".into(),
             ports: vec![],
             endpoints: BTreeSet::new(),
+            ..ServiceRoute::default()
         };
         let err = r.upsert(&route).await.unwrap_err();
         assert_eq!(err.kind(), "invalid_route");

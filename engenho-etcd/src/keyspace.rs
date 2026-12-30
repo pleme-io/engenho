@@ -872,7 +872,7 @@ mod parse_tests {
     /// appearing is a failure, and a listed kind that starts resolving is
     /// also a failure — the list must be tightened rather than left to rot.
     /// This is the `engenho-diff` xfail discipline applied at unit scale.
-    const UNSERVED_SEGMENTS: &[&str] = &["servicecidrs"];
+    const UNSERVED_SEGMENTS: &[&str] = &[];
 
     #[test]
     fn every_oracle_key_parses_except_the_declared_unserved_kinds() {
