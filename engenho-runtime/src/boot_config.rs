@@ -191,7 +191,7 @@ impl Names {
 }
 
 /// Which addresses pods get.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct PodAddresses {
     /// What every node's range is cut from; none, and no node has one.
     pub(crate) all: Option<engenho_cni::Cidr>,
