@@ -160,6 +160,30 @@ impl KernelFilter {
     }
 }
 
+const FROM_BRIDGES: &str = "/proc/sys/net/bridge/bridge-nf-call-iptables";
+const BRIDGE: &str = "/sys/class/net/engenho0/bridge";
+
+/// Two pods on one bridge reach each other without the filter being asked,
+/// unless the kernel is told to ask it.
+async fn bridge_is_seen(bridge: &str, switch: &str) -> Result<(), WallError> {
+    if tokio::fs::metadata(bridge).await.is_err() {
+        return Ok(());
+    }
+    let seen = tokio::fs::read_to_string(switch)
+        .await
+        .is_ok_and(|now| now.trim() == "1");
+    if seen
+        || (tokio::fs::metadata(switch).await.is_ok()
+            && tokio::fs::write(switch, "1").await.is_ok())
+    {
+        return Ok(());
+    }
+    Err(WallError(
+        "pods share the bridge engenho0, and the kernel does not show the filter what passes on it: load br_netfilter"
+            .into(),
+    ))
+}
+
 /// How many seconds to wait for whoever else writes rules.
 const WAIT: &str = "5";
 
@@ -214,6 +238,7 @@ impl PacketFilter for KernelFilter {
             Self::restore(&gone).await?;
             return Ok(true);
         };
+        bridge_is_seen(BRIDGE, FROM_BRIDGES).await?;
         let (script, stamp) = script(rules, &held);
         let written = held.stamp.as_ref() != Some(&stamp);
         if written {
@@ -267,6 +292,8 @@ pub struct Holds {
     pub every: bool,
     /// What the addresses of pods are cut from.
     pub range: Cidr,
+    /// Where the names of the system are answered.
+    pub names: Option<Ipv4Addr>,
 }
 
 /// Holds the pods of this node to the network policies of the system.
@@ -425,6 +452,7 @@ impl PolicyWalls {
                 node: &self.node,
                 range: holds.range,
                 every: holds.every,
+                names: holds.names,
             },
             &told,
         );
@@ -525,12 +553,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nothing_is_called_held_while_a_bridge_goes_unseen() {
+        let dir = std::env::temp_dir()
+            .join(["engenho-bridge-", &std::process::id().to_string()].concat());
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let at = |name: &str| dir.join(name).display().to_string();
+        let (bridge, switch) = (at("bridge"), at("switch"));
+        assert!(bridge_is_seen(&bridge, &switch).await.is_ok(), "no bridge");
+        std::fs::write(&bridge, "").expect("written");
+        assert!(bridge_is_seen(&bridge, &switch).await.is_err());
+        std::fs::write(&switch, "0\n").expect("written");
+        assert!(bridge_is_seen(&bridge, &switch).await.is_ok());
+        assert_eq!(std::fs::read_to_string(&switch).expect("read"), "1");
+        std::fs::remove_dir_all(&dir).expect("taken away");
+    }
+
+    #[tokio::test]
     async fn a_pod_is_not_let_start_while_its_rules_cannot_be_known() {
         let filter = Arc::new(KnownFilter::default());
         let walls = |holds| PolicyWalls::new("here".into(), holds, filter.clone());
         let holds = Holds {
             every: false,
             range: Cidr::parse("10.0.0.0/8").expect("a range"),
+            names: None,
         };
         let at = Ipv4Addr::new(10, 0, 0, 1);
         assert!(walls(Some(holds)).hold("a", at).await.is_err());

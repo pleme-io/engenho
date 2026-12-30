@@ -301,8 +301,8 @@ impl BootConfig {
             native_pods,
             pod_link,
             cni_plugins,
-            policy,
-            policy_covers,
+            policy: _,
+            policy_covers: _,
             pod_names,
             dns,
             dns_listen_addr,
@@ -481,7 +481,7 @@ impl BootConfig {
                 plugins: cni_plugins.clone(),
                 told_names: *pod_names == engenho_config::PodNames::System,
                 own: engenho_controllers::pod_network::OwnRange::default(),
-                walls: walls(node_name, pod_cidr, *policy, *policy_covers),
+                walls: walls(networking, node_name),
             },
             names: match dns {
                 engenho_config::DnsMode::On => true,
@@ -510,21 +510,32 @@ impl BootConfig {
 
 /// What holds this node's pods to the network policies.
 fn walls(
+    networking: &NetworkingConfig,
     node_name: &str,
-    pod_cidr: &str,
-    policy: engenho_config::PolicyMode,
-    covers: engenho_config::PolicyCovers,
 ) -> std::sync::Arc<engenho_controllers::policy_walls::PolicyWalls> {
     use engenho_controllers::policy_walls::{Holds, KernelFilter, PolicyWalls};
 
-    let range = match policy {
+    let range = match networking.policy {
         engenho_config::PolicyMode::Computed => None,
-        engenho_config::PolicyMode::Enforce => engenho_cni::Cidr::parse(pod_cidr).ok(),
+        engenho_config::PolicyMode::Enforce => engenho_cni::Cidr::parse(&networking.pod_cidr).ok(),
     };
-    let every = covers == engenho_config::PolicyCovers::All;
+    let every = networking.policy_covers == engenho_config::PolicyCovers::All;
+    let names = (networking.dns != engenho_config::DnsMode::Off)
+        .then(|| {
+            networking
+                .dns_listen_addr
+                .parse::<std::net::SocketAddrV4>()
+                .ok()
+        })
+        .flatten()
+        .map(|at| *at.ip());
     std::sync::Arc::new(PolicyWalls::new(
         node_name.to_owned(),
-        range.map(|range| Holds { every, range }),
+        range.map(|range| Holds {
+            every,
+            range,
+            names,
+        }),
         std::sync::Arc::new(KernelFilter),
     ))
 }

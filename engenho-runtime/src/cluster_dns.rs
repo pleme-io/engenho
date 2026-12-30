@@ -647,6 +647,7 @@ mod tests {
             "here".into(),
             range.map(|range| Holds {
                 every: false,
+                names: None,
                 range: Cidr::parse(range).expect("a range"),
             }),
             Arc::new(KnownFilter::default()),

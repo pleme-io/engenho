@@ -121,6 +121,20 @@ pub struct Scope<'a> {
     pub range: Cidr,
     /// A pod no policy selects is shut too.
     pub every: bool,
+    /// Where the names of the system are answered, which no pod does. A policy
+    /// finds it as it finds the pods that do so elsewhere: `k8s-app: kube-dns`
+    /// in `kube-system`.
+    pub names: Option<Ipv4Addr>,
+}
+
+fn who_answers_names() -> Value {
+    serde_json::json!({
+        "metadata": {"namespace": "kube-system", "labels": {"k8s-app": "kube-dns"}},
+        "spec": {"containers": [{"ports": [
+            {"name": "dns", "containerPort": 53, "protocol": "UDP"},
+            {"name": "dns-tcp", "containerPort": 53, "protocol": "TCP"}
+        ]}]}
+    })
 }
 
 /// The objects the rules come from.
@@ -396,10 +410,17 @@ pub fn rules_of(
     scope: Scope<'_>,
     told: &BTreeMap<String, Ipv4Addr>,
 ) -> NodeRules {
+    let answers = who_answers_names();
     let pods: Vec<Pod<'_>> = objects
         .pods
         .iter()
         .filter_map(|pod| Pod::read(pod, scope.range, told))
+        .chain(scope.names.map(|address| Pod {
+            object: &answers,
+            namespace: namespace_of(&answers),
+            labels: labels_of(&answers),
+            address,
+        }))
         .collect();
     let namespaces: BTreeMap<&str, Labels> = objects
         .namespaces
@@ -462,6 +483,7 @@ mod tests {
             node: "here",
             range: cidr("10.0.0.0/24"),
             every,
+            names: None,
         }
     }
 
@@ -602,6 +624,42 @@ mod tests {
         let one = rules_of(&objects, here(false), &BTreeMap::new());
         assert_eq!(one[&first], shut);
         assert_eq!(one[&Ipv4Addr::new(10, 0, 0, 2)], PodRules::default());
+    }
+
+    #[test]
+    fn a_policy_finds_who_answers_names_as_it_does_elsewhere() {
+        let dns = Ipv4Addr::new(169, 254, 20, 10);
+        let mut objects = objects(json!({
+            "podSelector": {}, "policyTypes": ["Egress"],
+            "egress": [{
+                "to": [{
+                    "namespaceSelector": {"matchLabels": {"ns": "kube-system"}},
+                    "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}}
+                }],
+                "ports": [{"port": "dns", "protocol": "UDP"}, {"port": 53}]
+            }]
+        }));
+        objects
+            .namespaces
+            .push(json!({"metadata": {"name": "kube-system", "labels": {"ns": "kube-system"}}}));
+        let scope = Scope {
+            names: Some(dns),
+            ..here(false)
+        };
+        let rules = rules_of(&objects, scope, &BTreeMap::new());
+        assert!(!rules.contains_key(&dns), "no rule is about it");
+        let way = |protocol| Way {
+            other: Some(only(dns)),
+            ports: Some(Ports {
+                protocol,
+                first: 53,
+                last: 53,
+            }),
+        };
+        assert_eq!(
+            rules[&Ipv4Addr::new(10, 0, 0, 1)].leaving,
+            Some(BTreeSet::from([way(Protocol::Tcp), way(Protocol::Udp)]))
+        );
     }
 
     #[test]

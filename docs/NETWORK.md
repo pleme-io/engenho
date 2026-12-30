@@ -96,6 +96,8 @@ With `policy: enforce`:
 | ✅ | what a pod sends to its own machine is held too |
 | ✅ | a pod with `kakoi.pleme.io/network: enforce` is shut but for what a policy allows |
 | ✅ | a rule that cannot be read allows nothing |
+| ✅ | who answers names counts as a pod `k8s-app: kube-dns` of `kube-system` |
+| ✅ | while the kernel does not show the filter what passes on `engenho0`, no policy is called held |
 | ✅ | a pod that may send to the system only gets the system's names only; any other is refused |
 | ➖ | what the machine itself sends its pods passes, as upstream has it |
 | ➖ | a pod of a container runtime is held as soon as it has an address, not before it starts |
