@@ -799,6 +799,13 @@ pub trait VolumeMaterializer: Send + Sync {
     /// went before a container of it started has nobody else to say so.
     async fn unpublish_all_but(&self, _here: &std::collections::BTreeSet<String>) {}
 
+    /// Remove what was written for a pod whose uid is not in `here`, and say
+    /// for how many. One that went before a container of it started owes no
+    /// teardown, and what was written holds its secrets and its token.
+    async fn forget_all_but(&self, _here: &std::collections::BTreeSet<String>) -> usize {
+        0
+    }
+
     /// Idempotently remove the named volume backing the emptyDir `volume` of
     /// pod `<namespace>/<pod>` — the pod-delete counterpart of
     /// [`ensure_empty_dir`](VolumeMaterializer::ensure_empty_dir). emptyDir is
@@ -2250,6 +2257,30 @@ impl VolumeMaterializer for PodmanVolumeMaterializer {
         Ok(MountSource::EmptyDirHostDir(where_valid.as_runtime_path()))
     }
 
+    async fn forget_all_but(&self, here: &std::collections::BTreeSet<String>) -> usize {
+        let Ok(dirs) = std::fs::read_dir(&self.data_root) else {
+            return 0;
+        };
+        let mut gone = 0;
+        for dir in dirs.flatten().map(|entry| entry.path()) {
+            let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            let uid = match name.rsplit_once('_') {
+                Some((pod, uid)) if pod.contains('_') && !uid.is_empty() => uid,
+                _ => continue,
+            };
+            if here.contains(uid) || !dir.is_dir() {
+                continue;
+            }
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => gone += 1,
+                Err(error) => {
+                    tracing::warn!(dir = %dir.display(), %error, "what was written for a pod that is gone is still there");
+                }
+            }
+        }
+        gone
+    }
+
     async fn remove_empty_dir(
         &self,
         namespace: &str,
@@ -2800,6 +2831,25 @@ mod tests {
         // emptyDir (NamedVolume) defaults read-write.
         let scratch = mounts.iter().find(|m| m.mount_path == "/data").unwrap();
         assert!(!scratch.read_only);
+    }
+
+    #[tokio::test]
+    async fn what_was_written_for_a_pod_that_is_gone_goes_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = PodmanVolumeMaterializer::default().with_data_root(dir.path());
+        let files = BTreeMap::from([("token".to_string(), b"t".to_vec())]);
+        for (pod, uid) in [("a", "1-1"), ("b_c", "2-2")] {
+            at.materialize_files("ns", pod, uid, "v", &files)
+                .await
+                .unwrap();
+        }
+        std::fs::create_dir(dir.path().join("somebody-elses")).unwrap();
+        let here = std::collections::BTreeSet::from(["1-1".to_string()]);
+        assert_eq!(at.forget_all_but(&here).await, 1);
+        assert_eq!(at.forget_all_but(&here).await, 0);
+        assert!(dir.path().join("ns_a_1-1/v/token").exists());
+        assert!(!dir.path().join("ns_b_c_2-2").exists());
+        assert!(dir.path().join("somebody-elses").exists());
     }
 
     #[test]

@@ -575,6 +575,10 @@ impl VolumeMaterializer for CsiVolumeMaterializer {
         Ok(())
     }
 
+    async fn forget_all_but(&self, here: &BTreeSet<String>) -> usize {
+        self.base.forget_all_but(here).await
+    }
+
     async fn unpublish_all_but(&self, here: &BTreeSet<String>) {
         let gone: Vec<String> = {
             let published = self.published.lock().await;

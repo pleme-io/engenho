@@ -2840,6 +2840,18 @@ impl Controller for Kubelet {
         self.volume_materializer
             .unpublish_all_but(&self.holding_volumes(&bound).await)
             .await;
+        if caught_up {
+            let mut here: BTreeSet<String> =
+                bound.values().map(|p| pod_uid(p).to_owned()).collect();
+            here.extend(self.local.lock().await.values().map(|pod| pod.uid.clone()));
+            let gone = self.volume_materializer.forget_all_but(&here).await;
+            if gone > 0 {
+                info!(
+                    pods = gone,
+                    "removed what was written for pods that are gone"
+                );
+            }
+        }
         if !bound.is_empty() {
             let claimants: BTreeSet<String> = bound
                 .values()
