@@ -835,10 +835,14 @@ def page()
   "#{join(append(top, planned, system_told, environments, work, scaling, whole), line_break)}"
 end
 
+def map_file()
+  path_join(getenv("SPEC_ROOT", "."), "spec/MAP.md")
+end
+
 def main()
-  write_file(path_join(getenv("SPEC_ROOT", "."), "spec/MAP.md"), page)
+  write_file(map_file, page)
 end
 
 test "the map says what the spec says"
-  assert read_file(path_join(getenv("SPEC_ROOT", "."), "spec/MAP.md")) == page
+  assert read_file(map_file) == page
 end

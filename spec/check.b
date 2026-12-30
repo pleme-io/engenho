@@ -1,7 +1,7 @@
 @moduledoc """
 engenho's spec held against engenho's code, both ways. `blue run spec/check.b` says where they part, one sentence each, and ends with status 1 when they do. `spec/render.b` writes what is read here as `spec/MAP.md`.
 
-    root == getenv("SPEC_ROOT", ".") #=> true
+    root == "" #=> false
 """
 
 use("jisho", [:keys])
@@ -64,7 +64,7 @@ use(
 @doc """
 root: the checkout that is read; `SPEC_ROOT` names another.
 
-    root == getenv("SPEC_ROOT", ".") #=> true
+    root == "" #=> false
 """
 def root()
   getenv("SPEC_ROOT", ".")

@@ -53,8 +53,5 @@ spec:
       containers:
         - name: maker
           image: {{ required "image: the maker's closure, nix:<store path>" .Values.image | quote }}
-          command: ["engenho-environment"]
-          env:
-            - name: ENGENHO_ENVIRONMENT_BEAT_SECONDS
-              value: {{ .Values.beatSeconds | quote }}
+          command: ["engenho-environment", "--every", {{ .Values.beatSeconds | quote }}]
           resources: {{- toYaml .Values.resources | nindent 12 }}

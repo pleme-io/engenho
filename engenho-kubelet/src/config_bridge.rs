@@ -92,31 +92,27 @@ pub enum BackendRefused {
 fn native_log_dir(data_dir: Option<&std::path::Path>) -> (std::path::PathBuf, bool) {
     const VAR: &str = "ENGENHO_NATIVE_LOG_DIR";
     const LEAF: &str = "containers";
-    match data_dir {
-        Some(data_dir) if std::env::var_os(VAR).is_none() => (data_dir.join(LEAF), true),
-        _ => (log_dir(VAR, LEAF), std::env::var_os(VAR).is_some()),
+    match (told(VAR), data_dir) {
+        (Some(named), _) => (named, true),
+        (None, Some(data_dir)) => (data_dir.join(LEAF), true),
+        (None, None) => (under_home(LEAF), false),
     }
 }
 
 /// Where the wasm backend keeps component logs, by the same rule.
 fn wasm_log_dir() -> std::path::PathBuf {
-    log_dir("ENGENHO_WASM_LOG_DIR", "wasm")
+    told("ENGENHO_WASM_LOG_DIR").unwrap_or_else(|| under_home("wasm"))
 }
 
-fn log_dir(var: &str, leaf: &str) -> std::path::PathBuf {
-    std::env::var_os(var).map_or_else(
-        || {
-            let mut p = dirs_home();
-            p.push(".local/share/engenho");
-            p.push(leaf);
-            p
-        },
-        std::path::PathBuf::from,
-    )
+fn under_home(leaf: &str) -> std::path::PathBuf {
+    told("HOME")
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".local/share/engenho")
+        .join(leaf)
 }
 
-fn dirs_home() -> std::path::PathBuf {
-    std::env::var_os("HOME").map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+fn told(var: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os(var).map(std::path::PathBuf::from)
 }
 
 /// Construct the runtime trait object from the operator's choice.
