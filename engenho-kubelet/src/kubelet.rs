@@ -1612,8 +1612,7 @@ impl Kubelet {
                         "env {key}: Secret {namespace}/{ref_name} has no key {ref_key}"
                     )));
                 };
-                use base64::Engine as _;
-                match base64::engine::general_purpose::STANDARD.decode(enc) {
+                match crate::pod_volume::from_base64(enc) {
                     Ok(bytes) => String::from_utf8(bytes).map_err(|e| {
                         invalid(format!(
                             "env {key}: Secret {namespace}/{ref_name}/{ref_key} not utf-8: {e}"

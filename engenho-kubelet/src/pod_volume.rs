@@ -1315,6 +1315,17 @@ where
     Ok(out)
 }
 
+/// The bytes of a value of a `Secret` or of `binaryData`. Line breaks in it
+/// are passed over, as upstream passes over them.
+///
+/// # Errors
+///
+/// What else is no base64.
+pub(crate) fn from_base64(text: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    let one_line: String = text.chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
+    base64::engine::general_purpose::STANDARD.decode(one_line)
+}
+
 /// Select the `(filename → bytes)` set a configMap volume materializes:
 /// every key of `.data` (UTF-8) + `.binaryData` (base64-decoded), OR — when
 /// `items[]` is set — only those listed keys, each renamed to its
@@ -1333,13 +1344,11 @@ fn configmap_files(
             files.insert(k.clone(), v.clone().into_bytes());
         }
         for (k, v) in &cm.binary_data {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(v)
-                .map_err(|e| {
-                    VolumeResolveError::Materialize(format!(
-                        "decode binaryData[{k}] of ConfigMap {name}: {e}"
-                    ))
-                })?;
+            let bytes = from_base64(v).map_err(|e| {
+                VolumeResolveError::Materialize(format!(
+                    "decode binaryData[{k}] of ConfigMap {name}: {e}"
+                ))
+            })?;
             files.insert(k.clone(), bytes);
         }
     } else {
@@ -1352,14 +1361,12 @@ fn configmap_files(
             if let Some(v) = cm.data.get(&it.key) {
                 files.insert(path, v.clone().into_bytes());
             } else if let Some(v) = cm.binary_data.get(&it.key) {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(v)
-                    .map_err(|e| {
-                        VolumeResolveError::Materialize(format!(
-                            "decode binaryData[{}] of ConfigMap {name}: {e}",
-                            it.key
-                        ))
-                    })?;
+                let bytes = from_base64(v).map_err(|e| {
+                    VolumeResolveError::Materialize(format!(
+                        "decode binaryData[{}] of ConfigMap {name}: {e}",
+                        it.key
+                    ))
+                })?;
                 files.insert(path, bytes);
             } else {
                 return Err(VolumeResolveError::KeyNotFound {
@@ -1382,11 +1389,9 @@ fn secret_files(
     items: &[KeyToPath],
 ) -> Result<BTreeMap<String, Vec<u8>>, VolumeResolveError> {
     let decode = |key: &str, v: &str| -> Result<Vec<u8>, VolumeResolveError> {
-        base64::engine::general_purpose::STANDARD
-            .decode(v)
-            .map_err(|e| {
-                VolumeResolveError::Materialize(format!("decode data[{key}] of Secret {name}: {e}"))
-            })
+        from_base64(v).map_err(|e| {
+            VolumeResolveError::Materialize(format!("decode data[{key}] of Secret {name}: {e}"))
+        })
     };
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     if items.is_empty() {
@@ -2536,6 +2541,12 @@ mod tests {
 
     fn b64(s: &str) -> String {
         base64::engine::general_purpose::STANDARD.encode(s.as_bytes())
+    }
+
+    #[test]
+    fn a_wrapped_base64_is_read() {
+        assert_eq!(from_base64("aGVs\r\nbG8=\n").unwrap(), b"hello");
+        assert!(from_base64("not base64").is_err());
     }
 
     #[test]
