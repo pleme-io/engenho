@@ -63,6 +63,7 @@ const CLASS: &[Fixed] = &[
     fixed("/reclaimPolicy"),
     fixed("/volumeBindingMode"),
 ];
+const PRIORITY: &[Fixed] = &[fixed("/value"), fixed("/preemptionPolicy")];
 /// Of a `Secret` or `ConfigMap` that says `immutable`.
 const CONTENT: &[Fixed] = &[fixed("/data"), fixed("/binaryData"), fixed("/immutable")];
 
@@ -73,8 +74,11 @@ fn stays(group: &str, kind: &str, was: &Value) -> Vec<&'static [Fixed]> {
         ("", "PersistentVolumeClaim") => all.push(CLAIM),
         ("", "Secret") => all.push(SECRET),
         ("apps", "StatefulSet") => all.push(STATEFUL_SET),
-        ("apps", "Deployment" | "ReplicaSet" | "DaemonSet") => all.push(SELECTOR),
+        ("apps", "Deployment" | "ReplicaSet" | "DaemonSet") | ("batch", "Job") => {
+            all.push(SELECTOR);
+        }
         ("rbac.authorization.k8s.io", "RoleBinding" | "ClusterRoleBinding") => all.push(ROLE_REF),
+        ("scheduling.k8s.io", "PriorityClass") => all.push(PRIORITY),
         ("storage.k8s.io", "StorageClass") => all.push(CLASS),
         _ => {}
     }

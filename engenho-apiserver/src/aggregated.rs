@@ -40,7 +40,7 @@ const SAYS_WITHIN: Duration = Duration::from_secs(5);
 /// How long what it said is shown before it is asked again.
 const SHOWN_FOR: Duration = Duration::from_secs(30);
 /// The largest body passed on, upstream's limit for a request.
-const LARGEST: usize = 3 * 1024 * 1024;
+pub(crate) const LARGEST: usize = 3 * 1024 * 1024;
 
 const REMOTE_USER: &str = "x-remote-user";
 const REMOTE_GROUP: &str = "x-remote-group";
@@ -450,7 +450,7 @@ fn url(host: &str, path: &str, query: Option<&str>) -> Result<reqwest::Url, Stri
 }
 
 /// What a caller's headers become: who is calling is engenho's to say.
-fn passed_headers(sent: &HeaderMap) -> HeaderMap {
+pub(crate) fn passed_headers(sent: &HeaderMap) -> HeaderMap {
     let named: Vec<String> = sent
         .get_all(header::CONNECTION)
         .iter()
@@ -520,7 +520,7 @@ fn introduce(headers: &mut HeaderMap, user: &UserInfo) -> Result<(), String> {
 
 /// A connection both ends agreed to take over: its bytes go both ways until
 /// one of them is done.
-fn carried(answer: reqwest::Response, ours: OnUpgrade) -> Response {
+pub(crate) fn carried(answer: reqwest::Response, ours: OnUpgrade) -> Response {
     let mut response = StatusCode::SWITCHING_PROTOCOLS.into_response();
     for (name, value) in answer.headers() {
         if name == header::UPGRADE || !NOT_PASSED.contains(&name.as_str()) {
@@ -544,7 +544,7 @@ fn carried(answer: reqwest::Response, ours: OnUpgrade) -> Response {
 }
 
 /// The answer as it arrives, so that a watch is seen event by event.
-fn given_back(answer: reqwest::Response) -> Response {
+pub(crate) fn given_back(answer: reqwest::Response) -> Response {
     let status = answer.status();
     let headers = answer.headers().clone();
     let body = Body::from_stream(futures::stream::try_unfold(

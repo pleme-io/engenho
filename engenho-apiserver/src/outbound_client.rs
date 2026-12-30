@@ -93,19 +93,30 @@ impl OutboundClient {
         within: Duration,
         body: &Value,
     ) -> Result<Value, String> {
-        let url = reqwest::Url::parse(&to.url).map_err(|e| whole(&e))?;
+        let mut url = reqwest::Url::parse(&to.url).map_err(|e| whole(&e))?;
         if url.scheme() != "https" {
             return Err(["the scheme is ", url.scheme(), " and must be https"].concat());
         }
+        // How long it is waited for, told to the server as upstream tells it.
+        url.query_pairs_mut()
+            .append_pair("timeout", &format!("{}s", within.as_secs()));
         let host = url.host_str().unwrap_or_default().to_string();
         let answer = self
             .client(to.dial.map(|at| (host, at)), ca_bundle, false, false)?
             .post(url)
             .timeout(within)
+            // One that speaks YAML too would else choose.
+            .header(reqwest::header::ACCEPT, "application/json")
             .json(body)
             .send()
             .await
-            .map_err(|e| whole(&e))?;
+            .map_err(|e| {
+                if e.is_timeout() {
+                    ["context deadline exceeded: ", &whole(&e)].concat()
+                } else {
+                    whole(&e)
+                }
+            })?;
         if !answer.status().is_success() {
             return Err(["it answered HTTP ", answer.status().as_str()].concat());
         }

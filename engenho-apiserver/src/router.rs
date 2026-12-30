@@ -756,7 +756,13 @@ fn route_table() -> Vec<(&'static str, axum::routing::MethodRouter<RouterState>)
         ("/api", get(discovery::api_versions)),
         ("/api/v1", get(discovery::core_resources)),
         ("/apis", get(discovery::api_groups)),
+        ("/api/", get(discovery::api_versions)),
+        ("/api/v1/", get(discovery::core_resources)),
+        ("/apis/", get(discovery::api_groups)),
+        ("/apis/:group", get(discovery::one_group)),
+        ("/apis/:group/", get(discovery::one_group)),
         ("/apis/:group/:version", get(discovery::group_resources)),
+        ("/apis/:group/:version/", get(discovery::group_resources)),
         // ── openapi ───────────────────────────────────────────────────
         // `/openapi.json` keeps the utoipa-derived description of engenho's
         // own REST surface (SDK/codegen consumers). `/openapi/v3` is the
@@ -775,11 +781,11 @@ fn route_table() -> Vec<(&'static str, axum::routing::MethodRouter<RouterState>)
         // (the identity comes from the credential, not the body).
         (
             "/apis/authentication.k8s.io/v1/selfsubjectreviews",
-            axum::routing::post(self_subject_review),
+            review(axum::routing::post(self_subject_review)),
         ),
         (
             "/apis/authentication.k8s.io/v1/tokenreviews",
-            axum::routing::post(token_review),
+            review(axum::routing::post(token_review)),
         ),
         // ── authorization.k8s.io SubjectAccessReview family (Brick B) ──────
         // Discovery-light special routes (NOT store-backed kinds), modeled on
@@ -791,11 +797,15 @@ fn route_table() -> Vec<(&'static str, axum::routing::MethodRouter<RouterState>)
         // system:masters + via the system:basic-user policy for self-reviews).
         (
             "/apis/authorization.k8s.io/v1/subjectaccessreviews",
-            axum::routing::post(crate::authz::sar::subject_access_review),
+            review(axum::routing::post(
+                crate::authz::sar::subject_access_review,
+            )),
         ),
         (
             "/apis/authorization.k8s.io/v1/namespaces/:namespace/localsubjectaccessreviews",
-            axum::routing::post(crate::authz::sar::local_subject_access_review),
+            review(axum::routing::post(
+                crate::authz::sar::local_subject_access_review,
+            )),
         ),
         (
             "/apis/authorization.k8s.io/v1/localsubjectaccessreviews",
@@ -803,11 +813,15 @@ fn route_table() -> Vec<(&'static str, axum::routing::MethodRouter<RouterState>)
         ),
         (
             "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
-            axum::routing::post(crate::authz::sar::self_subject_access_review),
+            review(axum::routing::post(
+                crate::authz::sar::self_subject_access_review,
+            )),
         ),
         (
             "/apis/authorization.k8s.io/v1/selfsubjectrulesreviews",
-            axum::routing::post(crate::authz::sar::self_subject_rules_review),
+            review(axum::routing::post(
+                crate::authz::sar::self_subject_rules_review,
+            )),
         ),
         // ── version + health (pre-authz; kubectl/client-go probe these
         //    before they will trust the server). Health reads the
@@ -1807,9 +1821,22 @@ async fn do_create(
     dry_run: DryRun,
     border: &mut Border<'_>,
 ) -> Result<Response, ApiError> {
+    let codec = ResponseCodec::from_headers(headers)?;
+    // An answer to a question is no object of a collection: it has no
+    // metadata to show and no row in a table.
+    if h.is_question()
+        && matches!(
+            codec,
+            ResponseCodec::Table(_) | ResponseCodec::PartialMetadata
+        )
+    {
+        return Err(ApiError::NotAcceptable(format!(
+            "{} is answered as itself only",
+            h.kind()
+        )));
+    }
     let body = decode_object_body(h, headers, raw, border)?;
     let v = h.create(ns, body, user_info, dry_run).await?;
-    let codec = ResponseCodec::from_headers(headers)?;
     render_object(codec, &handler_gvk(h), &h.printer(), StatusCode::CREATED, v)
 }
 
@@ -2677,6 +2704,64 @@ async fn do_patch_status(
     render_object(codec, &gvk, &h.printer(), StatusCode::OK, v)
 }
 
+/// The path segment of a part that is written as a whole object.
+const fn segment_of(sub: Subresource) -> &'static str {
+    match sub {
+        Subresource::Approval => "approval",
+        Subresource::Finalize => "finalize",
+        Subresource::EphemeralContainers => "ephemeralcontainers",
+        Subresource::Status
+        | Subresource::Scale
+        | Subresource::Log
+        | Subresource::Token
+        | Subresource::Exec
+        | Subresource::Attach
+        | Subresource::PortForward
+        | Subresource::Eviction
+        | Subresource::Proxy => "part",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn do_put_under(
+    h: &Arc<dyn ResourceHandler>,
+    ns: Option<&str>,
+    name: &str,
+    sub: Subresource,
+    headers: &HeaderMap,
+    raw: &[u8],
+    user_info: &UserInfo,
+    dry_run: DryRun,
+) -> Result<Response, ApiError> {
+    let sent = Sent::Whole(decode_write_body(headers, raw)?);
+    let v = h
+        .write_under(ns, name, sub, sent, user_info, dry_run)
+        .await?;
+    let codec = ResponseCodec::from_headers(headers)?;
+    render_object(codec, &handler_gvk(h), &h.printer(), StatusCode::OK, v)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn do_patch_under(
+    h: &Arc<dyn ResourceHandler>,
+    ns: Option<&str>,
+    name: &str,
+    sub: Subresource,
+    headers: &HeaderMap,
+    raw: &[u8],
+    user_info: &UserInfo,
+    dry_run: DryRun,
+) -> Result<Response, ApiError> {
+    let gvk = handler_gvk(h);
+    let (patch, patch_type) = decode_patch(headers, raw, &gvk)?;
+    let sent = Sent::Patch(patch, patch_type);
+    let v = h
+        .write_under(ns, name, sub, sent, user_info, dry_run)
+        .await?;
+    let codec = ResponseCodec::from_headers(headers)?;
+    render_object(codec, &gvk, &h.printer(), StatusCode::OK, v)
+}
+
 async fn do_get_scale(
     h: &Arc<dyn ResourceHandler>,
     ns: Option<&str>,
@@ -2894,13 +2979,6 @@ async fn do_pod_stream(
     uri: &axum::http::Uri,
     user_info: &UserInfo,
 ) -> Result<Response, ApiError> {
-    let upgrade = upgrade.map_err(|r| crate::pod_stream::websocket_only(kind, r))?;
-    if upgrade.is_spdy() && kind != PodStreamKind::PortForward {
-        return Err(crate::pod_stream::websocket_only(
-            kind,
-            UpgradeRefusal::SpdyStreamProtocol,
-        ));
-    }
     let mut query = std::borrow::Cow::Borrowed(uri.query().unwrap_or_default());
     let Query(mut pairs) = Query::<Vec<(String, String)>>::try_from_uri(uri)
         .map_err(|e| ApiError::BadRequest(format!("malformed query: {e}")))?;
@@ -2917,6 +2995,15 @@ async fn do_pod_stream(
     if admitted != asked {
         pairs = PodStreamKind::asking(&admitted);
         query = crate::pod_stream::query_of(&pairs).into();
+    }
+    // After the webhooks: kubectl tries SPDY when a WebSocket is refused, and
+    // shows what that answers, which is to be why it was refused.
+    let upgrade = upgrade.map_err(|r| crate::pod_stream::websocket_only(kind, r))?;
+    if upgrade.is_spdy() && kind != PodStreamKind::PortForward {
+        return Err(crate::pod_stream::websocket_only(
+            kind,
+            UpgradeRefusal::SpdyStreamProtocol,
+        ));
     }
     let container = pairs
         .iter()
@@ -2962,7 +3049,14 @@ async fn resource_get_or_list(
             }
             Subresource::Scale => do_get_scale(&h, coords.namespace.as_deref(), name).await,
             // `/log` — read-only; the typed LogQuery is already decoded above.
-            Subresource::Log => do_get_log(&h, coords.namespace.as_deref(), name, &log_query).await,
+            Subresource::Log => {
+                let log = do_get_log(&h, coords.namespace.as_deref(), name, &log_query).await?;
+                match upgrade {
+                    Ok(upgrade) => upgrade.send_body(log),
+                    Err(UpgradeRefusal::NotWebSocket) => Ok(log),
+                    Err(refused) => Ok(refused.into_response()),
+                }
+            }
             Subresource::Exec | Subresource::Attach | Subresource::PortForward => {
                 let Some(kind) = PodStreamKind::of(subresource) else {
                     return Err(ApiError::Internal("unclassified stream subresource".into()));
@@ -2977,6 +3071,10 @@ async fn resource_get_or_list(
                 do_get_status(&h, coords.namespace.as_deref(), name, codec).await
             }
             Subresource::Eviction => Err(eviction_verb_refusal("GET")),
+            Subresource::Approval | Subresource::EphemeralContainers | Subresource::Finalize => {
+                do_get_status(&h, coords.namespace.as_deref(), name, codec).await
+            }
+            Subresource::Proxy => Err(ApiError::NotFound("this server proxies nothing".into())),
             Subresource::Token => Err(ApiError::BadRequest(
                 "the token subresource supports create (POST) only; there is no stored token to                  GET — a minted token is returned once, in the POST response, and never                  persisted"
                     .into(),
@@ -3216,25 +3314,6 @@ async fn resource_put(
         Some(sub @ (Subresource::Exec | Subresource::Attach | Subresource::PortForward)) => {
             Err(stream_verb_refusal(sub, "PUT"))
         }
-        Some(Subresource::EphemeralContainers) => {
-            let part = "ephemeralcontainers";
-            subresource_directive(raw_directive, WriteOptions::Update, part, &mut warnings)?;
-            let body = decode_write_body(&headers, &raw)?;
-            let namespace = coords.namespace.as_deref();
-            let whole = Added::Whole(body);
-            let written = h
-                .put_ephemeral_containers(namespace, name, whole, &user_info.0, dry_run)
-                .await?;
-            let codec = ResponseCodec::from_headers(&headers)?;
-            let answer = render_object(
-                codec,
-                &handler_gvk(&h),
-                &h.printer(),
-                StatusCode::OK,
-                written,
-            );
-            Ok(warnings.attach(answer))
-        }
         Some(Subresource::Eviction) => Err(eviction_verb_refusal("PUT")),
         Some(Subresource::Proxy) => Err(ApiError::NotFound("this server proxies nothing".into())),
         Some(
@@ -3345,20 +3424,6 @@ async fn resource_patch(
         )),
         Some(sub @ (Subresource::Exec | Subresource::Attach | Subresource::PortForward)) => {
             Err(stream_verb_refusal(sub, "PATCH"))
-        }
-        Some(Subresource::EphemeralContainers) => {
-            let part = "ephemeralcontainers";
-            subresource_directive(raw_directive, WriteOptions::Patch, part, &mut warnings)?;
-            let gvk = handler_gvk(&h);
-            let (patch, patch_type) = decode_patch(&headers, &raw, &gvk)?;
-            let namespace = coords.namespace.as_deref();
-            let patched = Added::Patch(patch, patch_type);
-            let written = h
-                .put_ephemeral_containers(namespace, name, patched, &user_info.0, dry_run)
-                .await?;
-            let codec = ResponseCodec::from_headers(&headers)?;
-            let answer = render_object(codec, &gvk, &h.printer(), StatusCode::OK, written);
-            Ok(warnings.attach(answer))
         }
         Some(Subresource::Eviction) => Err(eviction_verb_refusal("PATCH")),
         Some(Subresource::Proxy) => Err(ApiError::NotFound("this server proxies nothing".into())),

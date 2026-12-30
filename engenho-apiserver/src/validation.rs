@@ -71,6 +71,15 @@ pub fn validate(group: &str, version: &str, kind: &str, body: &Value) -> Vec<Vio
             .map(|(field, why)| Violation::new(field, why))
             .collect();
     }
+    if group == "admissionregistration.k8s.io"
+        && [
+            "ValidatingWebhookConfiguration",
+            "MutatingWebhookConfiguration",
+        ]
+        .contains(&kind)
+    {
+        return unreadable_conditions(body);
+    }
     // Core `v1` only, matching the defaulting stage's scope. A CRD is
     // validated by its structural schema, which is a different mechanism
     // with a different source of truth.
@@ -80,8 +89,70 @@ pub fn validate(group: &str, version: &str, kind: &str, body: &Value) -> Vec<Vio
     match kind {
         "Pod" => validate_pod(body),
         "Service" => validate_service(body),
+        "ConfigMap" | "Secret" => validate_keys(body),
         _ => Vec::new(),
     }
+}
+
+/// The conditions of a webhook that are no expressions.
+fn unreadable_conditions(configuration: &Value) -> Vec<Violation> {
+    let hooks = configuration["webhooks"].as_array().into_iter().flatten();
+    hooks
+        .enumerate()
+        .flat_map(|(at, hook)| {
+            let conditions = hook["matchConditions"].as_array().into_iter().flatten();
+            conditions.enumerate().filter_map(move |(nth, condition)| {
+                let said = condition["expression"].as_str().unwrap_or_default();
+                let why = engenho_controllers::expression::readable(said).err()?;
+                Some(Violation::new(
+                    format!("webhooks[{at}].matchConditions[{nth}].expression"),
+                    format!("compilation failed: {why}"),
+                ))
+            })
+        })
+        .collect()
+}
+
+/// A key of a `ConfigMap` or a `Secret` is the name of a file.
+fn validate_keys(body: &Value) -> Vec<Violation> {
+    let is_a_name = |key: &str| {
+        !key.is_empty()
+            && key.len() <= 253
+            && key != "."
+            && !key.starts_with("..")
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    ["data", "binaryData", "stringData"]
+        .into_iter()
+        .filter_map(|field| Some((field, body.get(field)?.as_object()?)))
+        .flat_map(|(field, keys)| {
+            keys.keys().filter(|key| !is_a_name(key)).map(move |key| {
+                Violation::new(
+                    format!("{field}[{key}]"),
+                    format!(
+                        "Invalid value: {key:?}: a valid config key must consist of \
+                             alphanumeric characters, '-', '_' or '.'"
+                    ),
+                )
+            })
+        })
+        .collect()
+}
+
+/// `spec.securityContext.sysctls[].name`: dot or slash separated words.
+fn is_a_sysctl(name: &str) -> bool {
+    name.len() <= 253
+        && name.split(['.', '/']).all(|part| {
+            let edge =
+                |c: Option<char>| c.is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+            edge(part.chars().next())
+                && edge(part.chars().last())
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
+        })
 }
 
 /// Values upstream accepts for `spec.restartPolicy`.
@@ -149,6 +220,34 @@ fn validate_pod(body: &Value) -> Vec<Violation> {
                 validate_container(&mut out, c, &path, &mut seen);
             }
         }
+    }
+
+    for (i, sysctl) in spec
+        .pointer("/securityContext/sysctls")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let name = sysctl["name"].as_str().unwrap_or_default();
+        if !is_a_sysctl(name) {
+            out.push(Violation::new(
+                format!("spec.securityContext.sysctls[{i}].name"),
+                format!(
+                    "Invalid value: {name:?}: must have at most 253 characters and match regex"
+                ),
+            ));
+        }
+    }
+    if spec
+        .get("activeDeadlineSeconds")
+        .and_then(Value::as_i64)
+        .is_some_and(|n| n < 1)
+    {
+        out.push(Violation::new(
+            "spec.activeDeadlineSeconds",
+            "must be between 1 and 2147483647, inclusive",
+        ));
     }
 
     // Init containers are optional, but each is validated identically —
@@ -291,6 +390,19 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_the_name_of_a_file_and_a_sysctl_is_words() {
+        let keys = |key: &str| validate("", "v1", "Secret", &json!({ "data": { key: "" } })).len();
+        assert_eq!(
+            (keys("a.b-c_D"), keys(""), keys("a/b"), keys("..")),
+            (0, 1, 1, 1)
+        );
+        assert!(is_a_sysctl("kernel.shm_rmid_forced"));
+        assert!(is_a_sysctl("net/ipv4/conf"));
+        assert!(!is_a_sysctl("foo-"));
+        assert!(!is_a_sysctl("bar.."));
+    }
+
+    #[test]
     fn an_illegal_enum_value_is_caught_with_the_supported_set() {
         // These were all accepted with 201 before this stage existed.
         let vs = v(&pod(json!({
@@ -419,5 +531,24 @@ mod tests {
         // kind this stage has not learned yet.
         let cm = json!({"apiVersion":"v1","kind":"ConfigMap","data":{"k":"v"}});
         assert!(validate("", "v1", "ConfigMap", &cm).is_empty());
+    }
+
+    #[test]
+    fn a_webhook_whose_condition_is_no_expression_is_refused() {
+        let hook = |expression: &str| json!({ "webhooks": [{ "matchConditions": [{ "name": "c", "expression": expression }] }] });
+        let wrong = |body: &Value| {
+            validate(
+                "admissionregistration.k8s.io",
+                "v1",
+                "ValidatingWebhookConfiguration",
+                body,
+            )
+        };
+        assert!(wrong(&hook("object.metadata.name == 'x'")).is_empty());
+        let said = wrong(&hook("... [] bad expression"));
+        assert!(
+            format!("{said:?}").contains("compilation failed"),
+            "{said:?}"
+        );
     }
 }

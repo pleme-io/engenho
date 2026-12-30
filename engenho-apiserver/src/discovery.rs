@@ -277,6 +277,34 @@ fn subresource_row(h: &dyn ResourceHandler, sub: Subresource) -> APIResource {
             group: Some("policy".to_string()),
             version: Some("v1".to_string()),
         },
+        Subresource::Proxy => own_row(
+            h,
+            "proxy",
+            match h.kind() {
+                "Pod" => "PodProxyOptions",
+                _ => "ServiceProxyOptions",
+            },
+            &["create", "delete", "get", "patch", "update"],
+        ),
+        Subresource::Approval => own_row(h, "approval", h.kind(), SUBRESOURCE_VERBS),
+        Subresource::Finalize => own_row(h, "finalize", h.kind(), &["update"]),
+        Subresource::EphemeralContainers => {
+            own_row(h, "ephemeralcontainers", h.kind(), SUBRESOURCE_VERBS)
+        }
+    }
+}
+
+fn own_row(h: &dyn ResourceHandler, segment: &str, kind: &str, verbs: &[&str]) -> APIResource {
+    APIResource {
+        name: format!("{}/{segment}", h.plural()),
+        singular_name: String::new(),
+        namespaced: h.namespaced(),
+        kind: kind.to_string(),
+        verbs: verbs.iter().map(|v| (*v).to_string()).collect(),
+        short_names: Vec::new(),
+        categories: Vec::new(),
+        group: None,
+        version: None,
     }
 }
 
@@ -794,6 +822,27 @@ pub async fn api_groups(
         all.join(aggregator.versions().await);
     }
     Json(all).into_response()
+}
+
+/// `GET /apis/<group>` → the versions of one group, or 404 when nobody serves
+/// it.
+pub async fn one_group(
+    State(state): State<RouterState>,
+    Path(group): Path<String>,
+) -> Result<Response, ApiError> {
+    let mut all = build_api_groups(&state);
+    if let Some(aggregator) = &state.aggregator {
+        all.join(aggregator.versions().await);
+    }
+    let found = all
+        .groups
+        .into_iter()
+        .find(|one| one.name == group)
+        .ok_or_else(|| ApiError::NotFound(format!("no such API group: {group}")))?;
+    let mut body = serde_json::to_value(found).map_err(|e| ApiError::Internal(e.to_string()))?;
+    body["kind"] = serde_json::json!("APIGroup");
+    body["apiVersion"] = serde_json::json!("v1");
+    Ok(Json(body).into_response())
 }
 
 /// `GET /apis/<group>/<version>` → that group/version's `APIResourceList`,

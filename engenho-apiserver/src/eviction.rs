@@ -232,6 +232,32 @@ pub(crate) async fn spend_budget(
     ))
 }
 
+/// Say on the pod at `key` that its end is asked for from outside, as
+/// upstream's `EvictionByEvictionAPI`. Answers whether it was written.
+///
+/// # Errors
+///
+/// [`ApiError::Internal`] when the store did not answer.
+pub(crate) async fn tell(store: &StoreMesh, key: &ResourceKey) -> Result<bool, ApiError> {
+    use engenho_controllers::condition::{ConditionStatus, DesiredCondition, upsert_condition};
+    use engenho_controllers::status::{StatusEdit, StoreCasEnv, edit_status_cas};
+    let now = engenho_types::time::now_rfc3339_utc();
+    let says = DesiredCondition {
+        condition_type: "DisruptionTarget",
+        status: ConditionStatus::True,
+        reason: "EvictionByEvictionAPI",
+        message: "Eviction API: evicting".to_owned(),
+    };
+    let env = StoreCasEnv::new(store, Reason::Operator);
+    let written = edit_status_cas(&env, key, |live| {
+        let fields = upsert_condition(live, &says, &now)?.into_status_fields();
+        Ok(fields.map_or(StatusEdit::Current, StatusEdit::Write))
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(written.changed())
+}
+
 /// Evict the pod at `key` for the system itself, under the same budgets a
 /// request meets. A pod that is gone or changed since is left for the next
 /// look.
@@ -340,5 +366,28 @@ mod tests {
         assert!(e.dry_run);
         assert!(Eviction::from_body(&body, "web-1").is_err());
         assert!(Eviction::from_body(&json!({"kind": "Pod", "apiVersion": "v1"}), "web-0").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_pod_whose_end_is_asked_for_says_so_once() {
+        use engenho_store::{InProcessRouter, default_config};
+        let config = default_config("evicted").unwrap();
+        let store = StoreMesh::start(1, "in-process://1".into(), InProcessRouter::new(), config);
+        let store = store.await.unwrap();
+        store.initialize_singleton().await.unwrap();
+        assert!(
+            store
+                .wait_for_leadership(std::time::Duration::from_secs(3))
+                .await
+        );
+        let key = ResourceKey::namespaced("", "v1", "Pod", "default", "web-0");
+        let put = ResourceCommand::put(key.clone(), pod(true), Reason::Operator);
+        store.propose(put).await.unwrap();
+        assert!(tell(&store, &key).await.unwrap());
+        assert!(!tell(&store, &key).await.unwrap());
+        let held = store.get(&key).await.unwrap();
+        let conditions = held["status"]["conditions"].as_array().unwrap();
+        assert_eq!(conditions.len(), 2, "{held}");
+        assert_eq!(conditions[1]["reason"], "EvictionByEvictionAPI");
     }
 }

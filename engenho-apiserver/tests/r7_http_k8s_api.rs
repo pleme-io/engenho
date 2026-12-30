@@ -296,7 +296,8 @@ async fn delete_returns_object_protobuf() {
         "apiVersion": "apps/v1",
         "kind": "Deployment",
         "metadata": { "name": "web" },
-        "spec": {}
+        "spec": { "selector": { "matchLabels": { "app": "web" } },
+            "template": { "metadata": { "labels": { "app": "web" } }, "spec": { "containers": [{ "name": "c", "image": "i" }] } } }
     });
     let created = client
         .post(format!(

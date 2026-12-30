@@ -1351,9 +1351,12 @@ impl ResourceHandler for StoreBackedHandler {
         if !ignores_budgets(&pod) {
             crate::eviction::spend_budget(&self.store, namespace, &pod, dry_run).await?;
         }
+        // Its end is asked for from outside, and whoever counts its failures
+        // has to know that.
+        let told = dry_run == DryRun::Off && crate::eviction::tell(&self.store, &key).await?;
         let how = Removal {
             grace_seconds: eviction.grace_seconds,
-            ..Removal::at(expected)
+            ..Removal::at(expected.filter(|_| !told))
         };
         self.delete_with_precondition(namespace, name, &how, user_info, dry_run)
             .await

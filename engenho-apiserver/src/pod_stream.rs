@@ -45,6 +45,9 @@ impl PodStreamKind {
             | Subresource::Log
             | Subresource::Token
             | Subresource::Eviction
+            | Subresource::Proxy
+            | Subresource::Approval
+            | Subresource::Finalize
             | Subresource::EphemeralContainers => None,
         }
     }
@@ -568,6 +571,42 @@ impl StreamUpgrade {
         matches!(self.transport, Transport::Spdy)
     }
 
+    /// Answer 101 and send `body` as binary messages, as upstream sends a log
+    /// to a browser that asks for `binary.k8s.io` (or names nothing).
+    ///
+    /// # Errors
+    /// The client upgraded to something a log is not sent over.
+    pub fn send_body(self, body: Response) -> Result<Response, ApiError> {
+        const BINARY: &str = "binary.k8s.io";
+        let Transport::WebSocket { key } = &self.transport else {
+            return Err(ApiError::BadRequest("a log is not sent over SPDY".into()));
+        };
+        let named = self.protocols.iter().any(|p| p == BINARY);
+        if !named && !self.protocols.is_empty() {
+            return Err(ApiError::BadRequest(format!(
+                "a log is sent over {BINARY}, not {}",
+                self.protocols.join(", ")
+            )));
+        }
+        let response = switching(key, named.then_some(BINARY));
+        let on_upgrade = self.on_upgrade;
+        tokio::spawn(async move {
+            let Ok(upgraded) = on_upgrade.await else {
+                return;
+            };
+            let mut client =
+                WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
+            let mut chunks = body.into_body().into_data_stream();
+            while let Some(Ok(chunk)) = chunks.next().await {
+                if client.send(Message::Binary(chunk.to_vec())).await.is_err() {
+                    return;
+                }
+            }
+            let _ = client.close(None).await;
+        });
+        Ok(response)
+    }
+
     /// Answer 101 with what the kubelet chose, then relay between the client
     /// and `upstream` until either side closes.
     #[must_use]
@@ -579,11 +618,8 @@ impl StreamUpgrade {
     }
 }
 
-fn relay_websocket(
-    on_upgrade: hyper::upgrade::OnUpgrade,
-    key: &HeaderValue,
-    upstream: PodStreamUpstream,
-) -> Response {
+/// The 101 of a WebSocket handshake.
+fn switching(key: &HeaderValue, protocol: Option<&str>) -> Response {
     let mut response = StatusCode::SWITCHING_PROTOCOLS.into_response();
     let headers = response.headers_mut();
     headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
@@ -591,13 +627,18 @@ fn relay_websocket(
     if let Ok(accept) = HeaderValue::from_str(&derive_accept_key(key.as_bytes())) {
         headers.insert(header::SEC_WEBSOCKET_ACCEPT, accept);
     }
-    if let Some(p) = upstream
-        .protocol
-        .as_deref()
-        .and_then(|p| HeaderValue::from_str(p).ok())
-    {
+    if let Some(p) = protocol.and_then(|p| HeaderValue::from_str(p).ok()) {
         headers.insert(header::SEC_WEBSOCKET_PROTOCOL, p);
     }
+    response
+}
+
+fn relay_websocket(
+    on_upgrade: hyper::upgrade::OnUpgrade,
+    key: &HeaderValue,
+    upstream: PodStreamUpstream,
+) -> Response {
+    let response = switching(key, upstream.protocol.as_deref());
     tokio::spawn(async move {
         match on_upgrade.await {
             Ok(upgraded) => {

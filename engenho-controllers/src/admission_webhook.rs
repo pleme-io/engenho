@@ -628,7 +628,7 @@ pub struct WebhookResponse {
     pub uid: String,
     /// `response.allowed`.
     pub allowed: bool,
-    /// `response.status.message` when denied.
+    /// `response.status.message` when denied, else its `reason`.
     pub message: Option<String>,
     /// `response.warnings`, for whoever sent the request.
     pub warnings: Vec<String>,
@@ -666,11 +666,14 @@ pub fn read_admission_review(
             webhook: webhook_name.to_string(),
             reason: "missing/non-bool `response.allowed`".into(),
         })?;
-    let message = resp
-        .get("status")
-        .and_then(|s| s.get("message"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    // Upstream says the reason of a denial that has no message.
+    let message = ["message", "reason"].into_iter().find_map(|said| {
+        resp.get("status")?
+            .get(said)?
+            .as_str()
+            .filter(|said| !said.is_empty())
+            .map(String::from)
+    });
 
     // A patch is present only when `patch` is set; its type MUST be JSONPatch.
     let patch = match resp.get("patch").and_then(Value::as_str) {

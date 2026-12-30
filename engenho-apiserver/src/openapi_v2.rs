@@ -13,6 +13,24 @@ const SUBTYPE_PROTOBUF: &str = "com.github.proto-openapi.spec.v2.v1.0+protobuf";
 const SUBTYPE_PROTOBUF_DEPRECATED: &str = "com.github.proto-openapi.spec.v2@v1.0+protobuf";
 pub(crate) const OBJECT_META: &str = "io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta";
 pub(crate) const GVK_EXTENSION: &str = "x-kubernetes-group-version-kind";
+/// What a value is held to, said the same way in both versions.
+const HELD_TO: [&str; 15] = [
+    "default",
+    "enum",
+    "exclusiveMaximum",
+    "exclusiveMinimum",
+    "maxItems",
+    "maxLength",
+    "maxProperties",
+    "maximum",
+    "minItems",
+    "minLength",
+    "minProperties",
+    "minimum",
+    "multipleOf",
+    "pattern",
+    "uniqueItems",
+];
 const TYPES: [&str; 6] = ["object", "array", "string", "integer", "number", "boolean"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +168,7 @@ fn lower_node(schema: &Value, known: &BTreeSet<&str>) -> Map<String, Value> {
     for (key, value) in node {
         let kept = key == "description"
             || key == "format"
+            || HELD_TO.contains(&key.as_str())
             || (key.starts_with("x-kubernetes-") && key != "x-kubernetes-validations");
         if kept {
             out.insert(key.clone(), value.clone());
@@ -342,10 +361,34 @@ fn to_pb(schema: &Value) -> pb::Schema {
                 .collect()
         })
         .unwrap_or_default();
+    let any = |value: &Value| pb::Any {
+        yaml: value.to_string(),
+    };
+    let whole = |key: &str| schema.get(key).and_then(Value::as_i64).unwrap_or_default();
+    let number = |key: &str| schema.get(key).and_then(Value::as_f64).unwrap_or_default();
     pb::Schema {
         xref: text("$ref"),
         format: text("format"),
         description: text("description"),
+        default: schema.get("default").map(any),
+        multiple_of: number("multipleOf"),
+        maximum: number("maximum"),
+        exclusive_maximum: flag(schema, "exclusiveMaximum"),
+        minimum: number("minimum"),
+        exclusive_minimum: flag(schema, "exclusiveMinimum"),
+        max_length: whole("maxLength"),
+        min_length: whole("minLength"),
+        pattern: text("pattern"),
+        max_items: whole("maxItems"),
+        min_items: whole("minItems"),
+        unique_items: flag(schema, "uniqueItems"),
+        max_properties: whole("maxProperties"),
+        min_properties: whole("minProperties"),
+        r#enum: schema
+            .get("enum")
+            .and_then(Value::as_array)
+            .map(|all| all.iter().map(any).collect())
+            .unwrap_or_default(),
         required: schema
             .get("required")
             .and_then(Value::as_array)
@@ -435,8 +478,38 @@ pub mod pb {
         pub format: String,
         #[prost(string, tag = "4")]
         pub description: String,
+        #[prost(message, optional, tag = "5")]
+        pub default: Option<Any>,
+        #[prost(double, tag = "6")]
+        pub multiple_of: f64,
+        #[prost(double, tag = "7")]
+        pub maximum: f64,
+        #[prost(bool, tag = "8")]
+        pub exclusive_maximum: bool,
+        #[prost(double, tag = "9")]
+        pub minimum: f64,
+        #[prost(bool, tag = "10")]
+        pub exclusive_minimum: bool,
+        #[prost(int64, tag = "11")]
+        pub max_length: i64,
+        #[prost(int64, tag = "12")]
+        pub min_length: i64,
+        #[prost(string, tag = "13")]
+        pub pattern: String,
+        #[prost(int64, tag = "14")]
+        pub max_items: i64,
+        #[prost(int64, tag = "15")]
+        pub min_items: i64,
+        #[prost(bool, tag = "16")]
+        pub unique_items: bool,
+        #[prost(int64, tag = "17")]
+        pub max_properties: i64,
+        #[prost(int64, tag = "18")]
+        pub min_properties: i64,
         #[prost(string, repeated, tag = "19")]
         pub required: Vec<String>,
+        #[prost(message, repeated, tag = "20")]
+        pub r#enum: Vec<Any>,
         #[prost(message, optional, boxed, tag = "21")]
         pub additional_properties: Option<Box<AdditionalPropertiesItem>>,
         #[prost(message, optional, tag = "22")]

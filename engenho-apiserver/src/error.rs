@@ -83,6 +83,15 @@ pub enum ApiError {
     /// because kube-rs retries an HTTP error at the same revision forever.
     #[error("{0}")]
     Gone(String),
+    /// A page of a list that began at a revision whose history is gone: 410,
+    /// with a token that goes on from the same key as things are now.
+    #[error("{message}")]
+    ListExpired {
+        /// What upstream says of it.
+        message: String,
+        /// `metadata.continue`.
+        resume: String,
+    },
     /// A server-side apply hit field-ownership conflicts `force` did not
     /// override — the K8s 409 Conflict for apply. Renders the
     /// `Apply failed with N conflict(s)` `Status` with reason "Conflict",
@@ -179,7 +188,7 @@ impl ApiError {
             Self::UnsupportedMediaType(_) => ErrorKind::UnsupportedMediaType,
             Self::Forbidden(_) => ErrorKind::Forbidden,
             Self::AuthzForbidden(_) => ErrorKind::AuthzForbidden,
-            Self::Gone(_) => ErrorKind::Gone,
+            Self::Gone(_) | Self::ListExpired { .. } => ErrorKind::Gone,
             Self::ApplyConflict(_) => ErrorKind::ApplyConflict,
             Self::TooLargeResourceVersion(_) => ErrorKind::TooLargeResourceVersion,
             Self::Internal(_) => ErrorKind::Internal,
@@ -215,7 +224,7 @@ impl ApiError {
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Forbidden(_) | Self::AuthzForbidden(_) => StatusCode::FORBIDDEN,
-            Self::Gone(_) => StatusCode::GONE,
+            Self::Gone(_) | Self::ListExpired { .. } => StatusCode::GONE,
             Self::TooLargeResourceVersion(_) => StatusCode::GATEWAY_TIMEOUT,
             Self::Internal(_) | Self::StorageError(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::StoreFull(_) => StatusCode::INSUFFICIENT_STORAGE,
@@ -454,7 +463,7 @@ impl ApiError {
             Self::Unauthorized(_) => "Unauthorized",
             Self::UnsupportedMediaType(_) => "UnsupportedMediaType",
             Self::Forbidden(_) | Self::AuthzForbidden(_) => "Forbidden",
-            Self::Gone(_) => "Expired",
+            Self::Gone(_) | Self::ListExpired { .. } => "Expired",
             Self::TooLargeResourceVersion(_) => "Timeout",
             Self::Internal(_) => "InternalError",
             Self::StoreFull(_) => "InsufficientStorage",
@@ -489,6 +498,13 @@ impl ApiError {
                     }),
                 )
                 .to_value()
+            }
+            Self::ListExpired { message, resume } => {
+                let mut status =
+                    K8sStatus::<NoDetails>::failure(code, self.reason(), message.clone(), None)
+                        .to_value();
+                status["metadata"] = serde_json::json!({ "continue": resume });
+                status
             }
             Self::InvalidObject(invalid) => K8sStatus::failure(
                 code,

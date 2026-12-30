@@ -256,16 +256,23 @@ impl Authenticator for ServiceAccountTokenAuthenticator {
                 .map(|k| k.serviceaccount.uid.clone())
                 .unwrap_or_default(),
             groups: crate::sa_token::groups_for(&namespace),
-            extra: claims
-                .kubernetes
-                .and_then(|k| k.pod)
-                .map(|pod| {
-                    std::collections::BTreeMap::from([
-                        (POD_NAME_EXTRA.to_string(), vec![pod.name]),
-                        (POD_UID_EXTRA.to_string(), vec![pod.uid]),
-                    ])
-                })
-                .unwrap_or_default(),
+            extra: {
+                let token = claims
+                    .jti
+                    .map(|id| (CREDENTIAL_EXTRA, ["JTI=", &id].concat()));
+                let (pod, node) = claims
+                    .kubernetes
+                    .map(|k| (k.pod, k.node))
+                    .unwrap_or_default();
+                let pod = pod.map(|p| [(POD_NAME_EXTRA, p.name), (POD_UID_EXTRA, p.uid)]);
+                let node = node.map(|n| [(NODE_NAME_EXTRA, n.name), (NODE_UID_EXTRA, n.uid)]);
+                token
+                    .into_iter()
+                    .chain(pod.into_iter().flatten())
+                    .chain(node.into_iter().flatten())
+                    .map(|(name, value)| (name.to_string(), vec![value]))
+                    .collect()
+            },
         }))
     }
 }
@@ -312,6 +319,12 @@ impl Authenticator for AnonymousAuthenticator {
 
 /// Where upstream names the pod a token is bound to, in `UserInfo.extra`.
 pub const POD_NAME_EXTRA: &str = "authentication.kubernetes.io/pod-name";
+/// Where upstream names the machine that pod was on.
+pub const NODE_NAME_EXTRA: &str = "authentication.kubernetes.io/node-name";
+/// Where upstream names that machine's uid.
+pub const NODE_UID_EXTRA: &str = "authentication.kubernetes.io/node-uid";
+/// Where upstream names the token itself.
+pub const CREDENTIAL_EXTRA: &str = "authentication.kubernetes.io/credential-id";
 /// Where upstream names that pod's uid.
 pub const POD_UID_EXTRA: &str = "authentication.kubernetes.io/pod-uid";
 

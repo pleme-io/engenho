@@ -11,6 +11,10 @@ use serde_json::{Map, Value, json};
 
 use crate::openapi_v2::{GVK_EXTENSION, OBJECT_META, definition_name};
 
+/// Upstream's own words, which `kubectl explain` shows.
+const API_VERSION_SAYS: &str = "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources";
+const KIND_SAYS: &str = "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds";
+
 /// One custom kind, in one version.
 pub struct CustomKind<'a> {
     pub group: &'a str,
@@ -124,10 +128,7 @@ fn component(schema: &Value, of: &Value) -> Value {
         .entry("properties")
         .or_insert_with(|| Value::Object(Map::new()));
     if let Value::Object(properties) = properties {
-        for (field, says) in [
-            ("apiVersion", "The version of the schema this object is in."),
-            ("kind", "The kind of this object."),
-        ] {
+        for (field, says) in [("apiVersion", API_VERSION_SAYS), ("kind", KIND_SAYS)] {
             properties
                 .entry(field)
                 .or_insert_with(|| json!({ "type": "string", "description": says }));

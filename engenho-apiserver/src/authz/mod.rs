@@ -109,7 +109,7 @@ impl Attributes {
                 resource: c.plural.clone(),
                 subresource: c.subresource.clone(),
                 namespace: c.namespace.clone(),
-                name: c.name.clone(),
+                name: info.object_name().map(str::to_owned),
                 non_resource_url: None,
             },
             crate::coords::RequestTarget::NonResource(path) => Self {

@@ -528,6 +528,103 @@ pub fn check_object(
     Ok(())
 }
 
+/// The fields of `metadata`, which no custom kind's schema declares.
+const OF_METADATA: [&str; 15] = [
+    "annotations",
+    "creationTimestamp",
+    "deletionGracePeriodSeconds",
+    "deletionTimestamp",
+    "finalizers",
+    "generateName",
+    "generation",
+    "labels",
+    "managedFields",
+    "name",
+    "namespace",
+    "ownerReferences",
+    "resourceVersion",
+    "selfLink",
+    "uid",
+];
+
+/// What of a `metadata` that stands at `path` no object has.
+pub(crate) fn undeclared_of_metadata(metadata: &Value, path: &str) -> Vec<String> {
+    let said = metadata.as_object().into_iter().flatten();
+    said.map(|(name, _)| name)
+        .filter(|name| !OF_METADATA.contains(&name.as_str()))
+        .map(|name| [path, ".", name].concat())
+        .collect()
+}
+
+/// What of `value`, an object of a custom kind, its `schema` does not declare.
+fn undeclared(schema: &Value, value: &Value) -> Vec<String> {
+    let mut out = undeclared_of_metadata(&value["metadata"], "metadata");
+    out.extend(crate::schema_validation::structural::undeclared(
+        schema, value,
+    ));
+    out
+}
+
+/// [`check_object`] for a custom kind, whose `schema` says what it has. An
+/// `applied` one is refused in the words of upstream's typed merge.
+///
+/// # Errors
+///
+/// As [`check_object`].
+pub fn check_custom(
+    directive: Directive,
+    kind: KindRef<'_>,
+    schema: &Value,
+    applied: bool,
+    raw: Option<&[u8]>,
+    value: &mut Value,
+    warnings: &mut Warnings,
+) -> Result<(), ApiError> {
+    // Which of its fields are not known is said below, by its own schema.
+    let duplicates = Directive {
+        asked: false,
+        ..directive
+    };
+    check_object(duplicates, kind, raw, value, warnings)?;
+    if directive.mode == FieldValidation::Ignore {
+        return Ok(());
+    }
+    let unknown = undeclared(schema, value);
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    if directive.mode == FieldValidation::Warn {
+        for path in &unknown {
+            warnings.add(&format!("unknown field {}", GoQuoted(path)));
+        }
+        return Ok(());
+    }
+    let error = if applied {
+        let said: Vec<String> = unknown
+            .iter()
+            .map(|path| format!(".{path}: field not declared in schema"))
+            .collect();
+        format!(
+            "failed to create typed patch object: errors: {}",
+            said.join(", ")
+        )
+    } else {
+        let said: Vec<String> = unknown
+            .iter()
+            .map(|path| format!("unknown field {}", GoQuoted(path)))
+            .collect();
+        format!("strict decoding error: {}", said.join(", "))
+    };
+    Err(ApiError::BadRequest(
+        Undecodable {
+            version: kind.version,
+            kind: kind.kind,
+            error: &error,
+        }
+        .to_string(),
+    ))
+}
+
 // ── a patch: merge, strategic, JSON ────────────────────────────────────────
 
 /// A PATCH's field validation, carried into the write pipeline: the
@@ -781,6 +878,49 @@ mod tests {
             );
             assert_eq!(warnings.texts(), said.as_slice(), "{mode:?}");
         }
+    }
+
+    #[test]
+    fn a_custom_kinds_own_schema_says_which_fields_it_has() {
+        let widget = KindRef {
+            group: "example.com",
+            version: "v1",
+            kind: "Widget",
+            api_version: "example.com/v1",
+        };
+        let schema = serde_json::json!({ "type": "object", "properties": {
+            "spec": { "type": "object", "properties": { "size": { "type": "integer" },
+                "inner": { "type": "object", "x-kubernetes-embedded-resource": true } } } } });
+        let mut value = serde_json::json!({ "metadata": { "name": "w", "wrong": 1 },
+            "spec": { "size": 1, "bogus": 2,
+                "inner": { "metadata": { "name": "i", "odd": 3 } } } });
+        let mut check = |mode, applied| {
+            let mut warnings = Warnings::default();
+            let done = check_custom(
+                Directive::asked(mode),
+                widget,
+                &schema,
+                applied,
+                None,
+                &mut value,
+                &mut warnings,
+            );
+            (done.map_err(|e| e.to_string()), warnings.texts().to_vec())
+        };
+        let (done, warned) = check(FieldValidation::Warn, false);
+        assert_eq!(done, Ok(()));
+        assert_eq!(
+            warned,
+            [
+                r#"unknown field "metadata.wrong""#,
+                r#"unknown field "spec.bogus""#,
+                r#"unknown field "spec.inner.metadata.odd""#
+            ]
+        );
+        let refused = check(FieldValidation::Strict, false).0.unwrap_err();
+        assert!(refused.contains(r#"strict decoding error: unknown field "metadata.wrong""#));
+        let refused = check(FieldValidation::Strict, true).0.unwrap_err();
+        assert!(refused.contains(".spec.bogus: field not declared in schema"));
     }
 
     #[test]

@@ -125,7 +125,9 @@ impl ResourceCoords {
         // a cluster-scoped `namespaces` plural (the core Namespace kind)
         // IS valid — distinguished by arity (`namespaces/{ns}/{plural}` is
         // >= 3 segments; cluster `namespaces` collection is exactly 1).
-        let namespaced = segs.first() == Some(&"namespaces") && segs.len() >= 3;
+        // What is under a Namespace itself is no kind inside it.
+        let of_itself = segs.len() == 3 && matches!(segs[2], "status" | "finalize");
+        let namespaced = segs.first() == Some(&"namespaces") && segs.len() >= 3 && !of_itself;
 
         let (namespace, rest_segs): (Option<String>, &[&str]) = if namespaced {
             // segs[0] == "namespaces", segs[1] == ns, segs[2..] == the
@@ -144,6 +146,12 @@ impl ResourceCoords {
                 (*plural).to_string(),
                 Some((*name).to_string()),
                 Some((*sub).to_string()),
+            ),
+            // Whatever follows `proxy` is the path at the other end.
+            [plural, name, "proxy", ..] => (
+                (*plural).to_string(),
+                Some((*name).to_string()),
+                Some("proxy".to_string()),
             ),
             // Wrong arity (empty tail, or > 3 trailing segments) → a real
             // K8s Status 404, never axum's empty 404.
@@ -204,6 +212,8 @@ pub struct RequestInfo {
     /// HTTP method).
     verb: String,
     target: RequestTarget,
+    /// The one object a `list` or a `watch` asks for by its field selector.
+    only: Option<String>,
 }
 
 /// Why a request could not be classified, or its classification could not be
@@ -291,11 +301,15 @@ impl RequestInfo {
     pub fn parse(method: &Method, uri: &Uri) -> Result<Self, RequestInfoError> {
         let path = percent_decode_path(uri.path())?;
         let target = RequestTarget::of_path(&path);
-        let is_watch = match &target {
-            RequestTarget::Resource(_) => watch_requested(uri)?,
-            RequestTarget::NonResource(_) => false,
+        let (is_watch, only) = match &target {
+            RequestTarget::Resource(_) => asked_of_a_list(uri)?,
+            RequestTarget::NonResource(_) => (false, None),
         };
-        Ok(Self::classify(method.as_str(), target, is_watch))
+        let mut info = Self::classify(method.as_str(), target, is_watch);
+        if matches!(info.verb(), "list" | "watch") {
+            info.only = only;
+        }
+        Ok(info)
     }
 
     /// The same classification as [`Self::parse`], over a path that is ALREADY
@@ -320,7 +334,11 @@ impl RequestInfo {
             // The RBAC verb for a non-resource path is the lowercased method.
             RequestTarget::NonResource(_) => method.to_ascii_lowercase(),
         };
-        Self { verb, target }
+        Self {
+            verb,
+            target,
+            only: None,
+        }
     }
 
     /// The classification the request-info layer stored for this request.
@@ -337,6 +355,17 @@ impl RequestInfo {
     #[must_use]
     pub fn verb(&self) -> &str {
         &self.verb
+    }
+
+    /// The object the request is about: the one its path names, or the one a
+    /// `list` or a `watch` is held to by `metadata.name=<name>`. A role that
+    /// allows a list of one name allows that, as upstream's does.
+    #[must_use]
+    pub fn object_name(&self) -> Option<&str> {
+        match &self.target {
+            RequestTarget::Resource(c) => c.name.as_deref().or(self.only.as_deref()),
+            RequestTarget::NonResource(_) => None,
+        }
     }
 
     /// What the request names.
@@ -408,15 +437,22 @@ fn percent_decode_path(path: &str) -> Result<String, RequestInfoError> {
 }
 
 /// The request's `watch` flag, percent-decoded, read with the one truth table
-/// every query flag uses ([`crate::params::query_flag`]). The FIRST `watch`
-/// value wins, as in upstream's `RequestInfoFactory`.
-fn watch_requested(uri: &Uri) -> Result<bool, RequestInfoError> {
+/// every query flag uses ([`crate::params::query_flag`]), and the one name its
+/// field selector allows. The FIRST `watch` value wins, as in upstream's
+/// `RequestInfoFactory`; a selector given twice names nothing.
+fn asked_of_a_list(uri: &Uri) -> Result<(bool, Option<String>), RequestInfoError> {
     let Query(pairs) = Query::<Vec<(String, String)>>::try_from_uri(uri)
         .map_err(|_| RequestInfoError::MalformedQuery)?;
-    Ok(pairs
+    let is_watch = pairs
         .iter()
         .find(|(k, _)| k == "watch")
-        .is_some_and(|(_, v)| crate::params::query_flag(v)))
+        .is_some_and(|(_, v)| crate::params::query_flag(v));
+    let mut selectors = pairs.iter().filter(|(k, _)| k == "fieldSelector");
+    let only = match (selectors.next(), selectors.next()) {
+        (Some((_, one)), None) => crate::params::only_name(one),
+        _ => None,
+    };
+    Ok((is_watch, only))
 }
 
 #[cfg(test)]
@@ -690,6 +726,27 @@ mod tests {
         assert_eq!(ri.verb(), "delete");
         let ri = RequestInfo::from_method_path("DELETE", "/api/v1/namespaces/default/pods", false);
         assert_eq!(ri.verb(), "deletecollection");
+    }
+
+    #[test]
+    fn a_list_of_one_name_is_about_that_object() {
+        let about = |method: &Method, query: &str| {
+            let uri = ["/api/v1/namespaces/a/configmaps?", query].concat();
+            let info = RequestInfo::parse(method, &uri.parse().unwrap()).unwrap();
+            info.object_name().map(str::to_owned)
+        };
+        let one = "fieldSelector=metadata.name%3Dours";
+        assert_eq!(about(&Method::GET, one).as_deref(), Some("ours"));
+        let watch = [one, "&watch=1"].concat();
+        assert_eq!(about(&Method::GET, &watch).as_deref(), Some("ours"));
+        assert_eq!(about(&Method::DELETE, one), None);
+        assert_eq!(
+            about(&Method::GET, "fieldSelector=metadata.name!%3Dours"),
+            None
+        );
+        assert_eq!(about(&Method::GET, "fieldSelector=type%3Dours"), None);
+        let twice = [one, "&", "fieldSelector=metadata.name%3Dtheirs"].concat();
+        assert_eq!(about(&Method::GET, &twice), None);
     }
 
     #[test]
