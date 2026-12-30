@@ -89,14 +89,29 @@ impl ContainerRuntime for RuntimeClassRouter {
         self.default.confinement_warnings(spec).await
     }
 
+    async fn fetches(&self, spec: &ContainerSpec) -> bool {
+        let class = spec.runtime_class.as_ref();
+        match class.map(|class| self.classes.get(&class.name)) {
+            None => self.default.fetches(spec).await,
+            Some(Some(runtime)) => runtime.fetches(spec).await,
+            Some(None) => false,
+        }
+    }
+
     fn resource_enforcement(&self) -> crate::cgroup::ResourceEnforcement {
         self.default.resource_enforcement()
     }
 
-    async fn release_unclaimed(&self, bound_pods: &BTreeSet<String>) -> Result<(), KubeletError> {
-        self.default.release_unclaimed(bound_pods).await?;
+    async fn release_unclaimed(
+        &self,
+        bound_pods: &BTreeSet<String>,
+        ended_pods: &BTreeSet<String>,
+    ) -> Result<(), KubeletError> {
+        self.default
+            .release_unclaimed(bound_pods, ended_pods)
+            .await?;
         for runtime in self.classes.values() {
-            runtime.release_unclaimed(bound_pods).await?;
+            runtime.release_unclaimed(bound_pods, ended_pods).await?;
         }
         Ok(())
     }
@@ -148,6 +163,18 @@ impl ContainerRuntime for RuntimeClassRouter {
             owners.insert(started.container_id.clone(), request.name.clone());
         }
         Ok(started)
+    }
+
+    async fn address(&self, spec: &ContainerSpec) -> Result<Option<String>, KubeletError> {
+        let classed = spec
+            .runtime_class
+            .as_ref()
+            .and_then(|asked| self.classes.get(&asked.name));
+        classed.unwrap_or(&self.default).address(spec).await
+    }
+
+    async fn facts(&self, container_id: &str) -> Option<crate::backend::RunFacts> {
+        self.route(container_id).facts(container_id).await
     }
 
     async fn status(&self, container_id: &str) -> Result<Option<ContainerStatus>, KubeletError> {
@@ -255,7 +282,9 @@ mod tests {
     async fn release_of_unclaimed_workloads_reaches_every_runtime_behind_the_router() {
         let (r, default, wasm) = router();
         let bound = BTreeSet::from(["uid-a".to_string()]);
-        r.release_unclaimed(&bound).await.expect("release");
+        r.release_unclaimed(&bound, &BTreeSet::new())
+            .await
+            .expect("release");
         assert_eq!(
             default.releases().await,
             vec![bound.clone()],

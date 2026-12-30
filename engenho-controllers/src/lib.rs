@@ -105,6 +105,7 @@ pub mod resource_quota;
 pub mod roceiro;
 pub mod rollout;
 pub mod runtime;
+pub mod runtime_class;
 pub mod selector;
 pub mod served_capability;
 pub mod service_account;
