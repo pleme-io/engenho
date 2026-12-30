@@ -109,7 +109,7 @@ impl CronSchedule {
     /// [`CronParseError::Field`] if any field's token is malformed or
     /// out of range.
     pub fn parse(expr: &str) -> Result<Self, CronParseError> {
-        let fields: Vec<&str> = expr.split_whitespace().collect();
+        let fields: Vec<&str> = in_full(expr).split_whitespace().collect();
         if fields.len() != 5 {
             return Err(CronParseError::FieldCount {
                 found: fields.len(),
@@ -187,7 +187,8 @@ fn parse_field(field: &str, index: usize, min: u32, max: u32) -> Result<CronFiel
         index,
         token: field.to_string(),
     };
-    let wildcard = field == "*" || field.starts_with("*/");
+    // Upstream's parser reads `?` as `*`.
+    let wildcard = matches!(field, "*" | "?") || field.starts_with("*/");
     let mut values: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     for part in field.split(',') {
         parse_part(part, index, min, max, &mut values)?;
@@ -228,18 +229,24 @@ fn parse_part(
     };
 
     // Resolve the range the step walks over.
-    let (lo, hi) = if range_spec == "*" {
+    let number = |said: &str| -> Result<u32, CronParseError> {
+        let read = match said.parse() {
+            Ok(n) => n,
+            Err(_) => called(said, index).ok_or_else(err)?,
+        };
+        Ok(fold_dow(read, index))
+    };
+    let (lo, hi) = if matches!(range_spec, "*" | "?") {
         (min, max)
     } else if let Some((a, b)) = range_spec.split_once('-') {
-        let lo = fold_dow(a.parse().map_err(|_| err())?, index);
-        let hi = fold_dow(b.parse().map_err(|_| err())?, index);
+        let (lo, hi) = (number(a)?, number(b)?);
         if lo > hi {
             return Err(err());
         }
         (lo, hi)
     } else {
         // A bare number. With a step (`N/k`) it means "from N, stepping".
-        let n = fold_dow(range_spec.parse().map_err(|_| err())?, index);
+        let n = number(range_spec)?;
         if step == 1 { (n, n) } else { (n, max) }
     };
 
@@ -255,6 +262,33 @@ fn parse_part(
     Ok(())
 }
 
+/// The five fields an expression like `@daily` stands for.
+fn in_full(expr: &str) -> &str {
+    match expr.trim() {
+        "@yearly" | "@annually" => "0 0 1 1 *",
+        "@monthly" => "0 0 1 * *",
+        "@weekly" => "0 0 * * 0",
+        "@daily" | "@midnight" => "0 0 * * *",
+        "@hourly" => "0 * * * *",
+        fields => fields,
+    }
+}
+
+/// The number of a month or a day of the week by its English name.
+fn called(name: &str, index: usize) -> Option<u32> {
+    const MONTHS: &str = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC";
+    const DAYS: &str = "SUN MON TUE WED THU FRI SAT";
+    let (names, first) = match index {
+        3 => (MONTHS, 1),
+        4 => (DAYS, 0),
+        _ => return None,
+    };
+    let at = names
+        .split(' ')
+        .position(|known| known.eq_ignore_ascii_case(name))?;
+    u32::try_from(at).ok().map(|at| at + first)
+}
+
 /// Fold day-of-week `7` → `0` (both are Sunday in cron(5)). Only applies
 /// to the day-of-week field (index 4); a no-op for every other field.
 fn fold_dow(v: u32, index: usize) -> u32 {
@@ -264,6 +298,15 @@ fn fold_dow(v: u32, index: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_expression_is_read_as_upstreams_parser_reads_it() {
+        let read = |expr: &str| CronSchedule::parse(expr).unwrap();
+        assert_eq!(read("*/1 * * * ?"), read("* * * * *"));
+        assert_eq!(read("@daily"), read("0 0 * * *"));
+        assert_eq!(read("0 0 1 JAN mon-fri"), read("0 0 1 1 1-5"));
+        assert!(CronSchedule::parse("0 0 JAN * *").is_err());
+    }
 
     #[test]
     fn parse_rejects_wrong_field_count() {
