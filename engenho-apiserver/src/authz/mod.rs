@@ -33,6 +33,7 @@
 //! [`AllowAllAuthorizer`] — authorize-ALL retained until the runtime installs the
 //! real RBAC authorizer via [`RouterState::with_authorizer`].
 
+pub mod escalation;
 pub mod sar;
 pub mod store_env;
 

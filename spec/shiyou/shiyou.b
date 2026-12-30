@@ -357,6 +357,11 @@ def promises()
       ],
       [
         :truth,
+        "nobody hands out rights it does not hold",
+        "A role or a binding is written by who holds every right in it, or the verb `escalate` or `bind`."
+      ],
+      [
+        :truth,
         "a policy written as expressions may change an object",
         "A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch."
       ],

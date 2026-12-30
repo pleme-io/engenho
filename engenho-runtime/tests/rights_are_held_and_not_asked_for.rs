@@ -183,3 +183,82 @@ async fn impersonation_that_is_refused_is_never_passed_over() {
     assert_eq!(api.send(Method::GET, MAPS, None).await.0, StatusCode::OK);
     rt.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nobody_hands_out_rights_it_does_not_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, api) = boot(dir.path(), |_| {}).await;
+    let writes = json!([
+        { "verbs": ["create", "update", "patch"], "apiGroups": ["rbac.authorization.k8s.io"],
+          "resources": ["clusterroles", "clusterrolebindings"] },
+        { "verbs": ["get"], "apiGroups": [""], "resources": ["pods"] }
+    ]);
+    grant(&api, "writes-roles", "jane", writes).await;
+    let everything = json!([{ "verbs": ["*"], "apiGroups": ["*"], "resources": ["*"] }]);
+    api.make(
+        &[RBAC, "/clusterroles"].concat(),
+        &role("ClusterRole", "everything", everything.clone()),
+    )
+    .await;
+    let roles = [RBAC, "/clusterroles"].concat();
+    let bindings = [RBAC, "/clusterrolebindings"].concat();
+    let post = |path: String, body: Value| {
+        let api = &api;
+        async move { api.as_whom(&JANE, Method::POST, &path, Some(&body)).await }
+    };
+
+    let (status, said) = post(
+        roles.clone(),
+        role("ClusterRole", "mine", everything.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{said}");
+    assert!(
+        said["message"].as_str().unwrap().contains(
+            "is attempting to grant RBAC permissions not currently held:\n\
+             {APIGroups:[\"*\"], Resources:[\"*\"], Verbs:[\"*\"]}"
+        ),
+        "{said}"
+    );
+    let (status, said) = post(bindings.clone(), binding("mine", "everything", "jane")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{said}");
+
+    let held = json!([{ "verbs": ["get"], "apiGroups": [""], "resources": ["pods"] }]);
+    let (status, said) = post(roles.clone(), role("ClusterRole", "less", held)).await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    let (status, said) = post(bindings.clone(), binding("less", "less", "joe")).await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+
+    let may = json!([
+        { "verbs": ["escalate"], "apiGroups": ["rbac.authorization.k8s.io"], "resources": ["clusterroles"], "resourceNames": ["mine"] },
+        { "verbs": ["bind"], "apiGroups": ["rbac.authorization.k8s.io"], "resources": ["clusterroles"], "resourceNames": ["everything"] }
+    ]);
+    grant(&api, "may-escalate", "jane", may).await;
+    let (status, said) = post(roles, role("ClusterRole", "mine", everything)).await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    let (status, said) = post(bindings, binding("mine", "everything", "joe")).await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    rt.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_escalation_under_audit_is_let_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, api) = boot(dir.path(), |cfg| {
+        cfg.runtime.rbac_escalation = AdmissionWebhooks::Audit;
+    })
+    .await;
+    let writes = json!([{ "verbs": ["create"], "apiGroups": ["rbac.authorization.k8s.io"], "resources": ["clusterroles"] }]);
+    grant(&api, "writes-roles", "jane", writes).await;
+    let all = json!([{ "verbs": ["*"], "apiGroups": ["*"], "resources": ["*"] }]);
+    let (status, said) = api
+        .as_whom(
+            &JANE,
+            Method::POST,
+            &[RBAC, "/clusterroles"].concat(),
+            Some(&role("ClusterRole", "mine", all)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    rt.shutdown().await.unwrap();
+}

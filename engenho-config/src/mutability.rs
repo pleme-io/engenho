@@ -341,6 +341,7 @@ fn build() -> Vec<LeafSpec> {
         admission_policies => restart,
         namespace_limits => restart,
         impersonation => restart,
+        rbac_escalation => restart,
         stored_crds => restart,
         batch_protobuf => restart,
         deletion_generation => restart,

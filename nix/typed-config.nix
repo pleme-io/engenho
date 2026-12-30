@@ -414,6 +414,12 @@ in
         names is judged as that person, as upstream does. `refused`: such a
         request is answered 403.
       '';
+      rbacEscalation = optional (types.enum [ "enforce" "audit" "off" ]) ''
+        Whether somebody may write a role with rights it does not hold, or bind
+        one. `enforce`, the default: it is refused, as upstream does, unless the
+        verb `escalate` or `bind` is held. `audit`: it is let through and
+        logged once each. `off`: nobody is asked.
+      '';
       '';
       requestsAtOnce = optional types.ints.unsigned ''
         How many API requests a node runs at once. They are shared out among
@@ -1071,6 +1077,7 @@ in
         requests_at_once = cfg.runtime.requestsAtOnce;
         admission_policies = cfg.runtime.admissionPolicies;
         namespace_limits = cfg.runtime.namespaceLimits;
+        rbac_escalation = cfg.runtime.rbacEscalation;
         impersonation = cfg.runtime.impersonation;
         stored_crds = cfg.runtime.storedCrds;
         batch_protobuf = cfg.runtime.batchProtobuf;

@@ -4154,7 +4154,7 @@ struct Parts {
 
 /// What a write is put to, in this order. The quota goes last: nothing after
 /// it may refuse what it set aside room for.
-fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> [Arc<dyn AdmissionWebhook>; 7] {
+fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> Vec<Arc<dyn AdmissionWebhook>> {
     use engenho_apiserver::webhook_admission::{installed_webhooks, policies_in_force};
     use engenho_config::AdmissionWebhooks;
     use engenho_controllers::admission::Half;
@@ -4177,13 +4177,18 @@ fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> [Arc<dyn AdmissionWebhoo
             asks(boot.admission_policies),
         ))
     };
-    [
+    vec![
         range(Half::Fill),
         policies(Half::Fill),
         webhooks(Half::Fill),
         webhooks(Half::Judge),
         policies(Half::Judge),
         range(Half::Judge),
+        Arc::new(engenho_apiserver::authz::escalation::EscalationPlugin::new(
+            Arc::new(RbacAuthorizer::new(StoreRbacEnv::new(store.clone()))),
+            StoreRbacEnv::new(store.clone()),
+            asks(boot.rbac_escalation),
+        )),
         Arc::new(ResourceQuotaPlugin::new(store.clone(), limits)),
     ]
 }
@@ -4242,7 +4247,7 @@ impl Parts {
             csi_drivers,
             events,
             admission: Arc::new(AdmissionChain::new(
-                guards(boot, store).into(),
+                guards(boot, store),
                 AdmissionMode::FailClosed,
             )),
             scheduler,
