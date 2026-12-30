@@ -145,6 +145,54 @@ def settings()
 end
 
 @doc """
+wiring: what a person may turn in the network of a pod. Each is one key of the daemon's settings under `networking`, one option of the NixOS module and one value of the chart, under the same name. `starts_as` is what a node does today, so a node that says nothing sees no change; `never` is what the setting refuses instead of guessing.
+
+    map((w) -> w[:name], take(2, wiring)) #=> [:native_pods, :policy]
+"""
+def wiring()
+  map(
+    (w) -> {name: w[0], says: w[1], ways: w[2], starts_as: w[3], never: w[4]},
+    [
+      [
+        :native_pods,
+        "whether a native pod stands in the network of its host or has its own",
+        %w[host own],
+        "host",
+        "own without a range of addresses for the node: the pod is refused and told why"
+      ],
+      [
+        :policy,
+        "what is done with the rules a network policy asks for",
+        %w[computed enforce],
+        "computed",
+        "enforce where the kernel does not take the rules: the pods they are for do not start"
+      ],
+      [
+        :policy_covers,
+        "which pods the rules hold",
+        %w[selected all],
+        "selected",
+        "a pod nobody selected shut by surprise: `all` is said, never assumed"
+      ],
+      [
+        :pod_names,
+        "who answers a pod with a network of its own when it asks for a name",
+        %w[system none],
+        "system",
+        "an answer that leaves by a road the pod does not have"
+      ],
+      [
+        :pod_link,
+        "who makes the interface of a native pod",
+        %w[engenho cni],
+        "engenho",
+        "cni without a file that says how: the pod is refused and told why"
+      ]
+    ]
+  )
+end
+
+@doc """
 image: what the one node image must be true to, for every cloud and architecture.
 
     image[:first] #=> "x86_64-linux"
@@ -594,7 +642,7 @@ def rungs()
     },
     {
       name: :close,
-      owes: 3,
+      owes: 4,
       gives: "a pod reaches what it declared and nothing else"
     },
     {
@@ -889,6 +937,12 @@ def owed()
         "a pod has a network of its own",
         "A pod that may reach out has its own interface and address; today it shares the host's.",
         []
+      ],
+      [
+        :close,
+        "every setting of a pod's network is turned from the chart and starts where nothing changes",
+        "The settings, the option of the module and the value of the chart are compared, name by name.",
+        ["a pod has a network of its own"]
       ],
       [
         :close,

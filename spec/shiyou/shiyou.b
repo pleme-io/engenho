@@ -20,7 +20,7 @@ end
 @doc """
 law: the few sentences every change to engenho is judged by.
 
-    length(law) #=> 8
+    length(law) #=> 9
 """
 def law()
   [
@@ -31,7 +31,8 @@ def law()
     "what can be merged later is told, told again and compared until all agree; only what cannot be merged waits for one order",
     "not seen is its own answer, never read as healthy, absent or zero",
     "every byte has a class, and every class has a way back",
-    "a thing has one writer, and the writer stands outside it"
+    "a thing has one writer, and the writer stands outside it",
+    "what engenho can do is a setting that a chart can turn; a new one starts where nothing changes"
   ]
 end
 

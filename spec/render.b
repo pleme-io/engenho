@@ -48,6 +48,7 @@ use(
     settings
     sources
     triggers
+    wiring
   ]
 )
 
@@ -777,6 +778,25 @@ def scaling()
       map(
         (k) -> [to_s(k[:name]), k[:says], k[:starts_as], in_words(k[:moves])],
         settings
+      )
+    ),
+    section(
+      "The network of a pod, as settings",
+      "Every one starts as what a node does today."
+    ),
+    table(
+      ["setting", "says", "may be", "starts as", "never"],
+      map(
+        fn(w)
+          [
+            to_s(w[:name]),
+            w[:says],
+            join(w[:ways], ", "),
+            w[:starts_as],
+            w[:never]
+          ]
+        end,
+        wiring
       )
     ),
     section("Laws of growing", "In the order they win."),
