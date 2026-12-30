@@ -164,6 +164,7 @@ mod fault_matrix;
 mod flux;
 pub mod gossip;
 mod health;
+mod held_values;
 #[cfg(test)]
 mod impl_census;
 mod leader_only;

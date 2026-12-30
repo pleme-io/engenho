@@ -206,7 +206,8 @@ fn paths_of_a_pod(at: &str, spec: &Value, found: &mut Vec<Violation>) {
             label(format!("{at}.name"), container["name"].as_str());
             for (n, mount) in list(container, "volumeMounts") {
                 let sub = &mount["subPath"];
-                let climbs = |sub: &str| sub.split('/').any(|part| part == "..");
+                let climbs =
+                    |sub: &str| sub.starts_with('/') || sub.split('/').any(|part| part == "..");
                 if sub.as_str().is_some_and(climbs) {
                     paths.push((format!("{at}.volumeMounts[{n}].subPath"), sub));
                 }
@@ -468,7 +469,9 @@ mod tests {
             "volumes": volumes,
             "initContainers": [{"name": "../../i", "image": "i"}],
             "containers": [{"name": "a/b", "image": "i",
-                "volumeMounts": [{"name": "ok", "mountPath": "/m", "subPath": "a/../../b"}]}]
+                "volumeMounts": [{"name": "ok", "mountPath": "/m", "subPath": "a/../../b"},
+                    {"name": "ok", "mountPath": "/n", "subPath": "/etc"},
+                    {"name": "ok", "mountPath": "/o", "subPath": "fine/x"}]}]
         });
         for (group, kind, body, at) in [
             ("", "Pod", json!({"spec": spec}), "spec"),
@@ -500,6 +503,7 @@ mod tests {
                 "volumes[5].projected.sources[0].configMap.items[0].path",
                 "volumes[5].projected.sources[1].serviceAccountToken.path",
                 "containers[0].volumeMounts[0].subPath",
+                "containers[0].volumeMounts[1].subPath",
             ])
             .map(|field| format!("{at}.{field}"))
             .collect();
