@@ -156,6 +156,23 @@ enum Additional<'a> {
     None,
 }
 
+/// What of `value` `schema` neither declares nor lets through, by path.
+#[must_use]
+pub fn undeclared(schema: &Value, value: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    prune(schema, &mut value.clone(), "", true, &mut out);
+    out
+}
+
+/// The `metadata` of an object inside another has the fields every object has.
+fn prune_metadata(metadata: &mut Value, path: &str, pruned: &mut Vec<String>) {
+    let unknown = crate::field_validation::undeclared_of_metadata(metadata, path);
+    if let Some(said) = metadata.as_object_mut() {
+        said.retain(|name, _| !unknown.contains(&child(path, name)));
+    }
+    pruned.extend(unknown);
+}
+
 fn prune(schema: &Value, value: &mut Value, path: &str, root: bool, pruned: &mut Vec<String>) {
     let Some(schema) = schema.as_object() else {
         return;
@@ -169,6 +186,9 @@ fn prune(schema: &Value, value: &mut Value, path: &str, root: bool, pruned: &mut
             let keys: Vec<String> = map.keys().cloned().collect();
             for key in keys {
                 if (root || embedded) && ROOT_KEPT.contains(&key.as_str()) {
+                    if !root && key == "metadata" {
+                        prune_metadata(&mut map[&key], &child(path, &key), pruned);
+                    }
                     continue;
                 }
                 let at = child(path, &key);

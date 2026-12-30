@@ -109,6 +109,24 @@ pub fn validate(schema: &Value, value: &Value) -> Vec<SchemaViolation> {
     out
 }
 
+/// Whether `schema` gives any field a value of its own.
+#[must_use]
+pub fn gives_values(schema: &Value) -> bool {
+    let within = |key: &str| {
+        let fields = schema.get(key).and_then(Value::as_object);
+        fields
+            .into_iter()
+            .flat_map(|f| f.values())
+            .any(gives_values)
+    };
+    schema.get("default").is_some()
+        || within("properties")
+        || ["items", "additionalProperties"]
+            .into_iter()
+            .filter_map(|key| schema.get(key))
+            .any(gives_values)
+}
+
 /// Apply the schema's `default` values to every absent field of `value`,
 /// in place.
 ///
@@ -143,17 +161,13 @@ pub fn apply_defaults(schema: &Value, value: &mut Value) {
         return;
     };
 
-    // Same two escape hatches validation honours: a free-form subtree is the
-    // author asking us not to touch it, and int-or-string has no sub-schema
-    // to default from.
+    // An int-or-string has no sub-schema to default from. A free-form subtree
+    // keeps what it does not declare, and what it does declare is defaulted
+    // as anywhere, as upstream does.
     if obj
-        .get("x-kubernetes-preserve-unknown-fields")
+        .get("x-kubernetes-int-or-string")
         .and_then(Value::as_bool)
         == Some(true)
-        || obj
-            .get("x-kubernetes-int-or-string")
-            .and_then(Value::as_bool)
-            == Some(true)
     {
         return;
     }
@@ -162,7 +176,11 @@ pub fn apply_defaults(schema: &Value, value: &mut Value) {
         && let Some(map) = value.as_object_mut()
     {
         for (k, sub_schema) in props {
-            let absent = map.get(k).is_none_or(Value::is_null);
+            let may_be_null = sub_schema.get("nullable") == Some(&Value::Bool(true));
+            let absent = match map.get(k) {
+                None => true,
+                Some(said) => said.is_null() && !may_be_null,
+            };
             if absent {
                 if let Some(d) = sub_schema.get("default") {
                     map.insert(k.clone(), d.clone());
@@ -174,6 +192,16 @@ pub fn apply_defaults(schema: &Value, value: &mut Value) {
             if let Some(sub_value) = map.get_mut(k) {
                 apply_defaults(sub_schema, sub_value);
             }
+        }
+    }
+
+    if let Some(each) = obj
+        .get("additionalProperties")
+        .filter(|each| each.is_object())
+        && let Some(map) = value.as_object_mut()
+    {
+        for element in map.values_mut() {
+            apply_defaults(each, element);
         }
     }
 
@@ -473,6 +501,7 @@ mod defaulting {
         });
         let mut obj =
             json!({"spec": {"url": "https://github.com/pleme-io/k8s", "interval": "1m0s"}});
+        assert!(super::gives_values(&schema));
         apply_defaults(&schema, &mut obj);
         assert_eq!(obj["spec"]["timeout"], json!("60s"));
         // Defaulting must not disturb what the author DID write.
@@ -569,7 +598,7 @@ mod defaulting {
     /// it. Writing a default in there would corrupt data the schema
     /// deliberately declines to describe.
     #[test]
-    fn a_preserve_unknown_subtree_is_left_alone() {
+    fn a_free_form_subtree_keeps_what_it_has_and_gets_what_it_declares() {
         let schema = json!({
             "type": "object",
             "properties": {
@@ -581,7 +610,7 @@ mod defaulting {
         });
         let mut obj = json!({"values": {"anything": true}});
         apply_defaults(&schema, &mut obj);
-        assert!(obj["values"].get("replicas").is_none(), "got: {obj}");
+        assert_eq!(obj["values"], json!({"anything": true, "replicas": 1}));
     }
 
     /// Defaulting must run BEFORE validation, or a defaulted field cannot

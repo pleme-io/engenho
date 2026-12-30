@@ -34,6 +34,7 @@ rcgen              = { workspace = true }
 # The CA fingerprint the control plane reports (pki_inventory). Already in
 # the graph; same major.
 sha2               = "0.10"
+serde_norway       = { workspace = true }
 rustls             = { workspace = true }
 rustls-pemfile     = { workspace = true }
 # Deterministic cluster PKI — BLAKE3-derived per-role seeds → ed25519 keys.

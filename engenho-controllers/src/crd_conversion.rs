@@ -42,6 +42,8 @@ pub enum Strategy {
     Relabel,
     /// A webhook converts.
     Webhook(Hook),
+    /// A built-in kind with a second name.
+    Twin(crate::twin::Twin),
 }
 
 /// `spec.conversion.webhook.clientConfig`.
@@ -58,6 +60,8 @@ pub struct Hook {
 pub struct KindVersions {
     /// The version in every store key of the kind.
     pub kept_under: String,
+    /// The group of the key, where it is not the one it is served in.
+    pub kept_group: Option<String>,
     /// The version an object is written in.
     pub stored: String,
     #[allow(missing_docs)]
@@ -156,10 +160,35 @@ impl KindVersions {
             return None;
         }
         Some(Self {
+            kept_group: None,
             kept_under: kept_under.to_string(),
             stored: storage_version(crd)?.to_string(),
             strategy: strategy(crd),
         })
+    }
+}
+
+struct Nobody;
+
+const NOBODY: &str = "this kind has no conversion webhook";
+
+#[async_trait::async_trait]
+impl WebhookCaller for Nobody {
+    async fn call(
+        &self,
+        _to: &Destination,
+        _ca_bundle: Option<&str>,
+        _within: u32,
+        _body: &Value,
+    ) -> Result<Value, String> {
+        Err(NOBODY.into())
+    }
+}
+
+#[async_trait::async_trait]
+impl ServiceResolver for Nobody {
+    async fn address(&self, _wanted: &ServiceRef) -> Result<std::net::SocketAddr, String> {
+        Err(NOBODY.into())
     }
 }
 
@@ -174,6 +203,12 @@ impl Converter {
     #[must_use]
     pub fn new(caller: Arc<dyn WebhookCaller>, resolver: Arc<dyn ServiceResolver>) -> Self {
         Self { caller, resolver }
+    }
+
+    /// One that calls nobody, for kinds that are converted here.
+    #[must_use]
+    pub fn at_home() -> Self {
+        Self::new(Arc::new(Nobody), Arc::new(Nobody))
     }
 
     /// `objects` in `api_version`, in the order they came. One that is there
@@ -202,6 +237,12 @@ impl Converter {
                     }
                 }
                 return Ok(objects);
+            }
+            Strategy::Twin(twin) => {
+                return Ok(objects
+                    .into_iter()
+                    .map(|object| twin.told_in(api_version, object))
+                    .collect());
             }
             Strategy::Webhook(hook) => hook,
         };

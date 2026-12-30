@@ -58,7 +58,8 @@ use crate::answer_age::{self, NewestReads};
 use crate::discovery;
 use crate::error::ApiError;
 use crate::field_validation::{
-    Directive, KindRef, PatchBytes, PatchFields, Warnings, WriteOptions, subresource_directive,
+    Directive, FieldValidation, KindRef, PatchBytes, PatchFields, Warnings, WriteOptions,
+    subresource_directive,
 };
 use crate::handler::{Door, ResourceHandler, Sent};
 use crate::health;
@@ -1593,18 +1594,59 @@ impl<'a> Border<'a> {
         body: &mut serde_json::Value,
     ) -> Result<(), ApiError> {
         let api_version = h.api_version();
-        crate::field_validation::check_object(
+        let kind = KindRef {
+            group: h.group(),
+            version: h.version(),
+            kind: h.kind(),
+            api_version: &api_version,
+        };
+        let json = json_bytes(headers, raw);
+        let Some(schema) = h.openapi_v3_schema() else {
+            return crate::field_validation::check_object(
+                self.directive,
+                kind,
+                json,
+                body,
+                &mut self.warnings,
+            );
+        };
+        crate::field_validation::check_custom(
             self.directive,
-            KindRef {
-                group: h.group(),
-                version: h.version(),
-                kind: h.kind(),
-                api_version: &api_version,
-            },
-            json_bytes(headers, raw),
+            kind,
+            schema,
+            media_type(headers) == Some(PatchType::Apply),
+            json,
             body,
             &mut self.warnings,
         )
+    }
+
+    /// An apply configuration that is YAML and no JSON, as JSON; a key it says
+    /// twice is refused or told, as the client asked.
+    fn from_yaml(&mut self, headers: &HeaderMap, raw: &[u8]) -> Result<Option<Vec<u8>>, ApiError> {
+        if media_type(headers) != Some(PatchType::Apply)
+            || serde_json::from_slice::<serde::de::IgnoredAny>(raw).is_ok()
+        {
+            return Ok(None);
+        }
+        let (value, repeated) = crate::yaml::read(raw)
+            .map_err(|e| ApiError::BadRequest(format!("error decoding YAML: {e}")))?;
+        match self.directive.mode() {
+            FieldValidation::Strict if !repeated.is_empty() => {
+                let said: Vec<String> = repeated.iter().map(ToString::to_string).collect();
+                return Err(ApiError::BadRequest(format!(
+                    "error decoding YAML: {}",
+                    said.join(", ")
+                )));
+            }
+            FieldValidation::Ignore => {}
+            FieldValidation::Warn | FieldValidation::Strict => {
+                for key in &repeated {
+                    self.warnings.add(key);
+                }
+            }
+        }
+        Ok(Some(value.to_string().into_bytes()))
     }
 
     /// Decode an object body into its row's generated struct, through the
@@ -1623,6 +1665,12 @@ impl<'a> Border<'a> {
     }
 }
 
+/// The patch algorithm the request's media type names.
+fn media_type(headers: &HeaderMap) -> Option<PatchType> {
+    let media = headers.get(CONTENT_TYPE)?.to_str().ok()?;
+    PatchType::from_content_type(media.split(';').next()?.trim())
+}
+
 /// The request's bytes when they are JSON; `None` for a protobuf body.
 fn json_bytes<'r>(headers: &HeaderMap, raw: &'r [u8]) -> Option<&'r [u8]> {
     let content_type = headers
@@ -1639,7 +1687,8 @@ fn json_bytes<'r>(headers: &HeaderMap, raw: &'r [u8]) -> Option<&'r [u8]> {
 /// content-types into one untyped `Value` so every patch ran as RFC7396 merge
 /// — the first erasure point this fixes.
 ///
-/// The four K8s patch content-types are all JSON-family and parse as JSON.
+/// Three of the four K8s patch content-types are JSON; an apply configuration
+/// is YAML.
 /// A missing/empty Content-Type defaults to `Strategic` (kube-apiserver's
 /// default patch type). `application/apply-patch+yaml` resolves to
 /// [`PatchType::Apply`] (typed-deferred server-side apply — the store returns
@@ -1683,7 +1732,7 @@ fn decode_patch(
         )));
     };
     let v = serde_json::from_slice(raw)
-        .map_err(|e| ApiError::BadRequest(format!("invalid JSON patch body: {e}")))?;
+        .map_err(|e| ApiError::BadRequest(format!("invalid patch body: {e}")))?;
     Ok((v, patch_type))
 }
 
@@ -1872,6 +1921,8 @@ async fn do_patch(
     // Resolve the typed patch algorithm from the Content-Type FIRST — the
     // media type is the load-bearing signal the store dispatches on. Erasing
     // it here (the old `decode_patch_body` did) made every patch a merge.
+    let from_yaml = border.from_yaml(headers, raw)?;
+    let raw = from_yaml.as_deref().unwrap_or(raw);
     let (mut patch, patch_type) = decode_patch(headers, raw, &gvk)?;
     // Server-side apply (Content-Type application/apply-patch+yaml) → validate
     // the `?fieldManager=`/`?force=` query into typed ApplyOptions. A missing
@@ -1984,7 +2035,7 @@ async fn do_delete_collection(
     user_info: &UserInfo,
     dry_run: DryRun,
 ) -> Result<Response, ApiError> {
-    let sel = p.selectors()?;
+    let sel = p.selectors_with(h.selectable_fields())?;
     let list = h
         .delete_collection(ns, &sel, how, user_info, dry_run)
         .await?;
@@ -2008,7 +2059,7 @@ async fn do_list_or_watch(
     newest: NewestReads,
     codec: ResponseCodec,
 ) -> Result<Response, ApiError> {
-    let sel = p.selectors()?;
+    let sel = p.selectors_with(h.selectable_fields())?;
     if watch {
         if p.asks_for_the_newest() && newest == NewestReads::Majority {
             h.read_the_newest().await?;

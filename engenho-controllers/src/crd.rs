@@ -145,6 +145,8 @@ pub struct CrdVersion {
     pub schema: Value,
     #[serde(default, rename = "additionalPrinterColumns")]
     pub additional_printer_columns: Vec<Value>,
+    #[serde(default, rename = "selectableFields")]
+    pub selectable_fields: Vec<Value>,
 }
 
 /// The typed `spec` of a `CustomResourceDefinition` — the parse border the
@@ -202,6 +204,10 @@ pub struct CrdEntry {
     pub schema: Value,
     #[serde(default)]
     pub printer_columns: Vec<Value>,
+    /// The fields a `fieldSelector` may name besides an object's name and
+    /// namespace, as dotted paths.
+    #[serde(default)]
+    pub selectable_fields: Vec<String>,
     /// How this version is one face of the kind; `None` where it is the kind.
     #[serde(default)]
     pub versions: Option<KindVersions>,
@@ -300,6 +306,8 @@ pub struct CrdHandlerSpec {
     /// enforcement a no-op.
     pub schema: Value,
     pub printer_columns: Vec<Value>,
+    /// See [`CrdEntry::selectable_fields`].
+    pub selectable_fields: Vec<String>,
     /// How this version is one face of the kind; `None` where it is the kind.
     pub versions: Option<KindVersions>,
 }
@@ -324,6 +332,7 @@ impl From<&CrdEntry> for CrdHandlerSpec {
                 .cloned()
                 .unwrap_or(Value::Null),
             printer_columns: e.printer_columns.clone(),
+            selectable_fields: e.selectable_fields.clone(),
             versions: e.versions.clone(),
         }
     }
@@ -426,6 +435,12 @@ impl CrdController {
                     .is_some_and(|sr| sr.status.is_some()),
                 schema: v.schema.clone(),
                 printer_columns: v.additional_printer_columns.clone(),
+                selectable_fields: v
+                    .selectable_fields
+                    .iter()
+                    .filter_map(|field| field["jsonPath"].as_str())
+                    .map(|path| path.trim_start_matches('.').to_string())
+                    .collect(),
                 versions: versions.clone(),
             })
             .collect()

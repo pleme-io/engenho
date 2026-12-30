@@ -71,6 +71,11 @@ pub trait ResourceHandler: Send + Sync + 'static {
     async fn shown(&self, object: Value) -> Result<Value, ApiError> {
         Ok(object)
     }
+    /// The fields a `fieldSelector` may name besides those every kind has
+    /// ([`crate::params::SUPPORTED_FIELD_SELECTORS`]).
+    fn selectable_fields(&self) -> &[String] {
+        &[]
+    }
     /// Whether another handler has taken this one's place: a watch on it
     /// ends, and the client's next one is served as the kind is now.
     fn is_retired(&self) -> bool {
@@ -657,8 +662,11 @@ pub struct StoreBackedHandler {
     /// this unset for a custom resource means accepting data every downstream
     /// controller was written to assume impossible.
     crd_schema: Option<Arc<serde_json::Value>>,
+    /// Whether that schema gives any field a value of its own.
+    fills_on_read: bool,
     crd_schema_enforcement: crate::schema_validation::Enforcement,
     printer: Option<crate::printer::Printer>,
+    selectable_fields: Vec<String>,
     /// Optional in-process Pod-log reader (the kubelet adapter). `None` for
     /// every kind except Pod (and for Pod when no kubelet is wired — tests /
     /// apiserver-only). When `Some`, the Pod handler's `logs` override
@@ -704,8 +712,10 @@ impl StoreBackedHandler {
             admission: None,
             namespace_lifecycle: false,
             crd_schema: None,
+            fills_on_read: false,
             crd_schema_enforcement: crate::schema_validation::Enforcement::Structural,
             printer: None,
+            selectable_fields: Vec::new(),
             log_reader: None,
             stream_proxy: None,
             bookmark_every: WATCH_BOOKMARK_EVERY,
@@ -794,6 +804,12 @@ impl StoreBackedHandler {
     }
 
     #[must_use]
+    pub fn with_selectable_fields(mut self, fields: Vec<String>) -> Self {
+        self.selectable_fields = fields;
+        self
+    }
+
+    #[must_use]
     pub fn with_printer_columns(mut self, columns: &[serde_json::Value]) -> Self {
         self.printer = Some(crate::printer::Printer::for_crd(columns));
         self
@@ -809,6 +825,7 @@ impl StoreBackedHandler {
         // An empty or non-object schema carries no constraints; storing it
         // would cost a clone per create for nothing.
         if schema.is_object() {
+            self.fills_on_read = crate::schema_validation::gives_values(&schema);
             self.crd_schema = Some(Arc::new(schema));
         }
         self
@@ -1038,7 +1055,7 @@ impl ResourceHandler for StoreBackedHandler {
             .map_or(&self.version, |p| &p.versions.kept_under)
     }
     fn converts(&self) -> bool {
-        self.presented.is_some()
+        self.presented.is_some() || self.fills_on_read
     }
     async fn shown(&self, object: Value) -> Result<Value, ApiError> {
         self.one_shown(object).await
@@ -1071,6 +1088,9 @@ impl ResourceHandler for StoreBackedHandler {
     }
     fn openapi_v3_schema(&self) -> Option<&Value> {
         self.crd_schema.as_deref()
+    }
+    fn selectable_fields(&self) -> &[String] {
+        &self.selectable_fields
     }
 
     fn subresources(&self) -> &[Subresource] {
@@ -2227,6 +2247,7 @@ impl DynamicHandlerSink for RouterHandlerSink {
         .with_crd_schema(spec.schema.clone())
         .with_crd_schema_enforcement(self.crd_schema_enforcement)
         .with_printer_columns(&spec.printer_columns)
+        .with_selectable_fields(spec.selectable_fields.clone())
         // A dynamically-registered CR lives in a namespace like anything
         // else, so the same NamespaceLifecycle rule applies.
         .with_namespace_lifecycle();

@@ -80,6 +80,7 @@ pub mod watch_end;
 pub(crate) mod watch_shape;
 pub mod watch_start;
 pub mod webhook_admission;
+mod yaml;
 
 pub use aggregated::Aggregator;
 pub use answer_age::{NewestReads, SAID_AFTER};

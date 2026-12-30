@@ -277,6 +277,7 @@ mod tests {
             serves_status: false,
             schema,
             printer_columns: Vec::new(),
+            selectable_fields: Vec::new(),
             versions: None,
         }
     }
