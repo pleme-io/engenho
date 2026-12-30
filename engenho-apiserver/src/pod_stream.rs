@@ -44,7 +44,8 @@ impl PodStreamKind {
             | Subresource::Scale
             | Subresource::Log
             | Subresource::Token
-            | Subresource::Eviction => None,
+            | Subresource::Eviction
+            | Subresource::EphemeralContainers => None,
         }
     }
 

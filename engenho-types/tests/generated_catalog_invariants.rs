@@ -253,6 +253,7 @@ fn every_subresources_slice_is_a_subset_of_known_subresources() {
                         | Subresource::Attach
                         | Subresource::PortForward
                         | Subresource::Eviction
+                        | Subresource::EphemeralContainers
                 ),
                 "{}: subresource must be a known variant",
                 d.kind
@@ -292,6 +293,7 @@ fn pod_only_subresources_are_only_on_pod() {
             Subresource::Attach,
             Subresource::PortForward,
             Subresource::Eviction,
+            Subresource::EphemeralContainers,
         ] {
             let has = d.subresources.contains(&sub);
             if d.kind == "Pod" {

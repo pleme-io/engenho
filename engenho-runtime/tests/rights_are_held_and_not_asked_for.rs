@@ -402,3 +402,72 @@ async fn a_namespace_holds_its_pods_to_the_level_it_names() {
     assert_eq!(made["items"].as_array().unwrap().len(), 1, "{made}");
     rt.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_container_is_added_to_a_running_pod_once_and_a_policy_may_refuse_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, api) = boot(dir.path(), |_| {}).await;
+    let pods = "/api/v1/namespaces/default/pods";
+    api.make(
+        pods,
+        &json!({ "apiVersion": "v1", "kind": "Pod", "metadata": { "name": "web" },
+                 "spec": { "nodeName": "node-A", "containers": [{ "name": "app", "image": "x" }] } }),
+    )
+    .await;
+    let web = [pods, "/web"].concat();
+    api.until(&web, |p| p["status"]["phase"] == "Running").await;
+    let door = [web.as_str(), "/ephemeralcontainers"].concat();
+    let add = json!({ "spec": { "ephemeralContainers": [{ "name": "debug", "image": "y" }] } });
+    let (status, said) = api.send(Method::PATCH, &door, Some(&add)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let seen = api
+        .until(&web, |p| {
+            p["status"]["ephemeralContainerStatuses"][0]["state"]["running"].is_object()
+        })
+        .await;
+    assert_eq!(
+        seen["status"]["ephemeralContainerStatuses"][0]["name"],
+        "debug"
+    );
+    assert_eq!(
+        seen["status"]["containerStatuses"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(seen["spec"]["containers"].as_array().unwrap().len(), 1);
+    let other = json!({ "spec": { "ephemeralContainers": [{ "name": "app", "image": "y" }] } });
+    let (status, said) = api.send(Method::PATCH, &door, Some(&other)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+
+    let group = "/apis/admissionregistration.k8s.io/v1";
+    api.make(
+        &[group, "/validatingadmissionpolicies"].concat(),
+        &json!({ "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
+            "metadata": { "name": "entry" },
+            "spec": { "matchConstraints": { "resourceRules": [{ "operations": ["UPDATE"], "apiGroups": [""],
+                "apiVersions": ["v1"], "resources": ["pods/ephemeralcontainers"] }] },
+                "validations": [{ "expression": "false", "message": "nobody enters" }] } }),
+    )
+    .await;
+    api.make(
+        &[group, "/validatingadmissionpolicybindings"].concat(),
+        &json!({ "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicyBinding",
+            "metadata": { "name": "entry" },
+            "spec": { "policyName": "entry", "validationActions": ["Deny"] } }),
+    )
+    .await;
+    let more = json!({ "spec": { "ephemeralContainers": [
+        { "name": "debug", "image": "y" }, { "name": "more", "image": "y" }] } });
+    let (_, now) = api.send(Method::GET, &web, None).await;
+    let mut more = more;
+    more["spec"]["ephemeralContainers"][0] = now["spec"]["ephemeralContainers"][0].clone();
+    let (status, said) = api.send(Method::PATCH, &door, Some(&more)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+    assert!(
+        said["message"].as_str().unwrap().contains("nobody enters"),
+        "{said}"
+    );
+    rt.shutdown().await.unwrap();
+}

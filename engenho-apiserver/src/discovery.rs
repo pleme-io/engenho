@@ -255,6 +255,17 @@ fn subresource_row(h: &dyn ResourceHandler, sub: Subresource) -> APIResource {
         // `/eviction` is CREATE-ONLY and takes a policy/v1 Eviction: the row
         // carries that GV, as upstream's does, so kubectl drain sends the
         // right body.
+        Subresource::EphemeralContainers => APIResource {
+            name: format!("{}/ephemeralcontainers", h.plural()),
+            singular_name: String::new(),
+            namespaced: h.namespaced(),
+            kind: h.kind().to_string(),
+            verbs: ["get", "patch", "update"].map(str::to_string).to_vec(),
+            short_names: Vec::new(),
+            categories: Vec::new(),
+            group: None,
+            version: None,
+        },
         Subresource::Eviction => APIResource {
             name: format!("{}/eviction", h.plural()),
             singular_name: String::new(),

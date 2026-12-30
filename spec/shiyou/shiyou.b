@@ -372,6 +372,11 @@ def promises()
       ],
       [
         :truth,
+        "a container is added to a running pod once and a policy may refuse it",
+        "`kubectl debug`: it starts once, changes nothing of how the pod stands, and is put to the guards first."
+      ],
+      [
+        :truth,
         "a pod finds the api server under a name and an address the certificate holds",
         "A pod with a network of its own is told of the Service `kubernetes`, which leads to the server of its own machine."
       ],

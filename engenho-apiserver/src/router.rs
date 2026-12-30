@@ -60,7 +60,7 @@ use crate::error::ApiError;
 use crate::field_validation::{
     Directive, KindRef, PatchBytes, PatchFields, Warnings, WriteOptions, subresource_directive,
 };
-use crate::handler::{Door, ResourceHandler};
+use crate::handler::{Added, Door, ResourceHandler};
 use crate::health;
 use crate::object_body::ObjectBody;
 use crate::openapi::ApiDoc;
@@ -2354,6 +2354,9 @@ fn resolve_subresource<'a>(
         "portforward" if h.subresources().contains(&Subresource::PortForward) => {
             Subresource::PortForward
         }
+        "ephemeralcontainers" if h.subresources().contains(&Subresource::EphemeralContainers) => {
+            Subresource::EphemeralContainers
+        }
         "eviction" if h.subresources().contains(&Subresource::Eviction) => Subresource::Eviction,
         other => {
             return Err(ApiError::NotFound(format!(
@@ -2946,6 +2949,9 @@ async fn resource_get_or_list(
             // last token because none is stored — the mint is the only copy
             // that ever exists. Typed BadRequest naming the verb, never an
             // empty 200 that reads as "this SA has no token".
+            Subresource::EphemeralContainers => {
+                do_get_status(&h, coords.namespace.as_deref(), name, codec).await
+            }
             Subresource::Eviction => Err(eviction_verb_refusal("GET")),
             Subresource::Token => Err(ApiError::BadRequest(
                 "the token subresource supports create (POST) only; there is no stored token to                  GET — a minted token is returned once, in the POST response, and never                  persisted"
@@ -3186,6 +3192,25 @@ async fn resource_put(
         Some(sub @ (Subresource::Exec | Subresource::Attach | Subresource::PortForward)) => {
             Err(stream_verb_refusal(sub, "PUT"))
         }
+        Some(Subresource::EphemeralContainers) => {
+            let part = "ephemeralcontainers";
+            subresource_directive(raw_directive, WriteOptions::Update, part, &mut warnings)?;
+            let body = decode_write_body(&headers, &raw)?;
+            let namespace = coords.namespace.as_deref();
+            let whole = Added::Whole(body);
+            let written = h
+                .put_ephemeral_containers(namespace, name, whole, &user_info.0, dry_run)
+                .await?;
+            let codec = ResponseCodec::from_headers(&headers)?;
+            let answer = render_object(
+                codec,
+                &handler_gvk(&h),
+                &h.printer(),
+                StatusCode::OK,
+                written,
+            );
+            Ok(warnings.attach(answer))
+        }
         Some(Subresource::Eviction) => Err(eviction_verb_refusal("PUT")),
         // PUT on the main object (no subresource) — the kubectl `replace` /
         // update verb. Store-backed handlers do a real optimistic-concurrency
@@ -3272,6 +3297,20 @@ async fn resource_patch(
         )),
         Some(sub @ (Subresource::Exec | Subresource::Attach | Subresource::PortForward)) => {
             Err(stream_verb_refusal(sub, "PATCH"))
+        }
+        Some(Subresource::EphemeralContainers) => {
+            let part = "ephemeralcontainers";
+            subresource_directive(raw_directive, WriteOptions::Patch, part, &mut warnings)?;
+            let gvk = handler_gvk(&h);
+            let (patch, patch_type) = decode_patch(&headers, &raw, &gvk)?;
+            let namespace = coords.namespace.as_deref();
+            let patched = Added::Patch(patch, patch_type);
+            let written = h
+                .put_ephemeral_containers(namespace, name, patched, &user_info.0, dry_run)
+                .await?;
+            let codec = ResponseCodec::from_headers(&headers)?;
+            let answer = render_object(codec, &gvk, &h.printer(), StatusCode::OK, written);
+            Ok(warnings.attach(answer))
         }
         Some(Subresource::Eviction) => Err(eviction_verb_refusal("PATCH")),
         None => {

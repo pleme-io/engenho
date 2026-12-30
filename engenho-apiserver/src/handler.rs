@@ -33,8 +33,8 @@ mod write_plan;
 use write_plan::WriteRequest;
 mod parts;
 mod presented;
-pub use parts::Door;
 use parts::Part;
+pub use parts::{Added, Door};
 use presented::Presented;
 
 /// Bookmark cadence handed to `watch_from` when the client opted into
@@ -174,6 +174,19 @@ pub trait ResourceHandler: Send + Sync + 'static {
         _dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         Err(self.no_subresource("status", name))
+    }
+
+    /// Write a pod's `/ephemeralcontainers`: containers are added to it, and
+    /// none that is there is changed or taken away. Default typed 404.
+    async fn put_ephemeral_containers(
+        &self,
+        _namespace: Option<&str>,
+        name: &str,
+        _added: Added,
+        _user_info: &UserInfo,
+        _dry_run: DryRun,
+    ) -> Result<Value, ApiError> {
+        Err(self.no_subresource("ephemeralcontainers", name))
     }
 
     /// GET the parent's `/scale` as an `autoscaling/v1` Scale projection.
@@ -1038,6 +1051,40 @@ impl ResourceHandler for StoreBackedHandler {
         self.write_part(&key, Part::Status, pinned, (user_info, dry_run), |shown| {
             write_plan::patched(patch_type, shown, &scoped, &gvk)
         })
+        .await
+    }
+
+    async fn put_ephemeral_containers(
+        &self,
+        namespace: Option<&str>,
+        name: &str,
+        added: Added,
+        user_info: &UserInfo,
+        dry_run: DryRun,
+    ) -> Result<Value, ApiError> {
+        if !self
+            .subresources()
+            .contains(&engenho_types::generated_v1_34::Subresource::EphemeralContainers)
+        {
+            return Err(self.no_subresource("ephemeralcontainers", name));
+        }
+        let key = self.key(namespace, name)?;
+        let pinned = body_precondition(added.body())?;
+        let gvk = engenho_store::Gvk::from(&self.asked_key(&key));
+        self.write_part(
+            &key,
+            Part::EphemeralContainers,
+            pinned,
+            (user_info, dry_run),
+            |shown| {
+                let next = match &added {
+                    Added::Whole(pod) => pod.clone(),
+                    Added::Patch(patch, kind) => write_plan::patched(*kind, shown, patch, &gvk)?,
+                };
+                parts::only_added(name, shown, &next)?;
+                Ok(next)
+            },
+        )
         .await
     }
 

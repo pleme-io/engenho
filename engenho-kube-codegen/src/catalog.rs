@@ -51,6 +51,9 @@ pub enum Subresource {
     /// `/eviction` — POST a policy/v1 `Eviction`: delete the pod unless a
     /// PodDisruptionBudget forbids it (429). Create-only, Pod-only.
     Eviction,
+    /// `/ephemeralcontainers` — GET/PUT/PATCH the containers added to a
+    /// running pod (`kubectl debug`). Pod-only.
+    EphemeralContainers,
 }
 
 /// One entry in the curated catalog: enough info to emit a typed
@@ -133,6 +136,7 @@ pub const KIND_CATALOG: &[KindEntry] = &[
             Subresource::Attach,
             Subresource::PortForward,
             Subresource::Eviction,
+            Subresource::EphemeralContainers,
         ],
     },
     KindEntry {

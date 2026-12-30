@@ -22,6 +22,7 @@ const ATTEMPTS: usize = 5;
 pub(super) enum Part {
     Status,
     Scale,
+    EphemeralContainers,
 }
 
 impl Part {
@@ -29,6 +30,10 @@ impl Part {
         match self {
             Self::Status => Under {
                 subresource: "status",
+                sends: None,
+            },
+            Self::EphemeralContainers => Under {
+                subresource: "ephemeralcontainers",
                 sends: None,
             },
             Self::Scale => Under {
@@ -41,7 +46,7 @@ impl Part {
     /// `object` as it is sent to and from this part.
     fn view(self, object: &Value) -> Result<Value, ApiError> {
         match self {
-            Self::Status => Ok(object.clone()),
+            Self::Status | Self::EphemeralContainers => Ok(object.clone()),
             Self::Scale => {
                 let mut scale = serde_json::to_value(project_scale(object)?)
                     .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -59,6 +64,10 @@ impl Part {
         let mut object = object.clone();
         let (at, name) = match self {
             Self::Status => (object.as_object_mut(), "status"),
+            Self::EphemeralContainers => (
+                object.get_mut("spec").and_then(Value::as_object_mut),
+                "ephemeralContainers",
+            ),
             Self::Scale => (
                 object.get_mut("spec").and_then(Value::as_object_mut),
                 "replicas",
@@ -66,6 +75,7 @@ impl Part {
         };
         let part = match self {
             Self::Status => from.get("status"),
+            Self::EphemeralContainers => from.pointer("/spec/ephemeralContainers"),
             Self::Scale => from.pointer("/spec/replicas"),
         };
         if let Some(at) = at {
@@ -80,6 +90,94 @@ impl Part {
         }
         object
     }
+}
+
+/// What is sent to a pod's `/ephemeralcontainers`.
+#[derive(Clone, Debug)]
+pub enum Added {
+    /// The pod, with what is added.
+    Whole(Value),
+    /// A patch of the pod.
+    Patch(Value, engenho_types::patch::PatchType),
+}
+
+impl Added {
+    pub(super) fn body(&self) -> &Value {
+        match self {
+            Self::Whole(body) | Self::Patch(body, _) => body,
+        }
+    }
+}
+
+/// Fields of a container that one added to a running pod cannot have.
+const NOT_EPHEMERAL: [&str; 6] = [
+    "ports",
+    "livenessProbe",
+    "readinessProbe",
+    "startupProbe",
+    "lifecycle",
+    "resources",
+];
+
+/// Whether `next` only adds ephemeral containers to those of the pod `was`,
+/// each whole and under a name of its own.
+pub(super) fn only_added(name: &str, was: &Value, next: &Value) -> Result<(), ApiError> {
+    let of = |pod: &Value, list: &str| {
+        pod.pointer(&["/spec/", list].concat())
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let refused = |why: &str| {
+        let what = [
+            "Pod \"",
+            name,
+            "\" is invalid: spec.ephemeralContainers: ",
+            why,
+        ];
+        Err(ApiError::Invalid(what.concat()))
+    };
+    let (before, after) = (
+        of(was, "ephemeralContainers"),
+        of(next, "ephemeralContainers"),
+    );
+    let named = |c: &Value| c.get("name").and_then(Value::as_str).map(str::to_string);
+    for old in &before {
+        if !after.contains(old) {
+            return refused("existing ephemeral containers may not be removed or changed");
+        }
+    }
+    let mut taken: Vec<String> = ["initContainers", "containers"]
+        .iter()
+        .flat_map(|list| of(was, list))
+        .filter_map(|c| named(&c))
+        .collect();
+    let targets = taken.clone();
+    for container in &after {
+        let Some(own) = named(container).filter(|n| !n.is_empty()) else {
+            return refused("a name is required");
+        };
+        if taken.contains(&own) {
+            return refused(&["duplicate name \"", &own, "\""].concat());
+        }
+        taken.push(own);
+        let text = |field: &str| container.get(field).and_then(Value::as_str);
+        if text("image").is_none_or(str::is_empty) {
+            return refused("an image is required");
+        }
+        if let Some(target) = text("targetContainerName").filter(|t| !t.is_empty())
+            && !targets.iter().any(|c| c == target)
+        {
+            return refused(&["targetContainerName \"", target, "\" is not found"].concat());
+        }
+        for field in NOT_EPHEMERAL {
+            let there = container.get(field).filter(|v| !v.is_null());
+            if there.is_some_and(|v| *v != serde_json::json!({}) && *v != serde_json::json!([])) {
+                return refused(&[field, " is forbidden"].concat());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A request to a door of an object, one that is not a write of the object:
@@ -200,6 +298,32 @@ impl StoreBackedHandler {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn containers_are_added_to_a_pod_and_none_is_changed() {
+        let pod = |ephemeral: Value| json!({ "spec": { "containers": [{ "name": "app" }], "ephemeralContainers": ephemeral } });
+        let debug = json!({ "name": "d", "image": "x", "targetContainerName": "app" });
+        let (none, one) = (pod(json!([])), pod(json!([debug.clone()])));
+        assert!(only_added("p", &none, &one).is_ok());
+        assert!(only_added("p", &one, &one).is_ok());
+        for (was, next) in [
+            (&one, none.clone()),
+            (&one, pod(json!([{ "name": "d", "image": "y" }]))),
+            (&none, pod(json!([{ "name": "app", "image": "x" }]))),
+            (&none, pod(json!([{ "name": "d" }]))),
+            (&none, pod(json!([debug.clone(), debug.clone()]))),
+            (
+                &none,
+                pod(json!([{ "name": "d", "image": "x", "targetContainerName": "z" }])),
+            ),
+            (
+                &none,
+                pod(json!([{ "name": "d", "image": "x", "ports": [{ "containerPort": 1 }] }])),
+            ),
+        ] {
+            assert!(only_added("p", was, &next).is_err(), "{next}");
+        }
+    }
 
     #[test]
     fn a_part_is_taken_and_nothing_beside_it() {

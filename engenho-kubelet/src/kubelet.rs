@@ -565,6 +565,20 @@ struct ContainerRecord {
     down: Option<SeenDown>,
 }
 
+impl ContainerRecord {
+    /// A container that was started once and has no probes.
+    fn started(container_id: String, mounts: Vec<crate::pod_volume::ResolvedMount>) -> Self {
+        Self {
+            container_id,
+            restart_count: 0,
+            probes: ContainerProbes::default(),
+            crash_backoff: None,
+            down: None,
+            mounts,
+        }
+    }
+}
+
 /// A run the kubelet has polled down: when it first saw that, and how the
 /// run ended as far as any poll of it has said.
 #[derive(Clone, Copy, Debug)]
@@ -646,6 +660,9 @@ struct LocalPod {
     /// runs none on a classic init container, but does probe a native sidecar
     /// (`restartPolicy: Always`); engenho does not yet — a gap, not a design.
     init_containers: BTreeMap<String, ContainerRecord>,
+    /// Those added to the running pod (`spec.ephemeralContainers[i]`), each
+    /// started once and never again.
+    ephemeral: BTreeMap<String, ContainerRecord>,
     /// `true` once every init container has Succeeded (or the pod declares no
     /// init containers). Latched: once the init sequence is `Complete`, app
     /// containers may start + the pod proceeds to the app reconcile. A pod with
@@ -687,6 +704,11 @@ impl LocalPod {
         &mut self.init_containers
     }
 
+    /// The records of what was added to the running pod.
+    fn added(&mut self) -> &mut BTreeMap<String, ContainerRecord> {
+        &mut self.ephemeral
+    }
+
     /// The record a `?container=<name>` selector addresses: an app container,
     /// else an init container. Every by-name reader (logs, the kubelet API's
     /// exec/attach) resolves through here, so an init container is addressable
@@ -697,8 +719,15 @@ impl LocalPod {
         self.containers
             .get(name)
             .or_else(|| self.init_containers.get(name))
+            .or_else(|| self.ephemeral.get(name))
     }
 }
+/// Where a pod's status names what ran, in the order it is stopped.
+const EVERY_STATUS: [&str; 3] = [
+    "ephemeralContainerStatuses",
+    "containerStatuses",
+    "initContainerStatuses",
+];
 
 /// The volume name the kubelet materializes a pod's `ServiceAccount`
 /// projection under — one name at the start path, the token refresh and the
@@ -2398,7 +2427,7 @@ impl Kubelet {
     /// outlived the old one is invisible here — only launchd killing the
     /// job's process group stops it (plan edge 12, `pending-native-orphan`).
     async fn reap_lost_runs(&self, key: &ResourceKey, value: &Value) -> Result<(), Unreaped> {
-        for field in ["containerStatuses", "initContainerStatuses"] {
+        for field in EVERY_STATUS {
             for lost in Self::stored_containers(value, field) {
                 let Some(id) = lost.run().and_then(|r| r.container_id.as_deref()) else {
                     continue;
@@ -3374,7 +3403,7 @@ impl Kubelet {
     /// Whether the pod is over and none of its containers runs any more.
     fn has_ended(pod: &Value) -> bool {
         Self::pod_already_terminal(pod)
-            && ["containerStatuses", "initContainerStatuses"]
+            && EVERY_STATUS
                 .iter()
                 .filter_map(|field| pod["status"][field].as_array())
                 .flatten()
@@ -3603,7 +3632,7 @@ impl Kubelet {
     }
 
     async fn stop_what_it_names(&self, pod: &Value) -> Result<(), KubeletError> {
-        for field in ["containerStatuses", "initContainerStatuses"] {
+        for field in EVERY_STATUS {
             for named in Self::stored_containers(pod, field) {
                 if let Some(id) = named.run().and_then(|run| run.container_id.as_deref()) {
                     self.cleanup_container(id).await?;
@@ -3647,6 +3676,7 @@ impl Kubelet {
         //
         // Upstream's rule (KEP-753 R8): stop the regular app containers, and
         // only once they are gone stop the sidecars.
+        self.cleanup_group(lp.ephemeral.values()).await?;
         self.cleanup_group(lp.containers.values()).await?;
         // Then the init containers. A pod deleted mid-init, or after a
         // completed init sequence, still has them recorded — an exited init
@@ -5523,7 +5553,135 @@ impl Kubelet {
         // This is the render path that ran the probes, so it is the one that
         // may set or resolve ProbeBlind.
         Self::render_probe_blind_condition(&mut desired, pod_blind.as_ref());
+        let added = self
+            .reconcile_ephemeral(key, value, lp, &env_sources, soonest_requeue)
+            .await;
+        if !added.is_empty() {
+            desired["ephemeralContainerStatuses"] = Value::Array(added);
+        }
         self.write_pod_status(key, value, &desired, report).await
+    }
+
+    /// Start what was added to a running pod, each once, and say how each
+    /// stands. Neither its start nor its end changes how the pod stands.
+    async fn reconcile_ephemeral(
+        &self,
+        key: &ResourceKey,
+        value: &Value,
+        lp: &LocalPod,
+        env_sources: &BTreeMap<(String, String), Value>,
+        soonest_requeue: &mut Option<Duration>,
+    ) -> Vec<Value> {
+        const LIST: &str = "ephemeralContainers";
+        let namespace = key.namespace.as_deref().unwrap_or("default");
+        let specs = match Self::extract_container_specs(
+            namespace,
+            &key.name,
+            value,
+            LIST,
+            true,
+            env_sources,
+        ) {
+            Ok(specs) => specs,
+            Err(error) => {
+                warn!(pod = %key.label(), %error, "an ephemeral container cannot be read");
+                return Vec::new();
+            }
+        };
+        let ends = PodLifecycle::of(value) != PodLifecycle::Live;
+        let stored = Self::stored_containers(value, "ephemeralContainerStatuses");
+        let mut statuses = Vec::with_capacity(specs.len());
+        for (cname, spec) in &specs {
+            let ran_before = stored
+                .iter()
+                .find(|c| c.name() == cname)
+                .and_then(|c| c.run()?.container_id.clone())
+                .map(|id| ContainerRecord::started(id, Vec::new()));
+            let seen = match lp.ephemeral.get(cname).cloned().or(ran_before) {
+                Some(record) => match self.poll(&record.container_id).await {
+                    Ok(Polled::Running(_)) => {
+                        ContainerObservation::running(cname, &record.container_id, 0)
+                    }
+                    Ok(Polled::Down { exit, .. }) => {
+                        let (seen, _) = self
+                            .note_down(key, cname, LocalPod::added, &record, exit, self.now())
+                            .await;
+                        ContainerObservation::terminated(cname, &record.container_id, seen.exit, 0)
+                    }
+                    Err(error) => {
+                        warn!(pod = %key.label(), container = %cname, %error, "not seen");
+                        continue;
+                    }
+                },
+                None if ends => continue,
+                None => match self.start_ephemeral(key, value, lp, cname, spec).await {
+                    Ok(id) => ContainerObservation::running(cname, &id, 0),
+                    Err((why, again)) => {
+                        Self::accumulate_requeue(soonest_requeue, again);
+                        ContainerObservation::held(cname, "ContainerCreating", why)
+                    }
+                },
+            };
+            let (_, one) = reconcile_pod_phase(RestartPolicy::Never, &[seen]);
+            statuses.extend(one.iter().map(ContainerStatusOut::to_wire));
+        }
+        statuses
+    }
+
+    /// Start one container added to a running pod, over the volumes the pod
+    /// has mounted. Says why not, and when to try again.
+    async fn start_ephemeral(
+        &self,
+        key: &ResourceKey,
+        value: &Value,
+        lp: &LocalPod,
+        cname: &str,
+        base: &ContainerSpec,
+    ) -> Result<String, (String, Duration)> {
+        let permit = self
+            .start_permit(key, value, cname)
+            .await
+            .map_err(|held| ("waits before it is tried again".to_string(), held.remaining))?;
+        let mut spec = base.clone();
+        let wants = Self::container_json_in(value, "ephemeralContainers", cname)
+            .and_then(|c| c.get("volumeMounts")?.as_array().cloned())
+            .unwrap_or_default();
+        spec.mounts = lp
+            .containers
+            .values()
+            .chain(lp.init_containers.values())
+            .flat_map(|c| &c.mounts)
+            .filter(|m| {
+                wants
+                    .iter()
+                    .any(|w| w["mountPath"].as_str() == Some(m.mount_path.as_str()))
+            })
+            .cloned()
+            .collect();
+        spec.mounts.dedup_by(|a, b| a.mount_path == b.mount_path);
+        if spec.mounts.len() < wants.len() {
+            let why = "it mounts what no container of the pod has at that path";
+            return Err((why.into(), Duration::from_secs(60)));
+        }
+        let status = match self.launch(permit, &spec).await {
+            Ok(status) => status,
+            Err(failed) => {
+                let again = failed.cost.next_attempt_in;
+                warn!(pod = %key.label(), container = cname, error = %failed, "an ephemeral container did not start");
+                return Err((failed.to_string(), again));
+            }
+        };
+        let record = ContainerRecord::started(status.container_id.clone(), spec.mounts.clone());
+        if let Some(pod) = self.local.lock().await.get_mut(key) {
+            pod.ephemeral.insert(cname.to_string(), record);
+        }
+        self.emit(
+            key,
+            engenho_controllers::event_recorder::Reason::Started,
+            ["Started ephemeral container ", cname].concat(),
+        )
+        .await;
+        Ok(status.container_id)
     }
 
     /// Build the `initContainerStatuses` array for an init-complete pod — every

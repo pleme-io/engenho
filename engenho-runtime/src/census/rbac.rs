@@ -170,7 +170,14 @@ const fn segment(sub: Subresource) -> &'static str {
         Subresource::Attach => "attach",
         Subresource::PortForward => "portforward",
         Subresource::Eviction => "eviction",
+        Subresource::EphemeralContainers => "ephemeralcontainers",
     }
+}
+
+/// Whether `sub` was served while a bare parent still granted it. One that
+/// came later took no grant away.
+fn was_there(sub: Subresource) -> bool {
+    sub != Subresource::EphemeralContainers
 }
 
 /// Every subresource engenho serves, by parent resource: `(group,
@@ -181,7 +188,7 @@ impl Served {
     fn of(crds: &[Value]) -> Self {
         let mut served: BTreeMap<String, BTreeSet<(String, &'static str)>> = BTreeMap::new();
         for d in RESOURCE_CATALOG {
-            for sub in d.subresources {
+            for sub in d.subresources.iter().filter(|s| was_there(**s)) {
                 served
                     .entry(d.plural.to_owned())
                     .or_default()
