@@ -732,6 +732,40 @@ async fn after_a_restart_an_always_pod_is_restarted_and_the_restart_counted() {
     }
 }
 
+/// What a pod of Windows is excused from it would do on this node.
+#[tokio::test]
+async fn a_pod_for_another_system_is_failed_and_never_started() {
+    let store = boot_store().await;
+    let backend = Arc::new(FakeBackend::new());
+    let kubelet = Kubelet::new(store.clone(), backend.clone(), "node-A");
+    for (name, os) in [("other", "windows"), ("ours", "linux")] {
+        store
+            .propose(ResourceCommand::Put {
+                key: pod_key(name),
+                value: json!({
+                    "metadata": { "name": name, "namespace": "default" },
+                    "spec": {
+                        "nodeName": "node-A", "os": { "name": os },
+                        "containers": [{ "name": "main", "image": "img" }]
+                    }
+                }),
+                expected: None,
+                reason: Reason::Operator,
+            })
+            .await
+            .unwrap();
+    }
+    kubelet.tick().await.unwrap();
+    kubelet.tick().await.unwrap();
+    let other = store.get(&pod_key("other")).await.unwrap();
+    assert_eq!(other["status"]["phase"], "Failed");
+    assert_eq!(other["status"]["reason"], "PodOSNotSupported");
+    let ours = store.get(&pod_key("ours")).await.unwrap();
+    assert_eq!(ours["status"]["phase"], "Running");
+    assert_eq!(count_starts(&backend.events().await), 1);
+    teardown(store, kubelet).await;
+}
+
 /// A status is an object somebody wrote. What it names is stopped only when
 /// the runtime started it for that pod: for one that is taken over here, and
 /// for one that is being deleted.

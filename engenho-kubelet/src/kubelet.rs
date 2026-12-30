@@ -296,6 +296,9 @@ pub const IMAGE_UNAVAILABLE: &str = "ImageUnavailable";
 /// trust ([`crate::closure_trust`]).
 pub const CLOSURE_UNTRUSTED: &str = "ClosureUntrusted";
 
+/// The reason of a pod for another system than the node's, as upstream's.
+pub const POD_OS_NOT_SUPPORTED: &str = "PodOSNotSupported";
+
 /// Why a pod's image cannot exist on this node.
 struct ImageUnavailable<'a> {
     path: &'a std::path::Path,
@@ -3048,6 +3051,11 @@ impl Kubelet {
                     Readopted::Start => {}
                     Readopted::Settled | Readopted::Held => return Ok(()),
                 }
+                if let Some(why) = self.other_os(value) {
+                    return self
+                        .fail_pod_image(key, value, POD_OS_NOT_SUPPORTED, why, report)
+                        .await;
+                }
                 // ── ★ FETCH BEFORE SPAWN; A CLOSURE THAT CANNOT EXIST IS TERMINAL
                 if let Some((path, detail)) = self.ensure_pod_closures(key, value).await {
                     return self
@@ -3081,6 +3089,21 @@ impl Kubelet {
                     .await
             }
         }
+    }
+
+    /// Why this node does not run a pod that says it is for another system:
+    /// what a pod is excused from as one of Windows it would do on Linux. A
+    /// runtime of Linux containers on another host runs what is for Linux.
+    fn other_os(&self, pod: &Value) -> Option<String> {
+        let said = pod.pointer("/spec/os/name").and_then(Value::as_str)?;
+        let here = crate::node_info::kube_os();
+        let runs = said == here || (said == "linux" && self.backend.name() != "native");
+        (!runs).then(|| {
+            format!(
+                "Failed to admit pod as the OS field doesn't match node OS: \
+                 the pod is for {said:?} and this node runs {here:?}"
+            )
+        })
     }
 
     /// The GC root a pod's container is filed under.
