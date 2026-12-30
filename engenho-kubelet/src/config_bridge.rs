@@ -94,6 +94,12 @@ pub struct NativeNetwork {
     pub own: bool,
     /// The range every node's is cut from.
     pub all: Option<engenho_cni::Cidr>,
+    /// Whether the plugins of the machine link a new one, and not engenho.
+    pub by_plugins: bool,
+    /// Where those plugins are.
+    pub plugins: Vec<std::path::PathBuf>,
+    /// Where the file is that says which of them.
+    pub plugins_configured_in: std::path::PathBuf,
     /// This node's range.
     pub range: engenho_controllers::pod_network::OwnRange,
     /// Where such a pod finds the API server.
@@ -112,6 +118,9 @@ fn own_network(
     data_dir: Option<&std::path::Path>,
 ) -> Result<Option<crate::native_backend::OwnNetwork>, BackendRefused> {
     let whose = data_dir.unwrap_or_else(|| std::path::Path::new("/"));
+    let pods = data_dir
+        .unwrap_or_else(|| std::path::Path::new("/run/engenho"))
+        .join("pods");
     Ok(Some(crate::native_backend::OwnNetwork {
         links: Arc::new(crate::pod_link::KernelLinks::new(
             network.all,
@@ -119,13 +128,18 @@ fn own_network(
             engenho_cni::ipam::LeaseStore::for_network("/var/lib/cni", "engenho"),
             "/run/netns".into(),
             whose,
+            crate::pod_plugins::Plugins {
+                configured_in: network.plugins_configured_in,
+                found_in: network.plugins.clone(),
+                records: pods.join("links"),
+                runs: Arc::new(engenho_cni::exec::ExecCniEnv::new(network.plugins)),
+            },
+            network.by_plugins,
         )),
         given: network.own,
         apiserver: network.apiserver,
         names: crate::pod_names::PodNames {
-            dir: data_dir
-                .unwrap_or_else(|| std::path::Path::new("/run/engenho"))
-                .join("pods/names"),
+            dir: pods.join("names"),
             system: network.names,
             told: network.told_names,
         },

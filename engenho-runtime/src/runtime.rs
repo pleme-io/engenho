@@ -2465,6 +2465,9 @@ fn native_network(boot: &BootConfig) -> engenho_kubelet::config_bridge::NativeNe
     engenho_kubelet::config_bridge::NativeNetwork {
         own,
         all: boot.pods.all,
+        by_plugins: boot.pods.by_plugins,
+        plugins: boot.pods.plugins.clone(),
+        plugins_configured_in: CNI_CONFIG_DIR.into(),
         range: boot.pods.own.clone(),
         apiserver,
         names: boot.names.as_ref().and_then(|names| names.for_pods()),
@@ -3970,54 +3973,19 @@ fn write_kubeconfig_file(
 /// to let one operator point engenho at an empty dir by accident.
 const CNI_CONFIG_DIR: &str = "/etc/cni/net.d";
 
-/// Whether this node's pods are attached by a CNI plugin chain.
-///
-/// ── ★ CORRECTED 2026-09-14: THIS SAID `Invoked` ON LINUX AND IT WAS FALSE ──
-/// `CniInstall::Invoked` is defined as *"the plugin chain ran; the pod IP is
-/// the chain's result"*, and `Planned` as *"NO plugin was executed — the pod IP
-/// came from the container runtime instead"*. The second is what actually
-/// happens on every engenho node: `engenho_cni::exec::run_chain` has **zero
-/// non-test callers** (measured across the whole tree), so no chain has ever
-/// run and every pod IP comes from podman.
-///
-/// Measured on rio the same day, which is what makes this a correction rather
-/// than a tidy-up. Its Node object carried:
-///
-/// ```text
-/// engenho.io/cni-install  Invoked
-/// engenho.io/cni-network  cbr0
-/// engenho.io/cni-config   /etc/cni/net.d/10-flannel.conflist
-/// ```
-///
-/// All three are wrong together, and the third explains the second: that
-/// flannel conflist belongs to **k3s**, which shares `/etc/cni/net.d` with us —
-/// exactly the first-lexical-wins hazard `cni_status.rs`'s own header warns
-/// about. engenho attaches pods to podman's `engenho-net`, never to `cbr0`.
-///
-/// The annotation exists so an operator debugging an unreachable pod knows
-/// *before* they "start reading plugin logs that do not exist" (that file's
-/// words). Publishing `Invoked` sent them to flannel's logs for a pod that
-/// never touched flannel — the annotation defeating its own stated purpose.
-///
-/// The original reasoning was sound about the wrong question: darwin genuinely
-/// *cannot* run a plugin, so a target-conditional constant is right for
-/// CAPABILITY. But this constant is read as a claim about what HAPPENED, and
-/// "this build could execute plugins" is not "this build did". It stays
-/// `Planned` on every target until `run_chain` has a production caller, and the
-/// commit that gives it one flips this line — with the Linux arm restored,
-/// since the darwin arm was never in question.
-///
-/// ★ AND THAT CALLER IS `butai`, NOT THE CRI BACKEND. Worth writing down
-/// because it is the obvious wrong guess: under CRI the kubelet does NOT
-/// invoke CNI. The vendored `runtime/v1/api.proto` mentions netns and CNI
-/// exactly zero times, there is no field for a kubelet to hand a network
-/// namespace down, and `StopPodSandbox`'s own contract is that it "reclaims
-/// network resources (e.g., IP addresses) allocated to the sandbox" — i.e.
-/// containerd/CRI-O allocated them. The same is true of podman, which owns its
-/// own bridge. So `run_chain` has no caller precisely because engenho has never
-/// been the runtime; it acquires one when engenho IS the runtime, in `butai`'s
-/// sandbox creation, and not before.
-const CNI_INSTALL: engenho_cni::exec::CniInstall = engenho_cni::exec::CniInstall::Planned;
+/// Whether a CNI plugin chain links this node's pods, for the annotation an
+/// operator reads before looking for the logs of a plugin. A container runtime
+/// links its own pods and engenho sees no chain run, so only a native pod whose
+/// link the plugins make counts.
+fn cni_install(boot: &BootConfig) -> engenho_cni::exec::CniInstall {
+    let native = boot.kubelet_backend == engenho_config::KubeletBackendKind::Native
+        && boot.pods.native == engenho_config::NativePods::Own;
+    if cfg!(target_os = "linux") && native && boot.pods.by_plugins {
+        engenho_cni::exec::CniInstall::Invoked
+    } else {
+        engenho_cni::exec::CniInstall::Planned
+    }
+}
 
 /// Build + spawn every child the catalog enables (T2.6) into ONE owned
 /// [`Children`] set: the drivers gated on `controllers.enable.*`, the
@@ -4689,7 +4657,7 @@ impl Parts {
                     store.clone(),
                     self.boot.node_name.clone(),
                     std::path::PathBuf::from(CNI_CONFIG_DIR),
-                    CNI_INSTALL,
+                    cni_install(&self.boot),
                 ),
             ),
             // Node-declared manifests: server-side apply every object in

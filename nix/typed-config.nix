@@ -841,6 +841,10 @@ in
         "What is done with the rules a network policy asks for. `computed` (engenho's default): they are worked out and the policy says nothing holds them. `enforce`: they are in the kernel of the pod's node before its first program runs.";
       policyCovers = optional (types.enum [ "selected" "all" ])
         "Which pods the rules hold. `selected` (engenho's default): those a policy selects. `all`: every one, so what no policy allows does not pass.";
+      podLink = optional (types.enum [ "engenho" "cni" ])
+        "Who makes the interface of a native pod with a network of its own. `engenho` (the default). `cni`: the plugins that the first file in `/etc/cni/net.d` names.";
+      cniPlugins = optional (types.listOf types.str)
+        "Where the CNI plugins are (engenho's default: `/opt/cni/bin`), such as `[ \"\${pkgs.cni-plugins}/bin\" ]`.";
       podNames = optional (types.enum [ "system" "none" ])
         "Whom a native pod with a network of its own is told to ask for a name. `system` (engenho's default): what its `dnsPolicy` says. `none`: nobody but whom its own `dnsConfig` names.";
       dns = optional (types.enum [ "auto" "on" "off" ])
@@ -1160,6 +1164,8 @@ in
         node_prefix = cfg.networking.nodePrefix;
         cni_config = cfg.networking.cniConfig;
         native_pods = cfg.networking.nativePods;
+        pod_link = cfg.networking.podLink;
+        cni_plugins = cfg.networking.cniPlugins;
         policy = cfg.networking.policy;
         policy_covers = cfg.networking.policyCovers;
         pod_names = cfg.networking.podNames;

@@ -1096,7 +1096,7 @@ impl NativeBackend {
         };
         let link = own
             .links
-            .attach(uid)
+            .attach(&spec.pod)
             .await
             .map_err(|why| NativeError::Network(why.to_string()))?;
         own.walls

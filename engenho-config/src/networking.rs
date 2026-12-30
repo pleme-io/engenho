@@ -136,6 +136,22 @@ pub enum PolicyCovers {
     All,
 }
 
+/// Who makes the interface of a native pod with a network of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PodLinkMaker {
+    /// This daemon.
+    #[default]
+    Engenho,
+    /// The plugins that the machine's own CNI configuration names.
+    Cni,
+}
+
+/// Where every installer of plugins puts them.
+fn default_cni_plugins() -> Vec<std::path::PathBuf> {
+    vec!["/opt/cni/bin".into()]
+}
+
 /// Whom a native pod with a network of its own is told to ask for a name.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -213,6 +229,13 @@ pub struct NetworkingConfig {
     /// started with.
     #[serde(default)]
     pub native_pods: NativePods,
+    /// Who makes the interface of a native pod with a network of its own. A
+    /// pod that runs keeps what it started with.
+    #[serde(default)]
+    pub pod_link: PodLinkMaker,
+    /// Where the CNI plugins are.
+    #[serde(default = "default_cni_plugins")]
+    pub cni_plugins: Vec<std::path::PathBuf>,
     /// What is done with the rules a network policy asks for.
     #[serde(default)]
     pub policy: PolicyMode,
@@ -244,6 +267,8 @@ impl TieredConfig for NetworkingConfig {
             node_prefix: default_node_prefix(),
             cni_config: None,
             native_pods: NativePods::Host,
+            pod_link: PodLinkMaker::Engenho,
+            cni_plugins: default_cni_plugins(),
             policy: PolicyMode::Computed,
             policy_covers: PolicyCovers::Selected,
             pod_names: PodNames::System,
@@ -265,6 +290,8 @@ impl TieredConfig for NetworkingConfig {
             node_prefix: default_node_prefix(),
             cni_config: None,
             native_pods: NativePods::Host,
+            pod_link: PodLinkMaker::Engenho,
+            cni_plugins: default_cni_plugins(),
             policy: PolicyMode::Computed,
             policy_covers: PolicyCovers::Selected,
             pod_names: PodNames::System,
@@ -296,6 +323,8 @@ impl TieredConfig for NetworkingConfig {
             node_prefix: self.node_prefix,
             cni_config: self.cni_config.or_else(|| base.cni_config.clone()),
             native_pods: self.native_pods,
+            pod_link: self.pod_link,
+            cni_plugins: self.cni_plugins,
             policy: self.policy,
             policy_covers: self.policy_covers,
             pod_names: self.pod_names,
@@ -351,10 +380,13 @@ impl NetworkingConfig {
                 "a domain in lower case, such as cluster.local",
             ));
         }
-        if self.native_pods == NativePods::Own && self.pod_network == PodNetworkMode::Off {
+        if self.native_pods == NativePods::Own
+            && self.pod_link == PodLinkMaker::Engenho
+            && self.pod_network == PodNetworkMode::Off
+        {
             return Err(refused(
                 "networking.native_pods",
-                "own takes addresses out of this node's range, and networking.pod_network is off",
+                "own takes addresses out of this node's range, and networking.pod_network is off; networking.pod_link: cni takes them from the plugins",
             ));
         }
         if self.policy == PolicyMode::Enforce && self.pod_network == PodNetworkMode::Off {

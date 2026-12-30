@@ -642,7 +642,7 @@ def rungs()
     },
     {
       name: :close,
-      owes: 1,
+      owes: 0,
       gives: "a pod reaches what it declared and nothing else"
     },
     {
@@ -930,12 +930,6 @@ def owed()
         :reach,
         "a pod on a Mac is held to its access",
         "Today it runs as the daemon and sees what the daemon sees; Linux holds it already.",
-        []
-      ],
-      [
-        :close,
-        "every setting of a pod's network is turned from the chart and starts where nothing changes",
-        "The settings, the option of the module and the value of the chart are compared, name by name.",
         []
       ],
       [

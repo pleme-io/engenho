@@ -382,6 +382,7 @@
             workloadStopSeconds = if runtime.workloadStopSeconds == null then 15 else runtime.workloadStopSeconds;
             cri = runtime.kubeletBackend == "cri"
               || lib.any (c: c.backend == "cri") (if runtime.runtimeClasses == null then [ ] else runtime.runtimeClasses);
+            bridged = cfg.config.networking.cniConfig != null || cfg.config.networking.podLink == "cni";
             ownNetwork = cfg.config.networking.nativePods == "own";
             listenAddr = if runtime.listenAddr == null then "127.0.0.1:6443" else runtime.listenAddr;
             killMode = if outlive then "process" else "control-group";
@@ -401,8 +402,8 @@
             };
             # An answer from one pod to another on this machine passes the rules
             # that gave the Service its address.
-            boot.kernelModules = lib.mkIf (cfg.config.networking.cniConfig != null) [ "br_netfilter" ];
-            boot.kernel.sysctl = lib.mkIf (cfg.config.networking.cniConfig != null) {
+            boot.kernelModules = lib.mkIf bridged [ "br_netfilter" ];
+            boot.kernel.sysctl = lib.mkIf bridged {
               "net.bridge.bridge-nf-call-iptables" = 1;
               "net.bridge.bridge-nf-call-ip6tables" = 1;
             };
@@ -674,6 +675,11 @@
             package = self.packages.${system}.default;
           };
           a-pod-has-a-network-of-its-own = import ./nix/tests/a-pod-has-a-network-of-its-own.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
+          a-plugin-of-the-machine-links-a-pod = import ./nix/tests/a-plugin-of-the-machine-links-a-pod.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;

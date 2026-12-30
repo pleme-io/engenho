@@ -307,6 +307,16 @@ def promises()
         "A name is a way out: what is asked reaches whoever answers. A pod that may send only to the system is refused every name that is not the system's, and a pod whose network is not its machine's does not see the machine's own name sockets."
       ],
       [
+        :truth,
+        "a plugin of the machine links a pod",
+        "Where the setting says so, the CNI plugins that the machine's own file names make the interface of a native pod and give its address, and the same plugins take it away. Without such a file the pod does not start and says why."
+      ],
+      [
+        :truth,
+        "every setting of the network of a pod is turned from the chart and starts where nothing changes",
+        "The settings, the option of the module, the value of the chart and the spec are compared, name by name."
+      ],
+      [
         :judgement,
         "a nix image needs the native runtime and any other image needs oci",
         "What a pod needs is read from its image, never written by hand."

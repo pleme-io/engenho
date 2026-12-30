@@ -142,8 +142,8 @@ pub use fabric::{ConfigDeprecation, Fabric, LegacyTeiaSection};
 pub use leaf::{BadLeafPath, LeafPath};
 pub use mutability::{Anchor, InertWhy, LeafSpec, LiveEffect, Mutability, RespawnSet};
 pub use networking::{
-    DatapathMode, DnsMode, NativePods, NetworkingConfig, PodNames, PodNetworkMode, PolicyCovers,
-    PolicyMode, ResolvedDatapath, parse_ipv4_cidr,
+    DatapathMode, DnsMode, NativePods, NetworkingConfig, PodLinkMaker, PodNames, PodNetworkMode,
+    PolicyCovers, PolicyMode, ResolvedDatapath, parse_ipv4_cidr,
 };
 pub use node_local::{ListenerAddrRejection, LoopbackAddr, NodeLocalListener};
 pub use reconcilers::{

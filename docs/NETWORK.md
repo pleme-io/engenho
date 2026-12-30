@@ -51,6 +51,8 @@ known where the others are out of reach.
 | `cluster_domain` | `cluster.local` | what every name ends in |
 | `cni_config` | none | for example `/etc/cni/net.d/10-engenho.conflist`; it needs the plugins `bridge`, `host-local` and `portmap` |
 | `native_pods` | `host` | `own`: a native pod has an interface and an address of its own, out of its node's range (Linux) |
+| `pod_link` | `engenho` | `cni`: the plugins that the first file in `/etc/cni/net.d` names make that interface and give the address |
+| `cni_plugins` | `/opt/cni/bin` | where those plugins are |
 | `policy` | `computed` | `enforce`: the network policies are in the kernel of the pod's node before its first program runs (Linux) |
 | `policy_covers` | `selected` | `all`: a pod that no policy selects is shut too |
 
@@ -69,6 +71,19 @@ With `native_pods: own`:
 | ✅ | it has a resolv.conf of its own, and does not see the machine's `nscd` |
 | ⚠️ | where `/etc/resolv.conf` is a link into `/run/systemd`, an enclosed pod has none |
 | ❌ | `hostPort` of a native pod |
+
+With `pod_link: cni` as well:
+
+| | |
+| --- | --- |
+| ✅ | the plugins that made a link take it away, whatever the file says by then |
+| ✅ | without a file that can be read, the pod does not start and says why |
+| ➖ | `networking.pod_network: off` is allowed: the addresses are the plugins' |
+| ⚠️ | with `policy: enforce`, a pod whose address is outside `pod_cidr` does not start |
+| ⚠️ | on a bridge, `net.bridge.bridge-nf-call-iptables` must be 1 or no policy sees what pods of one machine send each other; the NixOS module sets it |
+
+The five settings of a pod's network are values of the chart too:
+`config.file.data.networking`.
 
 A pod's network is `/run/netns/engenho-…-<uid>`, so `ip netns exec` goes into it.
 
@@ -101,7 +116,8 @@ The rules are the chains `ENGENHO-POLICY`, `ENGENHO-IN-<address>` and
 
 Proof: `nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix`,
 `nix/tests/a-pod-has-a-network-of-its-own.nix`,
-`nix/tests/what-a-network-policy-forbids-does-not-pass.nix`, and
+`nix/tests/what-a-network-policy-forbids-does-not-pass.nix`,
+`nix/tests/a-plugin-of-the-machine-links-a-pod.nix`, and
 `a_service_name_resolves_on_every_node` in `engenho/tests/joins_a_system.rs`.
 
 Up: [the spec](../spec/MAP.md) § Reach. Across: [JOINING.md](JOINING.md),

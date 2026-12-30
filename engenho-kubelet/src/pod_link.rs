@@ -14,6 +14,8 @@ use std::path::PathBuf;
 
 use engenho_cni::ipam::IpamError;
 
+use crate::backend::PodIdentity;
+
 /// Where a pod with a network of its own is.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PodLink {
@@ -32,6 +34,16 @@ pub enum LinkError {
     /// No address was to be had.
     #[error("{0}")]
     Address(#[from] IpamError),
+    /// The plugins of the machine are to link it, and nothing says how.
+    #[error(
+        "no network configuration that can be read is in {place} (networking.pod_link is cni); skipped: {skipped:?}"
+    )]
+    NoPlugin {
+        /// Where one was looked for.
+        place: String,
+        /// What was there and could not be read.
+        skipped: Vec<String>,
+    },
     /// The host refused a step.
     #[error("{doing}: {why}")]
     Refused {
@@ -45,8 +57,8 @@ pub enum LinkError {
 /// What gives pods a network of their own.
 #[async_trait::async_trait]
 pub trait PodLinks: Send + Sync {
-    /// Give `pod`, a uid, its network. One it has already stays as it is.
-    async fn attach(&self, pod: &str) -> Result<PodLink, LinkError>;
+    /// Give `pod` its network. One it has already stays as it is.
+    async fn attach(&self, pod: &PodIdentity) -> Result<PodLink, LinkError>;
 
     /// The network `pod` has, if it has one.
     fn find(&self, pod: &str) -> Option<PodLink>;
@@ -61,7 +73,8 @@ pub use kernel::KernelLinks;
 
 #[cfg(target_os = "linux")]
 mod kernel {
-    use super::{BTreeSet, Ipv4Addr, LinkError, PathBuf, PodLink, PodLinks};
+    use super::{BTreeSet, Ipv4Addr, LinkError, PathBuf, PodIdentity, PodLink, PodLinks};
+    use crate::pod_plugins::Plugins;
     use std::os::fd::{AsFd as _, AsRawFd as _};
     use std::path::Path;
 
@@ -94,6 +107,8 @@ mod kernel {
         dir: PathBuf,
         mine: String,
         one_at_a_time: tokio::sync::Mutex<()>,
+        plugins: Plugins,
+        by_plugins: bool,
     }
 
     fn refused<E: std::fmt::Display>(doing: &'static str) -> impl FnOnce(E) -> LinkError {
@@ -177,23 +192,53 @@ mod kernel {
         .await
     }
 
+    /// Bring the loopback of a pod up, which no plugin of a chain does.
+    async fn loopback_up(namespace: std::fs::File) -> Result<(), LinkError> {
+        const DOING: &str = "bring the pod's loopback up";
+        within(DOING, namespace, async |kernel| {
+            up(&kernel, LOOPBACK_LINK).await
+        })
+        .await
+    }
+
+    async fn up(kernel: &Handle, link: u32) -> Result<(), LinkError> {
+        kernel
+            .link()
+            .set(LinkUnspec::new_with_index(link).up().build())
+            .execute()
+            .await
+            .map_err(refused("bring an interface up"))
+    }
+
     /// Bring the pod's end up, with its address and its way out.
     async fn furnish(namespace: std::fs::File, address: Ipv4Addr) -> Result<(), LinkError> {
         const DOING: &str = "set up the pod's end of its link";
-        aside(DOING, move || {
+        within(DOING, namespace, async move |kernel| {
+            furnish_here(&kernel, address).await
+        })
+        .await
+    }
+
+    /// Speak to the kernel from inside `namespace`.
+    async fn within(
+        doing: &'static str,
+        namespace: std::fs::File,
+        work: impl AsyncFnOnce(Handle) -> Result<(), LinkError> + Send + 'static,
+    ) -> Result<(), LinkError> {
+        aside(doing, move || {
             rustix::thread::move_into_link_name_space(
                 namespace.as_fd(),
                 Some(LinkNameSpaceType::Network),
             )
-            .map_err(refused(DOING))?;
+            .map_err(refused(doing))?;
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .map_err(refused(DOING))?
+                .map_err(refused(doing))?
                 .block_on(async {
-                    let (link, kernel, _) = rtnetlink::new_connection().map_err(refused(DOING))?;
+                    let (link, kernel, _) = rtnetlink::new_connection().map_err(refused(doing))?;
                     let talks = tokio::spawn(link);
-                    let done = furnish_here(&kernel, address).await;
+                    let done = work(kernel).await;
                     talks.abort();
                     done
                 })
@@ -207,12 +252,7 @@ mod kernel {
             .await?
             .ok_or_else(|| refused(DOING)("the pod's end is not in its namespace"))?;
         for link in [LOOPBACK_LINK, inside] {
-            kernel
-                .link()
-                .set(LinkUnspec::new_with_index(link).up().build())
-                .execute()
-                .await
-                .map_err(refused(DOING))?;
+            up(kernel, link).await?;
         }
         kernel
             .address()
@@ -250,7 +290,8 @@ mod kernel {
         /// namespaces are files in `dir`, which must not outlast a boot, and
         /// the leases are kept in `leases`, beside those of a container
         /// runtime that hands out the same range. `whose` is where the daemon
-        /// keeps its state: what another daemon made is never touched.
+        /// keeps its state: what another daemon made is never touched. A new
+        /// link is made by `plugins` where `by_plugins` says so.
         #[must_use]
         pub fn new(
             all: Option<Cidr>,
@@ -258,6 +299,8 @@ mod kernel {
             leases: LeaseStore,
             dir: PathBuf,
             whose: &Path,
+            plugins: Plugins,
+            by_plugins: bool,
         ) -> Self {
             let tag = blake3::hash(whose.as_os_str().as_encoded_bytes()).to_hex();
             Self {
@@ -267,6 +310,8 @@ mod kernel {
                 leases,
                 dir,
                 one_at_a_time: tokio::sync::Mutex::new(()),
+                plugins,
+                by_plugins,
             }
         }
 
@@ -371,6 +416,28 @@ mod kernel {
                 .map_err(refused(DOING))
         }
 
+        fn file_for(&self, pod: &str) -> Result<PathBuf, LinkError> {
+            const DOING: &str = "make the pod's network namespace";
+            std::fs::create_dir_all(&self.dir).map_err(refused(DOING))?;
+            let namespace = self.namespace_of(pod);
+            if !namespace.exists() {
+                std::fs::File::create(&namespace).map_err(refused(DOING))?;
+            }
+            Ok(namespace)
+        }
+
+        async fn have_plugins_connect(&self, pod: &PodIdentity) -> Result<PodLink, LinkError> {
+            const DOING: &str = "open the pod's network namespace";
+            self.plugins.ready()?;
+            let namespace = self.file_for(&pod.uid)?;
+            if !is_namespace(&namespace) {
+                open_namespace(namespace.clone()).await?;
+            }
+            loopback_up(std::fs::File::open(&namespace).map_err(refused(DOING))?).await?;
+            let address = self.plugins.add(pod, &namespace).await?;
+            Ok(PodLink { address, namespace })
+        }
+
         async fn take(&self, kernel: &Handle, pod: &str) -> Result<(), LinkError> {
             const DOING: &str = "take the link of a pod that is gone";
             if let Some(link) = index_of(kernel, &ends_of(pod).0).await? {
@@ -382,6 +449,9 @@ mod kernel {
                     .map_err(refused(DOING))?;
             }
             let at = self.namespace_of(pod);
+            self.plugins
+                .del(pod, is_namespace(&at).then_some(at.as_path()))
+                .await?;
             if is_namespace(&at) {
                 rustix::mount::unmount(&at, UnmountFlags::DETACH).map_err(refused(DOING))?;
             }
@@ -397,12 +467,13 @@ mod kernel {
 
         /// Every pod something here is left of.
         fn known(&self) -> Result<BTreeSet<String>, LinkError> {
-            let mut known: BTreeSet<String> = self
-                .leases
-                .leases()?
-                .into_iter()
-                .filter_map(|(_, by)| by.strip_prefix(&self.mine).map(str::to_owned))
-                .collect();
+            let mut known = self.plugins.known()?;
+            known.extend(
+                self.leases
+                    .leases()?
+                    .into_iter()
+                    .filter_map(|(_, by)| by.strip_prefix(&self.mine).map(str::to_owned)),
+            );
             if let Ok(files) = std::fs::read_dir(&self.dir) {
                 known.extend(
                     files
@@ -417,8 +488,9 @@ mod kernel {
 
     #[async_trait::async_trait]
     impl PodLinks for KernelLinks {
-        async fn attach(&self, pod: &str) -> Result<PodLink, LinkError> {
+        async fn attach(&self, identity: &PodIdentity) -> Result<PodLink, LinkError> {
             const DOING: &str = "link the pod to its host";
+            let pod = identity.uid.as_str();
             if pod.is_empty() || pod.contains(['/', '.']) {
                 return Err(refused(DOING)("the pod has no uid to be known by"));
             }
@@ -427,19 +499,30 @@ mod kernel {
             let mut talks = tokio::task::JoinSet::new();
             talks.spawn(link);
             if let Some(has) = self.find(pod)
-                && index_of(&kernel, &ends_of(pod).0).await?.is_some()
+                && (self.plugins.address(pod).is_some()
+                    || index_of(&kernel, &ends_of(pod).0).await?.is_some())
             {
                 return Ok(has);
             }
+            if self.by_plugins {
+                let made = self.have_plugins_connect(identity).await;
+                match &made {
+                    Ok(link) => {
+                        tracing::info!(%pod, address = %link.address, "the plugins of the machine gave a native pod its network");
+                    }
+                    Err(_) => {
+                        if let Err(left) = self.take(&kernel, pod).await {
+                            tracing::warn!(%pod, error = %left, "a link that could not be made was not cleared; the next try or sweep does");
+                        }
+                    }
+                }
+                return made;
+            }
             let (all, range) = self.all.zip(self.own.get()).ok_or(LinkError::NoRange)?;
             self.prepare(all).await?;
-            std::fs::create_dir_all(&self.dir).map_err(refused(DOING))?;
             self.leases.allocate(range, FIRST)?;
             let address = self.leases.allocate(range, &self.holder(pod))?;
-            let namespace = self.namespace_of(pod);
-            if !namespace.exists() {
-                std::fs::File::create(&namespace).map_err(refused(DOING))?;
-            }
+            let namespace = self.file_for(pod)?;
             if let Err(why) = self.connect(&kernel, pod, address).await {
                 if let Err(left) = self.take(&kernel, pod).await {
                     tracing::warn!(%pod, error = %left, "a link that could not be made was not cleared; the next try or sweep does");
@@ -454,7 +537,7 @@ mod kernel {
             let namespace = self.namespace_of(pod);
             is_namespace(&namespace).then_some(())?;
             Some(PodLink {
-                address: self.leased(pod)?,
+                address: self.plugins.address(pod).or_else(|| self.leased(pod))?,
                 namespace,
             })
         }
@@ -473,11 +556,17 @@ mod kernel {
                 rtnetlink::new_connection().map_err(refused("speak to the kernel"))?;
             let mut talks = tokio::task::JoinSet::new();
             talks.spawn(link);
+            let (mut taken, mut left) = (0, None);
             for pod in &gone {
-                self.take(&kernel, pod).await?;
-                tracing::info!(%pod, "the network of a pod that is gone is taken away");
+                match self.take(&kernel, pod).await {
+                    Ok(()) => {
+                        taken += 1;
+                        tracing::info!(%pod, "the network of a pod that is gone is taken away");
+                    }
+                    Err(why) => left = Some(why),
+                }
             }
-            Ok(gone.len())
+            left.map_or(Ok(taken), Err)
         }
     }
 
@@ -493,6 +582,22 @@ mod kernel {
             assert_ne!(outside, ends_of("another").0);
         }
 
+        fn no_plugins(dir: &Path) -> Plugins {
+            Plugins {
+                configured_in: dir.join("net.d"),
+                found_in: Vec::new(),
+                records: dir.join("links"),
+                runs: std::sync::Arc::new(engenho_cni::exec::PlanningOnlyCniEnv),
+            }
+        }
+
+        fn pod(uid: &str) -> PodIdentity {
+            PodIdentity {
+                uid: uid.into(),
+                ..PodIdentity::default()
+            }
+        }
+
         #[tokio::test]
         async fn a_node_without_a_range_gives_no_network_and_says_so() {
             let dir = tempfile::tempdir().expect("a folder");
@@ -502,10 +607,15 @@ mod kernel {
                 LeaseStore::for_network(dir.path(), "engenho"),
                 dir.path().join("netns"),
                 dir.path(),
+                no_plugins(dir.path()),
+                false,
             );
-            assert!(matches!(links.attach("a").await, Err(LinkError::NoRange)));
             assert!(matches!(
-                links.attach("../a").await,
+                links.attach(&pod("a")).await,
+                Err(LinkError::NoRange)
+            ));
+            assert!(matches!(
+                links.attach(&pod("../a")).await,
                 Err(LinkError::Refused { .. })
             ));
             assert_eq!(links.find("a"), None);
@@ -523,6 +633,8 @@ mod kernel {
                     leases.clone(),
                     dir.path().join("netns"),
                     Path::new(whose),
+                    no_plugins(dir.path()),
+                    false,
                 )
             };
             let (links, another) = (of("/a"), of("/b"));
