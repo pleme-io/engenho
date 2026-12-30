@@ -75,6 +75,8 @@ use(
   ]
 )
 
+use("shiyou/words", %i[borrowed shared twins])
+
 @doc """
 row: one line of a table.
 
@@ -301,6 +303,35 @@ def system_told()
       map(
         (w) -> [w[:word], w[:is], w[:kubernetes], in_words(w[:instead_of])],
         glossary
+      )
+    ),
+    section(
+      "Where our words end",
+      "A word has one meaning inside an edge. What crosses it is translated in one named place."
+    ),
+    table(
+      ["from outside", "theirs wins", "held side by side in"],
+      map((o) -> [o[:from], o[:wins], o[:held]], borrowed)
+    ),
+    table(
+      ["one word in two parts", "means in both"],
+      map((s) -> [to_s(s[:word]), s[:means]], shared)
+    ),
+    table(
+      ["types with the same cases", "stand", "because"],
+      map(
+        fn(t)
+          [
+            join(t[:names], ", "),
+            mark(
+              t[:stands] == :owed,
+              "🔴 one name owed",
+              "✅ #{to_s(t[:stands])}"
+            ),
+            t[:why]
+          ]
+        end,
+        twins
       )
     ),
     section(

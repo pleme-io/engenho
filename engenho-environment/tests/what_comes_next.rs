@@ -3,10 +3,10 @@
 use engenho_environment::{Facts, Found, Hand, MARK, Next, Rules};
 use serde_json::{Value, json};
 
-fn declared(holds: &Value) -> Value {
+fn declared(contents: &Value) -> Value {
     json!({
         "metadata": { "name": "try", "uid": "u-1" },
-        "spec": { "place": "namespace", "holds": holds, "most": { "memoryMiB": 512 } }
+        "spec": { "place": "namespace", "contents": contents, "most": { "memoryMiB": 512 } }
     })
 }
 
@@ -61,8 +61,8 @@ fn done(facts: &mut Facts, next: &Next) {
 #[tokio::test]
 async fn what_an_environment_needs_next_is_decided_in_blue_and_touches_nothing() {
     let rules = Rules::load().unwrap();
-    let holds = json!({ "closures": [{ "name": "web", "path": "/nix/store/x-web" }] });
-    let mut facts = at_first(declared(&holds));
+    let contents = json!({ "closures": [{ "name": "web", "path": "/nix/store/x-web" }] });
+    let mut facts = at_first(declared(&contents));
     let mut life = Vec::new();
     loop {
         let next = ask(&rules, &facts).await;

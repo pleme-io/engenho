@@ -20,6 +20,7 @@ flowchart LR
 | The plan: what is built in which order, and what is seen after each part | [`shiyou/plan/plan.b`](shiyou/plan/plan.b) |
 | Whole environments, their airgap, and the road to a cloud | [`shiyou/environment/environment.b`](shiyou/environment/environment.b) |
 | Growing: what is owed and in which order, and machines in a cloud | [`shiyou/scale/scale.b`](shiyou/scale/scale.b) |
+| The words: what comes in over the edge, what may look alike, and why | [`shiyou/words/words.b`](shiyou/words/words.b) |
 | All of it as one page | [`MAP.md`](MAP.md) |
 | Why, with numbers and sources | [`EVIDENCE.md`](EVIDENCE.md) |
 | The control API of a running daemon | [`engenho-control.openapi.yaml`](engenho-control.openapi.yaml) |

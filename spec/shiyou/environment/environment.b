@@ -24,7 +24,7 @@ def declaration()
         "a whole system stands in a machine of its own and proves itself"
       ],
       [
-        :holds,
+        :contents,
         "what is in it: charts, closures, or a bare engenho system",
         "must be said",
         "an environment is one object and all of it is found from it"

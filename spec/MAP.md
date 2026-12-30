@@ -88,7 +88,58 @@ Each has one meaning. An object is what is true, a hold is who may change it, a 
 | environment | something whole that is raised from one declaration, used, and taken down | none | sandbox |
 | road | a way a packet or a question for a name can take between the inside and the outside; it is open or shut | what a NetworkPolicy allows |  |
 | gap | a time in which a service does not answer; never an airgap | downtime |  |
-| airgap | no road between an environment and the outside, proven before it is used and tried for as long as it lives; its parts are roads, open or shut | NetworkPolicy, with nothing that proves it |  |
+| airgap | no road between an environment and the outside, proven before it is used and tried for as long as it lives; its parts are roads, open or shut | NetworkPolicy, with nothing that proves it | open gap, gap opened, gap that opened, gap was opened, disturbed gap, gap is disturbed, gap holds |
+
+## Where our words end
+
+A word has one meaning inside an edge. What crosses it is translated in one named place.
+
+| from outside | theirs wins | held side by side in |
+|---|---|---|
+| Kubernetes | always, for a kind, a field or a state somebody else reads | the column `kubernetes` of the glossary |
+| a contract of the world: CNI, CSI, CRI, OCI, etcd | inside the crate that speaks it, and no further | that crate |
+| a vendor whose files engenho writes, such as Cilium, Traefik or nginx | in the file, never in the type that asks for it | `engenho-types/src/emission.rs` |
+| whoever runs on engenho | never: what they call a thing is theirs, like the name one system gives another | their own repository |
+
+| one word in two parts | means in both |
+|---|---|
+| cloud | somebody else's machines, asked for over their API |
+| ends | where the life of a thing stops, as a state or as a time |
+| faces | what others see of engenho: an API, or the kinds written in it |
+| hands | what does the work, where the brain only decides |
+| inception | how the first system starts from nothing |
+| machine | one computer that can be started and ended, real or virtual |
+| name | what a thing is called |
+| record | what was seen, chained by hash and signed |
+
+| types with the same cases | stand | because |
+|---|---|---|
+| AdmissionWebhooks, Asks, HolderCheck, NativeSecurity, TokenHolders | 🔴 one name owed | how hard a rule is held: off, audit, enforce |
+| CaBound, CaFact, CertFact, FileFact | 🔴 one name owed | what was found on disk: there, not there, not readable |
+| FakeIngressEvent, FakeNpEvent, FakeRouterEvent | 🔴 one name owed | what a backend in a test was told |
+| HttpMethod, HttpMethod | 🔴 one name owed | an HTTP method |
+| Verb, Verb | 🔴 one name owed | what is done to an object over the API |
+| Subresource, Subresource | 🔴 one name owed | a subresource of the API |
+| CrdScope, Scope | 🔴 one name owed | whether a kind lives in a namespace |
+| CiliumDirection, Direction | 🔴 one name owed | into a pod or out of it |
+| BindSource, BoundSource | 🔴 one name owed | what a mount is made from |
+| TaskStop, TaskStop | 🔴 one name owed | how a task of ours ended |
+| ConsistencyTier, ConsistencyTierKind | ✅ setting | how a write travels |
+| NewestReads, NewestReads | ✅ setting | who answers for the newest |
+| FailureReasons, HealthReasons | ✅ setting | whether a reason is told |
+| BatchProtobuf, BatchProtobuf | ✅ setting | whether it is served |
+| CustomResourceSchema, Enforcement | ✅ setting | how a schema is held |
+| StoreShape, StoreShape | ✅ setting | how the store lies on disk |
+| KeptClass, LightClass | ✅ setting | what is written lightly |
+| NativeWorkloads, WorkloadLifetime | ✅ setting | whether a pod outlives us |
+| DeletionGeneration, DeletionGeneration | ✅ setting | what a deletion counts |
+| Collects, OwnerCollection | ✅ setting | whose orphans are collected |
+| Patch, PatchBody, PatchType | ✅ apart | a patch, its body and its media type |
+| Endpoint, Peer | ✅ apart | where one calls, and who is calling |
+| IngressError, RouterError | ✅ apart | two backends that can refuse |
+| FailureClass, RetryClass | ✅ apart | why it failed, and what follows |
+| ChangeKind, TxnOp | ✅ apart | what happened, and what is asked |
+| Verificacao, VerificacaoKind | ✅ apart | a check, and its name alone |
 
 ## Systems
 
@@ -382,7 +433,7 @@ Only what it holds must be said.
 | part | says | starts as |
 |---|---|---|
 | place | where it stands: a namespace, a machine, or a cloud | a namespace |
-| holds | what is in it: charts, closures, or a bare engenho system | must be said |
+| contents | what is in it: charts, closures, or a bare engenho system | must be said |
 | seed | what it begins with: nothing, made data, or a copy | nothing |
 | ends | when it is taken down, whatever happens | 2h after it was asked for |
 | most | how much it may use and cost | one machine |

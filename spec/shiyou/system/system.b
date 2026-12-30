@@ -112,7 +112,15 @@ def glossary()
         "airgap",
         "no road between an environment and the outside, proven before it is used and tried for as long as it lives; its parts are roads, open or shut",
         "NetworkPolicy, with nothing that proves it",
-        []
+        [
+          "open gap",
+          "gap opened",
+          "gap that opened",
+          "gap was opened",
+          "disturbed gap",
+          "gap is disturbed",
+          "gap holds"
+        ]
       ]
     ]
   )

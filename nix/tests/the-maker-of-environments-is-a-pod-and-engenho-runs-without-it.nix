@@ -6,7 +6,7 @@ let
     apiVersion = "engenho.io/v1";
     kind = "Environment";
     metadata.name = "try";
-    spec.holds.closures = [{
+    spec.contents.closures = [{
       name = "web";
       path = "${pkgs.busybox}";
       args = [ "httpd" "-f" "-p" "8080" "-h" "${page}" ];
