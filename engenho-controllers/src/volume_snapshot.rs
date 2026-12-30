@@ -183,7 +183,7 @@ impl VolumeSnapshotController {
     /// helper that needs a whole cluster to test is a helper nobody tests.
     #[must_use]
     pub fn snapshot_path_in(root: &str, namespace: &str, name: &str) -> String {
-        [root.trim_end_matches('/'), "/", namespace, "-", name].concat()
+        [root.trim_end_matches('/'), "/", namespace, "_", name].concat()
     }
 
     /// The directory this controller stores a given snapshot's data in.
@@ -273,7 +273,10 @@ impl Controller for VolumeSnapshotController {
                 report.objects_skipped += 1;
                 continue;
             };
-            let Some((_, pv)) = pvs.iter().find(|(k, _)| k.name == volume_name) else {
+            let Some((_, pv)) = pvs
+                .iter()
+                .find(|(k, pv)| k.name == volume_name && !crate::pv_binder::is_anothers(pv, pvc))
+            else {
                 report.objects_skipped += 1;
                 continue;
             };
@@ -308,7 +311,12 @@ impl Controller for VolumeSnapshotController {
             let size = self.env.size_bytes(&dst).unwrap_or(0);
 
             // ── The VolumeSnapshotContent ────────────────────────────────
-            let content_name = ["snapcontent-", ns, "-", name].concat();
+            // A namespace and a name joined by a hyphen are not one snapshot's.
+            let own = snap.pointer("/metadata/uid").and_then(Value::as_str);
+            let content_name = own.map_or_else(
+                || ["snapcontent-", ns, ".", name].concat(),
+                |uid| ["snapcontent-", uid].concat(),
+            );
             let api_version = [SNAPSHOT_GROUP, "/", SNAPSHOT_VERSION].concat();
             let content = json!({
                 "apiVersion": api_version,
@@ -432,6 +440,10 @@ mod snapshot_paths {
         assert_ne!(
             VolumeSnapshotController::snapshot_path_in(ROOT, "team-a", "nightly"),
             VolumeSnapshotController::snapshot_path_in(ROOT, "team-b", "nightly")
+        );
+        assert_ne!(
+            VolumeSnapshotController::snapshot_path_in(ROOT, "team", "a-nightly"),
+            VolumeSnapshotController::snapshot_path_in(ROOT, "team-a", "nightly")
         );
     }
 

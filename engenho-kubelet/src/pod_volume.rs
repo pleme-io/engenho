@@ -1524,6 +1524,9 @@ where
     // 3. GET the bound PV (cluster-scoped) — absent ⇒ still Pending (the
     //    binder may not have written it yet; converges on a later tick).
     let pv = fetch("PersistentVolume", pv_name).ok_or_else(not_bound)?;
+    if engenho_controllers::pv_binder::is_anothers(&pv, &pvc) {
+        return Err(not_bound());
+    }
 
     // 4. Extract the node-local source path. Only hostPath + local are
     //    served; any other source class is a typed Pending (never faked).
@@ -2906,6 +2909,35 @@ mod tests {
                 .find(|(k, n, _)| *k == kind && *n == name)
                 .map(|(_, _, v)| v.clone())
         }
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_names_the_volume_of_another_is_given_nothing() {
+        let pod = json!({ "spec": { "volumes": [
+            { "name": "data", "persistentVolumeClaim": { "claimName": "mine" } }
+        ] } });
+        let fetch = pvc_fetch(vec![
+            (
+                "PersistentVolumeClaim",
+                "mine",
+                json!({
+                    "metadata": { "name": "mine", "namespace": "ns", "uid": "u" },
+                    "spec": { "volumeName": "pv" }, "status": { "phase": "Bound" }
+                }),
+            ),
+            (
+                "PersistentVolume",
+                "pv",
+                json!({ "spec": {
+                    "hostPath": { "path": "/theirs" },
+                    "claimRef": { "namespace": "other", "name": "mine", "uid": "v" }
+                } }),
+            ),
+        ]);
+        let refused = resolve_pod_volumes(&pod, "ns", "p", fetch, &FakeVolumeMaterializer::new())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.pending_reason(), "PvcNotBound");
     }
 
     #[tokio::test]

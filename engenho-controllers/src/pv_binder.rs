@@ -173,6 +173,21 @@ enum ClaimRefTo {
     Other,
 }
 
+/// Whether `pv` is held by another claim than `pvc`. A claim names its volume
+/// in a field its author writes, so what the volume says decides.
+#[must_use]
+pub fn is_anothers(pv: &Value, pvc: &Value) -> bool {
+    let Some(held_by) = pv.pointer("/spec/claimRef").filter(|r| !r.is_null()) else {
+        return false;
+    };
+    let says = |of: &Value, field: &str| of[field].as_str().unwrap_or_default().to_owned();
+    let claim = &pvc["metadata"];
+    let (held, uid) = (says(held_by, "uid"), says(claim, "uid"));
+    says(held_by, "namespace") != says(claim, "namespace")
+        || says(held_by, "name") != says(claim, "name")
+        || !(held.is_empty() || uid.is_empty() || held == uid)
+}
+
 /// Everything a sweep reads once and matches each claim against.
 struct TickView {
     pvs: Vec<(ResourceKey, Value)>,
@@ -641,7 +656,6 @@ impl PvBinderController {
     /// volume would pass every liveness check while losing all the data,
     /// which is the failure mode a drill is supposed to detect, not cause.
     fn resolve_snapshot_path(
-        &self,
         namespace: &str,
         snapshot_name: &str,
         snapshots: &[(ResourceKey, Value)],
@@ -662,6 +676,12 @@ impl PvBinderController {
             .get("boundVolumeSnapshotContentName")
             .and_then(Value::as_str)?;
         let (_, content) = contents.iter().find(|(k, _)| k.name == content_name)?;
+        // Which content a snapshot has is written where its author may write
+        // too; whose a content is, only on the content.
+        let of = &content["spec"]["volumeSnapshotRef"];
+        if of["namespace"] != namespace || of["name"] != snapshot_name {
+            return None;
+        }
         content
             .get("status")
             .and_then(|s| s.get("snapshotHandle"))
@@ -1108,7 +1128,7 @@ impl PvBinderController {
         // restore as a successful one is exactly the "clean receipt, no
         // data underneath" failure a drill exists to catch.
         if let Some(snap_name) = Self::snapshot_data_source(pvc) {
-            let Some(src) = self.resolve_snapshot_path(
+            let Some(src) = Self::resolve_snapshot_path(
                 pvc_ns,
                 &snap_name,
                 &view.snapshots,
@@ -1397,6 +1417,49 @@ mod tests {
             assert!(!PvBinderController::pv_matches_pvc(&pv, &pvc, c));
             assert!(PvBinderController::pv_matches_pvc(&pv2, &pvc, c));
         });
+    }
+
+    #[test]
+    fn a_snapshot_reads_no_data_but_its_own_whatever_its_status_says() {
+        let named = |ns: &str, name: &str| {
+            let (group, version) = ("snapshot.storage.k8s.io", "v1");
+            ResourceKey::namespaced(group, version, "VolumeSnapshot", ns, name)
+        };
+        let content = json!({
+            "spec": {"volumeSnapshotRef": {"namespace": "theirs", "name": "s"}},
+            "status": {"snapshotHandle": "/data"}
+        });
+        let contents = [(named("", "content"), content)];
+        let status = json!({"status": {
+            "readyToUse": true, "boundVolumeSnapshotContentName": "content"
+        }});
+        let snapshots = [
+            (named("theirs", "s"), status.clone()),
+            (named("mine", "s"), status),
+        ];
+        let read =
+            |ns: &str| PvBinderController::resolve_snapshot_path(ns, "s", &snapshots, &contents);
+        assert_eq!(read("theirs").as_deref(), Some("/data"));
+        assert_eq!(read("mine"), None);
+    }
+
+    #[test]
+    fn a_volume_is_anothers_by_what_it_says_and_not_by_what_a_claim_says() {
+        let pvc = json!({"metadata": {"namespace": "ns", "name": "c", "uid": "u"}});
+        let held = |by: Value| json!({"spec": {"claimRef": by}});
+        for (by, anothers) in [
+            (Value::Null, false),
+            (json!({"namespace": "ns", "name": "c"}), false),
+            (json!({"namespace": "ns", "name": "c", "uid": "u"}), false),
+            (
+                json!({"namespace": "ns", "name": "c", "uid": "earlier"}),
+                true,
+            ),
+            (json!({"namespace": "other", "name": "c", "uid": "u"}), true),
+            (json!({"namespace": "ns", "name": "d"}), true),
+        ] {
+            assert_eq!(is_anothers(&held(by.clone()), &pvc), anothers, "{by}");
+        }
     }
 
     /// A claimRef naming this namespace and name but ANOTHER uid is an
