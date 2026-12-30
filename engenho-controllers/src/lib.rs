@@ -74,6 +74,7 @@ pub mod heartbeat;
 pub mod hpa;
 pub mod ingress;
 pub mod job;
+pub mod job_course;
 pub mod label_selector;
 pub mod limit_range;
 pub mod meta;

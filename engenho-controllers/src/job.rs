@@ -9,15 +9,8 @@
 //!
 //! ## Job reconcile rule
 //!
-//! For each Job:
-//!   * `desired_completions` = spec.completions (default 1)
-//!   * `desired_parallelism` = spec.parallelism (default 1)
-//!   * `owned_pods` = pods with controller-ref UID matching
-//!   * succeeded = pods with status.phase == "Succeeded"
-//!   * if succeeded >= completions → mark Job complete (no-op)
-//!   * else if failed > `spec.backoffLimit` (default 6) → mark Job Failed
-//!     (`BackoffLimitExceeded`), create nothing
-//!   * else if active_pods < parallelism → create more
+//! [`crate::job_course`] reads how far the Job is from its pods and says which
+//! pods it still wants and which have to go; the status is the same reading.
 //!
 //! ## `CronJob` reconcile rule
 //!
@@ -34,12 +27,12 @@
 //!   * honour `spec.startingDeadlineSeconds` — a due time older than the
 //!     deadline is missed and skipped
 //!   * apply `spec.concurrencyPolicy` (default `Allow`):
-//!       - `Forbid`  → skip when an active owned Job exists
+//!       - `Forbid`  → wait while an active owned Job exists
 //!       - `Replace` → delete the active owned Job(s), then create
 //!       - `Allow`   → always create
 //!   * create a Job named `{cronjob}-{unix_ts}` from `spec.jobTemplate`,
 //!     owner-referenced back to the `CronJob` + labelled
-//!   * patch `status.lastScheduleTime` + `status.active`
+//!   * patch `status.lastScheduleTime`, `active` and `lastSuccessfulTime`
 //!
 //! Deferred (named typed follow-ups): timezone-aware schedules
 //! (`spec.timeZone` — evaluated against UTC), and the missed-start
@@ -59,6 +52,8 @@ use crate::controller::{Controller, ReconcileOutcome};
 use crate::effect::Effect;
 use crate::error::ControllerError;
 use crate::event_recorder::Reason as EventReason;
+use crate::job_course::{self, INDEX};
+use crate::label_selector::LabelSelector;
 use crate::meta::{DefaultedInt, ObjectMeta, ShapeError, int_at, object_mut};
 use crate::owned_children::{
     OwnedChildrenReconciler, ParentGvk, ReconcileDelta, pod_from_template, template_object_mut,
@@ -132,7 +127,15 @@ pub struct JobController {
     selector: JobSelector,
     /// Per-Job isolation (`FailedCreate` on a malformed template).
     sweep: Sweep,
+    given: std::sync::Mutex<GivenNames>,
 }
+
+/// The names each Job, by its uid, gave its pods. None is given twice: who
+/// waits for a pod to go would take the next one for it.
+type GivenNames = std::collections::BTreeMap<String, std::collections::BTreeSet<String>>;
+
+/// As many Jobs as names are remembered of.
+const MOST_JOBS_REMEMBERED: usize = 4096;
 
 impl_sweep_event_sink!(JobController);
 crate::sweep::impl_admission!(JobController);
@@ -146,7 +149,14 @@ impl JobController {
             namespace,
             selector: JobSelector::Generated,
             sweep: Sweep::new("job-controller", EventReason::FailedCreate),
+            given: std::sync::Mutex::default(),
         }
+    }
+
+    fn given(&self) -> std::sync::MutexGuard<'_, GivenNames> {
+        self.given
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Whether this controller generates upstream's Job selector and labels.
@@ -154,13 +164,6 @@ impl JobController {
     pub fn with_selector(mut self, selector: JobSelector) -> Self {
         self.selector = selector;
         self
-    }
-
-    fn pod_phase_is(pod: &Value, phase: &str) -> bool {
-        pod.get("status")
-            .and_then(|s| s.get("phase"))
-            .and_then(|p| p.as_str())
-            == Some(phase)
     }
 
     /// Upstream's `generateSelector`: unless `spec.manualSelector` is true,
@@ -221,7 +224,9 @@ impl JobController {
             .map(|name| ResourceKey::namespaced("batch", "v1", "Job", namespace, name))
     }
 
-    /// Build a Pod from the Job template + index, owned by `owner`.
+    /// Build a Pod from the Job template, owned by `owner`; for an `Indexed`
+    /// Job, the pod of `index`, which says so in its annotation, its label,
+    /// its hostname and its containers' environment.
     ///
     /// `Ok(None)` when the Job has no name or no template.
     ///
@@ -231,24 +236,61 @@ impl JobController {
     /// shape.
     fn build_pod(
         job: &Value,
-        idx: usize,
+        pod_name: &str,
+        index: Option<usize>,
         owner: OwnerReference,
-    ) -> Result<Option<(String, Value)>, ShapeError> {
+    ) -> Result<Option<Value>, ShapeError> {
         let Some(job_name) = job.name() else {
             return Ok(None);
         };
-        let pod_name = format!("{job_name}-{idx}");
         let job_namespace = job.namespace().unwrap_or("default");
-        let Some(mut pod) = pod_from_template(job, &pod_name, job_namespace, owner)? else {
+        let Some(mut pod) = pod_from_template(job, pod_name, job_namespace, owner)? else {
             return Ok(None);
         };
-        // RestartPolicy: Never (Jobs don't restart pods).
-        template_object_mut(&mut pod, &["spec"])?
-            .entry("restartPolicy")
-            .or_insert(Value::String("Never".into()));
-        Ok(Some((pod_name, pod)))
+        // RestartPolicy: Never (Jobs don't restart pods), whatever a pod that
+        // says nothing would get.
+        if job.pointer("/spec/template/spec/restartPolicy").is_none() {
+            template_object_mut(&mut pod, &["spec"])?
+                .insert("restartPolicy".into(), Value::String("Never".into()));
+        }
+        let Some(index) = index else {
+            return Ok(Some(pod));
+        };
+        let said = index.to_string();
+        const SAID_IN: [&[&str]; 2] = [&["metadata", "annotations"], &["metadata", "labels"]];
+        for place in SAID_IN {
+            template_object_mut(&mut pod, place)?.insert(INDEX.into(), json!(said));
+        }
+        let spec = template_object_mut(&mut pod, &["spec"])?;
+        spec.insert("hostname".into(), json!([job_name, "-", &said].concat()));
+        for list in ["initContainers", "containers"] {
+            for container in spec
+                .get_mut(list)
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                let env = object_mut(container, &[])?
+                    .entry("env")
+                    .or_insert_with(|| json!([]));
+                if env.is_null() {
+                    *env = json!([]);
+                }
+                if let Some(env) = env.as_array_mut()
+                    && !env.iter().any(|e| e["name"] == INDEX_VARIABLE)
+                {
+                    let from = ["metadata.annotations['", INDEX, "']"].concat();
+                    env.push(json!({ "name": INDEX_VARIABLE, "valueFrom": {
+                        "fieldRef": { "apiVersion": "v1", "fieldPath": from } } }));
+                }
+            }
+        }
+        Ok(Some(pod))
     }
 }
+
+/// The variable a container of an `Indexed` Job finds its index in.
+const INDEX_VARIABLE: &str = "JOB_COMPLETION_INDEX";
 
 #[async_trait]
 impl OwnedChildrenReconciler for JobController {
@@ -258,6 +300,11 @@ impl OwnedChildrenReconciler for JobController {
 
     fn parent_gvk(&self) -> ParentGvk {
         ParentGvk::new("batch", "v1", "Job", "batch/v1")
+    }
+
+    fn claims(&self, job: &Value) -> Option<LabelSelector> {
+        let read = LabelSelector::read(job.pointer("/spec/selector")?);
+        (read != LabelSelector::default()).then_some(read)
     }
 
     fn child_kinds(&self) -> &'static [GroupVersionKind] {
@@ -298,9 +345,7 @@ impl OwnedChildrenReconciler for JobController {
         // A count that is not an integer fails this Job (an Event on it)
         // with no pod created — never the default's count. Read before
         // any early return, so `compute_status` never meets one.
-        let completions = COMPLETIONS.read_count(job_value)?;
-        let parallelism = PARALLELISM.read_count(job_value)?;
-        let backoff_limit = BACKOFF_LIMIT.read_count(job_value)?;
+        let course = job_course::read(job_value, owned, WallClock.unix_secs())?;
         let Some(owner_ref) = owner_ref_for(job_value, "batch/v1", "Job") else {
             return Ok(ReconcileDelta::none());
         };
@@ -318,66 +363,61 @@ impl OwnedChildrenReconciler for JobController {
         };
         let job_value = selected.as_ref().unwrap_or(job_value);
 
-        let succeeded = owned
-            .iter()
-            .filter(|(_, p)| Self::pod_phase_is(p, "Succeeded"))
-            .count();
-        let active = owned
-            .iter()
-            .filter(|(_, p)| {
-                !Self::pod_phase_is(p, "Succeeded") && !Self::pod_phase_is(p, "Failed")
-            })
-            .count();
-
-        // Already complete → no pods to create.
-        if succeeded >= completions {
+        let uid = job_value.uid().unwrap_or_default().to_owned();
+        if job_is_terminal(job_value) {
+            self.given().remove(&uid);
             return Ok(ReconcileDelta::from_commands(commands));
         }
+        commands.extend(
+            course
+                .unwanted
+                .into_iter()
+                .map(|key| ResourceCommand::delete(key, Reason::Controller)),
+        );
 
-        let failed = owned
-            .iter()
-            .filter(|(_, p)| Self::pod_phase_is(p, "Failed"))
-            .count();
-        if failed > backoff_limit {
-            return Ok(ReconcileDelta::from_commands(commands));
-        }
-
-        // Create up to `parallelism - active` more pods toward completions.
-        let needed = completions
-            .saturating_sub(succeeded)
-            .min(parallelism)
-            .saturating_sub(active);
-        if needed == 0 {
-            return Ok(ReconcileDelta::from_commands(commands));
-        }
-
-        let existing_indices: std::collections::BTreeSet<usize> = owned
-            .iter()
-            .filter_map(|(k, _)| {
-                let job_name = job_value.name()?;
-                let prefix = format!("{job_name}-");
-                k.name.strip_prefix(&prefix).and_then(|s| s.parse().ok())
-            })
-            .collect();
-
-        let mut to_create = needed;
-        let mut idx = 0usize;
-        while to_create > 0 {
-            while existing_indices.contains(&idx) {
-                idx += 1;
+        let mut names = match course.wanted.is_empty() {
+            true => std::collections::BTreeSet::new(),
+            false => crate::owned_children::pod_names(&self.store, &pod_ns).await,
+        };
+        if !course.wanted.is_empty() {
+            let mut given = self.given();
+            if given.len() >= MOST_JOBS_REMEMBERED && !given.contains_key(&uid) {
+                given.clear();
             }
-            let Some((pod_name, pod)) = Self::build_pod(job_value, idx, owner_ref.clone())? else {
+            let own = given.entry(uid.clone()).or_default();
+            own.extend(owned.iter().map(|(key, _)| key.name.clone()));
+            names.extend(own.iter().cloned());
+        }
+        let indexed = job_course::is_indexed(job_value);
+        for index in course.wanted {
+            let Some(job_name) = job_value.name() else {
                 break;
             };
-            let pod_key = ResourceKey::namespaced("", "v1", "Pod", &pod_ns, &pod_name);
+            let prefix = match indexed {
+                true => format!("{job_name}-{index}-"),
+                false => format!("{job_name}-"),
+            };
+            let Some(pod_name) = (0..=names.len())
+                .map(|n| [prefix.as_str(), &n.to_string()].concat())
+                .find(|name| !names.contains(name))
+            else {
+                break;
+            };
+            let index = indexed.then_some(index);
+            let Some(pod) = Self::build_pod(job_value, &pod_name, index, owner_ref.clone())? else {
+                break;
+            };
             commands.push(ResourceCommand::Put {
-                key: pod_key,
+                key: ResourceKey::namespaced("", "v1", "Pod", &pod_ns, &pod_name),
                 value: pod,
                 expected: None,
                 reason: Reason::Controller,
             });
-            to_create -= 1;
-            idx += 1;
+            self.given()
+                .entry(uid.clone())
+                .or_default()
+                .insert(pod_name.clone());
+            names.insert(pod_name);
         }
 
         Ok(ReconcileDelta::from_commands(commands))
@@ -389,63 +429,17 @@ impl OwnedChildrenReconciler for JobController {
         owned_now: &[(ResourceKey, Value)],
         observed_generation: i64,
     ) -> Option<Value> {
-        // Computed from the LIVE owned-Pod phases AFTER the reconcile.
-        // On `succeeded >= completions` set a Complete=True condition.
         // A malformed count already failed this Job in `reconcile_one`
         // (with its Event), so the blanket never gets here with one; no
         // status is written from a count nobody declared.
-        let Ok(completions) = COMPLETIONS.read_count(job_value) else {
-            return None;
-        };
-        let Ok(backoff_limit) = BACKOFF_LIMIT.read_count(job_value) else {
-            return None;
-        };
-        let succeeded_now = owned_now
-            .iter()
-            .filter(|(_, p)| Self::pod_phase_is(p, "Succeeded"))
-            .count();
-        let failed_now = owned_now
-            .iter()
-            .filter(|(_, p)| Self::pod_phase_is(p, "Failed"))
-            .count();
-        let active_now = owned_now
-            .iter()
-            .filter(|(_, p)| {
-                !Self::pod_phase_is(p, "Succeeded") && !Self::pod_phase_is(p, "Failed")
-            })
-            .count();
-        let mut desired_status = json!({
-            "active": i64::try_from(active_now).unwrap_or(i64::MAX),
-            "succeeded": i64::try_from(succeeded_now).unwrap_or(i64::MAX),
-            "failed": i64::try_from(failed_now).unwrap_or(i64::MAX),
-            "observedGeneration": observed_generation,
-        });
-        if let Some(began) = job_value.pointer("/metadata/creationTimestamp") {
-            desired_status["startTime"] = began.clone();
-        }
-        let ended = || {
-            finished(job_value)
-                .or_else(|| owned_now.iter().filter_map(|(_, pod)| pod_ended(pod)).max())
-                .map_or_else(engenho_types::time::now_rfc3339_utc, unix_to_rfc3339)
-        };
-        if succeeded_now >= completions {
-            let at = ended();
-            desired_status["completionTime"] = json!(at);
-            desired_status["conditions"] = json!([{
-                "type": "Complete",
-                "status": "True",
-                "lastTransitionTime": at,
-            }]);
-        } else if failed_now > backoff_limit {
-            desired_status["conditions"] = json!([{
-                "type": "Failed",
-                "status": "True",
-                "reason": "BackoffLimitExceeded",
-                "message": "Job has reached the specified backoff limit",
-                "lastTransitionTime": ended(),
-            }]);
-        }
-        Some(desired_status)
+        let course = job_course::read(job_value, owned_now, WallClock.unix_secs()).ok()?;
+        let now = engenho_types::time::now_rfc3339_utc();
+        Some(job_course::status(
+            job_value,
+            &course,
+            observed_generation,
+            &now,
+        ))
     }
 }
 
@@ -667,7 +661,67 @@ impl CronJobController {
         now: u64,
     ) -> Result<CronTickOutcome, ControllerError> {
         let pruned = self.prune_history(cj_key, cj_value).await?;
-        Ok(self.fire(cj_key, cj_value, now).await?.after(pruned))
+        let fired = self.fire(cj_key, cj_value, now).await?;
+        let told = self.tell_active(cj_key, cj_value).await?;
+        Ok(fired.after(pruned.and(told)))
+    }
+
+    /// Keep `status.active` the Jobs that run now, and `lastSuccessfulTime`
+    /// the end of the last one that succeeded.
+    async fn tell_active(
+        &self,
+        cj_key: &ResourceKey,
+        cj_value: &Value,
+    ) -> Result<Effect, ControllerError> {
+        let namespace = cj_key.namespace.as_deref().unwrap_or("default");
+        let owned = self
+            .owned_jobs(cj_value.uid().unwrap_or_default(), namespace)
+            .await;
+        let active: Vec<Value> = Self::active_jobs(&owned)
+            .into_iter()
+            .map(|(key, job)| {
+                json!({
+                    "apiVersion": "batch/v1",
+                    "kind": "Job",
+                    "name": key.name,
+                    "namespace": namespace,
+                    "uid": job["metadata"]["uid"],
+                })
+            })
+            .collect();
+        let Some(current) = self.store.get(cj_key).await else {
+            return Ok(Effect::Unchanged);
+        };
+        let current = &current["status"];
+        let succeeded = owned
+            .iter()
+            .filter(|(_, job)| job_condition_is_true(job, "Complete"))
+            .filter_map(|(_, job)| job["status"]["completionTime"].as_str())
+            .chain(current["lastSuccessfulTime"].as_str())
+            .max();
+        let uids = |list: &Value| -> Vec<Value> {
+            let list = list.as_array().into_iter().flatten();
+            list.map(|job| job["uid"].clone()).collect()
+        };
+        let active = Value::Array(active);
+        let mut status = serde_json::Map::new();
+        if uids(&active) != uids(&current["active"]) {
+            status.insert("active".into(), active);
+        }
+        if let Some(when) = succeeded
+            && current["lastSuccessfulTime"] != when
+        {
+            status.insert("lastSuccessfulTime".into(), json!(when));
+        }
+        if status.is_empty() {
+            return Ok(Effect::Unchanged);
+        }
+        let patch = ResourceCommand::patch(
+            cj_key.clone(),
+            json!({ "status": status }),
+            Reason::Controller,
+        );
+        Ok(Effect::of(self.store.propose(patch).await?.op))
     }
 
     async fn prune_history(
@@ -746,7 +800,7 @@ impl CronJobController {
             let deadline = u64::try_from(deadline.max(0)).unwrap_or(0);
             if now.saturating_sub(due) > deadline {
                 // A skip whatever this write did: the slot was not run.
-                let _skip_recorded = self.patch_last_schedule(cj_key, due, None).await?;
+                let _skip_recorded = self.patch_last_schedule(cj_key, due).await?;
                 return Ok(CronTickOutcome::Skipped);
             }
         }
@@ -785,9 +839,8 @@ impl CronJobController {
         let mut replaced = Effect::Unchanged;
         match policy {
             ConcurrencyPolicy::Forbid if !active.is_empty() => {
-                // A prior run is still active → skip, but record the skip.
-                // A skip whatever this write did: the slot was not run.
-                let _skip_recorded = self.patch_last_schedule(cj_key, due, None).await?;
+                // A prior run is still active: the slot stays due, and is run
+                // when that one is over, as upstream does.
                 return Ok(CronTickOutcome::Skipped);
             }
             ConcurrencyPolicy::Replace => {
@@ -830,36 +883,19 @@ impl CronJobController {
             .await?;
         let created = self.store.propose(command).await?;
 
-        // Patch status: lastScheduleTime + an active ref to the new Job.
-        let active_ref = json!({
-            "apiVersion": "batch/v1",
-            "kind": "Job",
-            "name": job_name,
-            "namespace": job_ns,
-        });
-        let status = self
-            .patch_last_schedule(cj_key, due, Some(active_ref))
-            .await?;
+        let status = self.patch_last_schedule(cj_key, due).await?;
         Ok(CronTickOutcome::Fired(
             replaced.and(Effect::of(created.op)).and(status),
         ))
     }
 
-    /// Patch the `CronJob`'s `status.lastScheduleTime` (always) and — when a
-    /// Job was created — its `status.active` list with the new Job's ref.
+    /// Patch the `CronJob`'s `status.lastScheduleTime`.
     async fn patch_last_schedule(
         &self,
         cj_key: &ResourceKey,
         due: u64,
-        active_ref: Option<Value>,
     ) -> Result<Effect, ControllerError> {
-        let status = match active_ref {
-            Some(r) => json!({
-                "lastScheduleTime": unix_to_rfc3339(due),
-                "active": [r],
-            }),
-            None => json!({ "lastScheduleTime": unix_to_rfc3339(due) }),
-        };
+        let status = json!({ "lastScheduleTime": unix_to_rfc3339(due) });
         let applied = self
             .store
             .propose(ResourceCommand::patch(
@@ -924,15 +960,6 @@ fn finished(job: &Value) -> Option<u64> {
         .find_map(|c| parse_rfc3339_unix(c["lastTransitionTime"].as_str()?))
 }
 
-/// When the last container of a pod ended.
-fn pod_ended(pod: &Value) -> Option<u64> {
-    pod.pointer("/status/containerStatuses")?
-        .as_array()?
-        .iter()
-        .filter_map(|c| parse_rfc3339_unix(c.pointer("/state/terminated/finishedAt")?.as_str()?))
-        .max()
-}
-
 /// Whether a Job that is over has stood as long as its
 /// `ttlSecondsAfterFinished` says. One that names none stays.
 fn expired(job: &Value, now: u64) -> bool {
@@ -970,7 +997,7 @@ fn owned_by(child: &Value, owner_uid: &str) -> bool {
 /// Parse an RFC3339 timestamp string → unix seconds. `None` on malformed
 /// input (a skip-safe read of `status.lastScheduleTime` /
 /// `creationTimestamp`).
-fn parse_rfc3339_unix(s: &str) -> Option<u64> {
+pub(crate) fn parse_rfc3339_unix(s: &str) -> Option<u64> {
     chrono::DateTime::parse_from_rfc3339(s)
         .ok()
         .and_then(|dt| u64::try_from(dt.timestamp()).ok())
@@ -1025,8 +1052,21 @@ mod tests {
             "Job",
         )
         .unwrap();
-        let (name, pod) = JobController::build_pod(&j, 0, owner).unwrap().unwrap();
-        assert_eq!(name, "compute-0");
+        let build = |index| {
+            JobController::build_pod(&j, "compute-0", index, owner.clone())
+                .unwrap()
+                .unwrap()
+        };
+        let pod = build(Some(3));
+        assert_eq!(pod["metadata"]["annotations"][INDEX], "3");
+        assert_eq!(pod["spec"]["hostname"], "compute-3");
+        assert_eq!(
+            pod["spec"]["containers"][0]["env"][0]["name"],
+            INDEX_VARIABLE
+        );
+        let pod = build(None);
+        assert_eq!(pod["metadata"]["name"], "compute-0");
+        assert!(pod["spec"]["hostname"].is_null());
         assert_eq!(
             pod["status"]["phase"], "Pending",
             "a controller-built pod is born with status: {pod}"
@@ -1043,17 +1083,6 @@ mod tests {
         let r = owner_ref_for(&j, "batch/v1", "Job").unwrap();
         assert_eq!(r.api_version, "batch/v1");
         assert_eq!(r.kind, "Job");
-    }
-
-    #[test]
-    fn job_pod_phase_helper_distinguishes_succeeded_failed() {
-        let succeeded = json!({"status": {"phase": "Succeeded"}});
-        let failed = json!({"status": {"phase": "Failed"}});
-        let running = json!({"status": {"phase": "Running"}});
-        assert!(JobController::pod_phase_is(&succeeded, "Succeeded"));
-        assert!(!JobController::pod_phase_is(&succeeded, "Failed"));
-        assert!(JobController::pod_phase_is(&failed, "Failed"));
-        assert!(!JobController::pod_phase_is(&running, "Succeeded"));
     }
 
     // ── CronJob ─────────────────────────────────────────────
@@ -1403,10 +1432,13 @@ mod tests {
         .await;
         let clock = Arc::new(FrozenClock::at(120_000));
         let c = CronJobController::new(store.clone(), clock, None);
-        let out = c.tick().await.unwrap();
-        assert_eq!(out.objects_skipped, 1);
-        // No NEW Job — still just the seeded one.
+        c.tick().await.unwrap();
+        // No NEW Job — still just the seeded one, and it is told as active.
         assert_eq!(list_jobs(&store).await.len(), 1);
+        let key = ResourceKey::namespaced("batch", "v1", "CronJob", "default", "every");
+        let told = store.get(&key).await.unwrap();
+        assert_eq!(told["status"]["active"][0]["name"], "every-60");
+        assert!(told["status"]["lastScheduleTime"].is_null());
     }
 
     #[tokio::test]
@@ -1681,9 +1713,10 @@ mod tests {
 
         let status = c.compute_status(&job, &exhausted, 1).unwrap();
         assert_eq!(status["failed"], json!(4));
-        assert_eq!(status["conditions"][0]["type"], json!("Failed"));
+        assert_eq!(status["conditions"][0]["type"], json!("FailureTarget"));
+        assert_eq!(status["conditions"][1]["type"], json!("Failed"));
         assert_eq!(
-            status["conditions"][0]["reason"],
+            status["conditions"][1]["reason"],
             json!("BackoffLimitExceeded")
         );
         assert!(job_is_terminal(&json!({"status": status})));
