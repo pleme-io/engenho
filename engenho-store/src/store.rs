@@ -175,6 +175,11 @@ impl InMemoryStore {
         read(&self.inner.read().await.catalog)
     }
 
+    /// Forget every change up to `over`.
+    pub(crate) async fn compact(&self, over: crate::revision::Revision) {
+        self.inner.write().await.catalog.compact(over);
+    }
+
     /// The current MVCC revision, read under the lock WITHOUT cloning.
     ///
     /// ── ★ WHY A SCALAR NEEDS ITS OWN METHOD ──────────────────────────────

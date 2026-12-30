@@ -948,6 +948,12 @@ pub struct RuntimeConfig {
     /// default is upstream's 600.
     #[serde(default = "requests_at_once")]
     pub requests_at_once: u32,
+    /// How much of the past a client that goes on with a page or a watch it
+    /// began is still answered from. With an older one it is told to begin
+    /// anew (410). Zero: as much as there is room for, by count. The default
+    /// is upstream's five minutes.
+    #[serde(default = "history_answered_seconds")]
+    pub history_answered_seconds: u32,
     #[allow(missing_docs)]
     #[serde(default)]
     pub admission_webhooks: AdmissionWebhooks,
@@ -1125,6 +1131,10 @@ const fn requests_at_once() -> u32 {
     600
 }
 
+const fn history_answered_seconds() -> u32 {
+    300
+}
+
 impl TieredConfig for RuntimeConfig {
     fn bare() -> Self {
         Self {
@@ -1174,6 +1184,7 @@ impl TieredConfig for RuntimeConfig {
             aggregation: Aggregation::Served,
             pod_proxy: PodProxy::Served,
             requests_at_once: requests_at_once(),
+            history_answered_seconds: history_answered_seconds(),
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
@@ -1290,6 +1301,7 @@ impl TieredConfig for RuntimeConfig {
             aggregation: Aggregation::Served,
             pod_proxy: PodProxy::Served,
             requests_at_once: requests_at_once(),
+            history_answered_seconds: history_answered_seconds(),
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
@@ -1406,6 +1418,7 @@ impl TieredConfig for RuntimeConfig {
             aggregation: self.aggregation,
             pod_proxy: self.pod_proxy,
             requests_at_once: self.requests_at_once,
+            history_answered_seconds: self.history_answered_seconds,
             admission_webhooks: self.admission_webhooks,
             admission_policies: self.admission_policies,
             namespace_limits: self.namespace_limits,
@@ -1794,6 +1807,7 @@ mod tests {
             aggregation: Aggregation::Served,
             pod_proxy: PodProxy::Served,
             requests_at_once: requests_at_once(),
+            history_answered_seconds: history_answered_seconds(),
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,

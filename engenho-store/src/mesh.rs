@@ -210,6 +210,13 @@ impl StoreBackend {
         }
     }
 
+    async fn compact(&self, over: crate::revision::Revision) {
+        match self {
+            Self::Memory(s) => s.compact(over).await,
+            Self::Fjall(s) => s.compact(over).await,
+        }
+    }
+
     async fn watch_from(
         &self,
         opts: crate::watch_backend::WatchOpts,
@@ -521,6 +528,7 @@ pub struct StoreMesh {
     /// Where the newest list that named this member stands.
     named: std::sync::Mutex<Option<Standing>>,
     guard: std::sync::OnceLock<Arc<dyn Guard>>,
+    aging: crate::aging::Aging,
 }
 
 #[derive(Default)]
@@ -957,6 +965,7 @@ impl StoreMesh {
             heard: std::sync::Mutex::default(),
             named: std::sync::Mutex::default(),
             guard: std::sync::OnceLock::new(),
+            aging: crate::aging::Aging::default(),
             rpc_pump,
             deletion_generation: crate::command::DeletionGeneration::Bumped,
         })
@@ -1249,11 +1258,29 @@ impl StoreMesh {
             .no_newer_than(all_read.rules())
             .made_under(hold.clone());
         let written = self.order(command).await?;
+        self.let_the_past_go().await;
         match hold {
             Some(hold) if written.op == crate::command::ResourceOp::Unheld => {
                 Err(StoreError::Unheld(hold))
             }
             _ => Ok(written),
+        }
+    }
+
+    /// Keep so much of the past, and of that what there is room for. Zero is
+    /// all there is room for. The first given stays.
+    pub fn keeps_history_for(&self, kept: Duration) -> bool {
+        self.aging.keep(kept)
+    }
+
+    /// Every member forgets by its own clock: what it still can answer of the
+    /// past is its own, and a member that starts has none.
+    async fn let_the_past_go(&self) {
+        let now = tokio::time::Instant::now();
+        if self.aging.is_due(now)
+            && let Some(over) = self.aging.mark(now, self.current_revision().await)
+        {
+            self.store.compact(over).await;
         }
     }
 
@@ -2364,6 +2391,7 @@ impl StoreMesh {
             heard: _,
             named: _,
             guard: _,
+            aging: _,
             lease: _,
             elect: _,
         } = self;

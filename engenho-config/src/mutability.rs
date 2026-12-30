@@ -340,6 +340,7 @@ fn build() -> Vec<LeafSpec> {
         aggregation => restart,
         pod_proxy => restart,
         requests_at_once => restart,
+        history_answered_seconds => restart,
         admission_webhooks => restart,
         admission_policies => restart,
         namespace_limits => restart,

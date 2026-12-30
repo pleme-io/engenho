@@ -640,3 +640,61 @@ async fn pagination_continue_excludes_pre_cursor_late_insert() {
 
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn every_page_is_as_things_were_at_the_first() {
+    let (_store, server) = boot_store_and_server().await;
+    let addr = server.local_addr();
+    let client = reqwest::Client::new();
+    for i in 0..4 {
+        post_pod(&client, addr, "default", &pod_body(&format!("p{i}"))).await;
+    }
+    let page = async |query: String| -> serde_json::Value {
+        let sent = list_at(&client, addr, &query).send().await.unwrap();
+        sent.json().await.unwrap()
+    };
+    let first = page("limit=2".into()).await;
+    post_pod(&client, addr, "default", &pod_body("p2a")).await;
+    let next = continue_of(&first).expect("more after the first page");
+    let second = page(format!("limit=9&continue={next}")).await;
+    assert_eq!(item_names(&second), ["p2", "p3"]);
+    assert_eq!(
+        second["metadata"]["resourceVersion"],
+        first["metadata"]["resourceVersion"]
+    );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_page_after_its_history_is_gone_names_where_to_go_on() {
+    let (store, server) = boot_store_and_server().await;
+    let addr = server.local_addr();
+    let client = reqwest::Client::new();
+    for i in 0..4 {
+        post_pod(&client, addr, "default", &pod_body(&format!("p{i}"))).await;
+    }
+    let sent = list_at(&client, addr, "limit=2").send().await.unwrap();
+    let first: serde_json::Value = sent.json().await.unwrap();
+    let next = continue_of(&first).expect("more after the first page");
+    let other = engenho_store::ResourceKey::namespaced("", "v1", "ConfigMap", "default", "c");
+    for n in 0..=engenho_store::DEFAULT_HISTORY_CAPACITY {
+        let command = engenho_store::ResourceCommand::put(
+            other.clone(),
+            serde_json::json!({ "metadata": { "name": "c" }, "data": { "n": n.to_string() } }),
+            engenho_store::Reason::Operator,
+        );
+        store.propose(command).await.unwrap();
+    }
+    let gone = list_at(&client, addr, &format!("limit=2&continue={next}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gone.status(), 410);
+    let gone: serde_json::Value = gone.json().await.unwrap();
+    assert_eq!(gone["reason"], "Expired");
+    let on = gone["metadata"]["continue"].as_str().unwrap();
+    let rest = list_at(&client, addr, &format!("limit=2&continue={on}"));
+    let rest: serde_json::Value = rest.send().await.unwrap().json().await.unwrap();
+    assert_eq!(item_names(&rest), ["p2", "p3"]);
+    server.shutdown().await.unwrap();
+}

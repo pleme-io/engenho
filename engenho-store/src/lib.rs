@@ -95,6 +95,7 @@
 // than a quiet way to hand the whole catalog and its replay ring back out.
 #![deny(private_interfaces)]
 
+mod aging;
 mod alone;
 pub mod at_rest;
 mod clock;

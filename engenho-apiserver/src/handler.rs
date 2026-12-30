@@ -10,7 +10,8 @@ use engenho_controllers::admission::{
     AdmissionAction, AdmissionChain, AdmissionDecision, AdmissionRequest,
 };
 use engenho_store::{
-    ContinueToken, ListScope, Revision, SealFault, StoreMesh, WatchOpts,
+    ContinueToken, ListScope, PageAtRevision, ReadConsistency, ReadRefused, Revision, SealFault,
+    StoreMesh, WatchOpts,
     command::{Reason, ResourceCommand, ResourceOp},
     resource::ResourceKey,
     watch_backend::WATCH_CHANNEL_CAPACITY,
@@ -184,19 +185,6 @@ pub trait ResourceHandler: Send + Sync + 'static {
         _dry_run: DryRun,
     ) -> Result<Value, ApiError> {
         Err(self.no_subresource("status", name))
-    }
-
-    /// Write a pod's `/ephemeralcontainers`: containers are added to it, and
-    /// none that is there is changed or taken away. Default typed 404.
-    async fn put_ephemeral_containers(
-        &self,
-        _namespace: Option<&str>,
-        name: &str,
-        _added: Added,
-        _user_info: &UserInfo,
-        _dry_run: DryRun,
-    ) -> Result<Value, ApiError> {
-        Err(self.no_subresource("ephemeralcontainers", name))
     }
 
     /// GET the parent's `/scale` as an `autoscaling/v1` Scale projection.
@@ -1503,7 +1491,12 @@ impl ResourceHandler for StoreBackedHandler {
         // below; every subsequent page reuses the token's snapshot rev so
         // the whole series is consistent. The cursor is the token's
         // last_key.
-        let series_snapshot = continue_token.as_ref().map(|t| t.snapshot_rev);
+        // A token without a revision goes on as things are now
+        // ([`ApiError::ListExpired`]).
+        let mut snapshot_rv = continue_token
+            .as_ref()
+            .map(|t| t.snapshot_rev)
+            .filter(|rev| *rev != Revision::default());
         let mut cursor: Option<ResourceKey> = continue_token.map(|t| t.last_key);
 
         // limit == 0 → unbounded. One store page (limit=0 = all after
@@ -1538,9 +1531,6 @@ impl ResourceHandler for StoreBackedHandler {
         // becomes `remainingItemCount` when we stop with a continuation.
         // The `loop` always assigns it before the post-loop read.
         let mut store_tail_remaining: u64;
-        // The snapshot rv (captured from the first store fetch if the
-        // series didn't already pin one).
-        let mut snapshot_rv: Option<Revision> = series_snapshot;
         // The chunk size to over-fetch per store page.
         let chunk = limit.max(1);
 
@@ -1692,17 +1682,47 @@ impl ResourceHandler for StoreBackedHandler {
             .get("metadata")
             .and_then(|m| m.get("name"))
             .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string);
+        if let Some(name) = name {
+            return self
+                .write(
+                    namespace,
+                    &name,
+                    WriteRequest::Create(body),
+                    user_info,
+                    dry_run,
+                    &mut PatchFields::unasked(),
+                )
+                .await;
+        }
+        let prefix = body
+            .as_value()
+            .pointer("/metadata/generateName")
+            .and_then(Value::as_str)
+            .filter(|prefix| !prefix.is_empty())
             .ok_or_else(|| ApiError::BadRequest("missing metadata.name in request body".into()))?
             .to_string();
-        self.write(
-            namespace,
-            &name,
-            WriteRequest::Create(body),
-            user_info,
-            dry_run,
-            &mut PatchFields::unasked(),
-        )
-        .await
+        // A name that is taken is made again, as upstream does.
+        let mut taken = ApiError::Internal("no name was tried".into());
+        for _ in 0..8 {
+            let name = engenho_types::name::generated(&prefix);
+            let tried = self
+                .write(
+                    namespace,
+                    &name,
+                    WriteRequest::Create(body.clone()),
+                    user_info,
+                    dry_run,
+                    &mut PatchFields::unasked(),
+                )
+                .await;
+            match tried {
+                Err(e @ ApiError::Conflict(_, _)) => taken = e,
+                done => return done,
+            }
+        }
+        Err(taken)
     }
 
     async fn replace(
@@ -2015,13 +2035,17 @@ fn scope_status_patch(
                 if let Some(status) = obj.get("status") {
                     out.insert("status".to_string(), status.clone());
                 }
-                // Preserve the CAS precondition (resourceVersion) only — never
-                // any other metadata field (a /status write can't rename/relabel).
-                if let Some(rv) = obj.get("metadata").and_then(|m| m.get("resourceVersion")) {
-                    out.insert(
-                        "metadata".to_string(),
-                        serde_json::json!({ "resourceVersion": rv.clone() }),
-                    );
+                // The precondition, and what upstream lets a status say about
+                // its object: its labels, its annotations and its finalizers.
+                if let Some(meta) = obj.get("metadata").and_then(Value::as_object) {
+                    let mut meta = meta.clone();
+                    meta.retain(|name, _| {
+                        matches!(
+                            name.as_str(),
+                            "resourceVersion" | "annotations" | "labels" | "finalizers"
+                        )
+                    });
+                    out.insert("metadata".to_string(), Value::Object(meta));
                 }
             }
             Ok(Value::Object(out))
@@ -2089,7 +2113,7 @@ pub fn handlers_from_catalog_with_admission(
         .chain(twins)
         .map(|handler| {
             Arc::new(
-                StoreBackedHandler::from_descriptor(store.clone(), d)
+                handler
                     .with_admission(admission.clone())
                     // NamespaceLifecycle rides with the admission chain
                     // because upstream models it as an admission PLUGIN, and

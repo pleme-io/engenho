@@ -1238,6 +1238,11 @@ impl FjallStore {
         read(&self.inner.state.read().await.catalog)
     }
 
+    /// Forget every change up to `over`.
+    pub(crate) async fn compact(&self, over: crate::revision::Revision) {
+        self.inner.state.write().await.catalog.compact(over);
+    }
+
     /// Stop this store's bookmark ticker and wait until it has ended, so it
     /// holds no reference to the store — see [`BookmarkTicker::quiesce`].
     ///

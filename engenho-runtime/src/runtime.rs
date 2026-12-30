@@ -702,6 +702,7 @@ impl Runtime {
             }),
             door_tls,
         );
+        store.keeps_history_for(boot.history_answered);
         store.received_by(Arc::new(ForMembers(Arc::downgrade(&parts.kubelet))));
         store.guarded_by(Arc::new(
             engenho_controllers::controller_admission::StatusAdmission::new(&parts.admission),

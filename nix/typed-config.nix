@@ -444,6 +444,17 @@ in
         upstream's 600. `0`: every request runs at once, and a
         `PriorityLevelConfiguration` means nothing.
       '';
+      historyAnsweredSeconds = optional types.ints.unsigned ''
+        How much of the past a client that goes on with a page or a watch it
+        began is still answered from; with an older one it is told to begin
+        anew. engenho's default is upstream's `300`. `0`: as much as there is
+        room for.
+      '';
+      podProxy = optional (types.enum [ "served" "off" ]) ''
+        Whether pods/<name>/proxy and services/<name>/proxy lead through the
+        API server to a pod (default served). off: the paths do not exist.
+      '';
+
       aggregation = optional (types.enum [ "served" "off" ]) ''
         Whether an API group another server serves is reached through
         engenho. `served` (engenho's default): a request for a group an
@@ -1096,6 +1107,7 @@ in
         pod_proxy = cfg.runtime.podProxy;
         admission_webhooks = cfg.runtime.admissionWebhooks;
         requests_at_once = cfg.runtime.requestsAtOnce;
+        history_answered_seconds = cfg.runtime.historyAnsweredSeconds;
         admission_policies = cfg.runtime.admissionPolicies;
         namespace_limits = cfg.runtime.namespaceLimits;
         fixed_fields = cfg.runtime.fixedFields;

@@ -47,7 +47,8 @@ use bytes::Bytes;
 use engenho_controllers::admission::{AdmissionAction, Under};
 use engenho_controllers::reads::gvk;
 use engenho_kube_proto::{CONTENT_TYPE_PROTOBUF, Gvk, is_protobuf_content_type};
-use engenho_store::{Revision, WatchEventKind, WatchSignal, WatchStream};
+use engenho_store::revision::Change;
+use engenho_store::{ChangeSignal, Revision, WatchEventKind, WatchStream, project};
 use engenho_types::auth::UserInfo;
 use engenho_types::generated_v1_34::Subresource;
 use engenho_types::patch::PatchType;
@@ -1847,6 +1848,16 @@ fn protobuf_response(status: StatusCode, bytes: Bytes) -> Response {
 // handler (by core-plural vs full triple) and delegate here — no
 // duplicated CRUD/watch logic between the two route families.
 
+/// Both images of a change, in the version `h` serves.
+async fn both_shown(h: &Arc<dyn ResourceHandler>, change: &Change) -> Result<Change, ApiError> {
+    let mut shown = change.clone();
+    shown.value = h.shown(shown.value).await?;
+    if let Some(prior) = shown.prior.take() {
+        shown.prior = Some(h.shown(prior).await?);
+    }
+    Ok(shown)
+}
+
 async fn do_get(
     h: &Arc<dyn ResourceHandler>,
     ns: Option<&str>,
@@ -2099,7 +2110,7 @@ async fn do_list_or_watch(
 }
 
 /// Per-stream state for the watch `unfold` — owns everything the
-/// streaming closure needs to filter + encode each `WatchSignal`.
+/// streaming closure needs to filter + encode each `ChangeSignal`.
 struct WatchStreamState {
     stream: WatchStream,
     handler: Arc<dyn ResourceHandler>,
@@ -2247,21 +2258,22 @@ async fn watch_response(
             // Racing here rather than wrapping the whole stream keeps the
             // in-band 410 paths below reachable right up to the deadline.
             let next = match st.deadline {
-                Some(at) => match tokio::time::timeout_at(at, st.stream.next()).await {
+                Some(at) => match tokio::time::timeout_at(at, st.stream.next_change()).await {
                     Ok(item) => item,
                     Err(_) => return None,
                 },
-                None => st.stream.next().await,
+                None => st.stream.next_change().await,
             };
             if st.handler.is_retired() {
                 return None;
             }
             match next {
-                Some(Ok(WatchSignal::Event(mut ev))) => {
+                Some(Ok(ChangeSignal::Change(change))) => {
                     // Filter to this handler's GVK + requested namespace,
-                    // then by selectors. A change to another kind / ns /
-                    // non-matching object advances the shared revision
-                    // but is dropped here.
+                    // then by selectors. A change to another kind / ns
+                    // advances the shared revision but is dropped here; one
+                    // that takes an object out of the selector's view is
+                    // told as DELETED, one that brings it in as ADDED.
                     if !gvk_ns_matches(
                         &change.key,
                         st.handler.kept_group(),
@@ -2271,23 +2283,25 @@ async fn watch_response(
                     ) {
                         continue;
                     }
-                    if st.handler.converts() {
-                        match st.handler.shown(std::mem::take(&mut ev.object)).await {
-                            Ok(shown) => ev.object = shown,
+                    let change = if st.handler.converts() {
+                        match both_shown(&st.handler, &change).await {
+                            Ok(shown) => Arc::new(shown),
                             Err(err) => {
                                 st.over = true;
                                 return Some((Ok(error_line(&err.to_status_object())), st));
                             }
                         }
-                    }
-                    if !st.selectors.matches(&ev.object) {
+                    } else {
+                        change
+                    };
+                    let Some(ev) = project(&change, |object| st.selectors.matches(object)) else {
                         continue;
-                    }
+                    };
                     let line = st.shape.event(ev.kind, &ev.object);
                     st.progress.delivered(Revision(ev.resource_version));
                     return Some((Ok::<Bytes, Infallible>(line), st));
                 }
-                Some(Ok(WatchSignal::Bookmark(rev))) => {
+                Some(Ok(ChangeSignal::Bookmark(rev))) => {
                     if st.progress.forwards_bookmark(rev) {
                         let line = st.shape.bookmark(rev, false);
                         st.progress.delivered(rev);

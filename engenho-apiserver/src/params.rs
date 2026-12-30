@@ -225,11 +225,31 @@ impl ListWatchParams {
     /// # Errors
     ///
     /// [`ApiError::BadRequest`] when a selector clause is malformed (a bad
-    /// label requirement grammar / a field clause that is not `k=v` / `k!=v`).
+    /// label requirement grammar / a field clause that is not `k=v` / `k!=v`),
+    /// or names a field nobody selects by.
     pub fn selectors(&self) -> Result<Selectors, ApiError> {
+        self.selectors_with(&[])
+    }
+
+    /// The same for a kind that may be selected by `more` fields.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::selectors`].
+    pub fn selectors_with(&self, more: &[String]) -> Result<Selectors, ApiError> {
+        let fields = parse_field_selector(self.field_selector.as_deref())?;
+        let known = |key: &str| {
+            SUPPORTED_FIELD_SELECTORS.contains(&key) || more.iter().any(|field| field == key)
+        };
+        if let Some(unknown) = fields.iter().find(|field| !known(field.key())) {
+            return Err(ApiError::BadRequest(format!(
+                "field label not supported: {}",
+                unknown.key()
+            )));
+        }
         Ok(Selectors {
             labels: parse_label_selector(self.label_selector.as_deref())?,
-            fields: parse_field_selector(self.field_selector.as_deref())?,
+            fields,
         })
     }
 
@@ -869,7 +889,29 @@ pub const SUPPORTED_FIELD_SELECTORS: &[&str] = &[
     "involvedObject.name",
     "involvedObject.namespace",
     "involvedObject.uid",
+    "involvedObject.apiVersion",
+    "involvedObject.resourceVersion",
+    "involvedObject.fieldPath",
     "reason",
+    "reportingComponent",
+    "source",
+    // The same Event as `events.k8s.io/v1` tells it.
+    "regarding.kind",
+    "regarding.name",
+    "regarding.namespace",
+    "regarding.uid",
+    "regarding.apiVersion",
+    "regarding.resourceVersion",
+    "regarding.fieldPath",
+    "reportingController",
+    "spec.hostNetwork",
+    // Service.
+    "spec.clusterIP",
+    "spec.type",
+    // ReplicaSet, ReplicationController, Job, CertificateSigningRequest.
+    "status.replicas",
+    "status.successful",
+    "spec.signerName",
 ];
 
 /// Resolve a dotted path to a string, coercing the scalar kinds a field
@@ -899,23 +941,30 @@ impl FieldRequirement {
         }
     }
 
-    /// `true` when `obj` satisfies this field requirement. Returns `false`
-    /// for an unsupported field key (filter the object out — the safe
-    /// default until per-kind field-selector registration lands).
+    /// `true` when `obj` satisfies this field requirement. A field that is
+    /// not there reads as empty, a flag that is not as `false`.
     fn satisfied_by(&self, obj: &serde_json::Value) -> bool {
         let key = self.key();
-        if !SUPPORTED_FIELD_SELECTORS.contains(&key) {
-            return false; // unsupported field key → no match (see the type doc)
-        }
         // Every supported key is a dotted path into the object, so one
         // resolver serves them all — a per-field `match` arm would drift
         // from the allowlist the moment a field is added to one and not
         // the other.
-        let have = resolve_path(obj, key);
-        let have = have.as_deref();
+        let have = match key {
+            // An Event's `source` is who reported it, by either name.
+            "source" => ["source.component", "reportingComponent"]
+                .into_iter()
+                .filter_map(|path| resolve_path(obj, path))
+                .find(|said| !said.is_empty()),
+            _ => resolve_path(obj, key),
+        };
+        let nothing = match key {
+            "spec.unschedulable" | "spec.hostNetwork" => "false",
+            _ => "",
+        };
+        let have = have.as_deref().unwrap_or(nothing);
         match self {
-            Self::Equals(_, v) => have == Some(v.as_str()),
-            Self::NotEquals(_, v) => have != Some(v.as_str()),
+            Self::Equals(_, v) => have == v,
+            Self::NotEquals(_, v) => have != v,
         }
     }
 }
@@ -1331,6 +1380,17 @@ fn parse_field_selector(s: Option<&str>) -> Result<Vec<FieldRequirement>, ApiErr
     Ok(out)
 }
 
+/// The one `metadata.name` a field selector lets through.
+pub(crate) fn only_name(selector: &str) -> Option<String> {
+    let said = parse_field_selector(Some(selector)).ok()?;
+    said.into_iter().find_map(|requirement| match requirement {
+        FieldRequirement::Equals(field, name) if field == "metadata.name" && !name.is_empty() => {
+            Some(name)
+        }
+        _ => None,
+    })
+}
+
 /// Trim a selector clause's key + reject an empty one.
 fn trim_key(k: &str, clause: &str, what: &str) -> Result<String, ApiError> {
     let k = k.trim();
@@ -1406,17 +1466,35 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupported_key_matches_nothing_and_that_is_the_known_divergence() {
-        // Upstream returns 400 here. engenho filters to empty, which reads
-        // as a false all-clear — pinned so the behaviour is deliberate and
-        // visible rather than discovered.
-        let p = pod_on("cid", "Running");
-        assert!(!matches("status.phse=Running", &p), "typo must not match");
-        assert!(
-            !matches("spec.madeUpField!=x", &p),
-            "even the negated form matches nothing — the divergence is \
-             symmetric, which is why widening it would be equally wrong"
-        );
+    fn a_field_nobody_selects_by_is_refused_and_a_declared_one_is_not() {
+        // An empty list would read as "there are none".
+        let asked = |sel: &str| ListWatchParams {
+            field_selector: Some(sel.into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            asked("status.phse=Running").selectors(),
+            Err(ApiError::BadRequest(_))
+        ));
+        assert!(asked("host=a").selectors().is_err());
+        let more = ["host".to_string()];
+        let sel = asked("host=a").selectors_with(&more).unwrap();
+        assert!(sel.matches(&serde_json::json!({ "host": "a" })));
+        assert!(!sel.matches(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn an_event_is_found_by_who_reported_it() {
+        let old = serde_json::json!({ "source": { "component": "a" } });
+        let new = serde_json::json!({ "reportingComponent": "a" });
+        assert!(matches("source=a", &old) && matches("source=a", &new));
+        assert!(!matches("source=b", &new));
+    }
+
+    #[test]
+    fn a_pod_on_no_machine_is_found_by_its_empty_name() {
+        assert!(matches("spec.nodeName=", &serde_json::json!({})));
+        assert!(matches("spec.unschedulable=false", &serde_json::json!({})));
     }
 
     #[test]
@@ -1724,8 +1802,7 @@ mod tests {
         assert!(!sel.matches(&api)); // api lacks env=prod
     }
 
-    /// Field selectors: equality on the two core keys; `!=` supported; an
-    /// unsupported key filters the object out (per-kind registration pending).
+    /// Field selectors: equality on the two core keys; `!=` supported.
     #[test]
     fn field_selector_grammar() {
         let parse = |s: &str| {
@@ -1741,7 +1818,6 @@ mod tests {
         assert!(!parse("metadata.name=p2").matches(&p1));
         assert!(parse("metadata.name!=p2").matches(&p1));
         assert!(parse("metadata.namespace=ns1").matches(&p1));
-        // Unsupported field key → filtered out (no match).
         assert!(!parse("status.phase=Running").matches(&p1));
     }
 
