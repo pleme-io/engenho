@@ -2174,11 +2174,30 @@ const SA_ISSUER: &str = "https://kubernetes.default.svc";
 /// second node.
 struct RuntimeSaProjector {
     store: Arc<StoreMesh>,
+    node_name: String,
     signing: Live<ed25519_dalek::SigningKey>,
     issuer: String,
     audience: String,
     ca_cert_pem: String,
     lifetime_secs: i64,
+}
+
+impl RuntimeSaProjector {
+    async fn holder(&self, pod_name: &str, pod_uid: &str) -> engenho_apiserver::sa_token::Holder {
+        let named = |name: &str, uid: &str| engenho_apiserver::sa_token::NamedUid {
+            name: name.to_string(),
+            uid: uid.to_string(),
+        };
+        let node = ResourceKey::cluster_scoped("", "v1", "Node", &self.node_name);
+        let node = self.store.get(&node).await;
+        engenho_apiserver::sa_token::Holder {
+            pod: Some(named(pod_name, pod_uid)),
+            node: node
+                .as_ref()
+                .and_then(|node| node["metadata"]["uid"].as_str())
+                .map(|uid| named(&self.node_name, uid)),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -2214,17 +2233,12 @@ impl engenho_kubelet::ServiceAccountProjector for RuntimeSaProjector {
             .and_then(serde_json::Value::as_str)
             .unwrap_or(pod_uid);
 
-        let token = engenho_apiserver::sa_token::issue(
+        let token = engenho_apiserver::sa_token::issue_to(
             &self.signing.now(),
             &self.issuer,
-            namespace,
-            service_account,
-            account_uid,
+            (namespace, service_account, account_uid),
             std::slice::from_ref(&self.audience),
-            Some(engenho_apiserver::sa_token::NamedUid {
-                name: pod_name.to_string(),
-                uid: pod_uid.to_string(),
-            }),
+            self.holder(pod_name, pod_uid).await,
             now,
             self.lifetime_secs,
         )
@@ -2238,6 +2252,40 @@ impl engenho_kubelet::ServiceAccountProjector for RuntimeSaProjector {
         // `ReadDefaultNamespace(NotFound)`.
         files.insert("namespace".to_string(), namespace.as_bytes().to_vec());
         Ok(Some(files))
+    }
+
+    async fn token_for(
+        &self,
+        namespace: &str,
+        service_account: &str,
+        (pod_name, pod_uid): (&str, &str),
+        audience: &str,
+        lifetime_seconds: i64,
+    ) -> Result<Option<String>, String> {
+        let account =
+            ResourceKey::namespaced("", "v1", "ServiceAccount", namespace, service_account);
+        let account = self.store.get(&account).await;
+        let account_uid = account
+            .as_ref()
+            .and_then(|a| a.pointer("/metadata/uid"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(pod_uid);
+        let audience = if audience.is_empty() {
+            self.audience.clone()
+        } else {
+            audience.to_string()
+        };
+        engenho_apiserver::sa_token::issue_to(
+            &self.signing.now(),
+            &self.issuer,
+            (namespace, service_account, account_uid),
+            &[audience],
+            self.holder(pod_name, pod_uid).await,
+            chrono::Utc::now().timestamp(),
+            lifetime_seconds.max(600),
+        )
+        .map(Some)
+        .map_err(|e| format!("mint ServiceAccount token: {e}"))
     }
 
     /// Derived from the SAME `lifetime_secs` the token is minted with, so the
@@ -3133,7 +3181,23 @@ async fn seed_bootstrap_rbac(store: &StoreMesh) -> Result<(), RuntimeError> {
         ],
     };
 
+    // Bound to nobody, as upstream has it: who may read it is the owner's to
+    // say.
+    let issuer_discovery = ClusterRole {
+        metadata: rbac_meta("system:service-account-issuer-discovery"),
+        rules: vec![PolicyRule {
+            verbs: vec!["get".into()],
+            non_resource_urls: vec![
+                engenho_apiserver::openid::CONFIGURATION.into(),
+                engenho_apiserver::openid::KEYS.into(),
+            ],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
     // Put each typed value. ClusterRole + ClusterRoleBinding are cluster-scoped.
+    put_cluster_role(store, &issuer_discovery).await?;
     put_cluster_role(store, &cluster_admin).await?;
     put_cluster_role_binding(store, &cluster_admin_binding).await?;
     put_cluster_role(store, &discovery).await?;
@@ -3402,6 +3466,7 @@ fn build_token_issuer(keys: &TokenKeys) -> Arc<engenho_apiserver::sa_token::SaIs
     info!("ServiceAccount token issuance enabled (POST serviceaccounts/<name>/token)");
     Arc::new(engenho_apiserver::sa_token::SaIssuer {
         signing: keys.signing.clone(),
+        accepted: keys.accepted.clone(),
         issuer: SA_ISSUER.to_string(),
         default_audience: SA_ISSUER.to_string(),
     })
@@ -5063,6 +5128,7 @@ fn build_kubelet(
         match (token_keys, ca_pem_for_sa.as_ref()) {
             (Some(keys), Some(ca)) => Arc::new(RuntimeSaProjector {
                 store: store.clone(),
+                node_name: boot.node_name.clone(),
                 signing: keys.signing.clone(),
                 issuer: SA_ISSUER.to_string(),
                 audience: SA_ISSUER.to_string(),

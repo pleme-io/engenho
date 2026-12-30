@@ -49,6 +49,9 @@ pub struct Claims {
     pub exp: i64,
     /// Issued-at, seconds since the epoch.
     pub iat: i64,
+    /// Which token this is, and no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jti: Option<String>,
     /// Upstream's bound-object claim namespace.
     #[serde(rename = "kubernetes.io", skip_serializing_if = "Option::is_none")]
     pub kubernetes: Option<KubeClaims>,
@@ -65,6 +68,9 @@ pub struct KubeClaims {
     /// the whole point of a bound token over the legacy forever-token.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pod: Option<NamedUid>,
+    /// The machine that pod was on when the token was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NamedUid>,
 }
 
 /// A name/uid pair, as upstream spells it in the claim.
@@ -194,19 +200,54 @@ pub fn issue(
     now: i64,
     lifetime_secs: i64,
 ) -> Result<String, TokenError> {
+    let holder = Holder { pod, node: None };
+    issue_to(
+        key,
+        issuer,
+        (namespace, name, uid),
+        audiences,
+        holder,
+        now,
+        lifetime_secs,
+    )
+}
+
+/// Who holds a token: the pod it was made for, and the machine that pod is on.
+#[derive(Clone, Debug, Default)]
+#[allow(missing_docs)]
+pub struct Holder {
+    pub pod: Option<NamedUid>,
+    pub node: Option<NamedUid>,
+}
+
+/// [`issue`], for a holder that says where it is.
+///
+/// # Errors
+/// As [`issue`].
+pub fn issue_to(
+    key: &SigningKey,
+    issuer: &str,
+    (namespace, name, uid): (&str, &str, &str),
+    audiences: &[String],
+    holder: Holder,
+    now: i64,
+    lifetime_secs: i64,
+) -> Result<String, TokenError> {
     let claims = Claims {
         iss: issuer.to_string(),
         sub: subject_for(namespace, name),
         aud: audiences.to_vec(),
         exp: now + lifetime_secs,
         iat: now,
+        jti: Some(engenho_types::name::by_chance()),
         kubernetes: Some(KubeClaims {
             namespace: namespace.to_string(),
             serviceaccount: NamedUid {
                 name: name.to_string(),
                 uid: uid.to_string(),
             },
-            pod,
+            pod: holder.pod,
+            node: holder.node,
         }),
     };
     // `EdDSA` is the JOSE name for ed25519. `typ: JWT` is required by
@@ -541,6 +582,8 @@ impl std::fmt::Debug for SaKeypair {
 pub struct SaIssuer {
     /// Signs minted tokens.
     pub signing: Live<SigningKey>,
+    /// A token signed with one of these is good.
+    pub accepted: Live<Vec<VerifyingKey>>,
     /// The `iss` every minted token carries.
     pub issuer: String,
     /// The `aud` used when a `TokenRequest` names none.

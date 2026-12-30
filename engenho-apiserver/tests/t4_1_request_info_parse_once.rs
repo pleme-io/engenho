@@ -146,6 +146,7 @@ async fn boot(
     let handlers: Vec<Arc<dyn ResourceHandler>> = handlers_from_catalog(store.clone());
     let issuer = Arc::new(SaIssuer {
         signing: ed25519_dalek::SigningKey::from_bytes(&[41u8; 32]).into(),
+        accepted: vec![ed25519_dalek::SigningKey::from_bytes(&[41u8; 32]).verifying_key()].into(),
         issuer: "https://kubernetes.default.svc".into(),
         default_audience: "https://kubernetes.default.svc".into(),
     });

@@ -1003,6 +1003,8 @@ fn build_sans(san: &ServerSanInputs<'_>) -> Result<Vec<SanType>, PkiError> {
         "localhost",
         "kubernetes",
         "kubernetes.default",
+        "kubernetes.default.svc",
+        "kubernetes.default.svc.cluster.local",
         CONTAINER_HOST_GATEWAY_SAN,
     ];
     // The node name is a DNS SAN so `server: https://<node>:port` works;
@@ -1781,11 +1783,12 @@ mod tests {
                 "localhost".to_string(),
                 "kubernetes".to_string(),
                 "kubernetes.default".to_string(),
+                "kubernetes.default.svc".to_string(),
+                "kubernetes.default.svc.cluster.local".to_string(),
                 super::CONTAINER_HOST_GATEWAY_SAN.to_string(),
                 "plo".to_string(),
             ],
-            "the derived DNS SAN set and its ORDER must be unchanged by the \
-             introduction of extra_sans"
+            "every name a pod may call the API server by, and the machine's own"
         );
     }
 

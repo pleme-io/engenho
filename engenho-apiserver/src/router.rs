@@ -836,7 +836,31 @@ fn route_table() -> Vec<(&'static str, axum::routing::MethodRouter<RouterState>)
         // before anything served it — authz could authorize a path that
         // did not exist.
         ("/metrics", get(crate::metrics::metrics)),
+        (
+            crate::openid::CONFIGURATION,
+            get(crate::openid::configuration),
+        ),
+        (crate::openid::KEYS, get(crate::openid::keys)),
     ]
+}
+
+/// A review: the answer to a question. It has no metadata, so it is no row of
+/// a table, and a client that takes nothing else is told so.
+fn review(
+    asked: axum::routing::MethodRouter<RouterState>,
+) -> axum::routing::MethodRouter<RouterState> {
+    asked.layer(axum::middleware::from_fn(
+        async |request: axum::extract::Request, next: axum::middleware::Next| {
+            let accept = request.headers().get(ACCEPT);
+            let accept = accept.and_then(|v| v.to_str().ok()).unwrap_or_default();
+            let mut ranges = accept.split(',').filter(|range| !range.trim().is_empty());
+            let only_tables = !accept.trim().is_empty() && ranges.all(crate::table::accept_wants_table);
+            if only_tables {
+                return ApiError::NotAcceptable("only the following media types are accepted: application/json, application/yaml, application/vnd.kubernetes.protobuf".to_owned()).into_response();
+            }
+            next.run(request).await
+        },
+    ))
 }
 
 /// The OpenAPI v3 spec — the central machine-readable description

@@ -129,8 +129,13 @@ async fn a_token_dies_with_the_account_or_pod_it_names() {
 
     let user = w.chain.admit(&bound).await.unwrap();
     assert_eq!(user.username, "system:serviceaccount:ns:app");
+    let mut extra = user.extra;
+    let named = extra
+        .remove("authentication.kubernetes.io/credential-id")
+        .expect("a token names itself");
+    assert!(named[0].starts_with("JTI="), "{named:?}");
     assert_eq!(
-        user.extra,
+        extra,
         BTreeMap::from([
             (
                 "authentication.kubernetes.io/pod-name".to_string(),

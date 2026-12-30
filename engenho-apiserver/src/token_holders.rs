@@ -208,6 +208,7 @@ mod tests {
             namespace: "ns".to_string(),
             serviceaccount: named("app", account),
             pod: pod.map(|uid| named("app-0", uid)),
+            node: None,
         }
     }
 

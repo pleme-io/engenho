@@ -107,6 +107,7 @@ pub mod rollout;
 pub mod runtime;
 pub mod selector;
 pub mod served_capability;
+pub mod service_account;
 pub mod service_router;
 pub mod silent_node;
 pub mod statefulset;
