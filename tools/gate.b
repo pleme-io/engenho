@@ -39,8 +39,16 @@ def stages()
       lands: true,
       jobs: 6,
       cores: 8,
-      builds: ["packages.x86_64-linux.default"],
-      says: "the daemon, crate by crate; every error of every crate in one run"
+      builds: map(
+        (n) -> "packages.x86_64-linux.#{n}",
+        %w[
+          default
+          engenho-environment
+          engenho-mcp
+          engenho-cluster-config-render
+        ]
+      ),
+      says: "every program that ships, crate by crate; every error of every crate in one run"
     },
     {
       name: "tests",
