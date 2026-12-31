@@ -49,7 +49,9 @@ def spec_of(environment)
 end
 
 @doc """
-space_of: The space a master verb would dispatch the value to (its tag, else the owner of its kind), or nil.
+space_of: The namespace an environment stands in.
+
+    space_of({"metadata" => {"name" => "a"}}) #=> "env-a"
 """
 def space_of(environment)
   "env-#{field(meta_of(environment), "name", "")}"
@@ -80,19 +82,36 @@ def owner_of(environment)
 end
 
 @doc """
-space: The namespace an environment stands in, with its end written on it.
+space: The namespace an environment stands in, with its end written on it. One that is closed learns no names but its own.
 """
-def space(environment, until)
+def space(environment, until, closed)
   {
     "apiVersion" => "v1",
     "kind" => "Namespace",
     "metadata" => {
       "name" => space_of(environment),
       "labels" => marks_of(environment),
-      "annotations" => {ends => until},
+      "annotations" => notes(until, closed),
       "ownerReferences" => [owner_of(environment)]
     }
   }
+end
+
+@doc """
+names: The annotation by which a namespace keeps its pods to its own names.
+
+    names #=> "engenho.io/names"
+"""
+def names()
+  "engenho.io/names"
+end
+
+def notes(until, closed)
+  if closed
+    {ends => until, names => "own"}
+  else
+    {ends => until}
+  end
 end
 
 @doc """
@@ -105,6 +124,66 @@ def inside(environment, name)
     "labels" => marks_of(environment),
     "ownerReferences" => [owner_of(environment)]
   }
+end
+
+@doc """
+edge: What keeps an environment to itself: its pods reach each other and who answers names, and nobody else reaches them.
+
+    edge({"metadata" => {"name" => "a"}})["spec"]["policyTypes"] #=> ["Ingress", "Egress"]
+"""
+def edge(environment)
+  own = {"podSelector" => {}}
+  resolver = {
+    "namespaceSelector" => {
+      "matchLabels" => {"kubernetes.io/metadata.name" => "kube-system"}
+    },
+    "podSelector" => {"matchLabels" => {"k8s-app" => "kube-dns"}}
+  }
+  {
+    "apiVersion" => "networking.k8s.io/v1",
+    "kind" => "NetworkPolicy",
+    "metadata" => inside(environment, "edge"),
+    "spec" => {
+      "podSelector" => {},
+      "policyTypes" => %w[Ingress Egress],
+      "ingress" => [{"from" => [own]}],
+      "egress" => [
+        {"to" => [own]},
+        {
+          "to" => [resolver],
+          "ports" => [
+            {"port" => 53, "protocol" => "UDP"},
+            {"port" => 53, "protocol" => "TCP"}
+          ]
+        }
+      ]
+    }
+  }
+end
+
+@doc """
+closed?: Whether environments are closed here. They are, unless the maker was told to leave them open.
+
+    closed?({}) #=> true
+    closed?({"edge" => "open"}) #=> false
+"""
+def closed?(facts)
+  field(facts, "edge", "closed") == "closed"
+end
+
+@doc """
+stands: What is said of an environment that has all it holds. An edge that no kernel holds is said, since it looks like one that is.
+
+    stands({"edge" => "open"}) #=> "all it holds is ready"
+    stands({}) #=> "all it holds is ready, and nothing here holds its edge"
+"""
+def stands(facts)
+  if closed?(facts) and
+      not field(seen(facts, "NetworkPolicy", "edge"), "held", false)
+    "all it holds is ready, and nothing here holds its edge"
+  else
+    "all it holds is ready"
+  end
 end
 
 def most(environment)
@@ -271,7 +350,9 @@ def make(object)
 end
 
 @doc """
-remove: The elements f rejects.
+remove: The hand that ends one thing that was found.
+
+    remove({"kind" => "Pod", "name" => "a"})["does"] #=> "remove"
 """
 def remove(thing)
   {
@@ -380,10 +461,16 @@ def raising(facts)
     answer(
       "making",
       "its namespace is made",
-      [make(space(environment, field(facts, "until_text", "")))]
+      [make(space(environment, field(facts, "until_text", ""), closed?(facts)))]
     )
   elsif field(place, "going", false)
     removing(facts, "its namespace was taken away")
+  elsif closed?(facts) and seen(facts, "NetworkPolicy", "edge").nil?
+    answer(
+      kept(stood, "making"),
+      "its edge is closed",
+      [make(edge(environment))]
+    )
   elsif seen(facts, "ResourceQuota", "most").nil?
     answer(
       kept(stood, "making"),
@@ -400,7 +487,7 @@ def raising(facts)
     names = map((closure) -> field(closure, "name", ""), waited)
     answer(waits, "it waits for #{join(names, ", ")}", [])
   else
-    answer("ready", "all it holds is ready", [])
+    answer("ready", stands(facts), [])
   end
 end
 

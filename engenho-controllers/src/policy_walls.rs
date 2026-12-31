@@ -296,6 +296,23 @@ pub struct Holds {
     pub names: Option<Ipv4Addr>,
 }
 
+/// What whoever asks for a name may learn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asker {
+    /// Whether it may send to anything beyond the ranges of the system.
+    pub out: bool,
+    /// The one namespace whose names it may learn; none is all of them.
+    pub names: Option<String>,
+}
+
+impl Asker {
+    /// Somebody no rule is about.
+    pub const FREE: Self = Self {
+        out: true,
+        names: None,
+    };
+}
+
 /// Holds the pods of this node to the network policies of the system.
 pub struct PolicyWalls {
     node: String,
@@ -342,27 +359,34 @@ impl PolicyWalls {
         self.holds.is_some()
     }
 
-    /// Whether whoever is at `address` may send to anything beyond `ours`, the
-    /// ranges of the system. Only a pod that is held here may not; one whose
-    /// rules cannot be known is taken for one.
-    pub async fn lets_out(&self, address: IpAddr, ours: &[Cidr]) -> bool {
+    /// What whoever is at `address` may learn; `ours` are the ranges of the
+    /// system. Only a pod that is held here is kept from anything; one whose
+    /// rules cannot be known is not let out.
+    pub async fn asker(&self, address: IpAddr, ours: &[Cidr]) -> Asker {
         let (Some(holds), IpAddr::V4(address)) = (self.holds, address.to_canonical()) else {
-            return true;
+            return Asker::FREE;
         };
         if !holds.range.contains(address) {
-            return true;
+            return Asker::FREE;
         }
         let known = || {
             self.settled
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(&address)
-                .map(|rules| rules.leads_out(ours))
+                .map(|rules| Asker {
+                    out: rules.leads_out(ours),
+                    names: rules.names.clone(),
+                })
         };
         if let Some(said) = known() {
             return said;
         }
-        self.settle(holds).await.is_ok() && known().unwrap_or(false)
+        let settled = self.settle(holds).await.is_ok();
+        settled.then(known).flatten().unwrap_or(Asker {
+            out: false,
+            names: None,
+        })
     }
 
     /// Say where the objects are.
@@ -491,6 +515,7 @@ mod tests {
                 way(Some("10.0.0.2/32"), 80, 90),
             ])),
             leaving: Some(BTreeSet::new()),
+            names: None,
         };
         NodeRules::from([
             (Ipv4Addr::new(10, 0, 0, 1), rules),

@@ -96,6 +96,31 @@ pub struct Facts {
     pub until_text: String,
     /// All that carries its mark.
     pub found: Vec<Found>,
+    /// Whether an environment is closed to all that is not in it.
+    pub edge: Edge,
+}
+
+/// Whether an environment is closed to all that is not in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    /// Its pods reach each other, and learn no name but their own.
+    #[default]
+    Closed,
+    /// Its pods are as any other pod of the system.
+    Open,
+}
+
+impl std::str::FromStr for Edge {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "closed" => Ok(Self::Closed),
+            "open" => Ok(Self::Open),
+            _ => Err("--edge is closed or open"),
+        }
+    }
 }
 
 /// The program that decides. It is loaded with nothing it may reach.
@@ -141,12 +166,24 @@ impl Rules {
 pub struct Maker<C> {
     client: C,
     rules: Rules,
+    edge: Edge,
 }
 
 impl<C: KubeClient> Maker<C> {
     /// A maker that asks `rules` and works through `client`.
     pub const fn new(client: C, rules: Rules) -> Self {
-        Self { client, rules }
+        Self {
+            client,
+            rules,
+            edge: Edge::Closed,
+        }
+    }
+
+    /// The same maker, whose environments have this edge.
+    #[must_use]
+    pub const fn with_edge(mut self, edge: Edge) -> Self {
+        self.edge = edge;
+        self
     }
 
     /// Take every environment one step further. One that can not go on does
@@ -192,6 +229,7 @@ impl<C: KubeClient> Maker<C> {
             until_text: stamp(until),
             found: kinds::look(&self.client, &uid).await?,
             environment: environment.value().clone(),
+            edge: self.edge,
         };
         let next = self.rules.next(&facts).await?;
         let mut trouble = None;

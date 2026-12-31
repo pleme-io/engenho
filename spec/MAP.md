@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 129 | 113 | 5 | 2 |
+| 130 | 112 | 5 | 2 |
 
 ```mermaid
 flowchart LR
@@ -34,7 +34,7 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 |  | wave | owes | gives | tried on | what you see at the end |
 |---|---|---|---|---|---|
 | ⚪ | raise | 0 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
-| ⚪ | close | 1 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
+| ⚪ | close | 0 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
 | ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
 | ⚪ | airgap | 9 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
 | ⚪ | rehearse | 11 | the whole way to a cloud and back, on the simulated one | the simulated cloud | every step is cut once, and the cloud is empty after each |
@@ -642,7 +642,7 @@ flowchart TD
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
   close["close · 0<br/>a pod reaches what it declared and nothing else"]
-  environment["environment · 11<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
+  environment["environment · 10<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
   leave["leave · 0<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   abroad["abroad · 6<br/>an engenho that runs raises another in a cloud, and takes it down"]
@@ -733,7 +733,6 @@ flowchart TD
 
 ### environment: one declaration raises a whole environment, closed if it asks, and leaves nothing behind
 
-- ⚪ **a second environment on one host meets nothing of the first**. Not its pods, not its names, not its store.
 - ⚪ **a whole system stands in a machine of its own and proves itself**. A bare engenho starts from the image, says who it is, runs a pod, and is taken down.
 - ⚪ **an airgap is off until it is asked for and then closed before anything starts**. Turned on by the declaration alone; the road out is never made, so there is nothing to shut.
 - ⚪ **nothing starts behind an airgap until the closing is proven**. A pod's first program waits until every road was tried from where it stands.
@@ -1195,6 +1194,7 @@ Each is held by a test of the same name.
 | makers | It is stopped after every write in turn, the answer lost each time. Another goes on, and the states, the things made and the end are the same. |
 | makers | Memory, machines and hours are added up from the declaration. One that needs more is told which limit it would pass, and nothing is made. What it costs waits for a place that has a price. |
 | makers | The time is written on its namespace, and engenho deletes a namespace whose time has passed. `controllers.namespace_ends` turns that off. |
+| makers | Its pods reach each other and nobody else, and nobody else reaches them. A name of another namespace is not there for them, and with their own account they read nothing of it. The chart's `edge` turns that off, and where no kernel holds the policies the environment says so. |
 | makers | It is gone when its mark was found nowhere, twice. It says which kinds it looked for and how many are left, and the whole API is read to check that. |
 
 ## Layers

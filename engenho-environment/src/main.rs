@@ -1,11 +1,11 @@
 //! `engenho-environment`: raise the environments of the system whose pod this
-//! is, one look every `--every` seconds. `engenho-environment kind` prints the
-//! definition of the kind instead.
+//! is, one look every `--every` seconds, each with the `--edge` that was asked
+//! for. `engenho-environment kind` prints the definition of the kind instead.
 
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
-use engenho_environment::{Maker, MakerError, Rules};
+use engenho_environment::{Edge, Maker, MakerError, Rules};
 use engenho_kube_client::{Connection, ReqwestKubeClient};
 
 /// How many seconds pass between two looks when nobody says.
@@ -23,9 +23,34 @@ fn seconds(text: &str) -> Result<Duration, &'static str> {
         .ok_or("--every is a number of seconds, at least 1")
 }
 
-async fn work(every: Duration) -> Result<(), MakerError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Settings {
+    every: Duration,
+    edge: Edge,
+}
+
+fn settings(asked: &[&str]) -> Result<Settings, &'static str> {
+    let mut said = Settings {
+        every: Duration::from_secs(EVERY_SECONDS),
+        edge: Edge::default(),
+    };
+    for pair in asked.chunks(2) {
+        match pair {
+            ["--every", text] => said.every = seconds(text)?,
+            ["--edge", text] => said.edge = text.parse()?,
+            _ => {
+                return Err(
+                    "usage: engenho-environment [--every SECONDS] [--edge closed|open] | kind",
+                );
+            }
+        }
+    }
+    Ok(said)
+}
+
+async fn work(Settings { every, edge }: Settings) -> Result<(), MakerError> {
     let client = ReqwestKubeClient::new(Connection::in_pod()?);
-    let maker = Maker::new(client, Rules::load()?);
+    let maker = Maker::new(client, Rules::load()?).with_edge(edge);
     loop {
         match maker.pass(SystemTime::now()).await {
             Ok(steps) => {
@@ -50,19 +75,14 @@ async fn kind() -> Result<(), MakerError> {
 async fn main() -> ExitCode {
     let asked: Vec<String> = std::env::args().skip(1).collect();
     let done = match asked.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => work(Duration::from_secs(EVERY_SECONDS)).await,
-        ["--every", text] => match seconds(text) {
-            Ok(every) => work(every).await,
+        ["kind"] => kind().await,
+        ref asked => match settings(asked) {
+            Ok(said) => work(said).await,
             Err(why) => {
                 say("its settings", &why);
                 return ExitCode::from(2);
             }
         },
-        ["kind"] => kind().await,
-        _ => {
-            say("usage", &"engenho-environment [--every SECONDS | kind]");
-            return ExitCode::from(2);
-        }
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -82,6 +102,17 @@ mod tests {
         assert_eq!(seconds("7"), Ok(Duration::from_secs(7)));
         for wrong in ["0", "-1", "soon", ""] {
             assert!(seconds(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn an_edge_is_closed_unless_it_is_asked_to_be_open() {
+        let edge = |asked: &[&str]| settings(asked).map(|said| said.edge);
+        assert_eq!(edge(&[]), Ok(Edge::Closed));
+        assert_eq!(edge(&["--every", "3"]), Ok(Edge::Closed));
+        assert_eq!(edge(&["--edge", "open", "--every", "3"]), Ok(Edge::Open));
+        for wrong in [&["--edge"][..], &["--edge", "ajar"], &["--what", "open"]] {
+            assert!(edge(wrong).is_err(), "{wrong:?}");
         }
     }
 }

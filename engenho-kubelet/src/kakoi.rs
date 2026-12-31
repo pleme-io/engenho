@@ -947,6 +947,155 @@ pub struct Volume {
     pub read_only: bool,
 }
 
+/// One of the container's own volumes that lies under a hidden path.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+struct Shown {
+    /// Where it is, with no symlink in the way.
+    at: std::ffi::CString,
+    /// The directories between the hidden path and its last part.
+    between: Vec<std::ffi::CString>,
+}
+
+/// A hidden path, and what of it the container still sees.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct Lid {
+    path: std::ffi::CString,
+    shown: Vec<Shown>,
+    /// The volumes while the lid goes on. It has room for all of them, so the
+    /// child does not allocate.
+    held: Vec<std::os::fd::OwnedFd>,
+}
+
+/// Where `path` is once every symlink on the way is followed, though its end
+/// may not be there yet.
+#[cfg(target_os = "linux")]
+fn followed(path: &std::path::Path) -> std::path::PathBuf {
+    path.ancestors()
+        .find_map(|there| {
+            let real = std::fs::canonicalize(there).ok()?;
+            let rest = path.strip_prefix(there).ok()?;
+            Some(if rest.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(rest)
+            })
+        })
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// The lids of a container. `kakoi` compares the paths as they are written, so
+/// a volume at `/var/run/secrets/x` is only here seen to be under
+/// `/run/secrets`. A volume that is a hidden path, or holds one, leaves it open.
+#[cfg(target_os = "linux")]
+fn lids(hide: &[String], volumes: &[Volume]) -> std::io::Result<Vec<Lid>> {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::{Path, PathBuf};
+
+    let named = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+    let mut own: Vec<PathBuf> = volumes
+        .iter()
+        .map(|volume| followed(Path::new(&volume.path)))
+        .collect();
+    own.sort();
+    let mut all = Vec::new();
+    for path in hide.iter().map(Path::new).filter(|path| path.is_dir()) {
+        let real = followed(path);
+        if own.iter().any(|volume| real.starts_with(volume)) {
+            continue;
+        }
+        let mut under: Vec<&PathBuf> = Vec::new();
+        for volume in own.iter().filter(|volume| volume.starts_with(&real)) {
+            if !under.last().is_some_and(|outer| volume.starts_with(outer)) {
+                under.push(volume);
+            }
+        }
+        let shown = under
+            .into_iter()
+            .map(|volume| {
+                let mut between: Vec<_> = volume
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|dir| *dir != real)
+                    .map(named)
+                    .collect::<Result<_, _>>()?;
+                between.reverse();
+                Ok(Shown {
+                    at: named(volume)?,
+                    between,
+                })
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
+        all.push(Lid {
+            path: named(&real)?,
+            held: Vec::with_capacity(shown.len()),
+            shown,
+        });
+    }
+    Ok(all)
+}
+
+#[cfg(target_os = "linux")]
+impl Lid {
+    /// Put an empty read-only directory over the path, and the container's own
+    /// volumes back where they were. For a child that may not allocate.
+    fn close(&mut self) -> std::io::Result<()> {
+        use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags};
+        use rustix::mount::{MountFlags, MoveMountFlags, OpenTreeFlags};
+
+        let tmpfs = c"tmpfs";
+        let shut = MountFlags::RDONLY | MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC;
+        let lid = self.path.as_c_str();
+        if self.shown.is_empty() {
+            rustix::mount::mount(tmpfs, lid, tmpfs, shut, c"mode=000,size=4k")?;
+            return Ok(());
+        }
+        for volume in &self.shown {
+            self.held.push(rustix::mount::open_tree(
+                CWD,
+                volume.at.as_c_str(),
+                OpenTreeFlags::OPEN_TREE_CLONE
+                    | OpenTreeFlags::OPEN_TREE_CLOEXEC
+                    | OpenTreeFlags::AT_RECURSIVE,
+            )?);
+        }
+        let open = shut.difference(MountFlags::RDONLY);
+        rustix::mount::mount(tmpfs, lid, tmpfs, open, c"mode=755,size=4k")?;
+        let seen = Mode::from_raw_mode(0o755);
+        let make = |dir: &std::ffi::CStr| match rustix::fs::mkdir(dir, seen) {
+            Ok(()) => rustix::fs::chmod(dir, seen),
+            Err(rustix::io::Errno::EXIST) => Ok(()),
+            Err(why) => Err(why),
+        };
+        for (volume, held) in self.shown.iter().zip(&self.held) {
+            for dir in &volume.between {
+                make(dir.as_c_str())?;
+            }
+            let is = rustix::fs::statat(held, c"", AtFlags::EMPTY_PATH)?;
+            if FileType::from_raw_mode(is.st_mode) == FileType::Directory {
+                make(volume.at.as_c_str())?;
+            } else {
+                drop(rustix::fs::open(
+                    volume.at.as_c_str(),
+                    OFlags::CREATE | OFlags::WRONLY | OFlags::CLOEXEC,
+                    seen,
+                )?);
+            }
+            rustix::mount::move_mount(
+                held,
+                c"",
+                CWD,
+                volume.at.as_c_str(),
+                MoveMountFlags::MOVE_MOUNT_F_EMPTY_PATH,
+            )?;
+        }
+        self.held.clear();
+        rustix::mount::mount_remount(lid, MountFlags::BIND | shut, c"")?;
+        Ok(())
+    }
+}
+
 /// Arrange for the child to enter its enclosure just before `exec`.
 ///
 /// `std` would change the uid before any hook runs, and mounting needs root, so
@@ -1002,12 +1151,7 @@ pub fn enter_on_exec(
     } else {
         Vec::new()
     };
-    let hide = cstrings(
-        v.hide
-            .iter()
-            .filter(|p| std::path::Path::new(p).is_dir())
-            .cloned(),
-    );
+    let mut lids = lids(&v.hide, volumes)?;
     let stays_read_only = |m: &&Volume| m.read_only || v.narrowed.contains(&m.path);
     let writable = cstrings(
         volumes
@@ -1083,17 +1227,8 @@ pub fn enter_on_exec(
                     MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
                     c"hidepid=invisible",
                 )?;
-                for path in &hide {
-                    rustix::mount::mount(
-                        tmpfs,
-                        path.as_c_str(),
-                        tmpfs,
-                        MountFlags::RDONLY
-                            | MountFlags::NOSUID
-                            | MountFlags::NODEV
-                            | MountFlags::NOEXEC,
-                        c"mode=000,size=4k",
-                    )?;
+                for lid in &mut lids {
+                    lid.close()?;
                 }
             }
             become_declared(&v, &steps)
@@ -1373,6 +1508,66 @@ pub fn join_on_exec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_volume_under_a_hidden_path_is_shown_by_whatever_name_it_was_asked_for() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let root = dir.path().canonicalize().expect("its real path");
+        for made in ["run/secrets", "var/lib/app", "etc/ssh"] {
+            std::fs::create_dir_all(root.join(made)).expect("made");
+        }
+        std::os::unix::fs::symlink("../run", root.join("var/run")).expect("a link");
+        let at = |path: &str| root.join(path).display().to_string();
+        let closed = |volumes: &[&str]| {
+            let volumes: Vec<Volume> = volumes
+                .iter()
+                .map(|path| Volume {
+                    path: at(path),
+                    read_only: true,
+                })
+                .collect();
+            let hide = ["run/secrets", "var/lib", "etc/ssh", "not/there"].map(at);
+            let text = |path: std::ffi::CString| {
+                let path = path.into_string().expect("text");
+                let short = std::path::Path::new(&path).strip_prefix(&root);
+                short.expect("under it").display().to_string()
+            };
+            lids(&hide, &volumes)
+                .expect("lids")
+                .into_iter()
+                .map(|lid| {
+                    let shown: Vec<_> = lid
+                        .shown
+                        .into_iter()
+                        .map(|one| {
+                            let between: Vec<_> = one.between.into_iter().map(text).collect();
+                            (text(one.at), between)
+                        })
+                        .collect();
+                    (text(lid.path), shown)
+                })
+                .collect::<Vec<_>>()
+        };
+        let empty = |path: &str| (path.to_owned(), Vec::new());
+        let sa = "run/secrets/kubernetes.io/serviceaccount";
+        assert_eq!(
+            closed(&["var/run/secrets/kubernetes.io/serviceaccount", sa]),
+            [
+                (
+                    "run/secrets".to_owned(),
+                    vec![(sa.to_owned(), vec!["run/secrets/kubernetes.io".to_owned()])]
+                ),
+                empty("var/lib"),
+                empty("etc/ssh"),
+            ]
+        );
+        assert_eq!(
+            closed(&["var/run/secrets", "etc"]),
+            [empty("var/lib")],
+            "a volume that is a hidden path, or holds one, is what the pod asked for"
+        );
+    }
 
     fn kakoi() -> Kakoi {
         Kakoi::start().expect("kakoi loads")

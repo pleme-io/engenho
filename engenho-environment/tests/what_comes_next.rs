@@ -1,6 +1,6 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
-use engenho_environment::{Facts, Found, Hand, MARK, Next, Rules};
+use engenho_environment::{Edge, Facts, Found, Hand, MARK, Next, Rules};
 use serde_json::{Value, json};
 
 fn declared(contents: &Value) -> Value {
@@ -20,6 +20,7 @@ fn at_first(environment: Value) -> Facts {
         until: 2_000,
         until_text: "2026-12-29T12:00:00Z".into(),
         found: Vec::new(),
+        edge: Edge::Closed,
     }
 }
 
@@ -41,6 +42,7 @@ fn done(facts: &mut Facts, next: &Next) {
                     namespace: object["metadata"]["namespace"].as_str().map(str::to_owned),
                     name: object["metadata"]["name"].as_str().unwrap().into(),
                     ready: false,
+                    held: false,
                     going: false,
                     uid: String::new(),
                 });
@@ -72,7 +74,10 @@ async fn what_an_environment_needs_next_is_decided_in_blue_and_touches_nothing()
         match next.state.as_str() {
             "gone" => break,
             "ready" => facts.now = facts.until,
-            "proving" if waits => facts.found.iter_mut().for_each(|thing| thing.ready = true),
+            "proving" if waits => facts.found.iter_mut().for_each(|thing| {
+                thing.ready = true;
+                thing.held = thing.kind == "NetworkPolicy";
+            }),
             _ => {}
         }
         assert!(life.len() < 20, "it never ends: {life:?}");
@@ -82,6 +87,7 @@ async fn what_an_environment_needs_next_is_decided_in_blue_and_touches_nothing()
         life,
         [
             ("making", "its namespace is made"),
+            ("making", "its edge is closed"),
             ("making", "its limits are put in place"),
             ("proving", "what it holds is started"),
             ("proving", "it waits for web"),
@@ -115,6 +121,27 @@ async fn an_environment_that_asks_for_what_is_not_built_gets_a_reason_and_nothin
 }
 
 #[tokio::test]
+async fn an_environment_that_is_open_makes_no_edge_and_learns_every_name() {
+    let rules = Rules::load().unwrap();
+    for (edge, names, second) in [
+        (Edge::Closed, json!("own"), "NetworkPolicy"),
+        (Edge::Open, Value::Null, "ResourceQuota"),
+    ] {
+        let mut facts = at_first(declared(&json!({})));
+        facts.edge = edge;
+        let made = |next: &Next| match &next.hands[..] {
+            [Hand::Make { object }] => object.clone(),
+            other => panic!("{edge:?}: {other:?}"),
+        };
+        let first = ask(&rules, &facts).await;
+        let space = made(&first);
+        assert_eq!(space["metadata"]["annotations"]["engenho.io/names"], names);
+        done(&mut facts, &first);
+        assert_eq!(made(&ask(&rules, &facts).await)["kind"], second);
+    }
+}
+
+#[tokio::test]
 async fn a_state_that_takes_too_long_ends_and_a_ready_one_does_not() {
     let rules = Rules::load().unwrap();
     for (state, ends) in [
@@ -131,6 +158,7 @@ async fn a_state_that_takes_too_long_ends_and_a_ready_one_does_not() {
             namespace: None,
             name: "env-try".into(),
             ready: false,
+            held: false,
             going: false,
             uid: String::new(),
         }];

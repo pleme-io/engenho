@@ -80,7 +80,13 @@ pub struct PodRules {
     pub arriving: Option<BTreeSet<Way>>,
     /// What may leave.
     pub leaving: Option<BTreeSet<Way>>,
+    /// The one namespace whose names it may learn; none is all of them.
+    pub names: Option<String>,
 }
+
+/// The annotation by which a namespace says which names its pods may learn.
+/// Its one value is `own`: those of their own namespace.
+pub const NAMES_ANNOTATION: &str = "engenho.io/names";
 
 impl PodRules {
     /// Whether the pod may send to anything that is neither in `ours`, the
@@ -430,6 +436,12 @@ pub fn rules_of(
             Some((name, labels_of(one)))
         })
         .collect();
+    let keep_to_their_own: BTreeSet<&str> = objects
+        .namespaces
+        .iter()
+        .filter(|one| one["metadata"]["annotations"][NAMES_ANNOTATION] == "own")
+        .filter_map(|one| one.pointer("/metadata/name")?.as_str())
+        .collect();
     let policies: Vec<(&str, &Value, LabelSelector)> = objects
         .policies
         .iter()
@@ -463,6 +475,9 @@ pub fn rules_of(
             let rules = PodRules {
                 arriving: of(pod, Direction::Ingress),
                 leaving: of(pod, Direction::Egress),
+                names: keep_to_their_own
+                    .contains(pod.namespace)
+                    .then(|| pod.namespace.to_owned()),
             };
             (pod.address, rules)
         })
@@ -615,6 +630,7 @@ mod tests {
         let shut = PodRules {
             arriving: Some(BTreeSet::new()),
             leaving: Some(BTreeSet::new()),
+            names: None,
         };
         let mut objects = objects(nobody);
         let first = Ipv4Addr::new(10, 0, 0, 1);
@@ -660,6 +676,17 @@ mod tests {
             rules[&Ipv4Addr::new(10, 0, 0, 1)].leaving,
             Some(BTreeSet::from([way(Protocol::Tcp), way(Protocol::Udp)]))
         );
+    }
+
+    #[test]
+    fn a_namespace_says_which_names_its_pods_may_learn() {
+        let mut objects = objects(json!({"podSelector": {}}));
+        for (said, wanted) in [("own", Some("a".to_owned())), ("all", None)] {
+            objects.namespaces[0]["metadata"]["annotations"] = json!({NAMES_ANNOTATION: said});
+            let rules = rules_of(&objects, here(false), &BTreeMap::new());
+            assert_eq!(rules[&Ipv4Addr::new(10, 0, 0, 1)].names, wanted, "{said}");
+            assert_eq!(rules[&Ipv4Addr::new(10, 0, 0, 3)].names, None, "{said}");
+        }
     }
 
     #[test]

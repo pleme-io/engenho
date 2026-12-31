@@ -647,7 +647,7 @@ def rungs()
     },
     {
       name: :environment,
-      owes: 11,
+      owes: 10,
       gives: "one declaration raises a whole environment, closed if it asks, and leaves nothing behind"
     },
     {name: :leave, owes: 0, gives: "machines come and go and nothing is lost"},
@@ -930,12 +930,6 @@ def owed()
         :reach,
         "a pod on a Mac is held to its access",
         "Today it runs as the daemon and sees what the daemon sees; Linux holds it already.",
-        []
-      ],
-      [
-        :environment,
-        "a second environment on one host meets nothing of the first",
-        "Not its pods, not its names, not its store.",
         []
       ],
       [
