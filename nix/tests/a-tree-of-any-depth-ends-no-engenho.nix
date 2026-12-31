@@ -200,17 +200,39 @@ pkgs.testers.runNixOSTest {
 
     # The copy of the volume whose directory was a link half of the time.
     machine.succeed("test $(ls /srv/host | wc -l) = 301")
-    for n in range(6):
-        copy = f"{OWN}/snapshots/default_moving"
-        machine.wait_until_succeeds(f"{K} get volumesnapshot moving -o jsonpath='{{.status.readyToUse}}' | grep -q true", timeout=120)
-        got = machine.succeed(f"find -L {copy} -xdev -type f -name '1[0-3][0-9][0-9]' ! -path '{copy}/link/*' ! -path '{copy}/sub/*' | wc -l; ls -la {copy}")
-        links = machine.succeed(f"find {copy} -type l | wc -l").strip()
-        files = machine.succeed(f"find {copy} -type f -name '1[0-3][0-9][0-9]' | wc -l").strip()
-        print(n, "links", links, "files of the host", files, got.splitlines()[0])
+    copy = f"{OWN}/snapshots/default_moving"
+
+
+    def taken():
+        """What became of the snapshot, and that nothing of the host is in it."""
+        for _ in range(60):
+            status = json.loads(machine.succeed(K + "get volumesnapshot moving -o json")).get("status", {})
+            if status.get("readyToUse") or "error" in status:
+                break
+            machine.sleep(2)
+        files = machine.succeed(f"(find {copy} -type f -name '1[0-3][0-9][0-9]' || true) | wc -l").strip()
+        print("snapshot", status, "files of the host", files)
         assert files == "0", "files of the host are in the copy"
-        machine.succeed(K + "delete volumesnapshot moving")
-        machine.succeed(f"rm -rf {copy}")
+        return status
+
+
+    def again():
+        machine.succeed(K + "delete volumesnapshot moving", f"rm -rf {copy}")
         machine.succeed(K + "create -f ${another}")
+
+
+    # While it never stops: taken, or refused by the name that does it.
+    for _ in range(6):
+        status = taken()
+        assert status.get("readyToUse") or "something else each" in status["error"]["message"], status
+        again()
+    # It stops, and the next one is taken.
+    machine.succeed(K + "delete pod swaps")
+    machine.wait_until_fails("pgrep -f bin/swaps", timeout=120)
+    taken()
+    again()
+    assert taken()["readyToUse"]
+    machine.succeed(f"[ $(find {copy} -type f | wc -l) = 300 ]")
     machine.succeed("systemctl is-active engenho-daemon")
   '';
 }

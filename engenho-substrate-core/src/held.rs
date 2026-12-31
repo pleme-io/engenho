@@ -185,6 +185,24 @@ trait Visit {
     const EMPTIES: bool = false;
 }
 
+/// How often a name that does not keep still is looked at. A program that puts
+/// one thing in the place of another does it once; whoever never stops is
+/// refused.
+const OFTEN_ENOUGH: usize = 16;
+
+/// What a name was looked at as, it is no more.
+const ANOTHER: rustix::io::Errno = rustix::io::Errno::STALE;
+
+fn is_another(error: &Error) -> bool {
+    rustix::io::Errno::from_io_error(error) == Some(ANOTHER)
+}
+
+/// `done` to a name that was looked at, where each of `by_now` says that it is
+/// something else by now, or gone.
+fn still<T>(done: rustix::io::Result<T>, by_now: &[rustix::io::Errno]) -> Result<T> {
+    done.map_err(|e| if by_now.contains(&e) { ANOTHER } else { e }.into())
+}
+
 /// Which directory it is, however it was reached.
 type Which = (u64, u64);
 
@@ -241,15 +259,11 @@ impl<V: Visit> Walk<'_, V> {
                 .checked_sub(1)
                 .ok_or_else(|| Error::other(Beyond::Entries(self.limits.entries)))?;
             if entry.file_type() != FileType::Directory {
-                match dir.look(name)? {
-                    None => continue,
-                    Some((entry, None)) => {
-                        self.path.push(name);
-                        self.meet(&entry)?;
-                        self.path.pop();
-                        continue;
-                    }
-                    Some((_, Some(_))) => {}
+                self.path.push(name);
+                let is_one = self.meet(dir, name)?.is_some();
+                self.path.pop();
+                if !is_one {
+                    continue;
                 }
             }
             self.kept += name.len();
@@ -264,12 +278,41 @@ impl<V: Visit> Walk<'_, V> {
         Ok((below.into_iter(), V::EMPTIES && any))
     }
 
-    /// Something that is no directory.
-    fn meet(&mut self, entry: &Entry<'_>) -> Result<()> {
-        if entry.which.0 == self.device {
-            self.visitor.entry(&self.path, entry)
-        } else {
-            self.visitor.mounted(&self.path)
+    fn never_still(&self) -> Error {
+        Error::other(format!(
+            "{} became something else each of the {OFTEN_ENOUGH} times it was looked at",
+            self.path.display()
+        ))
+    }
+
+    /// Visit `name` of `dir`, unless it is a directory: that is given back,
+    /// held. One that became something else while it was visited is looked at
+    /// again.
+    fn meet<'a>(&mut self, dir: &'a Held, name: &'a OsStr) -> Result<Option<(Entry<'a>, Held)>> {
+        let mut tries = 0;
+        loop {
+            let entry = match dir.look(name) {
+                Err(e) if is_another(&e) => return Err(self.never_still()),
+                looked => match looked? {
+                    None => return Ok(None),
+                    Some((entry, Some(below))) => return Ok(Some((entry, below))),
+                    Some((entry, None)) => entry,
+                },
+            };
+            let met = if entry.which.0 == self.device {
+                self.visitor.entry(&self.path, &entry)
+            } else {
+                self.visitor.mounted(&self.path)
+            };
+            tries += 1;
+            match met {
+                Err(e) if is_another(&e) => {
+                    if tries == OFTEN_ENOUGH {
+                        return Err(self.never_still());
+                    }
+                }
+                met => return met.map(|()| None),
+            }
         }
     }
 
@@ -364,8 +407,6 @@ impl Held {
     /// opened is looked at again: whoever moves it is not to hold up the walk
     /// of the rest, and one that never keeps still is an error.
     fn look<'a>(&'a self, name: &'a OsStr) -> Result<Option<(Entry<'a>, Option<Self>)>> {
-        const OFTEN_ENOUGH: usize = 64;
-        let mut last = Error::from(ErrorKind::NotFound);
         for _ in 0..OFTEN_ENOUGH {
             let entry = match Entry::of(self, name) {
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -379,12 +420,12 @@ impl Held {
                 Err(e) => match e {
                     rustix::io::Errno::LOOP
                     | rustix::io::Errno::NOTDIR
-                    | rustix::io::Errno::NOENT => last = e.into(),
+                    | rustix::io::Errno::NOENT => {}
                     _ => return Err(e.into()),
                 },
             }
         }
-        Err(last)
+        Err(ANOTHER.into())
     }
 
     fn which(&self) -> Result<Which> {
@@ -454,12 +495,8 @@ impl Held {
                 continue;
             };
             walk.kept = walk.kept.saturating_sub(name.len());
-            let Some((entry, below)) = dir.look(&name)? else {
-                continue;
-            };
             walk.path.push(&name);
-            let Some(below) = below else {
-                walk.meet(&entry)?;
+            let Some((entry, below)) = walk.meet(dir, &name)? else {
                 walk.path.pop();
                 continue;
             };
@@ -618,7 +655,10 @@ impl Held {
                     }
                     FileType::Symlink => {
                         let of = &entry.of.0;
-                        let target = rustix::fs::readlinkat(of, entry.name, Vec::new())?;
+                        let target = still(
+                            rustix::fs::readlinkat(of, entry.name, Vec::new()),
+                            &[rustix::io::Errno::INVAL, rustix::io::Errno::NOENT],
+                        )?;
                         rustix::fs::symlinkat(target.as_c_str(), &to.0, entry.name)?;
                     }
                     FileType::RegularFile => {
@@ -738,11 +778,11 @@ impl Held {
                 if entry.is_dir() {
                     return Ok(());
                 }
-                gone(rustix::fs::unlinkat(
-                    &entry.of.0,
-                    entry.name,
-                    AtFlags::empty(),
-                ))
+                let removed = rustix::fs::unlinkat(&entry.of.0, entry.name, AtFlags::empty());
+                gone(match removed {
+                    Err(rustix::io::Errno::ISDIR) => Err(ANOTHER),
+                    removed => removed,
+                })
             }
             fn leave(&mut self, of: &Held, name: &OsStr) -> Result<()> {
                 gone(rustix::fs::unlinkat(&of.0, name, AtFlags::REMOVEDIR))
@@ -941,12 +981,17 @@ impl<'a> Entry<'a> {
     /// It is no file by now, or cannot be opened.
     pub fn open(&self) -> Result<std::fs::File> {
         let how = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let file: std::fs::File =
-            rustix::fs::openat(&self.of.0, self.name, how, Mode::empty())?.into();
+        let by_now = [
+            rustix::io::Errno::LOOP,
+            rustix::io::Errno::NOENT,
+            rustix::io::Errno::NXIO,
+        ];
+        let opened = rustix::fs::openat(&self.of.0, self.name, how, Mode::empty());
+        let file: std::fs::File = still(opened, &by_now)?.into();
         if file.metadata()?.is_file() {
             Ok(file)
         } else {
-            Err(Error::new(ErrorKind::InvalidInput, "it is no file"))
+            Err(ANOTHER.into())
         }
     }
 }
@@ -1022,12 +1067,14 @@ mod tests {
             let _ = copy_by_path(&volume, &by_path);
             leaked += of_the_host(&by_path);
             std::fs::create_dir(&ours).unwrap();
-            // A file that is a link by the time it is opened ends a copy; a
-            // directory that is one is looked at again.
-            let _ = held.copy_into(&Held::root(&ours).unwrap(), &Limits::DEFAULT);
+            // It is copied, or refused by its name.
+            if let Err(why) = held.copy_into(&Held::root(&ours).unwrap(), &Limits::DEFAULT) {
+                let why = why.to_string();
+                assert!(why.contains("something else each"), "{why}");
+            }
             assert_eq!(of_the_host(&ours), 0);
             copied += u32::from(ours.join("sub/7").is_file() || ours.join("link/7").is_file());
-            held.walk(&Limits::DEFAULT, &mut |path, entry| {
+            let walk = held.walk(&Limits::DEFAULT, &mut |path, entry| {
                 assert!(
                     entry.is_dir() || entry.is_link() || entry.size == 4,
                     "{}",
@@ -1035,8 +1082,10 @@ mod tests {
                 );
                 walked += u32::from(entry.size == 4);
                 Ok(())
-            })
-            .expect("a pod that moves its directory does not hold up the walk");
+            });
+            if let Err(why) = walk {
+                assert!(why.to_string().contains("something else each"), "{why}");
+            }
             let _ = std::fs::remove_dir_all(&by_path);
             Held::root(at.path())
                 .unwrap()
@@ -1108,6 +1157,28 @@ mod tests {
             .unwrap();
         assert_eq!((left.entries, left.first), (1, Some("a/b/run".into())));
         assert_eq!(mode(&other), 0o700, "it is as it was");
+    }
+
+    #[test]
+    fn a_name_that_becomes_something_else_is_looked_at_again_but_not_for_ever() {
+        let at = tempfile::tempdir().unwrap();
+        let below = at.path().join("a");
+        std::fs::create_dir(&below).unwrap();
+        std::fs::write(below.join("x"), b"1").unwrap();
+        let held = Held::root(at.path()).unwrap();
+        let looks = |changes: usize| {
+            let mut looks = 0;
+            let done = held.walk(&Limits::DEFAULT, &mut |_, entry| {
+                looks += usize::from(!entry.is_dir());
+                let another = !entry.is_dir() && looks <= changes;
+                if another { Err(ANOTHER.into()) } else { Ok(()) }
+            });
+            (looks, done.map_err(|e| e.to_string()))
+        };
+        assert_eq!(looks(3), (4, Ok(())), "it stops, and all is well");
+        let (times, refused) = looks(usize::MAX);
+        assert_eq!(times, OFTEN_ENOUGH);
+        assert!(refused.unwrap_err().starts_with("a/x "), "it is named");
     }
 
     /// Deeper than a path, than the stack of a thread and than the open files

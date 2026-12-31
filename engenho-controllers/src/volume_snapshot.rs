@@ -129,7 +129,7 @@ pub fn copy_dir_recursive(
 }
 
 /// How long a snapshot that could not be taken is left before the next try.
-const TRIED_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
+const TRIED_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The snapshot controller.
 pub struct VolumeSnapshotController {
