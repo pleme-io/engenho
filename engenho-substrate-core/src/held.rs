@@ -1336,9 +1336,13 @@ mod tests {
         let kept = std::fs::File::create(at.path().join("kept")).unwrap();
         let kept = Held(kept.into());
         if !me.is_root() {
-            become_as(&kept, Uid::ROOT, Gid::ROOT, 0o6755).unwrap();
+            let done = become_as(&kept, Uid::ROOT, Gid::ROOT, 0o6755);
             let mode = std::fs::metadata(at.path().join("kept")).unwrap().mode();
-            assert_eq!(mode & 0o7777, 0o755);
+            assert_eq!(mode & 0o6000, 0);
+            // In a namespace of accounts that has no root it is an error.
+            if !done.is_err_and(|e| e.kind() == ErrorKind::InvalidInput) {
+                assert_eq!(mode & 0o7777, 0o755);
+            }
         }
     }
 
