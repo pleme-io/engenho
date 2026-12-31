@@ -1660,3 +1660,43 @@ async fn after_a_restart_a_runtime_class_pod_is_readopted_by_its_own_runtime() {
 
     teardown(store, kubelet).await;
 }
+
+#[tokio::test]
+async fn a_pod_says_and_is_told_the_address_of_its_machine() {
+    let store = boot_store().await;
+    let node = json!({
+        "kind": "Node", "apiVersion": "v1", "metadata": { "name": "node-A" },
+        "status": { "addresses": [{ "type": "InternalIP", "address": "10.0.0.7" }] }
+    });
+    let pod = json!({
+        "kind": "Pod", "apiVersion": "v1", "metadata": { "name": "asks" },
+        "spec": { "nodeName": "node-A", "containers": [{
+            "name": "main", "image": "img", "env": [{
+                "name": "HOST_IP",
+                "valueFrom": { "fieldRef": { "fieldPath": "status.hostIP" } }
+            }]
+        }] }
+    });
+    let node_key = ResourceKey::cluster_scoped("", "v1", "Node", "node-A");
+    for (key, value) in [(node_key, node), (pod_key("asks"), pod)] {
+        store
+            .propose(ResourceCommand::Put {
+                key,
+                value,
+                expected: None,
+                reason: Reason::Operator,
+            })
+            .await
+            .unwrap();
+    }
+    let backend = Arc::new(FakeBackend::new());
+    let kubelet = Kubelet::new(store.clone(), backend.clone(), "node-A");
+    kubelet.tick().await.unwrap();
+
+    let (id, _) = backend.containers().await.remove(0);
+    let told = backend.spec_of(&id).await.unwrap().env;
+    assert_eq!(told.get("HOST_IP").map(String::as_str), Some("10.0.0.7"));
+    let status = &store.get(&pod_key("asks")).await.unwrap()["status"];
+    assert_eq!(status["hostIP"], "10.0.0.7");
+    assert_eq!(status["hostIPs"], json!([{ "ip": "10.0.0.7" }]));
+}

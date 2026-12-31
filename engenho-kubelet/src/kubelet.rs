@@ -1332,11 +1332,10 @@ impl Kubelet {
         // The heartbeat AS THE STORE HAS IT — absent when never written or lost.
         let lease =
             engenho_controllers::node_lease::heard_lease(&self.store, &self.node_name).await;
-        let node_key = ResourceKey::cluster_scoped("", "v1", "Node", &self.node_name);
 
         match publish_ready(
             &self.store,
-            &node_key,
+            &self.node_key(),
             lease.as_ref(),
             &engenho_types::time::now_rfc3339_utc(),
             Some(REPORT_FREQUENCY),
@@ -1566,9 +1565,12 @@ impl Kubelet {
                     .and_then(|v| v.as_str())
                     .map(String::from),
                 "status.hostIP" => pod
-                    .pointer("/status/hostIP")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
+                    .pointer("/spec/nodeName")
+                    .and_then(|node| node.as_str())
+                    .and_then(|node| sources.get(&("Node".to_owned(), node.to_owned())))
+                    .and_then(engenho_controllers::pod_network::address_of)
+                    .map(|at| at.to_string())
+                    .or_else(|| Some(pod.pointer("/status/hostIP")?.as_str()?.to_owned())),
                 other => {
                     return Err(invalid(format!(
                         "env {key}: unsupported fieldRef path {other:?} \
@@ -3738,6 +3740,10 @@ impl Kubelet {
         }
     }
 
+    fn node_key(&self) -> ResourceKey {
+        ResourceKey::cluster_scoped("", "v1", "Node", &self.node_name)
+    }
+
     /// Pre-fetch every `Secret` / `ConfigMap` referenced by `env[].valueFrom`
     /// (across both `spec.containers` and `spec.initContainers`) into a
     /// `(kind, name) → Value` lookup, so [`Self::resolve_env_entry`] can stay
@@ -3792,6 +3798,9 @@ impl Kubelet {
             if let Some(val) = self.store.get(&key).await {
                 out.insert((kind, name), val);
             }
+        }
+        if let Some(node) = self.store.get(&self.node_key()).await {
+            out.insert(("Node".to_owned(), self.node_name.clone()), node);
         }
         out
     }
@@ -6420,7 +6429,16 @@ impl Kubelet {
                 "pod has no resourceVersion this tick; status write deferred"
             );
         }
-        if write_status_cas(&self.store, key, parent, desired)
+        let mut desired = desired.clone();
+        let node = self.store.get(&self.node_key()).await;
+        if let Some(at) = node
+            .as_ref()
+            .and_then(engenho_controllers::pod_network::address_of)
+        {
+            desired["hostIP"] = json!(at);
+            desired["hostIPs"] = json!([{ "ip": at }]);
+        }
+        if write_status_cas(&self.store, key, parent, &desired)
             .await?
             .changed()
         {
