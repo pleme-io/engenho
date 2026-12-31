@@ -144,9 +144,9 @@ jobs:
           (fn (leg)
             (assert (t:asset? assets "file" (string-append bin "-" leg)) (string-append bin "-" leg))
             (assert (t:asset? assets "file" (string-append bin "-" leg ".sha256")) (string-append bin "-" leg ".sha256")))
-          (list "linux-x86_64" "linux-aarch64" "macos-x86_64" "macos-aarch64")))
+          (list "linux-x86_64" "linux-aarch64" "macos-aarch64")))
       (list "engenho-mcp" "engenho-cluster-config-render"))
-    (assert (= (length files) 16) "2 binaries x 4 legs x (binary, .sha256)")
+    (assert (= (length files) 12) "2 binaries x 3 legs x (binary, .sha256)")
     (for-each
       (fn (bin)
         (assert (t:asset? assets "oci" (string-append "ghcr.io/pleme-io/" bin ":v1.2.3-amd64")) (string-append bin " amd64"))
@@ -158,12 +158,12 @@ jobs:
     (assert (equal? (rc:image-repos (rc:load)) (list "ghcr.io/pleme-io/engenho-mcp" "ghcr.io/pleme-io/engenho-cluster-config-render"))
       "promote-latest moves both images")))
 
-(deftest "the real release publishes the 16 checked files from release-files/, and only them"
+(deftest "the real release publishes the 12 checked files from release-files/, and only them"
   (let ((staged (rc:staged-files (rc:expected-assets (rc:load) "v1.2.3"))))
-    (assert (= (length staged) 16) "16 staged paths: what release-assets checks is what publish-release uploads")
+    (assert (= (length staged) 12) "12 staged paths: what release-assets checks is what publish-release uploads")
     (assert (not (any? (fn (p) (not (string-starts-with? p "release-files/"))) staged)) "every path is under the staging directory")
     (assert (member? "release-files/engenho-mcp-linux-aarch64" staged) "an aarch64 binary is in the published set")
-    (assert (member? "release-files/engenho-cluster-config-render-macos-x86_64.sha256" staged) "a checksum file is in the published set")))
+    (assert (member? "release-files/engenho-cluster-config-render-macos-aarch64.sha256" staged) "a checksum file is in the published set")))
 
 (deftest "each released binary is declared by the package of the same name"
   (let ((bins (rc:workspace-bins)))
@@ -298,12 +298,11 @@ jobs:
 
 (deftest "verify reports exactly the assets that are missing"
   (let* ((assets (rc:expected-assets (t:wf t:GOOD) "v2.0.0"))
-         (present-files (list "tool-linux-x86_64" "tool-linux-x86_64.sha256" "tool-macos-x86_64"
-                              "tool-macos-x86_64.sha256" "tool-macos-aarch64" "tool-macos-aarch64.sha256"
+         (present-files (list "tool-linux-x86_64" "tool-linux-x86_64.sha256" "tool-macos-aarch64" "tool-macos-aarch64.sha256"
                               "tool-linux-aarch64"))
          (present-refs (list "ghcr.io/pleme-io/tool:v2.0.0-amd64" "ghcr.io/pleme-io/tool:v2.0.0"))
          (missing (rc:missing-assets assets (fn (f) (member? f present-files)) (fn (r) (member? r present-refs)))))
-    (assert (= (length assets) 11) "8 binary files, 1 arch image, 1 index, 1 chart")
+    (assert (= (length assets) 9) "6 binary files, 1 arch image, 1 index, 1 chart")
     (assert (= (length missing) 2) "two missing")
     (assert (t:asset? missing "file" "tool-linux-aarch64.sha256") "the missing sidecar")
     (assert (t:asset? missing "oci" "ghcr.io/pleme-io/engenho/charts/engenho:2.0.0") "the missing chart"))
@@ -314,21 +313,32 @@ jobs:
 (deftest "verify refuses a binary that does not match its .sha256"
   (let* ((assets (rc:expected-assets (t:wf t:GOOD) "v2.0.0"))
          ;; Each binary's sum is its own name and each .sha256 names its
-         ;; binary, except: macos-x86_64 has no readable sum, and
+         ;; binary, except: macos-aarch64 has no readable sum, and
          ;; linux-aarch64's .sha256 names other bytes.
-         (sum-of (fn (f) (if (equal? f "tool-macos-x86_64") "" f)))
+         (sum-of (fn (f) (if (equal? f "tool-macos-aarch64") "" f)))
          (sidecar-of (fn (s) (if (equal? s "tool-linux-aarch64.sha256") "tool-linux-x86_64" (string-replace s ".sha256" ""))))
          (bad (rc:bad-checksums assets sum-of sidecar-of)))
     (assert (= (length bad) 2) "two binaries fail")
     (assert (member? "tool-linux-aarch64" bad) "a .sha256 for other bytes")
-    (assert (member? "tool-macos-x86_64" bad) "a binary with no readable sum")
+    (assert (member? "tool-macos-aarch64" bad) "a binary with no readable sum")
     (assert (not (any? (fn (f) (string-ends-with? f ".sha256")) bad)) "checksum files are not themselves checked"))
   (let ((assets (rc:expected-assets (t:wf t:GOOD) "v2.0.0")))
     (assert (= (length (rc:bad-checksums assets (fn (f) f) (fn (s) (string-replace s ".sha256" "")))) 0)
       "every binary matches: nothing refused")
-    (assert (= (length (rc:bad-checksums assets (fn (f) "x") (fn (s) "y"))) 4) "every binary differs: all four legs refused"))
+    (assert (= (length (rc:bad-checksums assets (fn (f) "x") (fn (s) "y"))) 3) "every binary differs: all three legs refused"))
   (assert (equal? (rc:first-field "abc123  tool-linux-x86_64\n") "abc123") "shasum's line: the hex field")
   (assert (equal? (rc:first-field "  \n") "") "an empty file has no sum"))
+
+(deftest "the Intel Mac binary is expected only of a job that asks for it"
+  (let ((files-of (fn (wf) (filter (fn (a) (equal? (car a) "file")) (rc:expected-assets wf "v1.0.0")))))
+    (let ((off (files-of (t:wf t:GOOD)))
+          (said-off (files-of (t:mutant "      package: tool\n" "      package: tool\n      intel-mac: false\n")))
+          (on (files-of (t:mutant "      package: tool\n" "      package: tool\n      intel-mac: true\n"))))
+      (assert (= (length off) 6) "off when the job says nothing")
+      (assert (= (length said-off) 6) "off when the job says false")
+      (assert (= (length on) 8) "on: one more binary + sha256")
+      (assert (not (t:asset? off "file" "tool-macos-x86_64")) "not promised")
+      (assert (t:asset? on "file" "tool-macos-x86_64.sha256") "promised again"))))
 
 (deftest "matrix-include legs replace the built-in ones"
   (let* ((wf (t:mutant "      binary-name: tool\n"
