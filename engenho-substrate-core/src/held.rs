@@ -1304,8 +1304,10 @@ mod tests {
         std::fs::create_dir(&to).unwrap();
         std::fs::write(from.join("dir/run"), b"x").unwrap();
         std::os::unix::fs::symlink("run", from.join("dir/link")).unwrap();
+        // Where this is built such a mode may be forbidden to everybody.
         let set = |path: &Path, mode| {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let to = |mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+            to(mode).or_else(|_| to(mode & 0o777)).unwrap();
         };
         let me = Uid::from_raw(std::fs::metadata(at.path()).unwrap().uid());
         // Root gives what it copies away; another may give to a group it is in.
@@ -1463,9 +1465,11 @@ mod tests {
     fn a_tree_of_any_depth_is_refused_or_removed_and_ends_nothing() {
         let at = tempfile::tempdir().unwrap();
         let (tree, to) = (at.path().join("tree"), at.path().join("to"));
-        // A Mac takes a time that grows with the depth for each directory.
+        // Beyond the stack below and the open files of a process. The time for
+        // each directory grows with its depth, on a Mac the most; a hundred
+        // thousand are made in `a-tree-of-any-depth-ends-no-engenho`.
         let levels = if cfg!(target_os = "linux") {
-            100_000
+            10_000
         } else {
             2_500
         };
