@@ -259,6 +259,7 @@ pub fn make_container_runtime_on_node(
         native_fs_group,
         engenho_config::NativeSlices::default(),
         engenho_config::NativeSeatbelt::default(),
+        engenho_config::NativeAccounts::default(),
         crate::native_backend::SHARED_LOOPBACK,
         None,
         native_lifetime,
@@ -293,6 +294,7 @@ pub fn make_container_runtime_with_classes(
     native_fs_group: engenho_config::NativeFsGroup,
     native_slices: engenho_config::NativeSlices,
     native_seatbelt: engenho_config::NativeSeatbelt,
+    native_accounts: engenho_config::NativeAccounts,
     native_pod_ip: std::net::IpAddr,
     native_network: Option<NativeNetwork>,
     native_lifetime: crate::native_survival::WorkloadLifetime,
@@ -312,6 +314,7 @@ pub fn make_container_runtime_with_classes(
             native_fs_group,
             native_slices,
             native_seatbelt,
+            native_accounts,
             native_pod_ip,
             native_network.clone(),
             lifetime,
@@ -345,6 +348,7 @@ fn make_one_runtime(
     native_fs_group: engenho_config::NativeFsGroup,
     native_slices: engenho_config::NativeSlices,
     native_seatbelt: engenho_config::NativeSeatbelt,
+    native_accounts: engenho_config::NativeAccounts,
     native_pod_ip: std::net::IpAddr,
     native_network: Option<NativeNetwork>,
     native_lifetime: crate::native_survival::WorkloadLifetime,
@@ -473,6 +477,7 @@ fn make_one_runtime(
             .with_fs_group(native_fs_group)
             .with_slices(native_slices)
             .with_seatbelt(native_seatbelt)
+            .with_accounts(native_accounts)
             .with_pod_ip(native_pod_ip)
             .with_lifetime(native_lifetime)
             .map_err(|e| BackendRefused::NativeSurvival(e.to_string()))?;
@@ -602,6 +607,7 @@ mod tests {
             engenho_config::NativeFsGroup::default(),
             engenho_config::NativeSlices::default(),
             engenho_config::NativeSeatbelt::default(),
+            engenho_config::NativeAccounts::default(),
             crate::native_backend::SHARED_LOOPBACK,
             None,
             crate::native_survival::WorkloadLifetime::Bound,

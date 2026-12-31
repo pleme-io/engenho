@@ -43,13 +43,34 @@ namespace_uid: The account of a namespace's pods that name none: stable, non-roo
     namespace_uid("rubrica") >= 100000 #=> true
 """
 def namespace_uid(namespace)
-  digits = chars(blake3_hex(namespace))
+  account_of({"namespace" => namespace})
+end
+
+@doc """
+account_range: The accounts this machine gives to namespaces: the first, and how many. A machine that says none has 65536 from 100000 on.
+
+    account_range({})["first"] #=> 100000
+    account_range({"accounts" => {"first" => 10000, "count" => 50000}})["count"] #=> 50000
+"""
+def account_range(facts)
+  field(facts, "accounts", {"first" => 100_000, "count" => 65536})
+end
+
+@doc """
+account_of: The account of a pod's namespace in the range of its machine. Fewer accounts make it likelier that two namespaces share one.
+
+    account_of({"namespace" => "a"}) == namespace_uid("a") #=> true
+    account_of({"namespace" => "a", "accounts" => {"first" => 10000, "count" => 1}}) #=> 10000
+"""
+def account_of(facts)
+  digits = chars(blake3_hex(facts["namespace"]))
   value = reduce(
     (acc, c) -> acc * 16 + text_index("0123456789abcdef", c, 0),
     0,
     take(4, digits)
   )
-  100_000 + value
+  range = account_range(facts)
+  range["first"] + value % range["count"]
 end
 
 @doc """
@@ -1087,16 +1108,7 @@ def unappliable(declared)
 end
 
 @doc """
-namespace_account_base: Where the accounts of namespaces begin. namespace_uid adds four hex digits to it, so 65536 accounts follow.
-
-    namespace_account_base #=> 100000
-"""
-def namespace_account_base()
-  100_000
-end
-
-@doc """
-foreign_account: Why a declared id is another namespace's, or nil. The ids from namespace_account_base on belong to the namespaces that hash to them, so a pod may name only its own.
+foreign_account: Why a declared id is another namespace's, or nil. The ids of account_range belong to the namespaces that hash to them, so a pod may name only its own.
 
     foreign_account({"namespace" => "a", "declared" => {"run_as_user" => 100001}}) #=> "runAsUser 100001 is in the range kept for namespace accounts, so it may be another namespace's identity"
     foreign_account({"namespace" => "a", "declared" => {"run_as_group" => 165535}}) #=> "runAsGroup 165535 is in the range kept for namespace accounts, so it may be another namespace's identity"
@@ -1104,17 +1116,19 @@ foreign_account: Why a declared id is another namespace's, or nil. The ids from 
     foreign_account({"namespace" => "a", "declared" => {"run_as_user" => namespace_uid("a")}}) #=> nil
     foreign_account({"declared" => {"run_as_user" => 65534}}) #=> nil
     foreign_account({"declared" => {"run_as_user" => 165536}}) #=> nil
+    foreign_account({"declared" => {"run_as_user" => 100001}, "accounts" => {"first" => 10000, "count" => 50000}}) #=> nil
     foreign_account({"declared" => {}}) #=> nil
 """
 def foreign_account(facts)
   declared = field(facts, "declared", {})
   own = if field(facts, "namespace", "") != ""
-    namespace_uid(facts["namespace"])
+    account_of(facts)
   end
+  range = account_range(facts)
   foreign? = fn(id)
     id != nil and
-      id >= namespace_account_base and
-      id < namespace_account_base + 65536 and
+      id >= range["first"] and
+      id < range["first"] + range["count"] and
       id != own
   end
   if foreign?(declared["run_as_user"])
@@ -1236,7 +1250,7 @@ def identity(facts)
   elsif granted?(facts)
     nil
   elsif field(facts, "namespace", "") != ""
-    namespace_uid(facts["namespace"])
+    account_of(facts)
   else
     default_uid
   end
@@ -2252,6 +2266,23 @@ test "an enclosed container hides the host's private paths, except where its own
   assert member?("/run/secrets", v.hide)
   assert member?("/srv", v.hide) == false
   assert v.uid == namespace_uid("rubrica")
+end
+
+test "a machine that says which accounts it has gives namespaces only those"
+  on = fn(declared)
+    answer(
+      assoc(
+        assoc(enforced({"declared" => declared}), "namespace", "own"),
+        "accounts",
+        {"first" => 10000, "count" => 50000}
+      )
+    )
+  end
+  own = on({}).uid
+  assert own >= 10000 and own < 60000
+  assert on({"run_as_user" => own}).refused.nil?
+  assert contains?(on({"run_as_user" => own + 1}).refused, "namespace accounts")
+  assert on({"run_as_user" => 100_001}).refused.nil?
 end
 
 test "an enclosed container is denied the calls that reach past it, on its own architecture only"

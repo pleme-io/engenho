@@ -354,6 +354,8 @@ fn build() -> Vec<LeafSpec> {
         native_slices => restart,
         native_pod_address => restart,
         native_seatbelt => restart,
+        native_accounts => restart,
+        node_said_again_seconds => restart,
         podman_binary => restart,
         host_path_allowlist => restart,
         node_manifests_dir => restart,

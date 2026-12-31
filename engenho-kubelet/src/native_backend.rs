@@ -117,7 +117,7 @@ use crate::native_survival::{Handle, Projection, Record, Store, WorkloadLifetime
 use crate::pod_link::{PodLink, PodLinks};
 use crate::pod_volume::BindSource;
 use crate::private_mounts::NativeMounts;
-use engenho_config::{NativeFsGroup, NativeSeatbelt, NativeSlices};
+use engenho_config::{NativeAccounts, NativeFsGroup, NativeSeatbelt, NativeSlices};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -954,6 +954,7 @@ pub struct OwnNetwork {
 pub struct NativeBackend {
     security: NativeSecurity,
     seatbelt: NativeSeatbelt,
+    accounts: NativeAccounts,
     slices: NativeSlices,
     pod_ip: std::net::IpAddr,
     mounts: NativeMounts,
@@ -1044,6 +1045,14 @@ impl NativeBackend {
     #[must_use]
     pub fn with_seatbelt(mut self, seatbelt: NativeSeatbelt) -> Self {
         self.seatbelt = seatbelt;
+        self
+    }
+
+    /// Say which accounts namespaces get here. The default is 65536 from
+    /// 100000 on.
+    #[must_use]
+    pub fn with_accounts(mut self, accounts: NativeAccounts) -> Self {
+        self.accounts = accounts;
         self
     }
 
@@ -1307,6 +1316,7 @@ impl NativeBackend {
             .collect();
         let mut node = Node::measured(self.security, self.seatbelt, self.cgroups.default_bounds());
         node.holds_networks = self.holds_networks();
+        node.accounts = self.accounts;
         kakoi
             .enclose(
                 Asked {
@@ -1369,6 +1379,7 @@ impl NativeBackend {
         Self {
             security: NativeSecurity::default(),
             seatbelt: NativeSeatbelt::default(),
+            accounts: NativeAccounts::default(),
             slices: NativeSlices::default(),
             pod_ip: SHARED_LOOPBACK,
             mounts: NativeMounts::default(),

@@ -140,6 +140,8 @@ pub(crate) enum Registered {
     /// A Node existed and already carried this host's fields. Nothing was
     /// written.
     AlreadyCurrent,
+    /// No Node existed, and none was made.
+    Gone,
 }
 
 /// The fields of a Node its own host is the authority on — and nothing else.
@@ -483,9 +485,42 @@ pub(crate) async fn register_node(
     node: &str,
     host: &HostOwned,
 ) -> Result<Registered, RuntimeError> {
+    say(store, node, host, IfGone::Make).await
+}
+
+/// Merge the fields in `host` into this node's Node where it lacks them, and
+/// leave a Node that is gone as it is: this machine was told to leave, or a
+/// person took it.
+///
+/// # Errors
+///
+/// As [`register_node`].
+pub(crate) async fn say_again(
+    store: &StoreMesh,
+    node: &str,
+    host: &HostOwned,
+) -> Result<Registered, RuntimeError> {
+    say(store, node, host, IfGone::Leave).await
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IfGone {
+    Make,
+    Leave,
+}
+
+async fn say(
+    store: &StoreMesh,
+    node: &str,
+    host: &HostOwned,
+    if_gone: IfGone,
+) -> Result<Registered, RuntimeError> {
     let key = node_key(node);
     for _ in 0..REGISTRATION_ATTEMPTS {
         let Some(live) = store.get(&key).await else {
+            if if_gone == IfGone::Leave {
+                return Ok(Registered::Gone);
+            }
             let body = host.fresh_node(node, &engenho_types::time::now_rfc3339_utc())?;
             let applied = store
                 .propose(ResourceCommand::Txn {
@@ -517,7 +552,9 @@ pub(crate) async fn register_node(
         };
 
         if host.is_current_on(&live) {
-            info!(node, "registered node (already current, nothing written)");
+            if if_gone == IfGone::Make {
+                info!(node, "registered node (already current, nothing written)");
+            }
             return Ok(Registered::AlreadyCurrent);
         }
         let Some(expected) = resource_version_of(&live) else {

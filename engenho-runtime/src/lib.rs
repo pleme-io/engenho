@@ -143,6 +143,7 @@ mod copying;
 mod etcd_door;
 pub mod etcd_facade;
 pub mod known_as;
+mod kubelet_publish;
 mod layout;
 pub mod lifecycle;
 mod neighbours;

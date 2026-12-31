@@ -6,7 +6,7 @@ A native pod is secure by what it does not say. The policy is blue: `engenho-kub
 
 | A pod that says nothing | On Linux, with a root daemon |
 |---|---|
-| Account | its namespace's own: `100000 + blake3(namespace)`, stable and non-root |
+| Account | its namespace's own: `100000 + blake3(namespace)`, stable and non-root; `runtime.native_accounts` names another range than `100000-165535` |
 | Privileges | `no_new_privs`, no capabilities, except `capabilities.add: NET_BIND_SERVICE`, which it keeps with no grant and stays enclosed and filtered (`kakoi::keepable_capabilities`). Any other capability needs the grant |
 | Filesystem | its own mount namespace: the host read-only, private `/tmp` and `/var/tmp`, `/root`, `/home`, `/run/secrets`, `/etc/ssh`, `/etc/engenho`, `/var/lib`, `/var/log`, `/srv` hidden unless its own volume lives there |
 | Processes | its own `/proc` shows only its account's processes |
@@ -63,7 +63,7 @@ A `runAsUser` at pod level now reaches its containers, as Kubernetes specifies. 
 | `hostNetwork: true` | runs. It changes nothing today, since every pod with the network effect already shares the host. With an access that lacks `network` it is refused as a contradiction | runs |
 | `runAsUser` from 1000 up | **kept as declared.** A pod's own declaration is honoured, since a volume's owner may rest on it. Two pods that name one uid share that identity: each can read the other's files and see its processes. Landlock stops signals between them, and the filter stops `ptrace` | kept |
 | `runAsUser` from 1 to 999 | kept, with a warning that it shares that account with any host service running as it | kept |
-| `runAsUser` or `runAsGroup` from 100000 to 165535 | refused, unless it is its own namespace's account, since the range belongs to the namespaces that hash to it | kept |
+| `runAsUser` or `runAsGroup` in `runtime.native_accounts` (100000 to 165535) | refused, unless it is its own namespace's account, since the range belongs to the namespaces that hash to it | kept |
 | `fsGroup`, `supplementalGroups`, `procMount` other than `Default`, `appArmorProfile`, `seLinuxOptions`, `shareProcessNamespace`, `hostUsers: false` | runs, and a `ConfinementNotEnforced` event names each, since this node does not apply it | the same |
 
 `readOnlyRootFilesystem` and `capabilities.drop` hold for every enclosed pod by what the enclosure is. On a grant, a warning says they are not applied.
