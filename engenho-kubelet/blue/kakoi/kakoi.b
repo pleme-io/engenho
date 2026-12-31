@@ -6,7 +6,7 @@ Secure is what a pod gets by saying nothing: a non-root account, no new privileg
     default_uid #=> 65532
 """
 
-use("network_enforced", [:reason])
+use("network_enforced", [:unheld])
 use("retsu", %i[last without])
 
 @doc """
@@ -1480,7 +1480,7 @@ def enclose(facts_text)
     refusal(facts)
   end
   outside = outside_range(field(facts, "declared", {}))
-  unenforced = reason(field(facts, "network", nil), open_reason(facts))
+  unenforced = unheld(facts, open_reason(facts))
   if outside != nil
     verdict_text(outside, [nil, nil], false, [])
   elsif unenforced != nil
@@ -1700,6 +1700,7 @@ def enforced(extra)
     "can_enforce" => extra["can_enforce"] != false,
     "runtime_gate" => field(extra, "runtime_gate", false),
     "network" => field(extra, "network", nil),
+    "airgap" => field(extra, "airgap", nil),
     "declared" => field(extra, "declared", {}),
     "volumes" => field(extra, "volumes", []),
     "access" => field(extra, "access", nil),
@@ -1743,6 +1744,30 @@ test "a pod that asks for its network to be enforced starts only where it is"
   assert every?(
     (row) -> contains?(answer(enforced(row[0])).refused, row[1]),
     open
+  )
+end
+
+test "a pod of an airgapped namespace starts only where its network is held, whatever the node enforces"
+  asks = fn(word, mode, held, of_the_host)
+    answer(
+      {
+        "mode" => mode,
+        "can_enforce" => true,
+        "airgap" => word,
+        "holds_networks" => held,
+        "declared" => {"host_network" => of_the_host}
+      }
+    ).refused
+  end
+  assert every?(
+    fn(mode)
+      asks("closed", mode, true, false).nil? and
+        contains?(asks("closed", mode, false, false), "airgapped") and
+        contains?(asks("closed", mode, true, true), "machine's network") and
+        contains?(asks("shut", mode, true, false), "closed and off") and
+        asks("off", mode, false, false).nil?
+    end,
+    %w[off audit enforce]
   )
 end
 
@@ -2570,6 +2595,7 @@ def on_a_mac(held, extra)
     "mode" => field(extra, "mode", "enforce"),
     "can_enforce" => false,
     "network" => field(extra, "network", nil),
+    "airgap" => field(extra, "airgap", nil),
     "seatbelt" => {"held" => held, "ready" => field(extra, "ready", true)},
     "volumes" => field(extra, "volumes", []),
     "read_only_volumes" => field(extra, "read_only_volumes", []),

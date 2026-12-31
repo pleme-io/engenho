@@ -78,12 +78,12 @@ fn declares_nothing(c: &Confinement) -> bool {
 
 fn refusal(
     mode: NativeSecurity,
-    asks_network_enforced: bool,
+    asks_network_held: bool,
     verdict: Option<Result<Verdict, String>>,
 ) -> Option<String> {
     match (verdict?, mode) {
         (Ok(verdict), _) => verdict.refused,
-        (Err(_), NativeSecurity::Off | NativeSecurity::Audit) if !asks_network_enforced => None,
+        (Err(_), NativeSecurity::Off | NativeSecurity::Audit) if !asks_network_held => None,
         (Err(why), _) => Some(format!("the kakoi program did not answer: {why}")),
     }
 }
@@ -185,7 +185,7 @@ impl ContainerRuntime for EnclosureGate {
     async fn start(&self, spec: &ContainerSpec) -> Result<ContainerStatus, KubeletError> {
         if let Some(why) = refusal(
             self.mode,
-            spec.confinement.network.is_some(),
+            spec.confinement.network.is_some() || spec.confinement.airgap.is_some(),
             self.verdict(spec).await,
         ) {
             return Err(KubeletError::Backend(format!(
@@ -280,11 +280,21 @@ mod tests {
                 "metadata": {"annotations": {crate::kakoi::NETWORK_ANNOTATION: "enforce"}}
             });
             let shown = gate
-                .start(&spec(plain.inheriting_pod(&asks)))
+                .start(&spec(plain.clone().inheriting_pod(&asks)))
                 .await
                 .expect_err("refused")
                 .to_string();
             assert!(shown.contains(crate::kakoi::NETWORK_ANNOTATION), "{shown}");
+            let airgapped = Confinement {
+                airgap: Some("closed".to_string()),
+                ..plain
+            };
+            let shown = gate
+                .start(&spec(airgapped))
+                .await
+                .expect_err("refused")
+                .to_string();
+            assert!(shown.contains("airgapped"), "{shown}");
             assert_eq!(started(&fake).await, 1, "it never reached the runtime");
         }
         for (mode, asks_network_enforced, refused) in [

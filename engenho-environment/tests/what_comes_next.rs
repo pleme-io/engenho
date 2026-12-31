@@ -107,7 +107,6 @@ async fn an_environment_that_asks_for_what_is_not_built_gets_a_reason_and_nothin
     for (part, value) in [
         ("place", json!("machine")),
         ("place", json!("cloud")),
-        ("airgap", json!(true)),
         ("egress", json!(["example.com"])),
         ("seed", json!("copied")),
     ] {
@@ -138,6 +137,68 @@ async fn an_environment_that_is_open_makes_no_edge_and_learns_every_name() {
         assert_eq!(space["metadata"]["annotations"]["engenho.io/names"], names);
         done(&mut facts, &first);
         assert_eq!(made(&ask(&rules, &facts).await)["kind"], second);
+    }
+}
+
+#[tokio::test]
+async fn nothing_behind_an_airgap_is_started_before_a_kernel_holds_the_edge() {
+    let rules = Rules::load().unwrap();
+    let contents = json!({ "closures": [{ "name": "web", "path": "/nix/store/x-web" }] });
+    let mut environment = declared(&contents);
+    environment["spec"]["airgap"] = json!(true);
+    let mut facts = at_first(environment);
+    facts.edge = Edge::Open;
+    let mut life = Vec::new();
+    loop {
+        let next = ask(&rules, &facts).await;
+        for hand in &next.hands {
+            if let Hand::Make { object } = hand
+                && object["kind"] == "Namespace"
+            {
+                let notes = &object["metadata"]["annotations"];
+                assert_eq!(notes["engenho.io/airgap"], "closed");
+                assert_eq!(notes["engenho.io/names"], "own");
+            }
+        }
+        life.push(next.step.clone());
+        done(&mut facts, &next);
+        if next.hands.is_empty() {
+            break;
+        }
+    }
+    let shut = "it waits until a kernel holds its edge";
+    assert_eq!(
+        life[1..],
+        ["its edge is closed", "its limits are put in place", shut]
+    );
+    assert!(facts.found.iter().all(|thing| thing.kind != "Pod"));
+    assert_eq!(facts.state, "making");
+
+    let edge = |thing: &&mut Found| thing.kind == "NetworkPolicy";
+    facts.found.iter_mut().find(edge).unwrap().held = true;
+    let next = ask(&rules, &facts).await;
+    assert_eq!(next.step, "what it holds is started");
+
+    facts.found.iter_mut().find(edge).unwrap().held = false;
+    facts.in_state = 1_801;
+    assert_eq!(
+        ask(&rules, &facts).await.state,
+        "removing",
+        "it is given up"
+    );
+}
+
+#[tokio::test]
+async fn an_environment_that_asks_for_no_airgap_has_none() {
+    let rules = Rules::load().unwrap();
+    for said in [Value::Null, json!(false)] {
+        let mut environment = declared(&json!({}));
+        environment["spec"]["airgap"] = said;
+        let next = ask(&rules, &at_first(environment)).await;
+        let [Hand::Make { object }] = &next.hands[..] else {
+            panic!("{next:?}");
+        };
+        assert!(object["metadata"]["annotations"]["engenho.io/airgap"].is_null());
     }
 }
 

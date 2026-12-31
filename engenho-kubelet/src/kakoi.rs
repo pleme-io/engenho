@@ -87,6 +87,7 @@ struct Facts<'a> {
     access: Option<serde_json::Value>,
     access_invalid: bool,
     network: Option<&'a str>,
+    airgap: Option<&'a str>,
     declared: Declared<'a>,
 }
 
@@ -339,6 +340,7 @@ impl Kakoi {
             root_grant,
             access,
             network,
+            airgap,
             mounts: _,
             slice: _,
             host_pid,
@@ -377,6 +379,7 @@ impl Kakoi {
             access_invalid: matches!(parsed, Some(Err(_))),
             access: parsed.and_then(Result::ok),
             network: network.as_deref(),
+            airgap: airgap.as_deref(),
             declared: Declared {
                 run_as_user: *run_as_user,
                 run_as_group: *run_as_group,

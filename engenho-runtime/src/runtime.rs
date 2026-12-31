@@ -2438,6 +2438,24 @@ const fn kubelet_backend_kind(kind: CfgBackendKind) -> KubeletBackendKind {
     }
 }
 
+/// The ranges of the system: its pods, its services, and who answers names.
+fn inside(boot: &BootConfig) -> Vec<engenho_cni::Cidr> {
+    let names = boot.names.as_ref().and_then(|names| names.for_pods());
+    let answers = names.and_then(|names| match names.server {
+        std::net::IpAddr::V4(network) => Some(engenho_cni::Cidr {
+            network,
+            prefix: 32,
+        }),
+        std::net::IpAddr::V6(_) => None,
+    });
+    boot.pods
+        .all
+        .into_iter()
+        .chain(engenho_cni::Cidr::parse(&boot.service_cidr).ok())
+        .chain(answers)
+        .collect()
+}
+
 /// Construct the container backend from the operator's config choice.
 /// What native pods with a network of their own are given. The loopback is
 /// theirs, so they find the API server where the other machines do.
@@ -2466,6 +2484,7 @@ fn native_network(boot: &BootConfig) -> engenho_kubelet::config_bridge::NativeNe
     engenho_kubelet::config_bridge::NativeNetwork {
         own,
         all: boot.pods.all,
+        inside: inside(boot),
         by_plugins: boot.pods.by_plugins,
         plugins: boot.pods.plugins.clone(),
         plugins_configured_in: CNI_CONFIG_DIR.into(),
@@ -4078,7 +4097,8 @@ impl<C> DeclaresReads for DeclaredHere<C> {
 /// the Lease read back out of the store), the Services it resolves into a
 /// pod's environment and host aliases, and the `ConfigMaps`, Secrets,
 /// `ServiceAccounts`, claims and volumes a pod's volumes and env name, and
-/// whether a volume is attached to this machine yet, and the kinds whose
+/// whether a volume is attached to this machine yet, whether the namespace of a
+/// pod is airgapped, and the kinds whose
 /// template can name a closure this machine must keep.
 ///
 /// The Lease and Node are also what it writes, once per renewal and on a
@@ -4087,6 +4107,7 @@ impl<C> DeclaresReads for DeclaredHere<C> {
 /// wakes it too; a filter narrowed to its own objects is not built yet.
 const KUBELET_READS: &[GroupVersionKind] = &[
     gvk("", "v1", "Pod"),
+    gvk("", "v1", "Namespace"),
     gvk("", "v1", "Node"),
     gvk("coordination.k8s.io", "v1", "Lease"),
     gvk("", "v1", "Service"),

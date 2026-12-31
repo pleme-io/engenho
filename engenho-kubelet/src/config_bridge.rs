@@ -94,6 +94,8 @@ pub struct NativeNetwork {
     pub own: bool,
     /// The range every node's is cut from.
     pub all: Option<engenho_cni::Cidr>,
+    /// Where a pod of an airgapped namespace has a road to.
+    pub inside: Vec<engenho_cni::Cidr>,
     /// Whether the plugins of the machine link a new one, and not engenho.
     pub by_plugins: bool,
     /// Where those plugins are.
@@ -135,6 +137,7 @@ fn own_network(
                 runs: Arc::new(engenho_cni::exec::ExecCniEnv::new(network.plugins)),
             },
             network.by_plugins,
+            network.inside,
         )),
         given: network.own,
         apiserver: network.apiserver,

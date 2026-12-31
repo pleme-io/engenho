@@ -36,7 +36,7 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 | ⚪ | raise | 0 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
 | ⚪ | close | 0 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
 | ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
-| ⚪ | airgap | 9 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
+| ⚪ | airgap | 8 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
 | ⚪ | rehearse | 11 | the whole way to a cloud and back, on the simulated one | the simulated cloud | every step is cut once, and the cloud is empty after each |
 | ⚪ | store | 9 | a store that is judged by others, holds more than memory, and comes back | engenhos in virtual machines | a judge we did not write finds nothing lost, and a system is made again from git and one key |
 | ⚪ | bus | 23 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
@@ -599,7 +599,7 @@ What is there, and what the plan adds.
 | the kind | custom kinds with defaults and checks, served by engenho | its schema, rendered from `declaration` and `shows` |
 | the rules | blue run inside Rust by engenho-blue; typed kinds in blue | the table above as one blue function |
 | the eyes | watch, list and mark over the API, as any client has them | blue has no words for them yet, so the pod's Rust reads for it |
-| a namespace, closed | network interfaces run by engenho-cni, ranges and routes for each node, policies worked out into rules | a network for each native pod, and the rules put into the kernel |
+| a namespace, closed | a network for each native pod, the policies in the kernel, and no road out where the namespace is airgapped | the same for a pod of a container runtime |
 | a pod with no network at all | a pod that declares no network gets an empty one, on Linux | a closed group that can still speak inside it |
 | a machine | tests that start a whole engenho in a machine with no network card | the same machine raised by a pod, from an image, with an end |
 | ground in a cloud | pangea-operator applies declared infrastructure and refuses to delete what nobody asked to | the declared ground of one environment, and its limit |
@@ -642,7 +642,7 @@ flowchart TD
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
   close["close · 0<br/>a pod reaches what it declared and nothing else"]
-  environment["environment · 10<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
+  environment["environment · 9<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
   leave["leave · 0<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   abroad["abroad · 6<br/>an engenho that runs raises another in a cloud, and takes it down"]
@@ -734,7 +734,6 @@ flowchart TD
 ### environment: one declaration raises a whole environment, closed if it asks, and leaves nothing behind
 
 - ⚪ **a whole system stands in a machine of its own and proves itself**. A bare engenho starts from the image, says who it is, runs a pod, and is taken down.
-- ⚪ **an airgap is off until it is asked for and then closed before anything starts**. Turned on by the declaration alone; the road out is never made, so there is nothing to shut.
 - ⚪ **nothing starts behind an airgap until the closing is proven**. A pod's first program waits until every road was tried from where it stands.
 - ⚪ **a try that could not have succeeded proves nothing**. Something inside must answer first, and each try is shown to succeed where the road was left open.
 - ⚪ **an airgap is tried from inside and outside for as long as it lives**. The rules in place are read against the declared ones, and the roads are tried again on a beat.
@@ -1195,6 +1194,7 @@ Each is held by a test of the same name.
 | makers | Memory, machines and hours are added up from the declaration. One that needs more is told which limit it would pass, and nothing is made. What it costs waits for a place that has a price. |
 | makers | The time is written on its namespace, and engenho deletes a namespace whose time has passed. `controllers.namespace_ends` turns that off. |
 | makers | Its pods reach each other and nobody else, and nobody else reaches them. A name of another namespace is not there for them, and with their own account they read nothing of it. The chart's `edge` turns that off, and where no kernel holds the policies the environment says so. |
+| makers | The declaration alone turns it on, and its namespace then says `engenho.io/airgap: closed`. Its pods get roads to what is in the system and to nothing else, and no policy opens more to them than their own namespace. A node that cannot keep that starts none of them, and nothing is started before a kernel holds the edge. |
 | makers | It is gone when its mark was found nowhere, twice. It says which kinds it looked for and how many are left, and the whole API is read to check that. |
 
 ## Layers

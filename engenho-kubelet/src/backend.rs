@@ -84,6 +84,10 @@ pub struct Confinement {
     /// [`crate::kakoi::NETWORK_ANNOTATION`] states it.
     #[serde(default)]
     pub network: Option<String>,
+    /// What the pod's namespace says of its airgap, as its annotation
+    /// [`engenho_controllers::policy_rules::AIRGAP_ANNOTATION`] states it.
+    #[serde(default)]
+    pub airgap: Option<String>,
     /// What a native pod asks of its mounts, as its annotation
     /// [`crate::private_mounts::MOUNTS_ANNOTATION`] states it.
     #[serde(default)]
@@ -144,6 +148,7 @@ impl Default for Confinement {
             root_grant: None,
             access: None,
             network: None,
+            airgap: None,
             mounts: None,
             slice: None,
             host_pid: false,
