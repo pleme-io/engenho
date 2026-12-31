@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::ContainerSpec;
 use crate::error::KubeletError;
-use crate::pod_volume::{BoundSource, HostPathPolicy, MountSource, ResolvedMount};
+use crate::pod_volume::{HostPathPolicy, MountSource, ResolvedMount};
 
 /// What a node permits of the host's paths, and what it does with a mount it
 /// cannot hold still.
@@ -100,16 +100,19 @@ pub fn unheld(spec: &ContainerSpec) -> Vec<String> {
 }
 
 /// Whether nobody but root can put another thing where `path` leads: every
-/// directory above belongs to root, and nobody else may write it.
+/// directory above belongs to root, and nobody else may write it. That says
+/// nothing of a place some pod mounts, since the root of its container is this
+/// root to a file.
 fn stands_still(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let mut parts: Vec<&Path> = path.ancestors().collect();
     parts.reverse();
     let last = parts.len().saturating_sub(1);
     for (n, at) in parts.into_iter().enumerate() {
-        let Ok(is) = std::fs::symlink_metadata(at) else {
+        let is = match std::fs::symlink_metadata(at) {
+            Ok(is) => is,
             // Engenho makes the rest, where nobody else may.
-            return true;
+            Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
         };
         let roots = is.is_dir() && is.uid() == 0 && is.mode() & 0o022 == 0;
         if is.is_symlink() || (n < last && !roots) {
@@ -124,9 +127,15 @@ fn stands_still(path: &Path) -> bool {
 fn led(spec: &ContainerSpec) -> impl Iterator<Item = &ResolvedMount> {
     spec.mounts.iter().filter(|mount| {
         may_have_moved(mount, &spec.paths)
-            && match mount.bound_source() {
-                BoundSource::Path(path) => !stands_still(Path::new(&path)),
-                BoundSource::Volume(_) => true,
+            && !match &mount.source {
+                // Below a permitted place, and below the root of a volume, a pod
+                // writes what it likes, whoever owns it here.
+                MountSource::UserHostPath(path) => {
+                    sub_of(mount).is_none()
+                        && spec.paths.host.names_no_less(path)
+                        && stands_still(path)
+                }
+                _ => false,
             }
     })
 }
@@ -420,6 +429,58 @@ mod still {
     use super::stands_still;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
+
+    /// A container of another runtime is root to the files it mounts, so who
+    /// owns a directory below such a place says nothing.
+    #[test]
+    fn below_a_permitted_place_and_in_a_volume_nothing_stands_still() {
+        use super::{ContainerSpec, HostPathPolicy, MountSource, Paths, ResolvedMount, led};
+        let mount = |source: MountSource, sub: Option<&str>| ResolvedMount {
+            source,
+            mount_path: "/at".into(),
+            read_only: false,
+            sub_path: sub.map(str::to_owned),
+        };
+        let host = |path: &str| MountSource::UserHostPath(path.into());
+        // `/usr` is root's on every machine, unless `/` is another's where
+        // this is built.
+        let roots = stands_still(Path::new("/usr"));
+        for (mount, allowed, still) in [
+            (mount(host("/usr"), None), vec!["/usr"], roots),
+            (mount(host("/usr/bin"), None), vec!["/usr"], false),
+            (
+                mount(host("/usr/bin"), None),
+                vec!["/usr/bin", "/usr"],
+                false,
+            ),
+            (mount(host("/usr"), None), vec!["/"], false),
+            (mount(host("/usr"), Some("bin")), vec!["/usr"], false),
+            (
+                mount(MountSource::EmptyDirHostDir("/usr".into()), Some("bin")),
+                vec!["/usr"],
+                false,
+            ),
+        ] {
+            let spec = ContainerSpec {
+                mounts: vec![mount.clone()],
+                paths: Paths {
+                    host: HostPathPolicy::allowing(allowed.clone()).never(["/own".into()]),
+                    ..Paths::default()
+                },
+                ..ContainerSpec::default()
+            };
+            assert_eq!(led(&spec).next().is_none(), still, "{mount:?} {allowed:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_looked_at_does_not_stand_still() {
+        let long = format!("/{}/x", "a".repeat(300));
+        assert!(
+            !stands_still(Path::new(&long)),
+            "its name is too long to be asked for"
+        );
+    }
 
     #[test]
     fn a_path_stands_still_where_only_root_may_change_it() {

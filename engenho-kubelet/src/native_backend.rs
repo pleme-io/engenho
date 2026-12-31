@@ -2027,10 +2027,12 @@ impl ContainerRuntime for NativeBackend {
         if private.is_none() {
             let running = {
                 let state = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
-                state.contains_key(&Self::container_id(spec))
+                state
+                    .get(&Self::container_id(spec))
+                    .is_some_and(|of| !of.is_reaped())
             };
             if running {
-                Self::paths_are_there(spec)?;
+                Self::host_paths(spec)?;
             } else {
                 Self::verify_mounts(spec)?;
             }
@@ -2051,6 +2053,10 @@ impl ContainerRuntime for NativeBackend {
         let mut state = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
         if let Some(claimed) = claim(&mut state, &id, spec, &verdict, &env, self.pod_ip)? {
             return Ok(claimed);
+        }
+        if !private_mounts {
+            // What ran before has ended, perhaps only now: this one is new.
+            crate::pins::may_go_by_path(spec).map_err(|e| NativeError::Refused(e.to_string()))?;
         }
         let outliving = self
             .survival
@@ -3691,6 +3697,67 @@ mod tests {
         std::fs::remove_dir_all(&empty_dir).unwrap();
         let err = b.hand_over_volumes(&s, &verdict).await.expect_err("gone");
         assert!(err.to_string().contains("empty"), "{err}");
+    }
+
+    /// The record of one that ended excuses nobody: neither where its end is
+    /// known, nor where it is seen only when the next one takes its place.
+    #[allow(clippy::disallowed_methods)]
+    #[tokio::test]
+    async fn the_record_of_one_that_ended_does_not_excuse_the_next_start() {
+        use crate::pod_volume::{HostPathPolicy, MountSource, ResolvedMount};
+        // A program of the store, whichever this machine has.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let Some((closure, sleep)) = std::env::split_paths(&path).find_map(|dir| {
+            let sleep = dir.join("sleep").canonicalize().ok()?;
+            let name = sleep.strip_prefix("/nix/store").ok()?.iter().next()?;
+            Some((
+                Path::new("/nix/store").join(name),
+                dir.join("sleep").canonicalize().ok()?,
+            ))
+        }) else {
+            return;
+        };
+        let at = tempfile::tempdir().unwrap();
+        let root = at.path().canonicalize().unwrap();
+        let (dir, led_to) = (root.join("open"), root.join("closed"));
+        std::fs::create_dir(&led_to).unwrap();
+        std::os::unix::fs::symlink(&led_to, &dir).unwrap();
+        let s = ContainerSpec {
+            mounts: vec![ResolvedMount {
+                source: MountSource::UserHostPath(dir.clone()),
+                mount_path: dir.to_str().unwrap().to_owned(),
+                read_only: false,
+                sub_path: None,
+            }],
+            paths: crate::pins::Paths {
+                host: HostPathPolicy::allowing([root.clone()]),
+                unheld: engenho_config::UnheldMounts::Refuse,
+            },
+            ..spec(
+                &format!("nix:{}", closure.display()),
+                &[sleep.to_str().unwrap(), "0"],
+            )
+        };
+        let refused = |why: String| {
+            assert!(why.contains("engenho.pleme.io/mounts: private"), "{why}");
+        };
+        for known in [true, false] {
+            let b = NativeBackend::new(Isolation::HostProcess, root.join("logs"), Cgroups::Off);
+            refused(b.start(&s).await.unwrap_err().to_string());
+            let mut child = tokio::process::Command::new(&sleep)
+                .arg("0")
+                .spawn()
+                .unwrap();
+            child.wait().await.unwrap();
+            let mut ended = holding(child, Duration::from_secs(1), &root.join("log"));
+            let id = NativeBackend::container_id(&s);
+            if known {
+                ended.settle(&id).unwrap();
+            }
+            assert_eq!(ended.is_reaped(), known);
+            b.state.lock().unwrap().insert(id, ended);
+            refused(b.start(&s).await.unwrap_err().to_string());
+        }
     }
 
     /// A native container without mounts of its own uses the machine's paths.

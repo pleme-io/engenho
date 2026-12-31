@@ -1427,6 +1427,27 @@ mod tests {
         assert!(refused.unwrap_err().starts_with("a/x "), "it is named");
     }
 
+    /// The way up from a directory is wherever it is by now.
+    #[test]
+    fn a_directory_that_is_moved_out_does_not_take_the_walk_with_it() {
+        let at = tempfile::tempdir().unwrap();
+        let (volume, out) = (at.path().join("volume"), at.path().join("out"));
+        std::fs::create_dir_all(volume.join("a/b")).unwrap();
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(volume.join("a/b/x"), b"1").unwrap();
+        let held = Held::root(&volume).unwrap();
+        let mut met = Vec::new();
+        let walk = held.walk(&Limits::DEFAULT, &mut |path, _| {
+            met.push(path.to_owned());
+            if path.ends_with("x") {
+                std::fs::rename(volume.join("a/b"), out.join("b")).unwrap();
+            }
+            Ok(())
+        });
+        assert!(walk.unwrap_err().to_string().contains("was moved"));
+        assert_eq!(met, ["a", "a/b", "a/b/x"].map(PathBuf::from));
+    }
+
     /// Deeper than a path, than the stack of a thread and than the open files
     /// of a process.
     fn deep(at: &Path, levels: usize) {
