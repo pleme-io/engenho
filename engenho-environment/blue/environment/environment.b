@@ -91,7 +91,7 @@ def space(environment, until, closed)
     "metadata" => {
       "name" => space_of(environment),
       "labels" => marks_of(environment),
-      "annotations" => notes(until, closed),
+      "annotations" => notes(until, closed, airgapped?(environment)),
       "ownerReferences" => [owner_of(environment)]
     }
   }
@@ -106,8 +106,29 @@ def names()
   "engenho.io/names"
 end
 
-def notes(until, closed)
-  if closed
+@doc """
+airgap: The annotation by which a namespace has no road out.
+
+    airgap #=> "engenho.io/airgap"
+"""
+def airgap()
+  "engenho.io/airgap"
+end
+
+@doc """
+airgapped?: Whether an environment asks for an airgap. It does so in its declaration and nowhere else.
+
+    airgapped?({}) #=> false
+    airgapped?({"spec" => {"airgap" => true}}) #=> true
+"""
+def airgapped?(environment)
+  field(spec_of(environment), "airgap", false)
+end
+
+def notes(until, closed, airgapped)
+  if airgapped
+    {ends => until, names => "own", airgap => "closed"}
+  elsif closed
     {ends => until, names => "own"}
   else
     {ends => until}
@@ -162,13 +183,24 @@ def edge(environment)
 end
 
 @doc """
-closed?: Whether environments are closed here. They are, unless the maker was told to leave them open.
+closed?: Whether this environment is closed. It is, unless the maker was told to leave them open, and one with an airgap is closed even then.
 
     closed?({}) #=> true
     closed?({"edge" => "open"}) #=> false
+    closed?({"edge" => "open", "environment" => {"spec" => {"airgap" => true}}}) #=> true
 """
 def closed?(facts)
-  field(facts, "edge", "closed") == "closed"
+  field(facts, "edge", "closed") == "closed" or
+    airgapped?(field(facts, "environment", {}))
+end
+
+@doc """
+edge_held?: Whether a kernel says that it holds the edge.
+
+    edge_held?({}) #=> false
+"""
+def edge_held?(facts)
+  field(seen(facts, "NetworkPolicy", "edge"), "held", false)
 end
 
 @doc """
@@ -178,8 +210,7 @@ stands: What is said of an environment that has all it holds. An edge that no ke
     stands({}) #=> "all it holds is ready, and nothing here holds its edge"
 """
 def stands(facts)
-  if closed?(facts) and
-      not field(seen(facts, "NetworkPolicy", "edge"), "held", false)
+  if closed?(facts) and not edge_held?(facts)
     "all it holds is ready, and nothing here holds its edge"
   else
     "all it holds is ready"
@@ -225,7 +256,7 @@ unmet: What was asked for that this maker can not give, or nil. It is said befor
 
     unmet({"spec" => {"place" => "namespace"}}) #=> nil
     unmet({"spec" => {"place" => "cloud"}}) #=> "this maker has no hands for a cloud yet"
-    unmet({"spec" => {"airgap" => true}}) #=> "this maker can not close an airgap yet"
+    unmet({"spec" => {"airgap" => true}}) #=> nil
 """
 def unmet(environment)
   spec = spec_of(environment)
@@ -233,8 +264,6 @@ def unmet(environment)
   place = field(spec, "place", "namespace")
   if place != "namespace"
     "this maker has no hands for a #{place} yet"
-  elsif field(spec, "airgap", false)
-    "this maker can not close an airgap yet"
   elsif length(field(spec, "egress", [])) != 0
     "this maker can not hold an environment to what it may reach yet"
   elsif field(spec, "seed", "nothing") != "nothing"
@@ -438,7 +467,7 @@ def kept(stood, otherwise)
 end
 
 @doc """
-raising: The first thing that is not there yet, in order: the place, its limits, what it holds. One that was ready stays ready while a part of it starts again.
+raising: The first thing that is not there yet, in order: the place, its edge, its limits, what it holds. Behind an airgap nothing is started until a kernel holds the edge. One that was ready stays ready while a part of it starts again.
 """
 def raising(facts)
   environment = field(facts, "environment", {})
@@ -477,6 +506,8 @@ def raising(facts)
       "its limits are put in place",
       [make(most(environment))]
     )
+  elsif airgapped?(environment) and not edge_held?(facts)
+    answer(kept(stood, "making"), "it waits until a kernel holds its edge", [])
   elsif length(absent) != 0
     answer(
       waits,
@@ -628,7 +659,7 @@ def asked()
       "airgap" => {
         "type" => "boolean",
         "default" => false,
-        "description" => "Whether being closed is proven and watched."
+        "description" => "Whether it has no road out at all, whatever a policy in it allows. A node that can not keep that starts nothing of it."
       },
       "whenDisturbed" => one_of(
         %w[tell stop remove],

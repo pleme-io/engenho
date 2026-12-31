@@ -3,7 +3,7 @@ shiyou/environment: whole environments, brought up from one declaration by an en
 
 An environment may be airgapped. Then it is closed by the way it is made, proven closed before anything starts in it, and tried for as long as it lives; one that is disturbed is told.
 
-A namespace is raised and taken down today; a machine, a cloud and the airgap are not built. Each row names the promise that holds it, or the debt in `shiyou/scale` that will.
+A namespace is raised and taken down today; a machine and a cloud are not built, and an airgap is closed but not tried yet. Each row names the promise that holds it, or the debt in `shiyou/scale` that will.
 
     map((p) -> p[:name], places) #=> [:namespace, :machine, :cloud]
 """
@@ -467,8 +467,8 @@ def made_of()
       ],
       [
         "a namespace, closed",
-        "network interfaces run by engenho-cni, ranges and routes for each node, policies worked out into rules",
-        "a network for each native pod, and the rules put into the kernel"
+        "a network for each native pod, the policies in the kernel, and no road out where the namespace is airgapped",
+        "the same for a pod of a container runtime"
       ],
       [
         "a pod with no network at all",

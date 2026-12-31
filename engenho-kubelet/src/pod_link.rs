@@ -44,6 +44,9 @@ pub enum LinkError {
         /// What was there and could not be read.
         skipped: Vec<String>,
     },
+    /// The pod is to have no way out, and has one.
+    #[error("its namespace is airgapped, and {0}")]
+    LeadsOut(&'static str),
     /// The host refused a step.
     #[error("{doing}: {why}")]
     Refused {
@@ -54,11 +57,22 @@ pub enum LinkError {
     },
 }
 
+/// Which roads a pod is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Roads {
+    /// Everywhere its host can send to.
+    All,
+    /// To the pods, the services and the names of the system. There is none to
+    /// anything else, so there is nothing to shut.
+    Inside,
+}
+
 /// What gives pods a network of their own.
 #[async_trait::async_trait]
 pub trait PodLinks: Send + Sync {
-    /// Give `pod` its network. One it has already stays as it is.
-    async fn attach(&self, pod: &PodIdentity) -> Result<PodLink, LinkError>;
+    /// Give `pod` its network, with these roads. One it has already stays as
+    /// it is, and is refused where it leads out and must not.
+    async fn attach(&self, pod: &PodIdentity, roads: Roads) -> Result<PodLink, LinkError>;
 
     /// The network `pod` has, if it has one.
     fn find(&self, pod: &str) -> Option<PodLink>;
@@ -73,7 +87,7 @@ pub use kernel::KernelLinks;
 
 #[cfg(target_os = "linux")]
 mod kernel {
-    use super::{BTreeSet, Ipv4Addr, LinkError, PathBuf, PodIdentity, PodLink, PodLinks};
+    use super::{BTreeSet, Ipv4Addr, LinkError, PathBuf, PodIdentity, PodLink, PodLinks, Roads};
     use crate::pod_plugins::Plugins;
     use std::os::fd::{AsFd as _, AsRawFd as _};
     use std::path::Path;
@@ -83,7 +97,9 @@ mod kernel {
     use engenho_controllers::pod_network::OwnRange;
     use engenho_controllers::service_router::IptablesRouter;
     use futures::TryStreamExt as _;
-    use rtnetlink::packet_route::route::{RouteProtocol, RouteScope};
+    use rtnetlink::packet_route::route::{
+        RouteAddress, RouteAttribute, RouteMessage, RouteProtocol, RouteScope,
+    };
     use rtnetlink::{Handle, LinkUnspec, LinkVeth, RouteMessageBuilder};
     use rustix::mount::UnmountFlags;
     use rustix::thread::{LinkNameSpaceType, UnshareFlags};
@@ -109,7 +125,14 @@ mod kernel {
         one_at_a_time: tokio::sync::Mutex<()>,
         plugins: Plugins,
         by_plugins: bool,
+        inside: Vec<Cidr>,
     }
+
+    /// Everything there is, which is what a way out leads to.
+    const EVERYWHERE: Cidr = Cidr {
+        network: Ipv4Addr::UNSPECIFIED,
+        prefix: 0,
+    };
 
     fn refused<E: std::fmt::Display>(doing: &'static str) -> impl FnOnce(E) -> LinkError {
         move |why| LinkError::Refused {
@@ -210,21 +233,63 @@ mod kernel {
             .map_err(refused("bring an interface up"))
     }
 
-    /// Bring the pod's end up, with its address and its way out.
-    async fn furnish(namespace: std::fs::File, address: Ipv4Addr) -> Result<(), LinkError> {
+    /// Bring the pod's end up, with its address and its roads.
+    async fn furnish(
+        namespace: std::fs::File,
+        address: Ipv4Addr,
+        roads: Vec<Cidr>,
+    ) -> Result<(), LinkError> {
         const DOING: &str = "set up the pod's end of its link";
         within(DOING, namespace, async move |kernel| {
-            furnish_here(&kernel, address).await
+            furnish_here(&kernel, address, &roads).await
         })
         .await
     }
 
+    /// Whether a pod has a road to anything that is not in `inside`.
+    async fn leads_out(namespace: std::fs::File, inside: Vec<Cidr>) -> Result<bool, LinkError> {
+        const DOING: &str = "read the roads of the pod";
+        within(DOING, namespace, async move |kernel| {
+            let roads: Vec<_> = kernel
+                .route()
+                .get(RouteMessageBuilder::<Ipv4Addr>::new().build())
+                .execute()
+                .try_collect()
+                .await
+                .map_err(refused(DOING))?;
+            Ok(roads.iter().any(|road| is_outward(road, &inside)))
+        })
+        .await
+    }
+
+    /// Whether a road goes through the host to anything that is not in
+    /// `inside`.
+    fn is_outward(road: &RouteMessage, inside: &[Cidr]) -> bool {
+        let through_the_host = road
+            .attributes
+            .iter()
+            .any(|said| matches!(said, RouteAttribute::Gateway(_)));
+        let network = road
+            .attributes
+            .iter()
+            .find_map(|said| match said {
+                RouteAttribute::Destination(RouteAddress::Inet(to)) => Some(*to),
+                _ => None,
+            })
+            .unwrap_or(Ipv4Addr::UNSPECIFIED);
+        let prefix = road.header.destination_prefix_length;
+        through_the_host
+            && !inside
+                .iter()
+                .any(|range| range.prefix <= prefix && range.contains(network))
+    }
+
     /// Speak to the kernel from inside `namespace`.
-    async fn within(
+    async fn within<T: Send + 'static>(
         doing: &'static str,
         namespace: std::fs::File,
-        work: impl AsyncFnOnce(Handle) -> Result<(), LinkError> + Send + 'static,
-    ) -> Result<(), LinkError> {
+        work: impl AsyncFnOnce(Handle) -> Result<T, LinkError> + Send + 'static,
+    ) -> Result<T, LinkError> {
         aside(doing, move || {
             rustix::thread::move_into_link_name_space(
                 namespace.as_fd(),
@@ -246,7 +311,11 @@ mod kernel {
         .await
     }
 
-    async fn furnish_here(kernel: &Handle, address: Ipv4Addr) -> Result<(), LinkError> {
+    async fn furnish_here(
+        kernel: &Handle,
+        address: Ipv4Addr,
+        roads: &[Cidr],
+    ) -> Result<(), LinkError> {
         const DOING: &str = "set up the pod's end of its link";
         let inside = index_of(kernel, INSIDE)
             .await?
@@ -272,17 +341,22 @@ mod kernel {
             .execute()
             .await
             .map_err(refused(DOING))?;
-        kernel
-            .route()
-            .add(
-                RouteMessageBuilder::<Ipv4Addr>::new()
-                    .gateway(HOST_END)
-                    .output_interface(inside)
-                    .build(),
-            )
-            .execute()
-            .await
-            .map_err(refused(DOING))
+        for road in roads {
+            kernel
+                .route()
+                .add(
+                    RouteMessageBuilder::<Ipv4Addr>::new()
+                        .destination_prefix(road.network, road.prefix)
+                        .gateway(HOST_END)
+                        .output_interface(inside)
+                        .build(),
+                )
+                .replace()
+                .execute()
+                .await
+                .map_err(refused(DOING))?;
+        }
+        Ok(())
     }
 
     impl KernelLinks {
@@ -291,8 +365,10 @@ mod kernel {
         /// the leases are kept in `leases`, beside those of a container
         /// runtime that hands out the same range. `whose` is where the daemon
         /// keeps its state: what another daemon made is never touched. A new
-        /// link is made by `plugins` where `by_plugins` says so.
+        /// link is made by `plugins` where `by_plugins` says so. A pod that has
+        /// no way out has a road to each of `inside`.
         #[must_use]
+        #[allow(clippy::too_many_arguments)]
         pub fn new(
             all: Option<Cidr>,
             own: OwnRange,
@@ -301,6 +377,7 @@ mod kernel {
             whose: &Path,
             plugins: Plugins,
             by_plugins: bool,
+            inside: Vec<Cidr>,
         ) -> Self {
             let tag = blake3::hash(whose.as_os_str().as_encoded_bytes()).to_hex();
             Self {
@@ -312,6 +389,7 @@ mod kernel {
                 one_at_a_time: tokio::sync::Mutex::new(()),
                 plugins,
                 by_plugins,
+                inside,
             }
         }
 
@@ -350,6 +428,7 @@ mod kernel {
             kernel: &Handle,
             pod: &str,
             address: Ipv4Addr,
+            roads: Roads,
         ) -> Result<(), LinkError> {
             const DOING: &str = "link the pod to its host";
             let (outside, coming) = ends_of(pod);
@@ -399,7 +478,11 @@ mod kernel {
                 .execute()
                 .await
                 .map_err(refused(DOING))?;
-            furnish(namespace, address).await?;
+            let roads = match roads {
+                Roads::All => vec![EVERYWHERE],
+                Roads::Inside => self.inside.clone(),
+            };
+            furnish(namespace, address, roads).await?;
             kernel
                 .route()
                 .add(
@@ -488,7 +571,7 @@ mod kernel {
 
     #[async_trait::async_trait]
     impl PodLinks for KernelLinks {
-        async fn attach(&self, identity: &PodIdentity) -> Result<PodLink, LinkError> {
+        async fn attach(&self, identity: &PodIdentity, roads: Roads) -> Result<PodLink, LinkError> {
             const DOING: &str = "link the pod to its host";
             let pod = identity.uid.as_str();
             if pod.is_empty() || pod.contains(['/', '.']) {
@@ -502,7 +585,20 @@ mod kernel {
                 && (self.plugins.address(pod).is_some()
                     || index_of(&kernel, &ends_of(pod).0).await?.is_some())
             {
+                if roads == Roads::Inside {
+                    let namespace = std::fs::File::open(&has.namespace).map_err(refused(DOING))?;
+                    if leads_out(namespace, self.inside.clone()).await? {
+                        return Err(LinkError::LeadsOut(
+                            "this pod has had a way out since before; make it again",
+                        ));
+                    }
+                }
                 return Ok(has);
+            }
+            if self.by_plugins && roads == Roads::Inside {
+                return Err(LinkError::LeadsOut(
+                    "the plugins of this machine give every pod a way out (networking.pod_link is cni)",
+                ));
             }
             if self.by_plugins {
                 let made = self.have_plugins_connect(identity).await;
@@ -523,7 +619,7 @@ mod kernel {
             self.leases.allocate(range, FIRST)?;
             let address = self.leases.allocate(range, &self.holder(pod))?;
             let namespace = self.file_for(pod)?;
-            if let Err(why) = self.connect(&kernel, pod, address).await {
+            if let Err(why) = self.connect(&kernel, pod, address, roads).await {
                 if let Err(left) = self.take(&kernel, pod).await {
                     tracing::warn!(%pod, error = %left, "a link that could not be made was not cleared; the next try or sweep does");
                 }
@@ -609,16 +705,72 @@ mod kernel {
                 dir.path(),
                 no_plugins(dir.path()),
                 false,
+                Vec::new(),
             );
             assert!(matches!(
-                links.attach(&pod("a")).await,
+                links.attach(&pod("a"), Roads::All).await,
                 Err(LinkError::NoRange)
             ));
             assert!(matches!(
-                links.attach(&pod("../a")).await,
+                links.attach(&pod("../a"), Roads::All).await,
                 Err(LinkError::Refused { .. })
             ));
             assert_eq!(links.find("a"), None);
+        }
+
+        #[tokio::test]
+        async fn plugins_that_make_a_way_out_link_no_pod_that_must_have_none() {
+            let dir = tempfile::tempdir().expect("a folder");
+            let links = KernelLinks::new(
+                None,
+                OwnRange::default(),
+                LeaseStore::for_network(dir.path(), "engenho"),
+                dir.path().join("netns"),
+                dir.path(),
+                no_plugins(dir.path()),
+                true,
+                Vec::new(),
+            );
+            let one = pod("a");
+            assert!(matches!(
+                links.attach(&one, Roads::Inside).await,
+                Err(LinkError::LeadsOut(_))
+            ));
+            assert!(matches!(
+                links.attach(&one, Roads::All).await,
+                Err(LinkError::NoPlugin { .. })
+            ));
+        }
+
+        #[test]
+        fn a_road_is_outward_that_goes_through_the_host_to_what_is_not_inside() {
+            let inside = [
+                Cidr::parse("10.244.0.0/16").expect("a range"),
+                Cidr::parse("169.254.20.10/32").expect("a range"),
+            ];
+            let to = |text: &str, through_the_host: bool| {
+                let to = Cidr::parse(text).expect("a range");
+                let road = RouteMessageBuilder::<Ipv4Addr>::new()
+                    .destination_prefix(to.network, to.prefix);
+                let road = if through_the_host {
+                    road.gateway(HOST_END)
+                } else {
+                    road.output_interface(2)
+                };
+                is_outward(&road.build(), &inside)
+            };
+            for shut in ["10.244.0.0/16", "10.244.3.0/24", "169.254.20.10/32"] {
+                assert!(!to(shut, true), "{shut}");
+            }
+            for out in [
+                "0.0.0.0/0",
+                "10.0.0.0/8",
+                "169.254.169.254/32",
+                "192.168.1.0/24",
+            ] {
+                assert!(to(out, true), "{out}");
+            }
+            assert!(!to("169.254.1.1/32", false), "the host's own end");
         }
 
         #[tokio::test]
@@ -635,6 +787,7 @@ mod kernel {
                     Path::new(whose),
                     no_plugins(dir.path()),
                     false,
+                    Vec::new(),
                 )
             };
             let (links, another) = (of("/a"), of("/b"));

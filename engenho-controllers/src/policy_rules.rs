@@ -88,6 +88,24 @@ pub struct PodRules {
 /// Its one value is `own`: those of their own namespace.
 pub const NAMES_ANNOTATION: &str = "engenho.io/names";
 
+/// The annotation by which a namespace is airgapped: `closed` or `off`. Its
+/// pods reach each other and who answers names, whatever a policy allows them,
+/// and learn no name but their own.
+pub const AIRGAP_ANNOTATION: &str = "engenho.io/airgap";
+
+/// What `namespace` says of its airgap.
+#[must_use]
+pub fn airgap_of(namespace: &Value) -> Option<&str> {
+    namespace["metadata"]["annotations"][AIRGAP_ANNOTATION].as_str()
+}
+
+/// Whether what a namespace says of its airgap closes it. A word that is not
+/// known does: it asked for something.
+#[must_use]
+pub fn closes(said: &str) -> bool {
+    said != "off"
+}
+
 impl PodRules {
     /// Whether the pod may send to anything that is neither in `ours`, the
     /// ranges of the system, nor on its own machine.
@@ -407,6 +425,21 @@ fn opened<'a>(
     open
 }
 
+/// Of `ways`, what leads to one of `inside`.
+fn only_to(inside: &[Ipv4Addr], ways: &BTreeSet<Way>) -> BTreeSet<Way> {
+    ways.iter()
+        .flat_map(|way| {
+            inside
+                .iter()
+                .filter(|address| way.other.is_none_or(|block| block.contains(**address)))
+                .map(|address| Way {
+                    other: Some(only(*address)),
+                    ports: way.ports,
+                })
+        })
+        .collect()
+}
+
 /// The rules of every pod on the node of `scope`. `told` has the addresses of
 /// pods that do not show theirs yet, by uid. A pod that asked for its network
 /// to be enforced is shut even where no policy selects it.
@@ -436,12 +469,19 @@ pub fn rules_of(
             Some((name, labels_of(one)))
         })
         .collect();
-    let keep_to_their_own: BTreeSet<&str> = objects
-        .namespaces
-        .iter()
-        .filter(|one| one["metadata"]["annotations"][NAMES_ANNOTATION] == "own")
-        .filter_map(|one| one.pointer("/metadata/name")?.as_str())
-        .collect();
+    let those = |says: &dyn Fn(&Value) -> bool| -> BTreeSet<&str> {
+        objects
+            .namespaces
+            .iter()
+            .filter(|one| says(one))
+            .filter_map(|one| one.pointer("/metadata/name")?.as_str())
+            .collect()
+    };
+    let airgapped = those(&|one| airgap_of(one).is_some_and(closes));
+    let keep_to_their_own = those(&|one| {
+        one["metadata"]["annotations"][NAMES_ANNOTATION] == "own"
+            || airgap_of(one).is_some_and(closes)
+    });
     let policies: Vec<(&str, &Value, LabelSelector)> = objects
         .policies
         .iter()
@@ -452,7 +492,8 @@ pub fn rules_of(
         })
         .collect();
     let of = |pod: &Pod<'_>, direction: Direction| {
-        let mut open = (scope.every || pod.asks_to_be_held()).then(BTreeSet::new);
+        let airgapped = airgapped.contains(pod.namespace);
+        let mut open = (scope.every || airgapped || pod.asks_to_be_held()).then(BTreeSet::new);
         for (namespace, spec, selector) in &policies {
             let (ingress, egress) = effective_policy_types(spec);
             let (says, field) = match direction {
@@ -467,7 +508,16 @@ pub fn rules_of(
                 open.extend(opened(rule, direction, pod, namespace, &pods, &namespaces));
             }
         }
-        open
+        if !airgapped {
+            return open;
+        }
+        let inside: Vec<Ipv4Addr> = pods
+            .iter()
+            .filter(|other| other.namespace == pod.namespace)
+            .map(|other| other.address)
+            .chain(scope.names)
+            .collect();
+        open.map(|ways| only_to(&inside, &ways))
     };
     pods.iter()
         .filter(|pod| pod.is_on(scope.node))
@@ -686,6 +736,44 @@ mod tests {
             let rules = rules_of(&objects, here(false), &BTreeMap::new());
             assert_eq!(rules[&Ipv4Addr::new(10, 0, 0, 1)].names, wanted, "{said}");
             assert_eq!(rules[&Ipv4Addr::new(10, 0, 0, 3)].names, None, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_policy_of_an_airgapped_namespace_opens_nothing_beyond_it() {
+        let dns = Ipv4Addr::new(169, 254, 20, 10);
+        let scope = Scope {
+            names: Some(dns),
+            ..here(false)
+        };
+        let any = json!({
+            "podSelector": {}, "policyTypes": ["Ingress", "Egress"],
+            "ingress": [{}], "egress": [{}, {"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}]}]
+        });
+        let nobody = json!({"podSelector": {"matchLabels": {"app": "nobody"}}});
+        let first = Ipv4Addr::new(10, 0, 0, 1);
+        let far = Ipv4Addr::new(10, 0, 0, 3);
+        let inside: BTreeSet<Way> = [at(1), at(2), Some(only(dns))]
+            .into_iter()
+            .map(|other| Way { other, ports: None })
+            .collect();
+        for (spec, wanted) in [(any, inside), (nobody, BTreeSet::new())] {
+            let mut objects = objects(spec);
+            for said in ["closed", "of a word nobody knows"] {
+                objects.namespaces[0]["metadata"]["annotations"] = json!({AIRGAP_ANNOTATION: said});
+                let rules = rules_of(&objects, scope, &BTreeMap::new());
+                let shut = PodRules {
+                    arriving: Some(wanted.clone()),
+                    leaving: Some(wanted.clone()),
+                    names: Some("a".to_owned()),
+                };
+                assert_eq!(rules[&first], shut, "{said}");
+                assert_eq!(rules[&far], PodRules::default(), "{said}");
+            }
+            objects.namespaces[0]["metadata"]["annotations"] = json!({AIRGAP_ANNOTATION: "off"});
+            let open = rules_of(&objects, scope, &BTreeMap::new());
+            assert_eq!(open[&first].names, None);
+            assert_ne!(open[&first].leaving, Some(wanted));
         }
     }
 

@@ -105,6 +105,33 @@ With `policy: enforce`:
 | ➖ | a pod of a container runtime is held as soon as it has an address, not before it starts |
 | ❌ | a pod that shares its machine's network is held by nothing |
 
+## A namespace without a road out
+
+`engenho.io/airgap: closed` on a namespace airgaps it. An `Environment` with
+`airgap: true` gets one that says so; `off`, or nothing, and it is as any other.
+
+```mermaid
+flowchart LR
+  subgraph shut["namespace · engenho.io/airgap: closed"]
+    P["pod"] <--> Q["pod"]
+  end
+  P --> N["who answers names"]
+  P -. "no road" .-x W["the world"]
+  O["any other pod"] -. "shut" .-x Q
+```
+
+| | |
+| --- | --- |
+| ✅ | its pods have roads to the pods, the services and the names of the system, and none to anything else |
+| ✅ | they reach each other only as far as a policy allows, and nobody else whatever it allows |
+| ✅ | a service whose other end is outside leads nowhere |
+| ✅ | they learn no name but their own |
+| ✅ | a pod does not start in it where the node cannot keep that: on its machine's network, in a container runtime, with `pod_link: cni`, or with `policy: computed` |
+| ✅ | a word that is not known closes it, and starts nothing |
+| ⚠️ | a pod that runs already keeps the roads it has; it is refused when a container of it starts again |
+| ⚠️ | its own machine still reaches it, as upstream has it |
+| ❌ | nobody tries the roads yet, so it is closed and not proven |
+
 The rules are the chains `ENGENHO-POLICY`, `ENGENHO-IN-<address>` and
 `ENGENHO-OUT-<address>`. Set back to `computed`, the next start takes them away.
 
@@ -122,6 +149,7 @@ Proof: `nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix`,
 `nix/tests/a-pod-has-a-network-of-its-own.nix`,
 `nix/tests/what-a-network-policy-forbids-does-not-pass.nix`,
 `nix/tests/a-second-environment-on-one-host-meets-nothing-of-the-first.nix`,
+`nix/tests/an-airgap-is-off-until-it-is-asked-for-and-then-closed-before-anything-starts.nix`,
 `nix/tests/a-plugin-of-the-machine-links-a-pod.nix`, and
 `a_service_name_resolves_on_every_node` in `engenho/tests/joins_a_system.rs`.
 
