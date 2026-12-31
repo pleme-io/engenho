@@ -5499,6 +5499,7 @@ mod tests {
     use crate::child::DeathCause;
     use crate::child::{ChildHandle, ChildState};
     use crate::impl_census::{Implementors, workspace_sources};
+    use crate::publish::PublishOutcome;
     use crate::read_census::{Census, Section};
     use engenho_config::KubeletBackendKind as CfgKind;
     use engenho_controllers::{Beat, KindFilter, TickClass};
@@ -5586,7 +5587,16 @@ mod tests {
             }),
             boot.clone(),
         );
-        publisher.publish(&boot).unwrap();
+        for record in publisher.publish(&boot).unwrap() {
+            if let PublishOutcome::Written { path, .. } | PublishOutcome::Failed { path, .. } =
+                &record.outcome
+            {
+                assert!(
+                    std::path::Path::new(path).starts_with(&boot.data_dir),
+                    "a test writes to its own folder only: {record:?}"
+                );
+            }
+        }
         let path = data_dir_kubeconfig(&boot);
         let before = std::fs::read_to_string(&path).unwrap();
 
@@ -5658,6 +5668,12 @@ mod tests {
             SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         cfg.runtime.data_dir = std::env::temp_dir().join(unique);
+        cfg.runtime.kubeconfig_publish_path = cfg
+            .runtime
+            .data_dir
+            .join("published-kubeconfig")
+            .display()
+            .to_string();
         // Hermetic: never the host's `/etc/engenho/manifests.d`.
         cfg.runtime.node_manifests_dir = cfg.runtime.data_dir.join("manifests.d");
         // Not there, so each tick says so.
