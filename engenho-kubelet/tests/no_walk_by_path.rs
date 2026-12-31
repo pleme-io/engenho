@@ -65,6 +65,21 @@ const NO_POD_WRITES_THESE: &[(&str, usize, &str)] = &[
         "the places held for a mount, which only root enters",
     ),
     (
+        "engenho-kubelet/src/pod_link.rs",
+        1,
+        "the names of the networks engenho made",
+    ),
+    (
+        "engenho-kubelet/src/pod_names.rs",
+        1,
+        "whom engenho told each pod to ask",
+    ),
+    (
+        "engenho-kubelet/src/pod_plugins.rs",
+        1,
+        "engenho's records of what the plugins linked",
+    ),
+    (
         "engenho-runtime/src/census/source.rs",
         2,
         "a copy of a store",
