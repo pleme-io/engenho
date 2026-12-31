@@ -4772,6 +4772,14 @@ impl Kubelet {
         .await;
     }
 
+    /// What `namespace` says of its airgap. A pod is in this node's copy only
+    /// after its namespace, so what is not there was taken away.
+    async fn airgap_of(&self, namespace: &str) -> Option<String> {
+        let key = ResourceKey::cluster_scoped("", "v1", "Namespace", namespace);
+        let space = self.store.get(&key).await?;
+        engenho_controllers::policy_rules::airgap_of(&space).map(str::to_owned)
+    }
+
     #[allow(
         clippy::disallowed_methods,
         reason = "the one sanctioned call: it holds a permit and records the outcome"
@@ -4781,11 +4789,13 @@ impl Kubelet {
         permit: crate::backoff::StartPermit,
         spec: &ContainerSpec,
     ) -> Result<crate::backend::ContainerStatus, LaunchFailed> {
-        match self.backend.start(spec).await {
+        let mut spec = spec.clone();
+        spec.confinement.airgap = self.airgap_of(&spec.pod.namespace).await;
+        match self.backend.start(&spec).await {
             Ok(status) => {
                 self.start_ledger.lock().await.succeeded(permit);
-                self.report_unenforced_resources(spec).await;
-                self.report_unenforced_confinement(spec).await;
+                self.report_unenforced_resources(&spec).await;
+                self.report_unenforced_confinement(&spec).await;
                 Ok(status)
             }
             Err(cause) => {

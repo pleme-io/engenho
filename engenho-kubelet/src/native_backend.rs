@@ -114,7 +114,7 @@ use crate::image_source::ImageSource;
 use crate::kakoi::{Asked, DefaultLimits, Kakoi, NativeSecurity, Node, Verdict};
 use crate::log_file::{LogFile, MOST_BYTES};
 use crate::native_survival::{Handle, Projection, Record, Store, WorkloadLifetime};
-use crate::pod_link::{PodLink, PodLinks};
+use crate::pod_link::{PodLink, PodLinks, Roads};
 use crate::pod_volume::BindSource;
 use crate::private_mounts::NativeMounts;
 use engenho_config::{NativeAccounts, NativeFsGroup, NativeSeatbelt, NativeSlices};
@@ -935,6 +935,14 @@ impl NativeContainer {
     }
 }
 
+/// Whether the pod of `spec` is in a namespace that is airgapped.
+fn is_airgapped(spec: &ContainerSpec) -> bool {
+    spec.confinement
+        .airgap
+        .as_deref()
+        .is_some_and(engenho_controllers::policy_rules::closes)
+}
+
 /// How pods get a network of their own.
 pub struct OwnNetwork {
     /// What makes and takes them.
@@ -1092,8 +1100,10 @@ impl NativeBackend {
                 .find(|c| !uid.is_empty() && c.pod_uid == *uid && !c.is_reaped())
                 .map(|c| c.link.clone())
         };
-        if let Some(link) = beside {
-            if link.is_none() && self.holds_networks() && spec.confinement.network.is_some() {
+        let airgapped = is_airgapped(spec);
+        let asks = airgapped || spec.confinement.network.is_some();
+        if let Some(link) = beside.filter(|link| link.is_none() || !airgapped) {
+            if link.is_none() && self.holds_networks() && asks {
                 return Err(NativeError::Network(
                     "a container of it runs in the network of the machine since before it was to be enforced".into(),
                 ));
@@ -1105,7 +1115,10 @@ impl NativeBackend {
         };
         let link = own
             .links
-            .attach(&spec.pod)
+            .attach(
+                &spec.pod,
+                if airgapped { Roads::Inside } else { Roads::All },
+            )
             .await
             .map_err(|why| NativeError::Network(why.to_string()))?;
         own.walls

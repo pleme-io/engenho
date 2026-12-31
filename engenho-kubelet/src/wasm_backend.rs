@@ -58,6 +58,8 @@ pub struct PodFacts {
     pub annotations: BTreeMap<String, String>,
     /// What the pod asks of its network.
     pub network: Option<String>,
+    /// What its namespace says of its airgap.
+    pub airgap: Option<String>,
     /// The container's declared ports.
     pub ports: Vec<u16>,
     /// The container's resolved mounts.
@@ -93,6 +95,7 @@ impl PodFacts {
             image: spec.image.clone(),
             annotations: request.annotations.clone(),
             network: spec.confinement.network.clone(),
+            airgap: spec.confinement.airgap.clone(),
             ports: request.ports.clone(),
             mounts: spec
                 .mounts

@@ -647,7 +647,7 @@ def rungs()
     },
     {
       name: :environment,
-      owes: 10,
+      owes: 9,
       gives: "one declaration raises a whole environment, closed if it asks, and leaves nothing behind"
     },
     {name: :leave, owes: 0, gives: "machines come and go and nothing is lost"},
@@ -940,15 +940,9 @@ def owed()
       ],
       [
         :environment,
-        "an airgap is off until it is asked for and then closed before anything starts",
-        "Turned on by the declaration alone; the road out is never made, so there is nothing to shut.",
-        []
-      ],
-      [
-        :environment,
         "nothing starts behind an airgap until the closing is proven",
         "A pod's first program waits until every road was tried from where it stands.",
-        ["an airgap is off until it is asked for and then closed before anything starts"]
+        []
       ],
       [
         :environment,
@@ -984,7 +978,7 @@ def owed()
         :environment,
         "what crosses an airgap is carried by hash and named in the declaration",
         "Closures and data come in as files with a hash; only results go out, and each is listed.",
-        ["an airgap is off until it is asked for and then closed before anything starts"]
+        []
       ],
       [
         :environment,

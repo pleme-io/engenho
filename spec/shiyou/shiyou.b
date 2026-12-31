@@ -783,6 +783,11 @@ def promises()
       ],
       [
         :makers,
+        "an airgap is off until it is asked for and then closed before anything starts",
+        "The declaration alone turns it on, and its namespace then says `engenho.io/airgap: closed`. Its pods get roads to what is in the system and to nothing else, and no policy opens more to them than their own namespace. A node that cannot keep that starts none of them, and nothing is started before a kernel holds the edge."
+      ],
+      [
+        :makers,
         "an environment that was removed left nothing and says what it looked for",
         "It is gone when its mark was found nowhere, twice. It says which kinds it looked for and how many are left, and the whole API is read to check that."
       ]
