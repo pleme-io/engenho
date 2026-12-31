@@ -313,6 +313,7 @@ engenho-kubelet = [
   "a_closure_of_the_real_store_reads_and_stands",
   "a_rooted_closure_survives_gc_and_a_released_one_does_not",
   "a_changed_spec_replaces_the_adopted_workload_and_an_unbound_one_is_stopped",
+  "what_runs_is_kept_for_its_own_pod_and_image_only",
   "a_dropped_daemon_stops_reading_what_its_workloads_print",
   "a_node_that_now_encloses_a_pod_differently_replaces_what_it_adopted_and_one_that_cannot_claims_it",
   "a_restarted_daemon_adopts_the_running_workload_with_its_pid_unchanged",

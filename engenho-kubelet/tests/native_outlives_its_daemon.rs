@@ -237,6 +237,61 @@ async fn a_restarted_daemon_adopts_the_running_workload_with_its_pid_unchanged()
     );
 }
 
+/// Where a pod could not be started now, its process is kept by what the
+/// record says of it: the pod's uid and the image, and not what it mounts.
+#[tokio::test]
+async fn what_runs_is_kept_for_its_own_pod_and_image_only() {
+    let bash = closure("nixpkgs#bash^out");
+    let node = Node::new();
+    let first = node.daemon("outlive");
+    let ticker = spec(&bash, "uid-1", &[]);
+    let id = first.start(&ticker).await.expect("start").container_id;
+    let pid = node.recorded_pid(&id).expect("recorded");
+    drop(first);
+
+    for older in [false, true] {
+        if older {
+            let file = node.state.join([&id, ".json"].concat());
+            let mut record = node.record(&id).expect("a record");
+            assert_eq!(record["image"], ticker.image);
+            record.as_object_mut().expect("an object").remove("image");
+            std::fs::write(&file, record.to_string()).expect("written");
+        }
+        let second = node.daemon("outlive");
+        let mut image = ticker.clone();
+        image.image = ["nix:", &closure("nixpkgs#coreutils")].concat();
+        for other in [spec(&bash, "uid-2", &[]), spec(&bash, "", &[]), image] {
+            assert!(second.running_for(&other).await.expect("asked").is_none());
+            assert!(second.take_over(&other).await.expect("asked").is_none());
+        }
+        let lacking = spec(&bash, "uid-1", &[("GONE", "since")]);
+        for _ in 0..2 {
+            let runs = second.running_for(&lacking).await.expect("asked");
+            assert!(runs.is_some_and(|runs| runs.is_running()));
+        }
+        let kept = second.take_over(&lacking).await.expect("asked");
+        assert_eq!(kept.map(|kept| kept.container_id), Some(id.clone()));
+        assert_eq!(node.recorded_pid(&id), Some(pid));
+        second
+            .release_unclaimed(&BTreeSet::new())
+            .await
+            .expect("release");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(start_time(pid).is_some(), "it is claimed and goes on");
+        assert!(log_of(&second, &id).await.contains("tick"));
+        drop(second);
+    }
+
+    let third = node.daemon("outlive");
+    third.take_over(&ticker).await.expect("asked");
+    third.stop(&id).await.expect("stop");
+    let stopping = third.running_for(&ticker).await.expect("asked");
+    assert!(
+        stopping.is_none(),
+        "one that was asked to stop does not run"
+    );
+}
+
 #[tokio::test]
 async fn a_changed_spec_replaces_the_adopted_workload_and_an_unbound_one_is_stopped() {
     let bash = closure("nixpkgs#bash^out");

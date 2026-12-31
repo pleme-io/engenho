@@ -1197,6 +1197,31 @@ pub trait ContainerRuntime: Send + Sync {
         self.readoption()
     }
 
+    /// The container that runs here for the pod and the container of `spec`,
+    /// by this runtime's own record: it names the uid of the pod, the name of
+    /// the container and the same image. `None` when the record says anything
+    /// else or keeps no uid. Of `spec` only [`ContainerSpec::pod`] and the
+    /// image are asked about; it changes nothing.
+    ///
+    /// A pod's status names containers too, but a status is an object
+    /// somebody wrote.
+    async fn running_for(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<Option<ContainerStatus>, KubeletError> {
+        let _ = spec;
+        Ok(None)
+    }
+
+    /// Take [`Self::running_for`] over as if this process had started it. It
+    /// starts, stops and removes nothing.
+    async fn take_over(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<Option<ContainerStatus>, KubeletError> {
+        self.running_for(spec).await
+    }
+
     /// Stop every container this runtime adopted from an earlier process
     /// that no pod in `bound_pods` has claimed by starting it. `bound_pods` is
     /// the uids of the pods here that may still start: one already terminal or
@@ -1867,6 +1892,27 @@ impl ContainerRuntime for FakeBackend {
             .or_else(|| state.default_exec.clone())
             .unwrap_or_else(ExecOutcome::success);
         Ok(outcome)
+    }
+
+    async fn running_for(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<Option<ContainerStatus>, KubeletError> {
+        if self.readoption != Readoption::AdoptsRunning || spec.pod.uid.is_empty() {
+            return Ok(None);
+        }
+        let state = self.inner.lock().await;
+        let id = state.specs.iter().find_map(|(id, ran)| {
+            let its_own = ran.pod.uid == spec.pod.uid
+                && ran.pod.container_name == spec.pod.container_name
+                && ran.image == spec.image;
+            (its_own && state.containers.get(id)?.is_running()).then_some(id)
+        });
+        let Some(id) = id else { return Ok(None) };
+        if let Some(message) = state.status_faults.get(id) {
+            return Err(KubeletError::Backend(message.clone()));
+        }
+        Ok(state.containers.get(id).cloned())
     }
 
     async fn start(&self, spec: &ContainerSpec) -> Result<ContainerStatus, KubeletError> {

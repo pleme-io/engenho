@@ -355,6 +355,15 @@ fn adoptable(containers: &[v1::Container]) -> Option<&v1::Container> {
         .find(|c| c.state == v1::ContainerState::ContainerRunning as i32)
 }
 
+/// The running one of `containers` that was started from `image`, as far as
+/// the runtime says which image that was.
+fn kept_for<'a>(containers: &'a [v1::Container], image: &str) -> Option<&'a v1::Container> {
+    adoptable(containers).filter(|c| {
+        let asked = c.image.as_ref().map(|i| i.user_specified_image.as_str());
+        asked.is_none_or(|asked| asked.is_empty() || asked == image)
+    })
+}
+
 /// What a pod's sandboxes in the runtime say to do next.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SandboxPlan {
@@ -644,6 +653,27 @@ impl CriBackend {
         let (key, _) = self.sandbox_for(spec).await?;
         self.track(&id, key, spec).await;
         self.status(&id).await
+    }
+
+    /// The RUNNING container labelled with the uid of `spec`'s pod and its own
+    /// name, from the same image. Nothing is changed.
+    async fn labelled_for(&self, spec: &ContainerSpec) -> Result<Option<String>, KubeletError> {
+        if spec.pod.uid.is_empty() || !spec.pod.is_present() {
+            return Ok(None);
+        }
+        let mut rt = self.runtime().await?;
+        let found = rt
+            .list_containers(v1::ListContainersRequest {
+                filter: Some(v1::ContainerFilter {
+                    label_selector: container_labels(spec),
+                    ..Default::default()
+                }),
+            })
+            .await
+            .map_err(|e| KubeletError::Backend(format!("ListContainers: {e}")))?
+            .into_inner()
+            .containers;
+        Ok(kept_for(&found, &spec.image).map(|c| c.id.clone()))
     }
 
     /// Record a started container against its pod.
@@ -1317,6 +1347,28 @@ impl ContainerRuntime for CriBackend {
             .into_inner()
             .url;
         crate::cri_stream::connect(&url, req).await
+    }
+
+    async fn running_for(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<Option<ContainerStatus>, KubeletError> {
+        match self.labelled_for(spec).await? {
+            Some(id) => self.status(&id).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn take_over(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<Option<ContainerStatus>, KubeletError> {
+        let Some(id) = self.labelled_for(spec).await? else {
+            return Ok(None);
+        };
+        let (key, _) = self.sandbox_for(spec).await?;
+        self.track(&id, key, spec).await;
+        self.status(&id).await
     }
 
     async fn start(&self, spec: &ContainerSpec) -> Result<ContainerStatus, KubeletError> {
@@ -2013,6 +2065,31 @@ mod tests {
             .expect("endpoint")
             .with_runtime_handler("youki");
         assert_eq!(b.runtime_handler(), "youki");
+    }
+
+    #[test]
+    fn a_container_is_kept_for_the_image_it_was_started_from() {
+        let ran = |state: v1::ContainerState, asked: Option<&str>| v1::Container {
+            id: "c".into(),
+            state: state as i32,
+            image: asked.map(|asked| v1::ImageSpec {
+                image: "sha256:1".into(),
+                user_specified_image: asked.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let runs = v1::ContainerState::ContainerRunning;
+        let over = v1::ContainerState::ContainerExited;
+        for (one, kept) in [
+            (ran(runs, Some("img:1")), true),
+            (ran(runs, Some("img:2")), false),
+            (ran(over, Some("img:1")), false),
+            (ran(runs, Some("")), true),
+            (ran(runs, None), true),
+        ] {
+            assert_eq!(kept_for(&[one.clone()], "img:1").is_some(), kept, "{one:?}");
+        }
     }
 
     #[test]

@@ -924,6 +924,30 @@ impl NativeContainer {
         }
     }
 
+    /// Whether it was started for the pod and the image of `spec`, in the
+    /// enclosure `verdict` asks for.
+    fn is_of(&self, spec: &ContainerSpec, verdict: &Verdict) -> bool {
+        let of_the_image = match &self.unclaimed {
+            Some(record) => record.ran_image_of(spec),
+            None => true,
+        };
+        verdict.refused.is_none()
+            && !spec.pod.uid.is_empty()
+            && self.pod_uid == spec.pod.uid
+            && of_the_image
+            && self.verdict.encloses_as(verdict)
+    }
+
+    /// Its status when it runs and nobody has asked it to stop.
+    fn seen_running(&mut self, id: &str, pod_ip: std::net::IpAddr) -> Option<ContainerStatus> {
+        self.settle(id).ok()?;
+        matches!(self.process, Process::Live(_) | Process::Adopted(_)).then(|| ContainerStatus {
+            container_id: id.to_string(),
+            state: RunState::Running,
+            pod_ip: Some(address_of(self.link.as_ref(), pod_ip)),
+        })
+    }
+
     const fn is_reaped(&self) -> bool {
         matches!(self.process, Process::Reaped(_))
     }
@@ -1627,6 +1651,7 @@ impl NativeBackend {
                 spec: Projection::of(spec)
                     .digest()
                     .map_err(|e| kept(std::io::Error::other(e)))?,
+                image: spec.image.clone(),
                 verdict: verdict.clone(),
                 pid,
                 start_ticks: seen.start_ticks,
@@ -2014,6 +2039,38 @@ impl ContainerRuntime for NativeBackend {
 
     fn resource_enforcement(&self) -> ResourceEnforcement {
         self.cgroups.enforcement()
+    }
+
+    async fn running_for(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<Option<ContainerStatus>, KubeletError> {
+        let verdict = self.verdict_for(spec).await?;
+        let id = Self::container_id(spec);
+        let mut state = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
+        Ok(state
+            .get_mut(&id)
+            .filter(|ran| ran.is_of(spec, &verdict))
+            .and_then(|ran| ran.seen_running(&id, self.pod_ip)))
+    }
+
+    async fn take_over(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<Option<ContainerStatus>, KubeletError> {
+        let verdict = self.verdict_for(spec).await?;
+        let id = Self::container_id(spec);
+        let mut state = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
+        let Some(ran) = state.get_mut(&id).filter(|ran| ran.is_of(spec, &verdict)) else {
+            return Ok(None);
+        };
+        let taken = ran.seen_running(&id, self.pod_ip);
+        if taken.is_some() && ran.unclaimed.take().is_some() {
+            ran.env = self.env_of(spec, ran.link.as_ref());
+            ran.working_dir.clone_from(&spec.working_dir);
+            tracing::info!(container = %id, "a running native workload is kept for its pod, which could not be started now");
+        }
+        Ok(taken)
     }
 
     async fn start(&self, spec: &ContainerSpec) -> Result<ContainerStatus, KubeletError> {
