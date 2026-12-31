@@ -788,6 +788,11 @@ def promises()
       ],
       [
         :makers,
+        "nothing starts behind an airgap until the closing is proven",
+        "One pod tries every road first, and each pod tries them again from where it stands before its own program runs. A road that answers, or refuses, is open: the environment says which, and nothing in it starts. The chart's `airgap.roads` says which roads there are; with none, the environment says that nobody tried."
+      ],
+      [
+        :makers,
         "an environment that was removed left nothing and says what it looked for",
         "It is gone when its mark was found nowhere, twice. It says which kinds it looked for and how many are left, and the whole API is read to check that."
       ]

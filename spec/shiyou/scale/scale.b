@@ -647,7 +647,7 @@ def rungs()
     },
     {
       name: :environment,
-      owes: 9,
+      owes: 8,
       gives: "one declaration raises a whole environment, closed if it asks, and leaves nothing behind"
     },
     {name: :leave, owes: 0, gives: "machines come and go and nothing is lost"},
@@ -940,15 +940,9 @@ def owed()
       ],
       [
         :environment,
-        "nothing starts behind an airgap until the closing is proven",
-        "A pod's first program waits until every road was tried from where it stands.",
-        []
-      ],
-      [
-        :environment,
         "a try that could not have succeeded proves nothing",
         "Something inside must answer first, and each try is shown to succeed where the road was left open.",
-        ["nothing starts behind an airgap until the closing is proven"]
+        []
       ],
       [
         :environment,

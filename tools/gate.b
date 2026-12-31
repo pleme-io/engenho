@@ -70,6 +70,7 @@ def stages()
           what-a-network-policy-forbids-does-not-pass-beside-others
           a-second-environment-on-one-host-meets-nothing-of-the-first
           an-airgap-is-off-until-it-is-asked-for-and-then-closed-before-anything-starts
+          nothing-starts-behind-an-airgap-until-the-closing-is-proven
         ]
       ),
       says: "whole systems on the kernel of the builder"

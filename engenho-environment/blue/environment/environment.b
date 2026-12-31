@@ -212,6 +212,8 @@ stands: What is said of an environment that has all it holds. An edge that no ke
 def stands(facts)
   if closed?(facts) and not edge_held?(facts)
     "all it holds is ready, and nothing here holds its edge"
+  elsif airgapped?(field(facts, "environment", {})) and not tries?(facts)
+    "all it holds is ready, and nobody tried its roads"
   else
     "all it holds is ready"
   end
@@ -229,6 +231,89 @@ def most(environment)
       }
     }
   }
+end
+
+@doc """
+roads: What the pod that tries the roads is called, and the first step of every other.
+
+    roads #=> "roads"
+"""
+def roads()
+  "roads"
+end
+
+def tries_of(facts)
+  field(facts, "tries", {})
+end
+
+@doc """
+tries?: Whether the roads out of this environment are tried: it has an airgap, and somebody said which roads there are.
+
+    tries?({"tries" => {"roads" => ["host=:6443"]}}) #=> false
+"""
+def tries?(facts)
+  airgapped?(field(facts, "environment", {})) and
+    length(field(tries_of(facts), "roads", [])) != 0
+end
+
+@doc """
+trying: The program that tries every road from where it stands, and ends with 0 when all are shut.
+
+    trying({"tries" => {"roads" => ["host=:6443"]}}, "16Mi")["command"] #=> ["engenho-environment", "try", "--within", "3", "--road", "host=:6443"]
+"""
+def trying(facts, memory)
+  tries = tries_of(facts)
+  {
+    "name" => roads,
+    "image" => field(tries, "image", ""),
+    "command" => flatten(
+      [
+        [
+          "engenho-environment",
+          "try",
+          "--within",
+          "#{field(tries, "within", 3)}"
+        ],
+        map((road) -> ["--road", road], field(tries, "roads", []))
+      ]
+    ),
+    "env" => [
+      {
+        "name" => "HOST_IP",
+        "valueFrom" => {"fieldRef" => {"fieldPath" => "status.hostIP"}}
+      }
+    ],
+    "resources" => {"requests" => {"memory" => memory}}
+  }
+end
+
+@doc """
+trier: The pod that tries the roads before anything else is started. It runs once, so what it found stays to be read.
+"""
+def trier(facts)
+  {
+    "apiVersion" => "v1",
+    "kind" => "Pod",
+    "metadata" => inside(field(facts, "environment", {}), roads),
+    "spec" => {
+      "restartPolicy" => "Never",
+      "containers" => [trying(facts, "16Mi")]
+    }
+  }
+end
+
+@doc """
+started: The pod of one closure. Where the roads are tried, its program waits until they were tried from where it stands.
+"""
+def started(facts, closure)
+  made = pod(field(facts, "environment", {}), closure)
+  if tries?(facts)
+    memory = "#{field(closure, "memoryMiB", 128)}Mi"
+    spec = put(made["spec"], "initContainers", [trying(facts, memory)])
+    put(made, "spec", spec)
+  else
+    made
+  end
 end
 
 def pod(environment, closure)
@@ -436,6 +521,25 @@ def late(facts)
 end
 
 @doc """
+untryable: Why the roads that must be tried can not be, or nil.
+
+    untryable({}) #=> nil
+"""
+def untryable(facts)
+  names = map(
+    (closure) -> field(closure, "name", ""),
+    closures_of(field(facts, "environment", {}))
+  )
+  if tries?(facts)
+    if field(tries_of(facts), "image", "") == ""
+      "this maker was not told its own image, so it can not try a road"
+    elsif member?(roads, names)
+      "behind an airgap the name #{roads} is taken"
+    end
+  end
+end
+
+@doc """
 over: Why it ends now, or nil. An environment that began to end never starts again.
 
     over({"now" => 5, "until" => 5}) #=> "its time is up"
@@ -451,6 +555,8 @@ def over(facts)
     "its time is up"
   elsif unmet(environment) != nil
     unmet(environment)
+  elsif untryable(facts) != nil
+    untryable(facts)
   elsif passes(environment) != nil
     passes(environment)
   else
@@ -467,7 +573,27 @@ def kept(stood, otherwise)
 end
 
 @doc """
-raising: The first thing that is not there yet, in order: the place, its edge, its limits, what it holds. Behind an airgap nothing is started until a kernel holds the edge. One that was ready stays ready while a part of it starts again.
+unproven: What is done while the roads are not proven shut, or nil when they are. A try that said nothing is made again; one that found a road open is told.
+"""
+def unproven(facts, waits)
+  found = seen(facts, "Pod", roads)
+  exit = field(found, "exit", nil)
+  open = field(found, "open", [])
+  if not tries?(facts) or exit == 0
+    nil
+  elsif found.nil?
+    answer(waits, "its roads are tried", [make(trier(facts))])
+  elsif length(open) != 0
+    answer(waits, "a road is open: #{join(open, ", ")}", [])
+  elsif exit.nil?
+    answer(waits, "it waits until its roads were tried", [])
+  else
+    answer(waits, "its roads could not be tried", map(remove, staying([found])))
+  end
+end
+
+@doc """
+raising: The first thing that is not there yet, in order: the place, its edge, its limits, what it holds. Behind an airgap nothing is started until a kernel holds the edge and every road was tried and found shut. One that was ready stays ready while a part of it starts again.
 """
 def raising(facts)
   environment = field(facts, "environment", {})
@@ -508,11 +634,13 @@ def raising(facts)
     )
   elsif airgapped?(environment) and not edge_held?(facts)
     answer(kept(stood, "making"), "it waits until a kernel holds its edge", [])
+  elsif unproven(facts, waits) != nil
+    unproven(facts, waits)
   elsif length(absent) != 0
     answer(
       waits,
       "what it holds is started",
-      map((closure) -> make(pod(environment, closure)), absent)
+      map((closure) -> make(started(facts, closure)), absent)
     )
   elsif length(waited) != 0
     names = map((closure) -> field(closure, "name", ""), waited)
@@ -659,7 +787,7 @@ def asked()
       "airgap" => {
         "type" => "boolean",
         "default" => false,
-        "description" => "Whether it has no road out at all, whatever a policy in it allows. A node that can not keep that starts nothing of it."
+        "description" => "Whether it has no road out at all, whatever a policy in it allows. A node that can not keep that starts nothing of it, and nothing starts before every road out was tried and found shut."
       },
       "whenDisturbed" => one_of(
         %w[tell stop remove],

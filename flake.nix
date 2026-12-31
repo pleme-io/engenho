@@ -735,6 +735,14 @@
             chart = environmentChart system;
             inside = "containers";
           };
+          nothing-starts-behind-an-airgap-until-the-closing-is-proven = import ./nix/tests/nothing-starts-behind-an-airgap-until-the-closing-is-proven.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            maker = environmentBase.packages.${system}.default;
+            chart = environmentChart system;
+            inside = "containers";
+          };
           a-service-finishes-before-engenho-ends = import ./nix/tests/a-service-finishes-before-engenho-ends.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;

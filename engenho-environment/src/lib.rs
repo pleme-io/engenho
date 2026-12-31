@@ -8,6 +8,7 @@
 //! The maker is a client of the API like any other. engenho does not know it.
 
 mod kinds;
+pub mod roads;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use kinds::{Environment, Found, Pod, Thing};
+pub use roads::Road;
 
 const FILES: &[(&str, &str)] = &[(
     "environment/environment.b",
@@ -98,6 +100,30 @@ pub struct Facts {
     pub found: Vec<Found>,
     /// Whether an environment is closed to all that is not in it.
     pub edge: Edge,
+    /// How the roads out of an airgapped one are tried.
+    pub tries: Tries,
+}
+
+/// How the roads out of an environment are tried.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Tries {
+    /// The image of this program, which tries them from inside. A maker that
+    /// was not told it raises no environment with an airgap.
+    pub image: String,
+    /// How many seconds an answer may take.
+    pub within: u64,
+    /// The roads. With none, an airgap is closed and nobody tried it.
+    pub roads: Vec<Road>,
+}
+
+impl Default for Tries {
+    fn default() -> Self {
+        Self {
+            image: String::new(),
+            within: 3,
+            roads: Vec::new(),
+        }
+    }
 }
 
 /// Whether an environment is closed to all that is not in it.
@@ -167,16 +193,25 @@ pub struct Maker<C> {
     client: C,
     rules: Rules,
     edge: Edge,
+    tries: Tries,
 }
 
 impl<C: KubeClient> Maker<C> {
     /// A maker that asks `rules` and works through `client`.
-    pub const fn new(client: C, rules: Rules) -> Self {
+    pub fn new(client: C, rules: Rules) -> Self {
         Self {
             client,
             rules,
             edge: Edge::Closed,
+            tries: Tries::default(),
         }
+    }
+
+    /// The same maker, which tries the roads out like this.
+    #[must_use]
+    pub fn with_tries(mut self, tries: Tries) -> Self {
+        self.tries = tries;
+        self
     }
 
     /// The same maker, whose environments have this edge.
@@ -230,6 +265,7 @@ impl<C: KubeClient> Maker<C> {
             found: kinds::look(&self.client, &uid).await?,
             environment: environment.value().clone(),
             edge: self.edge,
+            tries: self.tries.clone(),
         };
         let next = self.rules.next(&facts).await?;
         let mut trouble = None;

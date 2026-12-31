@@ -12,7 +12,7 @@ use engenho_types::kind::{GroupVersionKind, GroupVersionResource, KubeResource, 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::MARK;
+use crate::{MARK, roads};
 
 /// Where a kind is served.
 pub trait Known: Clone + Send + Sync + 'static {
@@ -99,6 +99,10 @@ pub struct Found {
     pub held: bool,
     /// Whether it was asked to go.
     pub going: bool,
+    /// What its first program ended with, when it has ended.
+    pub exit: Option<i64>,
+    /// The sides whose road that program found open.
+    pub open: Vec<&'static str>,
     /// Which one it is, among all that ever had its name.
     #[serde(skip)]
     pub uid: String,
@@ -108,7 +112,13 @@ impl<K: Known> From<&Thing<K>> for Found {
     fn from(thing: &Thing<K>) -> Self {
         let ready =
             |condition: &Value| condition["type"] == "Ready" && condition["status"] == "True";
+        let exit = thing
+            .value
+            .pointer("/status/containerStatuses/0/state/terminated/exitCode")
+            .and_then(Value::as_i64);
         Self {
+            exit,
+            open: exit.map(roads::open_by).unwrap_or_default(),
             kind: K::GVK.kind.to_owned(),
             namespace: thing.some("/metadata/namespace").map(str::to_owned),
             name: thing.text("/metadata/name").to_owned(),

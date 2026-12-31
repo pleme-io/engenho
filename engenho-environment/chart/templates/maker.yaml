@@ -56,5 +56,20 @@ spec:
       containers:
         - name: maker
           image: {{ required "image: the maker's closure, nix:<store path>" .Values.image | quote }}
-          command: ["engenho-environment", "--every", {{ .Values.beatSeconds | quote }}, "--edge", {{ .Values.edge | quote }}]
+          command:
+            - engenho-environment
+            - --every
+            - {{ .Values.beatSeconds | quote }}
+            - --edge
+            - {{ .Values.edge | quote }}
+            - --image
+            - {{ .Values.image | quote }}
+            - --within
+            - {{ .Values.airgap.withinSeconds | quote }}
+            {{- range $side, $ends := .Values.airgap.roads }}
+            {{- range $ends }}
+            - --road
+            - {{ printf "%s=%s" $side . | quote }}
+            {{- end }}
+            {{- end }}
           resources: {{- toYaml .Values.resources | nindent 12 }}
