@@ -1244,10 +1244,11 @@ impl NativeBackend {
                 }
             };
             let key = format!("{} {owner:?} {group:?}", path.display());
-            let left: std::io::Result<Left> = match self.gifts.run(&key, give).await {
-                None => return Err(failed("it is still being given to its pod".to_owned())),
-                Some(done) => done.map_err(failed)?,
-            };
+            let left: std::io::Result<Left> =
+                match self.gifts.run(&spec.pod.namespace, &key, give).await {
+                    None => return Err(failed("it is still being given to its pod".to_owned())),
+                    Some(done) => done.map_err(failed)?,
+                };
             let left = left.map_err(|e| failed(e.to_string()))?;
             if left.entries > 0 {
                 told.push(format!(
@@ -1667,22 +1668,38 @@ impl NativeBackend {
     /// absent does not fail loudly — it can initdb into the wrong place, or
     /// come up empty, and report success either way.
     fn verify_mounts(spec: &ContainerSpec) -> Result<(), NativeError> {
-        for m in &spec.mounts {
-            let host = match m.bound_source() {
-                BoundSource::Path(p) => PathBuf::from(p),
-                BoundSource::Volume(volume) => {
-                    return Err(NativeError::NamedVolume { volume });
+        Self::host_paths(spec)?;
+        crate::pins::may_go_by_path(spec).map_err(|e| NativeError::Refused(e.to_string()))?;
+        Self::paths_are_there(spec)
+    }
+
+    /// The path of each mount, which is where its container looks for it.
+    fn host_paths(spec: &ContainerSpec) -> Result<Vec<PathBuf>, NativeError> {
+        spec.mounts
+            .iter()
+            .map(|m| {
+                let host = match m.bound_source() {
+                    BoundSource::Path(p) => PathBuf::from(p),
+                    BoundSource::Volume(volume) => {
+                        return Err(NativeError::NamedVolume { volume });
+                    }
+                };
+                if host != Path::new(&m.mount_path) {
+                    return Err(NativeError::UnmappableMount {
+                        host,
+                        mount_path: m.mount_path.clone(),
+                    });
                 }
-            };
-            if host != Path::new(&m.mount_path) {
-                return Err(NativeError::UnmappableMount {
-                    host,
-                    mount_path: m.mount_path.clone(),
-                });
-            }
-            // The path must exist before the workload looks for it. Creating it
-            // here rather than assuming the kubelet did keeps the failure at
-            // start, where it is attributable.
+                Ok(host)
+            })
+            .collect()
+    }
+
+    /// The path must exist before the workload looks for it. Creating it here
+    /// rather than assuming the kubelet did keeps the failure at start, where
+    /// it is attributable.
+    fn paths_are_there(spec: &ContainerSpec) -> Result<(), NativeError> {
+        for host in Self::host_paths(spec)? {
             std::fs::create_dir_all(&host).map_err(|e| NativeError::VolumePath {
                 path: host.clone(),
                 detail: e.to_string(),
@@ -1814,6 +1831,11 @@ impl ContainerRuntime for NativeBackend {
             Ok(verdict) => verdict.warnings,
             Err(e) => vec![e.to_string()],
         };
+        let its_own =
+            crate::private_mounts::wanted(self.mounts, spec.confinement.mounts.as_deref());
+        if !its_own.unwrap_or(true) {
+            told.extend(crate::pins::by_path(spec));
+        }
         let left = self.lock_left().remove(&Self::container_id(spec));
         told.extend(left.unwrap_or_default());
         told
@@ -1843,7 +1865,15 @@ impl ContainerRuntime for NativeBackend {
         let (program, args) = Self::program_and_args(&closure, spec)?;
         let private = self.private_mounts_for(spec)?;
         if private.is_none() {
-            Self::verify_mounts(spec)?;
+            let running = {
+                let state = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
+                state.contains_key(&Self::container_id(spec))
+            };
+            if running {
+                Self::paths_are_there(spec)?;
+            } else {
+                Self::verify_mounts(spec)?;
+            }
         }
         let private_mounts = private.is_some();
         self.hand_over_volumes(spec, &verdict).await?;
@@ -2629,6 +2659,7 @@ mod tests {
             read_only: false,
             sub_path: None,
         }];
+        s.paths.unheld = engenho_config::UnheldMounts::ByPath;
         NativeBackend::verify_mounts(&s).expect("identical paths must be honourable");
         assert!(dir.exists(), "the volume path must be created before start");
     }
@@ -3483,6 +3514,46 @@ mod tests {
         std::fs::remove_dir_all(&empty_dir).unwrap();
         let err = b.hand_over_volumes(&s, &verdict).await.expect_err("gone");
         assert!(err.to_string().contains("empty"), "{err}");
+    }
+
+    /// A native container without mounts of its own uses the machine's paths.
+    #[tokio::test]
+    async fn a_path_a_pod_may_lead_elsewhere_is_refused_or_told_without_mounts_of_its_own() {
+        use crate::pod_volume::{HostPathPolicy, MountSource, ResolvedMount};
+        use engenho_config::UnheldMounts;
+        let at = tempfile::tempdir().unwrap();
+        let root = at.path().canonicalize().unwrap();
+        let (dir, led_to) = (root.join("open/a"), root.join("closed"));
+        std::fs::create_dir_all(root.join("open")).unwrap();
+        std::os::unix::fs::symlink(&led_to, &dir).unwrap();
+        let b = NativeBackend::new(Isolation::HostProcess, root.join("logs"), Cgroups::Off);
+        let asks = |unheld| ContainerSpec {
+            mounts: vec![ResolvedMount {
+                source: MountSource::UserHostPath(dir.clone()),
+                mount_path: dir.to_str().unwrap().to_owned(),
+                read_only: false,
+                sub_path: None,
+            }],
+            paths: crate::pins::Paths {
+                host: HostPathPolicy::allowing([root.clone()]),
+                unheld,
+            },
+            ..spec("nix:/nix/store/not-there", &[])
+        };
+        for unheld in [UnheldMounts::Refuse, UnheldMounts::Auto] {
+            let why = NativeBackend::verify_mounts(&asks(unheld)).unwrap_err();
+            let why = why.to_string();
+            assert!(why.contains("engenho.pleme.io/mounts: private"), "{why}");
+            assert!(!led_to.exists(), "nothing is made where the link leads");
+        }
+        std::fs::create_dir(&led_to).unwrap();
+        let old = asks(UnheldMounts::ByPath);
+        NativeBackend::verify_mounts(&old).unwrap();
+        let told = b.confinement_warnings(&old).await;
+        assert!(
+            told.iter().any(|t| t.contains("not held still")),
+            "{told:?}"
+        );
     }
 
     #[tokio::test]

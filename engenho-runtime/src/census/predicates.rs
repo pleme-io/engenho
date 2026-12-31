@@ -189,6 +189,45 @@ pub(super) fn pods_refused(nodes: &[Value], pods: &[Value]) -> Vec<Match> {
     found
 }
 
+/// Pods that mount a path another pod could lead elsewhere, and did not ask
+/// for mounts of their own. A path that only root can move is named too: that
+/// is seen on its machine alone.
+pub(super) fn mounted_by_path(pods: &[Value]) -> Vec<Match> {
+    use engenho_kubelet::private_mounts::{MOUNTS_ANNOTATION, PRIVATE};
+    let gvk = Builtin::Pod.gvk();
+    let mut found = Vec::new();
+    for pod in pods {
+        let asked = pod["metadata"]["annotations"][MOUNTS_ANNOTATION].as_str();
+        let over = matches!(text_at(pod, "/status/phase"), Some("Succeeded" | "Failed"));
+        if over || asked == Some(PRIVATE) {
+            continue;
+        }
+        let volumes = || pod["spec"]["volumes"].as_array().into_iter().flatten();
+        let lists = ["initContainers", "containers"];
+        let containers = lists.iter().filter_map(|l| pod["spec"][*l].as_array());
+        for mount in containers.flatten().flat_map(|c| {
+            let mounts = c["volumeMounts"].as_array();
+            mounts.into_iter().flatten()
+        }) {
+            let Some(volume) = volumes().find(|v| v["name"] == mount["name"]) else {
+                continue;
+            };
+            let sub = ["subPath", "subPathExpr"].map(|field| mount[field].as_str().unwrap_or(""));
+            let path = volume["hostPath"]["path"].as_str();
+            let written = ["emptyDir", "persistentVolumeClaim", "ephemeral"]
+                .iter()
+                .any(|kind| volume.get(kind).is_some());
+            let what = match (path, sub.concat()) {
+                (Some(path), sub) => format!("hostPath {path} {sub}"),
+                (None, sub) if written && !sub.is_empty() => format!("subPath {sub}"),
+                _ => continue,
+            };
+            found.push(refused(&gvk, pod, "by-path", what.trim_end().to_owned()));
+        }
+    }
+    found
+}
+
 /// Claims whose volume says that it is held by another claim.
 pub(super) fn claims_of_another(claims: &[Value], volumes: &[Value]) -> Vec<Match> {
     let gvk = Builtin::PersistentVolumeClaim.gvk();

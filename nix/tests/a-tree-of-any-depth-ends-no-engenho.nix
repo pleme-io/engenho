@@ -167,6 +167,8 @@ pkgs.testers.runNixOSTest {
         print(machine.execute(f"ls -la {OWN}/local-path/* {OWN}/volumes/*/*; ps aux | grep digs")[1])
         raise
     alive("the pod dug")
+    # Whoever runs the pod's own file is its account, in a copy too.
+    machine.succeed(f"for v in {OWN}/local-path/*_moving; do install -o 1000 -g 1000 -m 6755 /dev/null $v/run; done")
 
     machine.succeed(K + "create -f ${second}")
     machine.sleep(60)
@@ -213,6 +215,11 @@ pkgs.testers.runNixOSTest {
         files = machine.succeed(f"(find {copy} -type f -name '1[0-3][0-9][0-9]' || true) | wc -l").strip()
         print("snapshot", status, "files of the host", files)
         assert files == "0", "files of the host are in the copy"
+        if status.get("readyToUse"):
+            whose = machine.succeed(f"stat -c '%u %g %a' {copy}/run").strip()
+            assert whose == "1000 1000 6755", whose
+            as_root = machine.succeed(f"find {copy} -perm /6000 -type f -user root | wc -l").strip()
+            assert as_root == "0", "a file of the pod is run as root in the copy"
         return status
 
 
@@ -232,7 +239,7 @@ pkgs.testers.runNixOSTest {
     taken()
     again()
     assert taken()["readyToUse"]
-    machine.succeed(f"[ $(find {copy} -type f | wc -l) = 300 ]")
+    machine.succeed(f"[ $(find {copy} -type f | wc -l) = 301 ]")
     machine.succeed("systemctl is-active engenho-daemon")
   '';
 }

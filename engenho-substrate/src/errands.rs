@@ -5,7 +5,7 @@
 //! would hold every other object, and whoever runs on the same worker. The
 //! first who asks sends for it and waits a moment; whoever asks again for the
 //! same finds it under way, and one of them takes its answer.
-
+//!
 //! It is a thread of its own and none of the runtime's: that one waits for
 //! its threads when it ends, and engenho ends when it is told to.
 
@@ -22,12 +22,20 @@ const A_MOMENT: Duration = Duration::from_secs(1);
 const A_LOOK: Duration = Duration::from_millis(20);
 
 /// Errands of one kind under way at once. Whoever comes later asks again.
-const AT_ONCE: usize = 64;
+const AT_ONCE: usize = 128;
+
+/// How many of them are for one namespace: it is not to keep every other
+/// waiting for as long as its volumes take.
+const FOR_ONE: usize = 8;
 
 /// How long an answer that nobody asks for is kept.
 const KEPT: Duration = Duration::from_secs(4 * 3600);
 
-type Under<T> = BTreeMap<String, (Instant, oneshot::Receiver<T>)>;
+/// Each by its namespace and its key.
+type Under<T> = BTreeMap<(String, String), Sent<T>>;
+
+/// When it was sent for, and its answer.
+type Sent<T> = (Instant, oneshot::Receiver<T>);
 
 /// The errands of one kind, each by a key of its own.
 #[derive(Debug)]
@@ -44,18 +52,20 @@ impl<T> Default for Errands<T> {
 }
 
 impl<T: Send + 'static> Errands<T> {
-    /// The answer of the errand `key`, sent for with `work` when none is under
-    /// way. `None` while it is, and while there are too many others.
+    /// The answer of the errand `key` of `namespace`, sent for with `work` when
+    /// none is under way. `None` while it is, and while there are too many
+    /// others, of that namespace or of all.
     ///
     /// # Errors
     ///
     /// There was no thread for it, or it ended without an answer.
     pub async fn run(
         &self,
+        namespace: &str,
         key: &str,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Option<Result<T, String>> {
-        let (since, waits, mut answer) = match self.known(key)? {
+        let (since, waits, mut answer) = match self.known(namespace, key)? {
             Some((since, answer)) => (since, A_LOOK, answer),
             None => {
                 let (say, answer) = oneshot::channel();
@@ -73,7 +83,8 @@ impl<T: Send + 'static> Errands<T> {
         match tokio::time::timeout(waits, &mut answer).await {
             Ok(done) => Some(done.map_err(|_| "it ended without an answer".to_owned())),
             Err(_) => {
-                self.lock().insert(key.to_owned(), (since, answer));
+                self.lock()
+                    .insert((namespace.to_owned(), key.to_owned()), (since, answer));
                 None
             }
         }
@@ -81,11 +92,18 @@ impl<T: Send + 'static> Errands<T> {
 
     /// The errand `key`, taken out, or `Some(None)` when it may be sent for.
     #[allow(clippy::option_option)]
-    fn known(&self, key: &str) -> Option<Option<(Instant, oneshot::Receiver<T>)>> {
+    fn known(&self, namespace: &str, key: &str) -> Option<Option<Sent<T>>> {
         let mut under_way = self.lock();
         under_way.retain(|_, (since, _)| since.elapsed() < KEPT);
-        let known = under_way.remove(key);
-        let many = under_way.values().filter(|(_, a)| a.is_empty()).count() >= AT_ONCE;
+        let known = under_way.remove(&(namespace.to_owned(), key.to_owned()));
+        let (mut all, mut its) = (0, 0);
+        for ((of, _), (_, answer)) in under_way.iter() {
+            if answer.is_empty() {
+                all += 1;
+                its += usize::from(of == namespace);
+            }
+        }
+        let many = all >= AT_ONCE || its >= FOR_ONE;
         (known.is_some() || !many).then_some(known)
     }
 
@@ -122,17 +140,17 @@ mod tests {
                 8
             }
         };
-        assert_eq!(errands.run("a", slow).await, None, "it is under way");
+        assert_eq!(errands.run("ns", "a", slow).await, None, "it is under way");
         assert_eq!(
-            errands.run("b", again()).await,
+            errands.run("ns", "b", again()).await,
             Some(Ok(8)),
             "another goes on"
         );
         say.send(()).unwrap();
-        assert_eq!(errands.run("a", again()).await, Some(Ok(7)));
+        assert_eq!(errands.run("ns", "a", again()).await, Some(Ok(7)));
         assert_eq!(times.load(Ordering::SeqCst), 2);
         assert_eq!(
-            errands.run("a", again()).await,
+            errands.run("ns", "a", again()).await,
             Some(Ok(8)),
             "and is sent for anew"
         );
@@ -140,19 +158,31 @@ mod tests {
     #[tokio::test]
     async fn one_that_ends_without_an_answer_says_so_and_more_than_enough_wait() {
         let errands = Errands::<u8>::default();
-        let broken = errands.run("a", || panic!("as told")).await;
+        let broken = errands.run("ns", "a", || panic!("as told")).await;
         assert!(broken.unwrap().is_err());
         let mut say = Vec::new();
-        for n in 0..AT_ONCE {
+        let mut send = |namespace: &str, n: usize| {
             let (done, answer) = oneshot::channel();
             say.push(done);
-            let mut under_way = errands.lock();
-            under_way.insert(n.to_string(), (Instant::now(), answer));
+            let key = (namespace.to_owned(), n.to_string());
+            errands.lock().insert(key, (Instant::now(), answer));
+        };
+        for n in 0..FOR_ONE {
+            send("slow", n);
         }
-        assert_eq!(errands.run("late", || 1).await, None);
+        assert_eq!(errands.run("slow", "one more", || 1).await, None);
+        let other = errands.run("other", "a", || 7).await;
+        assert_eq!(other, Some(Ok(7)), "one namespace keeps no other waiting");
+        for n in FOR_ONE..AT_ONCE {
+            send(&n.to_string(), n);
+        }
+        assert_eq!(errands.run("late", "a", || 1).await, None, "enough of all");
+        let last = AT_ONCE - 1;
         say.pop().unwrap().send(5).unwrap();
-        assert_eq!(errands.run("late", || 1).await, Some(Ok(1)));
-        let last = (AT_ONCE - 1).to_string();
-        assert_eq!(errands.run(&last, || 1).await, Some(Ok(5)));
+        assert_eq!(errands.run("late", "a", || 1).await, Some(Ok(1)));
+        let known = errands
+            .run(&last.to_string(), &last.to_string(), || 1)
+            .await;
+        assert_eq!(known, Some(Ok(5)));
     }
 }

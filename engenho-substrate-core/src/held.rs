@@ -20,6 +20,7 @@ use std::io::{Error, ErrorKind, Read as _, Result, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use rustix::fs::{AtFlags, Dir, FileType, Gid, Mode, OFlags, Uid};
@@ -103,8 +104,68 @@ pub enum Beyond {
     Depth(usize),
     /// More entries than this.
     Entries(u64),
-    /// More bytes of directory names than this, side by side.
+    /// More directory names, side by side, than this many bytes hold.
     Names(usize),
+}
+
+/// What every walk under way may hold of names together, beside the little
+/// that each has for itself. One that finds no room is tried again.
+static ROOM: AtomicUsize = AtomicUsize::new(256 * 1024 * 1024);
+
+/// The names one walk holds, by what they cost and not by what they say.
+#[derive(Debug, Default)]
+struct Names {
+    bytes: usize,
+    /// Of [`ROOM`].
+    taken: usize,
+}
+
+impl Names {
+    /// A name costs its place in a list and its place in memory, however
+    /// short it is.
+    const EACH: usize = 64;
+    /// What a walk may hold.
+    const MOST: usize = 64 * 1024 * 1024;
+    /// What it holds without asking for room: no walk is kept waiting by
+    /// another for a volume like most.
+    const ITS_OWN: usize = 1024 * 1024;
+
+    fn cost(name: &OsStr) -> usize {
+        name.len() + Self::EACH
+    }
+
+    fn hold(&mut self, name: &OsStr) -> Result<()> {
+        self.bytes += Self::cost(name);
+        if self.bytes > Self::MOST {
+            return Err(Error::other(Beyond::Names(Self::MOST)));
+        }
+        let more = self.bytes.saturating_sub(Self::ITS_OWN + self.taken);
+        if more > 0 {
+            // By the megabyte, so that not each name asks.
+            let more = more.max(Self::ITS_OWN);
+            let room = ROOM.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |room| {
+                room.checked_sub(more)
+            });
+            if room.is_err() {
+                return Err(Error::new(
+                    ErrorKind::WouldBlock,
+                    "other volumes have too many directories side by side at the moment",
+                ));
+            }
+            self.taken += more;
+        }
+        Ok(())
+    }
+
+    fn let_go(&mut self, cost: usize) {
+        self.bytes = self.bytes.saturating_sub(cost);
+    }
+}
+
+impl Drop for Names {
+    fn drop(&mut self) {
+        ROOM.fetch_add(self.taken, Ordering::Relaxed);
+    }
 }
 
 impl std::fmt::Display for Beyond {
@@ -114,7 +175,7 @@ impl std::fmt::Display for Beyond {
             Self::Entries(most) => write!(f, "it holds more than {most} entries"),
             Self::Names(most) => write!(
                 f,
-                "it has directories side by side whose names take more than {most} bytes"
+                "it has more directories side by side than {most} bytes hold the names of"
             ),
         }
     }
@@ -212,6 +273,8 @@ struct Level {
     which: Which,
     /// The directories in it that are still to be entered.
     below: std::vec::IntoIter<OsString>,
+    /// What their names cost, until the last of them is done.
+    cost: usize,
     /// It is to be read again.
     again: bool,
 }
@@ -222,14 +285,15 @@ struct Walk<'a, V> {
     visitor: &'a mut V,
     device: u64,
     entries: u64,
-    /// Bytes of the names kept.
-    kept: usize,
+    names: Names,
     path: PathBuf,
 }
 
+/// The directories read of one, what their names cost, and whether it is to be
+/// read again.
+type Read = (std::vec::IntoIter<OsString>, usize, bool);
+
 impl<V: Visit> Walk<'_, V> {
-    /// Names of directories kept at once. What a pod names costs memory here.
-    const NAMES: usize = 64 * 1024 * 1024;
     /// Directories read at a time by a walk that has no end but time.
     const AT_A_TIME: usize = 1000;
 
@@ -243,9 +307,10 @@ impl<V: Visit> Walk<'_, V> {
     }
 
     /// Visit what is in `dir` and is no directory, and read which are.
-    fn read(&mut self, dir: &Held) -> Result<(std::vec::IntoIter<OsString>, bool)> {
+    fn read(&mut self, dir: &Held) -> Result<Read> {
         let mut below = Vec::new();
         let mut any = false;
+        let mut cost = 0;
         for entry in Dir::read_from(&dir.0)? {
             let entry = entry?;
             let name = OsStr::from_bytes(entry.file_name().to_bytes());
@@ -266,16 +331,14 @@ impl<V: Visit> Walk<'_, V> {
                     continue;
                 }
             }
-            self.kept += name.len();
-            if self.kept > Self::NAMES {
-                return Err(Error::other(Beyond::Names(Self::NAMES)));
-            }
+            self.names.hold(name)?;
+            cost += Names::cost(name);
             below.push(name.to_owned());
             if V::EMPTIES && below.len() >= Self::AT_A_TIME {
                 break;
             }
         }
-        Ok((below.into_iter(), V::EMPTIES && any))
+        Ok((below.into_iter(), cost, V::EMPTIES && any))
     }
 
     fn never_still(&self) -> Error {
@@ -459,14 +522,15 @@ impl Held {
             visitor,
             device: begun.0,
             entries: limits.entries,
-            kept: 0,
+            names: Names::default(),
             path: PathBuf::new(),
         };
-        let (below, again) = walk.read(self)?;
+        let (below, cost, again) = walk.read(self)?;
         let mut levels = vec![Level {
             name: OsString::new(),
             which: begun,
             below,
+            cost,
             again,
         }];
         let mut here: Option<Self> = None;
@@ -475,8 +539,9 @@ impl Held {
             walk.in_time()?;
             let dir = here.as_ref().unwrap_or(self);
             let Some(name) = level.below.next() else {
+                walk.names.let_go(std::mem::take(&mut level.cost));
                 if level.again {
-                    (level.below, level.again) = walk.read(dir)?;
+                    (level.below, level.cost, level.again) = walk.read(dir)?;
                     continue;
                 }
                 let done = levels.pop().map(|level| level.name).unwrap_or_default();
@@ -494,35 +559,51 @@ impl Held {
                 here = (levels.len() > 1).then_some(up);
                 continue;
             };
-            walk.kept = walk.kept.saturating_sub(name.len());
             walk.path.push(&name);
-            let Some((entry, below)) = walk.meet(dir, &name)? else {
+            let mut tries = 0;
+            let entered = loop {
+                let Some((entry, below)) = walk.meet(dir, &name)? else {
+                    break None;
+                };
+                let which = below.which()?;
+                if !walk.enters(&below, which)? {
+                    break None;
+                }
+                if V::EMPTIES && levels.len() >= SHALLOW {
+                    // Moved up, so that what a try took away stays away: one
+                    // that had to come to the bottom first might never have
+                    // the time.
+                    self.bring_up(dir, &name, &mut brought_up)?;
+                    levels[0].again = true;
+                    break None;
+                }
+                tries += 1;
+                match walk.visitor.entry(&walk.path, &entry) {
+                    Err(e) if is_another(&e) => {
+                        if tries == OFTEN_ENOUGH {
+                            return Err(walk.never_still());
+                        }
+                    }
+                    met => {
+                        met?;
+                        break Some((which, below));
+                    }
+                }
+            };
+            let Some((which, below)) = entered else {
                 walk.path.pop();
                 continue;
             };
-            let which = below.which()?;
-            if !walk.enters(&below, which)? {
-                walk.path.pop();
-                continue;
-            }
-            if V::EMPTIES && levels.len() >= SHALLOW {
-                // Moved up, so that what a try took away stays away: one that
-                // had to come to the bottom first might never have the time.
-                self.bring_up(dir, &name, &mut brought_up)?;
-                levels[0].again = true;
-                walk.path.pop();
-                continue;
-            }
-            walk.visitor.entry(&walk.path, &entry)?;
             if levels.len() >= limits.depth {
                 return Err(Error::other(Beyond::Depth(limits.depth)));
             }
             walk.visitor.enter(&name)?;
-            let (dirs, again) = walk.read(&below)?;
+            let (dirs, cost, again) = walk.read(&below)?;
             levels.push(Level {
                 name,
                 which,
                 below: dirs,
+                cost,
                 again,
             });
             here = Some(below);
@@ -630,8 +711,12 @@ impl Held {
         Ok(rustix::fs::fchown(&self.0, owner, group)?)
     }
 
-    /// Copy everything below into `to`: a file with its mode, a link as the
-    /// link it is, and nothing of any other kind. The bytes of the files.
+    /// Copy everything below into `to`: a file or a directory with its owner
+    /// and its mode, a link as the link it is, and nothing of any other kind.
+    /// The bytes of the files.
+    ///
+    /// An engenho that may not give a file away keeps it, and then without the
+    /// bits that let whoever runs it be its owner.
     ///
     /// # Errors
     ///
@@ -644,6 +729,9 @@ impl Held {
             /// Where it writes, and which directories lie above that.
             here: Option<Held>,
             above: Vec<Which>,
+            /// Whose the directories were that are being copied, and their
+            /// modes, set once each is written.
+            were: Vec<(Uid, Gid, u32)>,
             bytes: u64,
         }
         impl Visit for Copies<'_> {
@@ -651,7 +739,8 @@ impl Held {
                 let to = self.here.as_ref().unwrap_or(self.to);
                 match entry.kind {
                     FileType::Directory => {
-                        made(rustix::fs::mkdirat(&to.0, entry.name, Mode::from(0o777)))?;
+                        made(rustix::fs::mkdirat(&to.0, entry.name, Mode::from(0o700)))?;
+                        self.were.push((entry.owner.0, entry.owner.1, entry.mode));
                     }
                     FileType::Symlink => {
                         let of = &entry.of.0;
@@ -660,13 +749,24 @@ impl Held {
                             &[rustix::io::Errno::INVAL, rustix::io::Errno::NOENT],
                         )?;
                         rustix::fs::symlinkat(target.as_c_str(), &to.0, entry.name)?;
+                        let (uid, gid) = entry.owner;
+                        let itself = AtFlags::SYMLINK_NOFOLLOW;
+                        may(rustix::fs::chownat(
+                            &to.0,
+                            entry.name,
+                            Some(uid),
+                            Some(gid),
+                            itself,
+                        ))?;
                     }
                     FileType::RegularFile => {
                         let from = entry.open()?;
                         let file = rustix::fs::openat(&to.0, entry.name, NEW, Mode::from(0o600))?;
                         let file = std::fs::File::from(file);
                         self.bytes += copy_file(&from, &file, self.until)?;
-                        file.set_permissions(from.metadata()?.permissions())?;
+                        let was = rustix::fs::fstat(&from)?;
+                        let (uid, gid) = (Uid::from_raw(was.st_uid), Gid::from_raw(was.st_gid));
+                        become_as(&Held(file.into()), uid, gid, u32::from(was.st_mode))?;
                     }
                     _ => {}
                 }
@@ -680,9 +780,10 @@ impl Held {
             }
             fn leave(&mut self, _: &Held, _: &OsStr) -> Result<()> {
                 let above = self.above.pop();
-                if let Some(here) = self.here.take()
-                    && !self.above.is_empty()
-                {
+                let Some(here) = self.here.take() else {
+                    return Ok(());
+                };
+                if !self.above.is_empty() {
                     let up = rustix::fs::openat(&here.0, "..", DIRECTORY, Mode::empty())?;
                     let up = Held(up);
                     if Some(up.which()?) != above {
@@ -690,7 +791,10 @@ impl Held {
                     }
                     self.here = Some(up);
                 }
-                Ok(())
+                match self.were.pop() {
+                    Some((uid, gid, mode)) => become_as(&here, uid, gid, mode),
+                    None => Ok(()),
+                }
             }
             fn mounted(&mut self, path: &Path) -> Result<()> {
                 Err(Error::other(format!(
@@ -704,6 +808,7 @@ impl Held {
             until: limits.until,
             here: None,
             above: Vec::new(),
+            were: Vec::new(),
             bytes: 0,
         };
         self.visit(limits, &mut copies)?;
@@ -822,6 +927,24 @@ pub fn remove_tree(path: &Path, limits: &Limits) -> Result<()> {
     }
 }
 
+/// Whether it was done, by one who may.
+fn may(done: rustix::io::Result<()>) -> Result<bool> {
+    match done {
+        Ok(()) => Ok(true),
+        Err(rustix::io::Errno::PERM) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Give the copy the owner of what it is a copy of, and only then its mode: a
+/// file that is run as its owner is never root's, not for a moment.
+fn become_as(copy: &Held, uid: Uid, gid: Gid, mode: u32) -> Result<()> {
+    /// Run as the owner, and as the group.
+    const AS_ANOTHER: u32 = 0o6000;
+    let given = may(rustix::fs::fchown(&copy.0, Some(uid), Some(gid)))?;
+    copy.open_to(if given { mode } else { mode & !AS_ANOTHER })
+}
+
 /// Copy what is written of `from`: a hole stays one, since a file of a few
 /// bytes may be said to be larger than any disk. How large it is.
 fn copy_file(from: &std::fs::File, to: &std::fs::File, until: Option<Instant>) -> Result<u64> {
@@ -875,6 +998,7 @@ pub struct Entry<'a> {
     name: &'a OsStr,
     kind: FileType,
     which: Which,
+    owner: (Uid, Gid),
     /// The permission bits.
     pub mode: u32,
     /// The bytes of a file.
@@ -893,6 +1017,7 @@ impl<'a> Entry<'a> {
             name,
             kind: FileType::from_raw_mode(at.st_mode),
             which: which(&at),
+            owner: (Uid::from_raw(at.st_uid), Gid::from_raw(at.st_gid)),
             mode: u32::from(at.st_mode) & 0o7777,
             size: u64::try_from(at.st_size).unwrap_or_default(),
         })
@@ -920,6 +1045,8 @@ impl<'a> Entry<'a> {
     /// It could not be.
     pub fn give(&self, uid: Option<u32>, gid: Option<u32>, mode: Option<u32>) -> Result<bool> {
         let gone_by_now = |e: rustix::io::Errno| match e {
+            // `mode` was made from what was looked at: another is looked at
+            // for itself.
             rustix::io::Errno::NOENT => Ok(true),
             e => Err(e.into()),
         };
@@ -932,7 +1059,10 @@ impl<'a> Entry<'a> {
                 Err(e) => return gone_by_now(e),
             };
             let at = rustix::fs::fstat(&itself)?;
-            if has_other_names(&at) || which(&at).0 != self.which.0 {
+            if which(&at) != self.which {
+                return Err(ANOTHER.into());
+            }
+            if has_other_names(&at) {
                 return Ok(false);
             }
             rustix::fs::chownat(&itself, "", owner, group, AtFlags::EMPTY_PATH)?;
@@ -945,6 +1075,9 @@ impl<'a> Entry<'a> {
                 Ok(at) => at,
                 Err(e) => return gone_by_now(e),
             };
+            if which(&at) != self.which {
+                return Err(ANOTHER.into());
+            }
             if has_other_names(&at) {
                 return Ok(false);
             }
@@ -968,8 +1101,8 @@ impl<'a> Entry<'a> {
         let how = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         match rustix::fs::openat(&self.of.0, self.name, how, Mode::empty()) {
             Ok(at) if which(&rustix::fs::fstat(&at)?) == given => Held(at).open_to(mode),
-            // Another is there by now, or none.
-            Ok(_) | Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOENT) => Ok(()),
+            Err(rustix::io::Errno::NOENT) => Ok(()),
+            Ok(_) | Err(rustix::io::Errno::LOOP) => Err(ANOTHER.into()),
             Err(e) => Err(e.into()),
         }
     }
@@ -1157,6 +1290,119 @@ mod tests {
             .unwrap();
         assert_eq!((left.entries, left.first), (1, Some("a/b/run".into())));
         assert_eq!(mode(&other), 0o700, "it is as it was");
+    }
+
+    /// Nobody but root can give a file away, so what is run as its owner is
+    /// carried by root alone. Any engenho gives the copy the owner's id when
+    /// it is its own.
+    #[test]
+    fn a_copy_is_its_owners_and_run_as_another_only_when_it_is() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let at = tempfile::tempdir().unwrap();
+        let (from, to) = (at.path().join("from"), at.path().join("to"));
+        std::fs::create_dir_all(from.join("dir")).unwrap();
+        std::fs::create_dir(&to).unwrap();
+        std::fs::write(from.join("dir/run"), b"x").unwrap();
+        std::os::unix::fs::symlink("run", from.join("dir/link")).unwrap();
+        let set = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let me = Uid::from_raw(std::fs::metadata(at.path()).unwrap().uid());
+        // Root gives what it copies away; another may give to a group it is in.
+        let owner = if me.is_root() { 1000 } else { me.as_raw() };
+        for path in ["dir/run", "dir/link", "dir"] {
+            if me.is_root() {
+                std::os::unix::fs::lchown(from.join(path), Some(owner), Some(owner)).unwrap();
+            }
+        }
+        set(&from.join("dir/run"), 0o6755);
+        set(&from.join("dir"), 0o2750);
+        Held::root(&from)
+            .unwrap()
+            .copy_into(&Held::root(&to).unwrap(), &Limits::DEFAULT)
+            .unwrap();
+        for path in ["dir/run", "dir/link", "dir"] {
+            let was = std::fs::symlink_metadata(from.join(path)).unwrap();
+            let is = std::fs::symlink_metadata(to.join(path)).unwrap();
+            assert_eq!(is.uid(), was.uid(), "{path}");
+            assert_eq!(is.gid(), was.gid(), "{path}");
+            if path != "dir/link" {
+                assert_eq!(is.mode(), was.mode(), "{path}");
+            }
+        }
+        // A copy that stays with who made it is never run as him.
+        let kept = std::fs::File::create(at.path().join("kept")).unwrap();
+        let kept = Held(kept.into());
+        if !me.is_root() {
+            become_as(&kept, Uid::ROOT, Gid::ROOT, 0o6755).unwrap();
+            let mode = std::fs::metadata(at.path().join("kept")).unwrap().mode();
+            assert_eq!(mode & 0o7777, 0o755);
+        }
+    }
+
+    #[test]
+    fn what_is_put_in_the_place_of_another_does_not_get_its_mode() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let at = tempfile::tempdir().unwrap();
+        let (a, b) = (at.path().join("a"), at.path().join("b"));
+        let put = |path: &Path, mode| {
+            std::fs::write(path, b"").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        put(&a, 0o777);
+        put(&b, 0o600);
+        let held = Held::root(at.path()).unwrap();
+        let entry = Entry::of(&held, OsStr::new("a")).unwrap();
+        assert!(entry.give(None, None, Some(0o770)).unwrap());
+        std::fs::rename(&b, &a).unwrap();
+        let another = entry.give(None, None, Some(entry.mode | 0o060));
+        assert!(is_another(&another.unwrap_err()));
+        assert_eq!(std::fs::metadata(&a).unwrap().mode() & 0o7777, 0o600);
+        let given = entry.open_to(0o777, entry.which);
+        assert!(is_another(&given.unwrap_err()));
+        assert_eq!(std::fs::metadata(&a).unwrap().mode() & 0o7777, 0o600);
+    }
+
+    #[test]
+    fn names_are_held_by_what_they_cost_and_all_walks_share_the_room() {
+        let mut names = Names::default();
+        let mut held = 0;
+        while names.hold(OsStr::new("a")).is_ok() {
+            held += 1;
+        }
+        assert_eq!(held, Names::MOST / 65, "a short name costs its place too");
+        drop(names);
+        let whole = ROOM.load(Ordering::Relaxed);
+        let long = OsString::from("a".repeat(255));
+        let mut walks: Vec<Names> = Vec::new();
+        let full = loop {
+            let mut names = Names::default();
+            let why = loop {
+                if names.bytes > Names::MOST - 1024 {
+                    break None;
+                }
+                if let Err(why) = names.hold(&long) {
+                    break Some(why);
+                }
+            };
+            walks.push(names);
+            if let Some(why) = why {
+                break why;
+            }
+            assert!(walks.len() < 100, "the room has an end");
+        };
+        assert_eq!(full.kind(), ErrorKind::WouldBlock, "it is tried again");
+        assert_eq!(Beyond::of(&full), None);
+        let mut small = Names::default();
+        for _ in 0..3000 {
+            small.hold(&long).expect("a volume like most has its own");
+        }
+        drop(walks);
+        assert_eq!(
+            ROOM.load(Ordering::Relaxed),
+            whole,
+            "all of it is given back"
+        );
     }
 
     #[test]

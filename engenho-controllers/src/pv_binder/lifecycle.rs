@@ -424,7 +424,11 @@ impl PvBinderController {
                         env.remove_dir(&dir)
                     }
                 };
-                match self.removals.run(&dir.to_string(), remove).await {
+                match self
+                    .removals
+                    .run(claim.namespace, &dir.to_string(), remove)
+                    .await
+                {
                     None => Ok(Removal::UnderWay),
                     Some(Ok(done)) => done
                         .map(|()| Removal::Removed)

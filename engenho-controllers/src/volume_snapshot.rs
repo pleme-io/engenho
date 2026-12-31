@@ -298,7 +298,7 @@ impl Controller for VolumeSnapshotController {
                 let of = of.clone();
                 move || (of, env.copy_tree(&src, &dst))
             };
-            let size = match self.copies.run(&dst, copy).await {
+            let size = match self.copies.run(ns, &dst, copy).await {
                 None => {
                     report.objects_skipped += 1;
                     report.note = Some(format!("{ns}/{name} is still being copied"));

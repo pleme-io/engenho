@@ -1157,7 +1157,7 @@ impl PvBinderController {
                 let (env, dst) = (self.env.clone(), host_path.clone());
                 move || env.restore_tree(&src, &dst)
             };
-            match self.restores.run(&host_path, restore).await {
+            match self.restores.run(pvc_ns, &host_path, restore).await {
                 None => return Ok(ObjectOutcome::skipped_because(BEING_RESTORED)),
                 Some(Ok(Ok(()))) => {}
                 Some(Ok(Err(e)) | Err(e)) => {

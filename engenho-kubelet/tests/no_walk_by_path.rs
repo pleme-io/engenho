@@ -97,21 +97,56 @@ fn sources(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// The lines of a file before its first test module.
-fn shipped(text: &str) -> &str {
-    let tests = text
-        .match_indices("#[cfg(")
-        .find(|(at, _)| {
-            let rest = &text[*at..];
-            let (cfg, after) = rest.split_once('\n').unwrap_or((rest, ""));
-            cfg.contains("test")
-                && after
-                    .lines()
-                    .find(|line| line.starts_with(|c: char| c.is_ascii_alphabetic()))
-                    .is_some_and(|line| line.starts_with("mod "))
-        })
-        .map_or(text.len(), |(at, _)| at);
-    &text[..tests]
+/// A file without its test modules. What comes behind one ships too.
+fn shipped(text: &str) -> String {
+    let mut out = String::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if !(line.starts_with("#[cfg(") && line.contains("test")) {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        // Its other attributes, and then what it is of.
+        let mut of = String::new();
+        for next in lines.by_ref() {
+            of.push_str(next);
+            of.push('\n');
+            if next.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                break;
+            }
+        }
+        let item = of.lines().last().unwrap_or_default();
+        if !item.starts_with("mod ") {
+            out.push_str(&of);
+        } else if !item.ends_with(['}', ';']) {
+            // To its end, which is the first brace that begins a line.
+            for next in lines.by_ref() {
+                if next.starts_with('}') {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn only_test_modules_are_left_out() {
+    let text = "a();\n#[cfg(test)]\n#[allow(\n    x\n)]\nmod tests {\n    fn t() {\n        \
+                b();\n    }\n}\nfn ships() {\n    c();\n}\n#[cfg(all(test, unix))]\nmod \
+                more {\n    d();\n}\n#[cfg(any(test, feature = \"f\"))]\nfn e() {}\nf();\n";
+    let left = shipped(text);
+    for (what, stays) in [
+        ("a()", true),
+        ("b()", false),
+        ("c()", true),
+        ("d()", false),
+        ("e()", true),
+        ("f()", true),
+    ] {
+        assert_eq!(left.contains(what), stays, "{what} in {left}");
+    }
 }
 
 /// How often each shipped file of these members says `what`.
@@ -124,7 +159,8 @@ fn said_in(members: &[&str], what: &str) -> BTreeMap<String, usize> {
         assert!(!files.is_empty(), "{member}");
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap();
-            let times = shipped(&text)
+            let shipped = shipped(&text);
+            let times = shipped
                 .lines()
                 .filter(|line| !line.trim_start().starts_with("//"))
                 .filter(|line| line.contains(what))

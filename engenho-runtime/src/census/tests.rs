@@ -1265,3 +1265,41 @@ async fn what_a_node_would_refuse_is_named_with_its_rule_and_what_stands_well_is
     .map(|(rule, name)| (rule.to_owned(), name.to_owned()));
     assert_eq!(found, want);
 }
+
+#[tokio::test]
+async fn the_census_names_what_a_native_node_mounts_by_path() {
+    let pod = |name: &str, annotated: bool, volume: Value, mount: Value| {
+        let mut pod = json!({"metadata": {"name": name, "namespace": "ns"},
+            "spec": {"volumes": [volume], "containers": [{"name": "c", "volumeMounts": [mount]}]}});
+        if annotated {
+            pod["metadata"]["annotations"] = json!({"engenho.pleme.io/mounts": "private"});
+        }
+        pod
+    };
+    let host = json!({"name": "v", "hostPath": {"path": "/srv/x"}});
+    let claim = json!({"name": "v", "persistentVolumeClaim": {"claimName": "c"}});
+    let files = json!({"name": "v", "configMap": {"name": "c"}});
+    let whole = json!({"name": "v", "mountPath": "/m"});
+    let part = json!({"name": "v", "mountPath": "/m", "subPath": "a"});
+    let source = Fixture::default().with(
+        Builtin::Pod.gvk(),
+        vec![
+            pod("host", false, host.clone(), whole.clone()),
+            pod("its-own", true, host, whole.clone()),
+            pod("claim", false, claim.clone(), whole),
+            pod("part", false, claim, part.clone()),
+            pod("files", false, files, part),
+        ],
+    );
+    let report = census(Predicate::MountsByPath, &source).await;
+    let named = |m: &Match| {
+        m.subject
+            .to_string()
+            .rsplit(['/', ' '])
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let found: Vec<String> = report.matches().iter().map(named).collect();
+    assert_eq!(found, ["host", "part"]);
+}

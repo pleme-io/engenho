@@ -2192,6 +2192,12 @@ impl PodmanVolumeMaterializer {
     /// while that is under way is told so.
     async fn remove_dir_of_a_pod(&self, dir: &Path) -> Result<(), VolumeResolveError> {
         let key = dir.to_string_lossy();
+        // `<namespace>_<pod>_<uid>`, and a namespace has no `_`.
+        let namespace = dir
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|pod| pod.to_str()?.split('_').next())
+            .unwrap_or_default();
         let remove = {
             let (root, dir, limits) = (self.data_root.clone(), dir.to_owned(), self.limits);
             move || Self::remove_dir_of(&root, &dir, &limits.only_time())
@@ -2200,7 +2206,7 @@ impl PodmanVolumeMaterializer {
             path: dir.to_path_buf(),
             detail,
         };
-        match self.removals.run(&key, remove).await {
+        match self.removals.run(namespace, &key, remove).await {
             None => Err(failed("it is still being removed".to_owned())),
             Some(done) => done.unwrap_or_else(|why| Err(failed(why))),
         }

@@ -8,14 +8,18 @@
 //! its own, so the place is given up once the container is started.
 //!
 //! Only a root engenho on Linux can bind. Any other refuses such a mount,
-//! unless `runtime.unheld_mounts` says that the path will do.
+//! unless `runtime.unheld_mounts` says that the path will do. So does any for
+//! a native container without mounts of its own: it uses the machine's paths
+//! as they are, and there is no place to hold one.
+
+use std::path::Path;
 
 use engenho_config::UnheldMounts;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::ContainerSpec;
 use crate::error::KubeletError;
-use crate::pod_volume::{HostPathPolicy, MountSource, ResolvedMount};
+use crate::pod_volume::{BoundSource, HostPathPolicy, MountSource, ResolvedMount};
 
 /// What a node permits of the host's paths, and what it does with a mount it
 /// cannot hold still.
@@ -91,14 +95,77 @@ pub fn unheld(spec: &ContainerSpec) -> Vec<String> {
     spec.mounts
         .iter()
         .filter(|mount| may_have_moved(mount, &spec.paths))
-        .map(|mount| {
-            format!(
-                "the mount at {} was not held still: a pod that writes what is above it may lead \
-                 it elsewhere",
-                mount.mount_path
-            )
-        })
+        .map(not_held)
         .collect()
+}
+
+/// Whether nobody but root can put another thing where `path` leads: every
+/// directory above belongs to root, and nobody else may write it.
+fn stands_still(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let mut parts: Vec<&Path> = path.ancestors().collect();
+    parts.reverse();
+    let last = parts.len().saturating_sub(1);
+    for (n, at) in parts.into_iter().enumerate() {
+        let Ok(is) = std::fs::symlink_metadata(at) else {
+            // Engenho makes the rest, where nobody else may.
+            return true;
+        };
+        let roots = is.is_dir() && is.uid() == 0 && is.mode() & 0o022 == 0;
+        if is.is_symlink() || (n < last && !roots) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The mounts of a container that has none of its own, which a pod could lead
+/// elsewhere.
+fn led(spec: &ContainerSpec) -> impl Iterator<Item = &ResolvedMount> {
+    spec.mounts.iter().filter(|mount| {
+        may_have_moved(mount, &spec.paths)
+            && match mount.bound_source() {
+                BoundSource::Path(path) => !stands_still(Path::new(&path)),
+                BoundSource::Volume(_) => true,
+            }
+    })
+}
+
+/// That a container without mounts of its own may be started with the paths
+/// of `spec`.
+///
+/// # Errors
+///
+/// [`KubeletError::Backend`] when a pod could lead one of them elsewhere and
+/// this node does not take that.
+pub fn may_go_by_path(spec: &ContainerSpec) -> Result<(), KubeletError> {
+    match led(spec).next() {
+        Some(mount) if spec.paths.unheld != UnheldMounts::ByPath => {
+            Err(KubeletError::Backend(format!(
+                "the mount at {} names a path that a pod may lead elsewhere, and a container \
+                 without mounts of its own cannot have it held still; the annotation {}: {} gives \
+                 it its own, and runtime.unheld_mounts: by_path uses the path as it is",
+                mount.mount_path,
+                crate::private_mounts::MOUNTS_ANNOTATION,
+                crate::private_mounts::PRIVATE,
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What the pod of `spec` is told of the paths its container uses as they are.
+#[must_use]
+pub fn by_path(spec: &ContainerSpec) -> Vec<String> {
+    led(spec).map(not_held).collect()
+}
+
+fn not_held(mount: &ResolvedMount) -> String {
+    format!(
+        "the mount at {} was not held still: a pod that writes what is above it may lead it \
+         elsewhere",
+        mount.mount_path
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -344,6 +411,30 @@ mod where_nothing_can_be_held {
             });
             assert_eq!(told.is_empty(), held, "{mount:?}");
             assert!(on(&mount, allowed, UnheldMounts::ByPath), "{mount:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod still {
+    use super::stands_still;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+
+    #[test]
+    fn a_path_stands_still_where_only_root_may_change_it() {
+        let at = tempfile::tempdir().unwrap();
+        let mine = at.path().canonicalize().unwrap();
+        // Where this is built `/` may be another's.
+        let top = std::fs::metadata("/").unwrap();
+        let roots = top.uid() == 0 && top.mode() & 0o022 == 0;
+        for (path, still) in [
+            (Path::new("/"), true),
+            (Path::new("/engenho-not-there/yet"), roots),
+            (Path::new("/tmp/anybody"), false),
+            (&mine.join("not/yet"), false),
+        ] {
+            assert_eq!(stands_still(path), still, "{}", path.display());
         }
     }
 }
