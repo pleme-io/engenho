@@ -4171,7 +4171,8 @@ struct Parts {
 
 /// What a write is put to, in this order. The quota goes last: nothing after
 /// it may refuse what it set aside room for.
-fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> [Arc<dyn AdmissionWebhook>; 7] {
+fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> [Arc<dyn AdmissionWebhook>; 8] {
+    use engenho_apiserver::pod_security::PodSecurityPlugin;
     use engenho_apiserver::webhook_admission::{installed_webhooks, policies_in_force};
     use engenho_config::AdmissionWebhooks;
     use engenho_controllers::admission::Half;
@@ -4200,6 +4201,10 @@ fn guards(boot: &BootConfig, store: &Arc<StoreMesh>) -> [Arc<dyn AdmissionWebhoo
         webhooks(Half::Fill),
         webhooks(Half::Judge),
         policies(Half::Judge),
+        Arc::new(PodSecurityPlugin::new(
+            store.clone(),
+            asks(boot.pod_security),
+        )),
         range(Half::Judge),
         Arc::new(ResourceQuotaPlugin::new(store.clone(), limits)),
     ]

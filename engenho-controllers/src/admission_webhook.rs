@@ -1374,7 +1374,8 @@ fn conditions_hold(webhook: &MutatingWebhook, asked: &Value) -> Result<bool, Web
 /// How many different cases are remembered as said.
 const SAID: usize = 1024;
 
-pub(crate) fn first(said: &StdMutex<BTreeSet<String>>, of: &[&str]) -> bool {
+/// Whether this is said for the first time.
+pub fn first(said: &StdMutex<BTreeSet<String>>, of: &[&str]) -> bool {
     let mut said = said
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

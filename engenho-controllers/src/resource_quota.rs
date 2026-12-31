@@ -82,7 +82,7 @@ fn listed(of: &Amounts, only: &BTreeSet<String>, like: &Value) -> String {
 }
 
 /// `pods "web" is forbidden: …`, as upstream words a refusal.
-pub(crate) fn forbidden(key: &ResourceKey, why: &str) -> String {
+pub fn forbidden(key: &ResourceKey, why: &str) -> String {
     let plural = plural_of(&key.group, &key.kind).map_or_else(|| key.kind.clone(), str::to_string);
     [&plural, " \"", &key.name, "\" is forbidden: ", why].concat()
 }

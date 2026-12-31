@@ -1014,6 +1014,11 @@ pub struct RuntimeConfig {
     /// namespace.
     #[serde(default)]
     pub namespace_limits: AdmissionWebhooks,
+    /// The same choice about the Pod Security level a namespace names with
+    /// `pod-security.kubernetes.io/enforce`. A namespace that names none
+    /// holds nobody.
+    #[serde(default)]
+    pub pod_security: AdmissionWebhooks,
     #[allow(missing_docs)]
     #[serde(default)]
     pub stored_crds: StoredCrds,
@@ -1232,6 +1237,7 @@ impl TieredConfig for RuntimeConfig {
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
+            pod_security: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1345,6 +1351,7 @@ impl TieredConfig for RuntimeConfig {
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
+            pod_security: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,
@@ -1458,6 +1465,7 @@ impl TieredConfig for RuntimeConfig {
             admission_webhooks: self.admission_webhooks,
             admission_policies: self.admission_policies,
             namespace_limits: self.namespace_limits,
+            pod_security: self.pod_security,
             stored_crds: self.stored_crds,
             batch_protobuf: self.batch_protobuf,
             deletion_generation: self.deletion_generation,
@@ -1843,6 +1851,7 @@ mod tests {
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
+            pod_security: AdmissionWebhooks::Enforce,
             stored_crds: StoredCrds::BeforeBind,
             batch_protobuf: BatchProtobuf::Served,
             deletion_generation: DeletionGeneration::Bumped,

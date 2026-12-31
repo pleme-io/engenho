@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "bluefile_b3": "b3:a58a67344b5cb3dfdb31bfb18f3ad80b8f018da913d7112c75ba88164bde3a3e",
+  "manifest": {
+    "schema": 1,
+    "name": "pod_security",
+    "version": "0.1.0",
+    "needs": {
+      "jisho": "^0.1.0",
+      "junjo": "^0.1.0",
+      "retsu": "^0.1.0"
+    },
+    "when": "anytime",
+    "sources": {},
+    "packages": [],
+    "runs": {},
+    "tools": [],
+    "checks": {},
+    "apps": {},
+    "catalog": null
+  },
+  "sources": {}
+}

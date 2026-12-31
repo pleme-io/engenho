@@ -388,6 +388,11 @@ def promises()
       ],
       [
         :truth,
+        "a pod that asks for more than its namespace allows is refused",
+        "The Pod Security levels, by upstream's labels and in its words, version by version; what makes pods is warned."
+      ],
+      [
+        :truth,
         "a policy written as expressions is enforced",
         "`ValidatingAdmissionPolicy`, judged in the process; a warning reaches whoever asked."
       ],

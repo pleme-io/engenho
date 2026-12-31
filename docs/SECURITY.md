@@ -149,6 +149,20 @@ Every create, update and delete is put to the admission webhooks installed in th
 
 `runtime.admission_webhooks` is `enforce` by default. `audit` asks each one as a dry run while the write goes on, and logs once each thing it would have refused or changed: read that log before enforcing on a system that ran without this. `off` asks none. `runtime.admission_policies` is the same choice about the policies.
 
+## What a namespace lets its pods ask for
+
+A label on the namespace names a Pod Security level, `privileged`, `baseline` or `restricted`, and `-version` pins its rules.
+
+| The label | What it does |
+|---|---|
+| `pod-security.kubernetes.io/enforce` | ✅ a pod that asks for more is refused; one that was let in is judged again only when an image changes |
+| `pod-security.kubernetes.io/warn` | ✅ whoever writes the pod, or the `Deployment` that makes it, gets a `Warning`. Left out, it is the enforced level |
+| `pod-security.kubernetes.io/audit` | ✅ logged once for each reason. ⚪ not yet in the audit log itself |
+| a level or a version nobody knows | ❌ the namespace is refused |
+| a level tightened over running pods | they stay, and whoever did it is told which would be refused |
+
+`runtime.pod_security` is `enforce` by default; `audit` lets every pod in and logs once what would have been refused; `off` reads no label. A namespace that enforces a level and gets no verdict takes no pod.
+
 ## Whose turn it is
 
 `runtime.requests_at_once` requests run at once on a member (600, upstream's sum). The seats are shared out by the cluster's `PriorityLevelConfiguration`s, and a `FlowSchema` says which level a request belongs to. A new cluster gets upstream's levels and schemas; one that is there already is left as it was set.

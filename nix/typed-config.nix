@@ -420,6 +420,14 @@ in
         both are left alone, and what would have been refused is logged once.
         `off`: neither is read.
       '';
+      podSecurity = optional (types.enum [ "enforce" "audit" "off" ]) ''
+        The same about the Pod Security level a namespace names with the label
+        `pod-security.kubernetes.io/enforce`. `enforce` (engenho's default): a
+        pod that asks for more than its namespace allows is refused, as
+        upstream does. `audit`: it is let in, and what would have been refused
+        is logged once. `off`: the labels are not read. A namespace that names
+        no level holds nobody.
+      '';
       requestsAtOnce = optional types.ints.unsigned ''
         How many API requests a node runs at once. They are shared out among
         the priority levels, and a request with no seat waits its turn. An
@@ -1096,6 +1104,7 @@ in
         requests_at_once = cfg.runtime.requestsAtOnce;
         admission_policies = cfg.runtime.admissionPolicies;
         namespace_limits = cfg.runtime.namespaceLimits;
+        pod_security = cfg.runtime.podSecurity;
         stored_crds = cfg.runtime.storedCrds;
         batch_protobuf = cfg.runtime.batchProtobuf;
         deletion_generation = cfg.runtime.deletionGeneration;

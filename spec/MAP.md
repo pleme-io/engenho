@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 129 | 112 | 5 | 2 |
+| 130 | 112 | 5 | 2 |
 
 ```mermaid
 flowchart LR
@@ -1115,6 +1115,7 @@ Each is held by a test of the same name.
 | truth | Its versions are one set of objects, each kept once; a version that cannot be converted is refused and never relabelled. |
 | truth | Whoever writes, a controller too; a node may only log what one would have said while it is brought across. |
 | truth | And about a scale, an eviction and a token: what is written or opened under an object is put to the guards whose rules name that part. |
+| truth | The Pod Security levels, by upstream's labels and in its words, version by version; what makes pods is warned. |
 | truth | `ValidatingAdmissionPolicy`, judged in the process; a warning reaches whoever asked. |
 | truth | A `MutatingAdmissionPolicy`, before the webhooks are asked: merged as an apply merges, or a JSON patch. |
 | truth | What the kubelet, the scheduler and the controllers write into one is put to it, under upstream's names for them. |

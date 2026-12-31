@@ -347,6 +347,7 @@ fn build() -> Vec<LeafSpec> {
         admission_webhooks => restart,
         admission_policies => restart,
         namespace_limits => restart,
+        pod_security => restart,
         stored_crds => restart,
         batch_protobuf => restart,
         deletion_generation => restart,
