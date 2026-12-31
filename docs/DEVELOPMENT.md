@@ -19,7 +19,7 @@ flowchart LR
 | store | `./tools/gate.b store` | does the store hold under faults, and at what cost? |
 | land | `./tools/gate.b land` | all of the above, then `main` moves |
 
-`./tools/gate.b STAGE [REV] [BUILDER] [CORES]`, with the blue every node has. `nix run .#gate` is the same program where there is none. It builds a pushed commit on a builder and writes the whole log to the path it prints. A stage that passed for a commit answers at once the next time. A change to the kubelet or a runtime also runs `machines`. The last stage of `land` is `containers`: whole engenhos on the kernel of the builder, whose nix needs `auto-allocate-uids` and the system feature `uid-range`.
+`./tools/gate.b STAGE [REV] [BUILDER] [CORES]`, with the blue every node has. `nix run .#gate` is the same program where there is none. It builds a pushed commit on a builder and writes the whole log to the path it prints. A stage that passed for a commit answers at once the next time. A change to the kubelet or a runtime also runs `machines`. The last stage of `land` is `containers`: whole engenhos on the kernel of the builder, whose nix needs `auto-allocate-uids` and the system feature `uid-range`. BUILDER may be a list, `a,b`: a stage the first can not run goes to the next. A build runs on its own on the builder, so a line that drops is taken up again and the build goes on.
 
 | It says | It means | Do |
 |---|---|---|

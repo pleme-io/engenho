@@ -127,9 +127,9 @@ def stages_of(command)
 end
 
 @doc """
-build_argv: the command that builds a stage on `builder`. It runs there from start to end, and `--builders` empty keeps it there.
+build_line: the command, as the builder's shell reads it, that builds a stage. It runs there from start to end, and `--builders` empty keeps it there.
 """
-def build_argv(stage, builder, rev)
+def build_line(stage, rev)
   refs = map(
     (b) -> "git+ssh://git@github.com/pleme-io/engenho?rev=#{rev}##{b}",
     stage[:builds]
@@ -146,16 +146,124 @@ def build_argv(stage, builder, rev)
     "builders",
     "''"
   ]
-  reach = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", builder]
-  flatten(
-    [
-      ["/usr/bin/ssh"],
-      reach,
-      %w[/run/current-system/sw/bin/nix build],
-      flags,
-      map((r) -> "'#{r}'", refs)
-    ]
+  join(
+    flatten(
+      [
+        %w[/run/current-system/sw/bin/nix build],
+        flags,
+        map((r) -> "'#{r}'", refs)
+      ]
+    ),
+    " "
   )
+end
+
+@doc """
+reach_argv: a line to the builder that says within a minute that it died.
+
+    last(reach_argv("builder", "true")) #=> "true"
+"""
+def reach_argv(builder, words)
+  [
+    "/usr/bin/ssh",
+    "-n",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=20",
+    "-o",
+    "ServerAliveInterval=15",
+    "-o",
+    "ServerAliveCountMax=4",
+    builder,
+    words
+  ]
+end
+
+@doc """
+start_line: start the build on the builder on its own, so that it outlives the line that started it. The kernel holds the lock for as long as the build runs and lets it go however the build ends.
+"""
+def start_line(at, build)
+  "setsid -f flock -n -o #{at}.lock sh -c \"#{build} > #{at}.log 2>&1 && echo 0 > #{at}.rc || echo 1 > #{at}.rc\" > /dev/null 2>&1 < /dev/null; sh -c \"until test -e #{at}.log; do sleep 1; done\""
+end
+
+@doc """
+wait_line: wait for the lock, then say how the build ended. It can be asked again after a line that died.
+
+    wait_line("/tmp/a") #=> "flock /tmp/a.lock cat /tmp/a.rc"
+"""
+def wait_line(at)
+  "flock #{at}.lock cat #{at}.rc"
+end
+
+@doc """
+unbroken: call until the line holds, at most `times` more, with `pause` between two tries. Every status but a dead line's is an answer.
+
+    unbroken(() -> {status: 0}, 3, () -> nil) #=> {status: 0}
+"""
+def unbroken(call, times, pause)
+  got = call()
+  if died?(got[:status]) and times > 0
+    pause()
+    unbroken(call, times - 1, pause)
+  else
+    got
+  end
+end
+
+@doc """
+died?: ssh says 255 for a line that died, and a program ended by a signal has a status below zero.
+
+    map(died?, [255, -1, 0, 1]) #=> [true, true, false, false]
+"""
+def died?(status)
+  status == 255 or status < 0
+end
+
+def ask(builder, words, tries)
+  unbroken(() -> asked_once(builder, words), tries, () -> sleep(20))
+end
+
+def asked_once(builder, words)
+  cap = exec_capture(*reach_argv(builder, words))
+  {status: status_of(cap), out: stdout_of(cap), err: stderr_of(cap)}
+end
+
+@doc """
+line_tries: how often a line that died is taken up again before the builder counts as gone. `GATE_LINE_TRIES` says another number.
+"""
+def line_tries()
+  json_parse(getenv("GATE_LINE_TRIES", "60"))
+end
+
+@doc """
+build_on: build a stage on a builder and say how it ended and what it wrote.
+"""
+def build_on(stage, builder, rev)
+  at = "/tmp/engenho-gate-#{substring(rev, 0, 9)}-#{stage[:name]}-#{to_s(now_ms)}"
+  started = ask(builder, start_line(at, build_line(stage, rev)), 2)
+  if started[:status] != 0
+    {status: 255, log: started[:err]}
+  else
+    ended = ask(builder, wait_line(at), line_tries)
+    log = ask(builder, "flock #{at}.lock cat #{at}.log", line_tries)
+    ask(builder, "sh -c 'rm -f #{at}.lock #{at}.log #{at}.rc'", 2)
+    {status: ended_with(ended), log: log[:out]}
+  end
+end
+
+@doc """
+ended_with: the status the build left behind. A build that left none was ended from outside, and that says nothing about the change.
+
+    ended_with({status: 0, out: "1"}) #=> 1
+    ended_with({status: 1, out: ""}) #=> 255
+"""
+def ended_with(ended)
+  if ended[:status] == 0 and trim(ended[:out]) != ""
+    json_parse(trim(ended[:out]))
+  else
+    255
+  end
 end
 
 @doc """
@@ -176,6 +284,15 @@ def verdict_of(status, log)
   else
     :fail
   end
+end
+
+@doc """
+unable?: the builder has not what the build asks for; another one may.
+
+    unable?("Reason: required system or feature not available") #=> true
+"""
+def unable?(log)
+  contains?(log, "required system or feature not available")
 end
 
 def killed?(log)
@@ -236,20 +353,37 @@ def log_path(dir, rev, stage)
   path_join(dir, "engenho-gate-#{substring(rev, 0, 9)}-#{stage[:name]}.log")
 end
 
-def run_stage(stage, builder, rev)
+@doc """
+run_stage: a stage on the first of the builders that can run it.
+"""
+def run_stage(stage, builders, rev)
+  builder = first(builders)
   say("⏳ #{stage[:name]} on #{builder}: #{stage[:says]}")
   began = now_ms
-  cap = exec_capture(*build_argv(stage, builder, rev))
-  log = stderr_of(cap)
+  built = build_on(stage, builder, rev)
+  log = built[:log]
   kept = log_path(getenv("TMPDIR", "/tmp"), rev, stage)
   write_file(kept, log)
-  verdict = verdict_of(status_of(cap), log)
+  verdict = verdict_of(built[:status], log)
   minutes = floor((now_ms - began) / 60000)
   say("#{sign_of(verdict)} #{stage[:name]} #{to_s(minutes)}m  #{kept}")
   if verdict == :fail
     map(say, told(log))
   end
-  verdict
+  if goes_on?(verdict, log, builders)
+    run_stage(stage, rest(builders), rev)
+  else
+    verdict
+  end
+end
+
+@doc """
+goes_on?: whether the next builder is asked: only when this one can not run the stage. What a builder did say stands.
+
+    goes_on?(:fail, "error", %w[a b]) #=> false
+"""
+def goes_on?(verdict, log, builders)
+  verdict == :blind and unable?(log) and length(builders) > 1
 end
 
 @doc """
@@ -430,7 +564,7 @@ def ask_the_spec(program)
 end
 
 def usage()
-  say("gate STAGE [REV] [BUILDER] [CORES]    REV is HEAD, BUILDER is rio, CORES what the stage takes")
+  say("gate STAGE [REV] [BUILDER] [CORES]    REV is HEAD, BUILDER is rio, or more than one with commas between them, the next for what one can not run; CORES what the stage takes")
   map((s) -> say("  #{s[:name]}: #{s[:says]}"), stages)
   say("  all: every stage main asks for")
   say("  land: all, then main moves to REV")
@@ -475,9 +609,9 @@ def main()
     say("❌ #{at[:why]}")
     exit_with(2)
   end
-  builder = given(2, "rio")
+  builders = split(given(2, "rio"), ",")
   carried = map((s) -> held_to(s, given(3, "")), wanted)
-  verdict = until_one_stops((s) -> run_stage(s, builder, at[:rev]), carried)
+  verdict = until_one_stops((s) -> run_stage(s, builders, at[:rev]), carried)
   if verdict == :pass and command == "land"
     exit_with(land(at[:rev]))
   end
@@ -491,10 +625,34 @@ test "what lands is every stage but whole machines, the cheapest first"
 end
 
 test "a stage is built where it was sent and at the revision that was named"
-  cmd = build_argv(first(stages_of("compile")), "plo", "abc")
-  assert member?("plo", cmd)
-  assert last(cmd) ==
+  line = build_line(first(stages_of("compile")), "abc")
+  assert member?("plo", reach_argv("plo", line))
+  assert contains?(
+    line,
     "'git+ssh://git@github.com/pleme-io/engenho?rev=abc#packages.x86_64-linux.default'"
+  )
+end
+
+test "a build outlives the line that started it"
+  line = start_line("/tmp/a", "nix build 'x'")
+  assert starts_with?(line, "setsid -f flock -n -o /tmp/a.lock ")
+  assert contains?(line, "nix build 'x' > /tmp/a.log 2>&1")
+end
+
+test "a line that died is taken up again and an answer is not asked twice"
+  assert unbroken(() -> {status: 255}, 2, () -> nil)[:status] == 255
+  killed = exec_capture("/bin/sh", "-c", "kill -9 $$")
+  assert died?(status_of(killed))
+  assert unbroken(() -> {status: 1}, 2, () -> raise("asked again")) ==
+    {status: 1}
+end
+
+test "a stage goes to the next builder only when one can not run it"
+  lacks = "Reason: required system or feature not available"
+  assert goes_on?(verdict_of(1, lacks), lacks, %w[a b])
+  assert not goes_on?(verdict_of(1, lacks), lacks, ["a"])
+  assert not goes_on?(verdict_of(1, "error: test failed"), "", %w[a b])
+  assert not goes_on?(verdict_of(255, ""), "", %w[a b])
 end
 
 test "a build that was killed is blind and a build that failed is red"
