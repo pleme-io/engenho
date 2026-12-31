@@ -10,7 +10,7 @@ and every row that acts names the one that holds it. `spec/model.b` runs the rul
 @doc """
 glossary: every word this design needs, each with one meaning. `kubernetes` is what the world already calls it, `instead_of` the words that are retired for it; a debt that uses a retired word is told by the check.
 
-    length(glossary) #=> 16
+    length(glossary) #=> 18
 """
 def glossary()
   map(
@@ -97,10 +97,30 @@ def glossary()
         ["sandbox"]
       ],
       [
-        "airgap",
-        "no road between an environment and the outside, proven before it is used and tried for as long as it lives",
-        "none",
+        "road",
+        "a way a packet or a question for a name can take between the inside and the outside; it is open or shut",
+        "what a NetworkPolicy allows",
         []
+      ],
+      [
+        "gap",
+        "a time in which a service does not answer; never an airgap",
+        "downtime",
+        []
+      ],
+      [
+        "airgap",
+        "no road between an environment and the outside, proven before it is used and tried for as long as it lives; its parts are roads, open or shut",
+        "NetworkPolicy, with nothing that proves it",
+        [
+          "open gap",
+          "gap opened",
+          "gap that opened",
+          "gap was opened",
+          "disturbed gap",
+          "gap is disturbed",
+          "gap holds"
+        ]
       ]
     ]
   )

@@ -20,7 +20,7 @@ end
 @doc """
 law: the few sentences every change to engenho is judged by.
 
-    length(law) #=> 8
+    length(law) #=> 9
 """
 def law()
   [
@@ -31,7 +31,8 @@ def law()
     "what can be merged later is told, told again and compared until all agree; only what cannot be merged waits for one order",
     "not seen is its own answer, never read as healthy, absent or zero",
     "every byte has a class, and every class has a way back",
-    "a thing has one writer, and the writer stands outside it"
+    "a thing has one writer, and the writer stands outside it",
+    "what engenho can do is a setting that a chart can turn; a new one starts where nothing changes"
   ]
 end
 
@@ -192,6 +193,11 @@ def promises()
       ],
       [
         :truth,
+        "what a machine says of itself once is kept by the quorum",
+        "Its address, its kubelet port and its size are said when it starts and not again. Lost, they cut its pods off from the others."
+      ],
+      [
+        :truth,
         "a watcher that saw a lost light write is told to list again",
         "The number was safe, but its memory holds what the store no longer does."
       ],
@@ -284,6 +290,36 @@ def promises()
         :judgement,
         "a cordoned node is rejected as cordoned not as tainted",
         "A cordoned node takes no new pod, and the reason is the true one."
+      ],
+      [
+        :judgement,
+        "a pod that asks for its network to be enforced does not start where it is not",
+        "A node that holds no network policy says so and runs the pod. One that carries `kakoi.pleme.io/network` starts only where its network is enforced, whatever the node enforces otherwise."
+      ],
+      [
+        :hands,
+        "a pod has a network of its own",
+        "Where `networking.native_pods` is `own`, a native pod has an interface, ports and an address of its own, out of its node's range, and keeps them while engenho starts again. The setting starts as `host`."
+      ],
+      [
+        :hands,
+        "what a network policy forbids does not pass",
+        "Where `networking.policy` is `enforce`, the rules of a pod with a network of its own are in the kernel before its first program runs, and follow the policies, pods and namespaces afterwards. The setting starts as `computed`, and then the policy says that nothing holds it."
+      ],
+      [
+        :truth,
+        "a pod with no way out cannot ask for a name outside either",
+        "A name is a way out: what is asked reaches whoever answers. A pod that may send only to the system is refused every name that is not the system's, and a pod whose network is not its machine's does not see the machine's own name sockets."
+      ],
+      [
+        :truth,
+        "a plugin of the machine links a pod",
+        "Where the setting says so, the CNI plugins that the machine's own file names make the interface of a native pod and give its address, and the same plugins take it away. Without such a file the pod does not start and says why."
+      ],
+      [
+        :truth,
+        "every setting of the network of a pod is turned from the chart and starts where nothing changes",
+        "The settings, the option of the module, the value of the chart and the spec are compared, name by name."
       ],
       [
         :judgement,
@@ -782,13 +818,6 @@ def claims()
         "write_refused(\"Txn\")",
         :there,
         "a kube apiserver we did not write runs on engenho"
-      ],
-      [
-        "a network policy is worked out and never enforced",
-        "engenho-controllers/src/network_policy.rs",
-        "No backend installs kernel rules itself",
-        :there,
-        "what a network policy forbids does not pass"
       ]
     ]
   )

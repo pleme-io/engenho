@@ -59,6 +59,11 @@ engenho-store       = { workspace = true }
 engenho-controllers = { workspace = true }
 engenho-config      = { workspace = true }
 engenho-substrate   = { workspace = true }
+engenho-cni         = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+futures.workspace = true
+rtnetlink = "0.24.0"
 
 [build-dependencies]
 protox            = "0.9"

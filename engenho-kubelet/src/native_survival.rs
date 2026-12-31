@@ -102,6 +102,9 @@ pub(crate) struct Record {
     pub(crate) grace_ms: u64,
     pub(crate) leaf: Option<String>,
     pub(crate) adoptable: bool,
+    /// The network of its pod, when that is not the host's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) link: Option<crate::pod_link::PodLink>,
 }
 
 impl Record {
@@ -453,6 +456,7 @@ mod tests {
             grace_ms: 30_000,
             leaf: None,
             adoptable: true,
+            link: None,
         };
         assert!(record.runs(&spec));
         let mut grace_only = spec.clone();
@@ -501,6 +505,7 @@ mod tests {
             grace_ms: 30_000,
             leaf: None,
             adoptable: true,
+            link: None,
         };
         store.write(&record).unwrap();
         let path = state.join("ns_pod_c.json");
@@ -551,6 +556,7 @@ mod tests {
             grace_ms: 0,
             leaf: None,
             adoptable: true,
+            link: None,
         };
         let handle = Handle::of(&record).expect("a live process with its own start time");
         assert!(!handle.exited());

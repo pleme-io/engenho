@@ -114,6 +114,7 @@ use crate::image_source::ImageSource;
 use crate::kakoi::{Asked, DefaultLimits, Kakoi, NativeSecurity, Node, Verdict};
 use crate::log_file::{LogFile, MOST_BYTES};
 use crate::native_survival::{Handle, Projection, Record, Store, WorkloadLifetime};
+use crate::pod_link::{PodLink, PodLinks};
 use crate::pod_volume::BoundSource;
 use crate::private_mounts::NativeMounts;
 use engenho_config::{NativeFsGroup, NativeSeatbelt, NativeSlices};
@@ -208,6 +209,8 @@ pub enum NativeError {
     ResourcesUnenforceable(Unenforceable),
     /// `kakoi` refused this container, naming why.
     Refused(String),
+    /// The pod is to have a network of its own and does not have it.
+    Network(String),
     /// The `kakoi` program did not answer; nothing was started.
     Kakoi(String),
     /// The record of an outliving workload could not be kept.
@@ -312,6 +315,7 @@ impl std::fmt::Display for NativeError {
             Self::ResourcesUnparseable(e) => write!(f, "{e}"),
             Self::ResourcesUnenforceable(e) => write!(f, "{e}"),
             Self::Refused(why) => f.write_str(why),
+            Self::Network(why) => write!(f, "the pod has no network of its own: {why}"),
             Self::Kakoi(why) => write!(f, "the kakoi program did not answer: {why}"),
             Self::Survival { path, detail } => write!(
                 f,
@@ -402,6 +406,9 @@ struct NativeContainer {
     pumps: Vec<tokio::task::AbortHandle>,
     recorded: Option<Arc<Store>>,
     unclaimed: Option<Box<Record>>,
+    pod_uid: String,
+    /// The network of its pod, when that is not the host's.
+    link: Option<PodLink>,
 }
 
 #[derive(Debug)]
@@ -765,13 +772,19 @@ fn claim(
             return Ok(Some(ContainerStatus {
                 container_id: id.to_string(),
                 state: RunState::Running,
-                pod_ip: Some(pod_ip.to_string()),
+                pod_ip: Some(address_of(previous.link.as_ref(), pod_ip)),
             }));
         }
         tracing::info!(container = %id, pid = record.pid, "an adopted native workload runs another spec, pod or enclosure; it is replaced");
         retire_unclaimed(state, id);
     }
     Err(NativeError::NotReaped { id: id.to_string() })
+}
+
+/// Where a container answers: in the network of its pod, or where every pod
+/// that shares the host's does.
+fn address_of(link: Option<&PodLink>, shared: std::net::IpAddr) -> String {
+    link.map_or(shared, |link| link.address.into()).to_string()
 }
 
 fn abandon(
@@ -929,6 +942,21 @@ impl NativeContainer {
     }
 }
 
+/// How pods get a network of their own.
+pub struct OwnNetwork {
+    /// What makes and takes them.
+    pub links: Arc<dyn PodLinks>,
+    /// Whether a new pod gets one. When not, what is left of others is still
+    /// taken away.
+    pub given: bool,
+    /// Where such a pod finds the API server: the loopback is its own.
+    pub apiserver: Option<(String, u16)>,
+    /// Whom such a pod asks for a name.
+    pub names: crate::pod_names::PodNames,
+    /// What holds such a pod to the network policies.
+    pub walls: Arc<engenho_controllers::policy_walls::PolicyWalls>,
+}
+
 /// Runs containers as native host processes out of Nix closures.
 pub struct NativeBackend {
     security: NativeSecurity,
@@ -944,6 +972,7 @@ pub struct NativeBackend {
     state: Arc<Mutex<HashMap<String, NativeContainer>>>,
     survival: Option<Arc<Store>>,
     kubernetes_service: Option<(String, u16)>,
+    own_network: Option<OwnNetwork>,
     volume_limits: VolumeLimits,
     gifts: Errands<std::io::Result<Left>>,
     /// What each container's pod is still to be told of its volumes.
@@ -1037,6 +1066,115 @@ impl NativeBackend {
         self
     }
 
+    /// Say how pods get a network of their own. By default none does, and
+    /// every pod shares the host's.
+    #[must_use]
+    pub fn with_own_network(mut self, own: OwnNetwork) -> Self {
+        self.own_network = Some(own);
+        self
+    }
+
+    /// The network `spec` starts in; `None` is the host's. Containers of one
+    /// pod share one: what a running container of the pod is in decides for
+    /// the next, whatever the setting says now.
+    async fn network_of(
+        &self,
+        spec: &ContainerSpec,
+        verdict: &Verdict,
+    ) -> Result<Option<PodLink>, NativeError> {
+        let closed = verdict.namespaces.iter().any(|word| word == "net");
+        if spec.confinement.host_network || closed {
+            return Ok(None);
+        }
+        let uid = &spec.pod.uid;
+        let beside = {
+            let state = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
+            state
+                .values()
+                .find(|c| !uid.is_empty() && c.pod_uid == *uid && !c.is_reaped())
+                .map(|c| c.link.clone())
+        };
+        if let Some(link) = beside {
+            if link.is_none() && self.holds_networks() && spec.confinement.network.is_some() {
+                return Err(NativeError::Network(
+                    "a container of it runs in the network of the machine since before it was to be enforced".into(),
+                ));
+            }
+            return Ok(link);
+        }
+        let Some(own) = self.own_network.as_ref().filter(|own| own.given) else {
+            return Ok(None);
+        };
+        let link = own
+            .links
+            .attach(&spec.pod)
+            .await
+            .map_err(|why| NativeError::Network(why.to_string()))?;
+        own.walls
+            .hold(uid, link.address)
+            .await
+            .map_err(|why| NativeError::Network(why.to_string()))?;
+        own.names
+            .tell(spec)
+            .map_err(|why| NativeError::Network(why.to_string()))?;
+        Ok(Some(link))
+    }
+
+    /// What a process of `pod` goes into when its network is its own.
+    fn room_of(
+        &self,
+        pod: &str,
+        link: Option<&PodLink>,
+        verdict: &Verdict,
+    ) -> Result<Option<crate::pod_names::Room>, NativeError> {
+        let (Some(own), Some(link)) = (&self.own_network, link) else {
+            return match link {
+                None => Ok(None),
+                Some(_) => Err(NativeError::Network(
+                    "this node no longer knows the networks of its pods".into(),
+                )),
+            };
+        };
+        own.names
+            .room(pod, link, &verdict.name_sockets)
+            .map(Some)
+            .map_err(|why| NativeError::Network(why.to_string()))
+    }
+
+    /// Whether a new pod with a network of its own is held to the policies.
+    fn holds_networks(&self) -> bool {
+        self.own_network
+            .as_ref()
+            .is_some_and(|own| own.given && own.walls.hold_pods())
+    }
+
+    /// Take the networks of pods that are neither in `bound` nor running yet.
+    async fn sweep_networks(
+        &self,
+        bound: &std::collections::BTreeSet<String>,
+    ) -> Result<(), NativeError> {
+        let Some(own) = &self.own_network else {
+            return Ok(());
+        };
+        let mut kept = bound.clone();
+        {
+            let state = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
+            kept.extend(
+                state
+                    .values()
+                    .filter(|c| !c.is_reaped())
+                    .map(|c| c.pod_uid.clone()),
+            );
+        }
+        if let Err(why) = own.names.keep_only(&kept) {
+            tracing::warn!(error = %why, "whom a pod that is gone asked for names was not taken away; the next pass does");
+        }
+        if let Err(why) = own.links.keep_only(&kept).await {
+            tracing::warn!(error = %why, "the network of a pod that is gone was not taken away; the next pass does");
+        }
+        Ok(())
+    }
+
     /// Say where a pod finds the API server. A pod is told nothing by default.
     #[must_use]
     pub fn with_kubernetes_service(mut self, host: impl Into<String>, port: u16) -> Self {
@@ -1047,9 +1185,20 @@ impl NativeBackend {
     /// What the process of `spec` is told. The address is not part of the
     /// spec, so a workload that runs already is still the one its pod asks for
     /// when the address changes.
-    fn env_of(&self, spec: &ContainerSpec) -> std::collections::BTreeMap<String, String> {
+    fn env_of(
+        &self,
+        spec: &ContainerSpec,
+        link: Option<&PodLink>,
+    ) -> std::collections::BTreeMap<String, String> {
         let mut env = spec.env.clone();
-        if let Some((host, port)) = &self.kubernetes_service {
+        let service = match link {
+            Some(_) => self
+                .own_network
+                .as_ref()
+                .and_then(|own| own.apiserver.as_ref()),
+            None => self.kubernetes_service.as_ref(),
+        };
+        if let Some((host, port)) = service {
             crate::backend::inject_kubernetes_service_env(&mut env, host, *port);
         }
         env
@@ -1174,6 +1323,8 @@ impl NativeBackend {
             .filter(|v| v.read_only)
             .map(|v| v.path)
             .collect();
+        let mut node = Node::measured(self.security, self.seatbelt, self.cgroups.default_bounds());
+        node.holds_networks = self.holds_networks();
         kakoi
             .enclose(
                 Asked {
@@ -1183,7 +1334,7 @@ impl NativeBackend {
                     read_only_volumes: &read_only,
                     resources: &spec.resources,
                 },
-                &Node::measured(self.security, self.seatbelt, self.cgroups.default_bounds()),
+                &node,
             )
             .await
             .map_err(NativeError::Kakoi)
@@ -1296,6 +1447,7 @@ impl NativeBackend {
             state: Arc::new(Mutex::new(HashMap::new())),
             survival: None,
             kubernetes_service: None,
+            own_network: None,
             volume_limits: VolumeLimits::default(),
             gifts: Errands::default(),
             left: Mutex::default(),
@@ -1390,6 +1542,8 @@ impl NativeBackend {
             pumps: Vec::new(),
             recorded: Some(Arc::clone(store)),
             unclaimed: None,
+            pod_uid: record.pod_uid.clone(),
+            link: record.link.clone(),
             private_mounts: false,
         };
         if !record.adoptable {
@@ -1431,6 +1585,8 @@ impl NativeBackend {
             log_written,
             pumps: wired.pumps,
             recorded: Some(Arc::clone(store)),
+            pod_uid: record.pod_uid.clone(),
+            link: record.link.clone(),
             unclaimed: Some(Box::new(record)),
             private_mounts: false,
         })
@@ -1446,6 +1602,7 @@ impl NativeBackend {
         leaf: Option<&Leaf>,
         verdict: &Verdict,
         adoptable: bool,
+        link: Option<&PodLink>,
     ) -> Result<(), NativeError> {
         let kept = |e: std::io::Error| NativeError::Survival {
             path: log_path.to_path_buf(),
@@ -1469,6 +1626,7 @@ impl NativeBackend {
                     .unwrap_or(u64::MAX),
                 leaf: leaf.map(|l| l.name.clone()),
                 adoptable,
+                link: link.cloned(),
             })
             .map_err(kept)?;
         Ok(())
@@ -1769,21 +1927,23 @@ impl ContainerRuntime for NativeBackend {
         &self,
         bound_pods: &std::collections::BTreeSet<String>,
     ) -> Result<(), KubeletError> {
-        let mut guard = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
-        let unbound: Vec<String> = guard
-            .iter()
-            .filter(|(_, c)| {
-                c.unclaimed
-                    .as_ref()
-                    .is_some_and(|r| !bound_pods.contains(&r.pod_uid))
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in unbound {
-            tracing::info!(container = %id, "an adopted native workload belongs to no pod bound here; it is stopped");
-            retire_unclaimed(&mut guard, &id);
+        {
+            let mut guard = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
+            let unbound: Vec<String> = guard
+                .iter()
+                .filter(|(_, c)| {
+                    c.unclaimed
+                        .as_ref()
+                        .is_some_and(|r| !bound_pods.contains(&r.pod_uid))
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in unbound {
+                tracing::info!(container = %id, "an adopted native workload belongs to no pod bound here; it is stopped");
+                retire_unclaimed(&mut guard, &id);
+            }
         }
-        Ok(())
+        Ok(self.sweep_networks(bound_pods).await?)
     }
 
     async fn finish(&self, within: Duration) -> Result<Finished, KubeletError> {
@@ -1878,7 +2038,9 @@ impl ContainerRuntime for NativeBackend {
         let private_mounts = private.is_some();
         self.hand_over_volumes(spec, &verdict).await?;
 
-        let env = self.env_of(spec);
+        let link = self.network_of(spec, &verdict).await?;
+        let network = self.room_of(&spec.pod.uid, link.as_ref(), &verdict)?;
+        let env = self.env_of(spec, link.as_ref());
         let id = Self::container_id(spec);
         // ── ★ ONE PROCESS PER ID ───────────────────────────────────────────
         // Held from the check to the insert, so nothing can slip a second
@@ -1965,12 +2127,17 @@ impl ContainerRuntime for NativeBackend {
             }
         };
 
-        crate::kakoi::enter_on_exec(&mut cmd, &verdict, &Self::volumes_of(spec), private).map_err(
-            |e| NativeError::Spawn {
-                program: program.clone(),
-                detail: e.to_string(),
-            },
-        )?;
+        crate::kakoi::enter_on_exec(
+            &mut cmd,
+            &verdict,
+            &Self::volumes_of(spec),
+            private,
+            network,
+        )
+        .map_err(|e| NativeError::Spawn {
+            program: program.clone(),
+            detail: e.to_string(),
+        })?;
         let working_dir = spec.working_dir.as_deref();
         start_in(&mut cmd, working_dir).map_err(|e| NativeError::Spawn {
             program: program.clone(),
@@ -2027,6 +2194,7 @@ impl ContainerRuntime for NativeBackend {
                     leaf.as_ref(),
                     &verdict,
                     outliving.is_some(),
+                    link.as_ref(),
                 );
                 if let Err(e) = kept {
                     abandon(store, &id, child, &wired, leaf);
@@ -2036,6 +2204,7 @@ impl ContainerRuntime for NativeBackend {
             }
             _ => None,
         };
+        let pod_ip = address_of(link.as_ref(), self.pod_ip);
         state.insert(
             id.clone(),
             NativeContainer {
@@ -2054,6 +2223,8 @@ impl ContainerRuntime for NativeBackend {
                 pumps: wired.pumps,
                 recorded,
                 unclaimed: None,
+                pod_uid: spec.pod.uid.clone(),
+                link,
             },
         );
         drop(state);
@@ -2067,7 +2238,7 @@ impl ContainerRuntime for NativeBackend {
             } else {
                 RunState::Unknown
             },
-            pod_ip: Some(self.pod_ip.to_string()),
+            pod_ip: Some(pod_ip),
         })
     }
 
@@ -2100,7 +2271,7 @@ impl ContainerRuntime for NativeBackend {
         Ok(Some(ContainerStatus {
             container_id: container_id.to_string(),
             state: c.run_state(),
-            pod_ip: Some(self.pod_ip.to_string()),
+            pod_ip: Some(address_of(c.link.as_ref(), self.pod_ip)),
         }))
     }
 
@@ -2289,7 +2460,7 @@ impl NativeBackend {
         argv: &[String],
     ) -> Result<(tokio::process::Command, PathBuf), NativeError> {
         let target = self.exec_target(container_id, argv)?;
-        let (verdict, pid, env, working_dir, private_mounts) = {
+        let (verdict, pid, env, working_dir, private_mounts, link, pod_uid) = {
             let guard = self.state.lock().map_err(|_| NativeError::StatePoisoned)?;
             let container =
                 guard
@@ -2303,6 +2474,8 @@ impl NativeBackend {
                 container.env.clone(),
                 container.working_dir.clone(),
                 container.private_mounts,
+                container.link.clone(),
+                container.pod_uid.clone(),
             )
         };
         let spawn_error = |e: std::io::Error| NativeError::Spawn {
@@ -2321,7 +2494,9 @@ impl NativeBackend {
             None
         };
         let mut cmd = workload_command(&target, argv.iter().skip(1), &env, true);
-        crate::kakoi::join_on_exec(&mut cmd, &verdict, pid, private).map_err(spawn_error)?;
+        let network = self.room_of(&pod_uid, link.as_ref(), &verdict)?;
+        crate::kakoi::join_on_exec(&mut cmd, &verdict, pid, private, network)
+            .map_err(spawn_error)?;
         start_in(&mut cmd, working_dir.as_deref()).map_err(spawn_error)?;
         Ok((cmd, target))
     }
@@ -2918,6 +3093,8 @@ mod tests {
             pumps: Vec::new(),
             recorded: None,
             unclaimed: None,
+            pod_uid: String::new(),
+            link: None,
             private_mounts: false,
         }
     }

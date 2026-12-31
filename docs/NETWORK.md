@@ -45,14 +45,66 @@ known where the others are out of reach.
 | `pod_network` | `node_ranges` | `off`: somebody else sees to it, and engenho's routes are taken away |
 | `pod_cidr` | `10.244.0.0/16` | what the ranges are cut from; it does not change once ranges are given |
 | `node_prefix` | `24` | about 250 pods a node, and 256 nodes in the default range |
+| `pod_names` | `system` | whom a native pod with its own network asks: what its `dnsPolicy` says; `none`: only whom its `dnsConfig` names |
 | `dns` | `auto` | the daemon answers names where it runs as root and routes Services; `on`, `off` |
 | `dns_listen_addr` | `169.254.20.10:53` | engenho puts a link-local address on the machine; any other must be there |
 | `cluster_domain` | `cluster.local` | what every name ends in |
 | `cni_config` | none | for example `/etc/cni/net.d/10-engenho.conflist`; it needs the plugins `bridge`, `host-local` and `portmap` |
+| `native_pods` | `host` | `own`: a native pod has an interface and an address of its own, out of its node's range (Linux) |
+| `pod_link` | `engenho` | `cni`: the plugins that the first file in `/etc/cni/net.d` names make that interface and give the address |
+| `cni_plugins` | `/opt/cni/bin` | where those plugins are |
+| `policy` | `computed` | `enforce`: the network policies are in the kernel of the pod's node before its first program runs (Linux) |
+| `policy_covers` | `selected` | `all`: a pod that no policy selects is shut too |
 
-A native pod has no network of its own. It is found where its machine is:
+By default a native pod has no network of its own. It is found where its machine is:
 `runtime.native_pod_address` is `auto` (the machine's address in a shared
 system, the loopback on a machine that is alone), `node` or `loopback`.
+
+With `native_pods: own`:
+
+| | |
+| --- | --- |
+| ✅ | two pods on one machine use the same port, and each has its own loopback |
+| ✅ | the address and the network stay while engenho starts again |
+| ✅ | a pod that runs keeps the network it started with; the setting is for the next one |
+| ➖ | a pod with `hostNetwork: true` has its machine's network |
+| ✅ | it has a resolv.conf of its own, and does not see the machine's `nscd` |
+| ⚠️ | where `/etc/resolv.conf` is a link into `/run/systemd`, an enclosed pod has none |
+| ❌ | `hostPort` of a native pod |
+
+With `pod_link: cni` as well:
+
+| | |
+| --- | --- |
+| ✅ | the plugins that made a link take it away, whatever the file says by then |
+| ✅ | without a file that can be read, the pod does not start and says why |
+| ➖ | `networking.pod_network: off` is allowed: the addresses are the plugins' |
+| ⚠️ | with `policy: enforce`, a pod whose address is outside `pod_cidr` does not start |
+| ⚠️ | on a bridge, `net.bridge.bridge-nf-call-iptables` must be 1 or no policy sees what pods of one machine send each other; the NixOS module sets it |
+
+The five settings of a pod's network are values of the chart too:
+`config.file.data.networking`.
+
+A pod's network is `/run/netns/engenho-…-<uid>`, so `ip netns exec` goes into it.
+
+With `policy: enforce`:
+
+| | |
+| --- | --- |
+| ✅ | `from`, `to`, ports, ranges of ports and named ports, `matchExpressions`, `ipBlock` with `except` |
+| ✅ | a rule that is taken away ends the connections it had allowed |
+| ✅ | what a pod sends to its own machine is held too |
+| ✅ | a pod with `kakoi.pleme.io/network: enforce` is shut but for what a policy allows |
+| ✅ | a rule that cannot be read allows nothing |
+| ✅ | who answers names counts as a pod `k8s-app: kube-dns` of `kube-system` |
+| ✅ | while the kernel does not show the filter what passes on `engenho0`, no policy is called held |
+| ✅ | a pod that may send to the system only gets the system's names only; any other is refused |
+| ➖ | what the machine itself sends its pods passes, as upstream has it |
+| ➖ | a pod of a container runtime is held as soon as it has an address, not before it starts |
+| ❌ | a pod that shares its machine's network is held by nothing |
+
+The rules are the chains `ENGENHO-POLICY`, `ENGENHO-IN-<address>` and
+`ENGENHO-OUT-<address>`. Set back to `computed`, the next start takes them away.
 
 ## What it needs, and what it does not do
 
@@ -64,7 +116,10 @@ system, the loopback on a machine that is alone), `node` or `loopback`.
 | ❌ | a Mac routes nothing; its native pods are found at its address |
 | ❌ | IPv6 ranges |
 
-Proof: `nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix`, and
+Proof: `nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix`,
+`nix/tests/a-pod-has-a-network-of-its-own.nix`,
+`nix/tests/what-a-network-policy-forbids-does-not-pass.nix`,
+`nix/tests/a-plugin-of-the-machine-links-a-pod.nix`, and
 `a_service_name_resolves_on_every_node` in `engenho/tests/joins_a_system.rs`.
 
 Up: [the spec](../spec/MAP.md) § Reach. Across: [JOINING.md](JOINING.md),

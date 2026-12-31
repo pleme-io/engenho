@@ -94,6 +94,8 @@ pub mod pod_network;
 pub mod pod_ranges;
 pub mod pod_scheduling;
 pub mod pod_template;
+pub mod policy_rules;
+pub mod policy_walls;
 pub mod pv_binder;
 pub mod pvc_protection;
 pub mod reads;

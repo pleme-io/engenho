@@ -26,9 +26,10 @@ use serde_json::{Value, json};
 
 use engenho_controllers::network_policy::{
     Direction, FakeNetworkPolicyEnforcer, NetworkPolicyEnforcer, NetworkPolicyError,
-    NetworkPolicyRule, PolicyDatapath,
+    NetworkPolicyRule,
 };
 use engenho_controllers::network_policy_controller::NetworkPolicyController;
+use engenho_controllers::service_router::DatapathInstall;
 use engenho_controllers::{Controller, GcController, OwnerReference, set_owner_reference};
 use engenho_store::command::{Reason, ResourceCommand};
 use engenho_store::{InProcessRouter, ResourceKey, StoreMesh, default_config};
@@ -144,8 +145,8 @@ impl NetworkPolicyEnforcer for Stuck {
     fn name(&self) -> &'static str {
         "stuck"
     }
-    fn datapath(&self) -> PolicyDatapath {
-        PolicyDatapath::Computed
+    fn datapath(&self) -> DatapathInstall {
+        DatapathInstall::Computed
     }
     async fn upsert(&self, _rule: &NetworkPolicyRule) -> Result<(), NetworkPolicyError> {
         Ok(())

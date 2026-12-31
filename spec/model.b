@@ -641,7 +641,7 @@ def begin_gap()
 end
 
 @doc """
-gap_moves: every event around one airgap. In `:ours` nothing starts before a good try, a try also reads the number of the rules, silence is told, and a gap that was told stays told. `:hurried` starts first, `:only_tries` does not read the number, `:trusting` takes silence for closed, and `:forgiving` forgets when the road shuts again.
+gap_moves: every event around one airgap. In `:ours` nothing starts before a good try, a try also reads the number of the rules, silence is told, and an airgap that was told stays told. `:hurried` starts first, `:only_tries` does not read the number, `:trusting` takes silence for closed, and `:forgiving` forgets when the road shuts again.
 
     size(gap_moves(:ours, begin_gap)) #=> 2
 """
@@ -699,7 +699,7 @@ def gap_moves(rule, s)
 end
 
 @doc """
-leaks: the states where something started before the road was shut, a result counts though the gap was opened, or silence was told to nobody.
+leaks: the states where something started before the road was shut, a result counts though the road was opened, or silence was told to nobody.
 
     leaks(:ours) #=> []
 """
@@ -714,17 +714,17 @@ def leaks(rule)
   )
 end
 
-test "in every order of events nothing counts from behind a gap that was opened"
+test "in every order of events nothing counts from behind a road that was opened"
   assert leaks(:ours) == []
 end
 
-test "a gap that held can still count and one that opened can still be told"
+test "an airgap that held can still count and one that opened can still be told"
   seen = every_state((s) -> gap_moves(:ours, s), begin_gap)
   assert not is_empty(filter((s) -> s[:counts], seen))
   assert not is_empty(filter((s) -> s[:told] and s[:moved], seen))
 end
 
-test "the model catches a start before the try, a number that is not read, silence that is believed and a gap that is forgiven"
+test "the model catches a start before the try, a number that is not read, silence that is believed and a disturbance that is forgiven"
   assert filter(
     (rule) -> is_empty(leaks(rule)),
     %i[hurried only_tries trusting forgiving]

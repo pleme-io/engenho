@@ -145,6 +145,54 @@ def settings()
 end
 
 @doc """
+wiring: what a person may turn in the network of a pod. Each is one key of the daemon's settings under `networking`, one option of the NixOS module and one value of the chart, under the same name. `starts_as` is what a node does today, so a node that says nothing sees no change; `never` is what the setting refuses instead of guessing.
+
+    map((w) -> w[:name], take(2, wiring)) #=> [:native_pods, :policy]
+"""
+def wiring()
+  map(
+    (w) -> {name: w[0], says: w[1], ways: w[2], starts_as: w[3], never: w[4]},
+    [
+      [
+        :native_pods,
+        "whether a native pod stands in the network of its host or has its own",
+        %w[host own],
+        "host",
+        "own without a range of addresses for the node: the pod is refused and told why"
+      ],
+      [
+        :policy,
+        "what is done with the rules a network policy asks for",
+        %w[computed enforce],
+        "computed",
+        "enforce where the kernel does not take the rules: the pods they are for do not start"
+      ],
+      [
+        :policy_covers,
+        "which pods the rules hold",
+        %w[selected all],
+        "selected",
+        "a pod nobody selected shut by surprise: `all` is said, never assumed"
+      ],
+      [
+        :pod_names,
+        "who answers a pod with a network of its own when it asks for a name",
+        %w[system none],
+        "system",
+        "an answer that leaves by a road the pod does not have"
+      ],
+      [
+        :pod_link,
+        "who makes the interface of a native pod",
+        %w[engenho cni],
+        "engenho",
+        "cni without a file that says how: the pod is refused and told why"
+      ]
+    ]
+  )
+end
+
+@doc """
 image: what the one node image must be true to, for every cloud and architecture.
 
     image[:first] #=> "x86_64-linux"
@@ -594,7 +642,7 @@ def rungs()
     },
     {
       name: :close,
-      owes: 4,
+      owes: 0,
       gives: "a pod reaches what it declared and nothing else"
     },
     {
@@ -885,34 +933,10 @@ def owed()
         []
       ],
       [
-        :close,
-        "a pod has a network of its own",
-        "A pod that may reach out has its own interface and address; today it shares the host's.",
-        []
-      ],
-      [
-        :close,
-        "what a network policy forbids does not pass",
-        "The rules are in the kernel before the pod's first program runs, and a packet is what says so.",
-        ["a pod has a network of its own"]
-      ],
-      [
-        :close,
-        "a pod with no way out cannot ask for a name outside either",
-        "A name is a way out: what is asked reaches whoever answers.",
-        ["what a network policy forbids does not pass"]
-      ],
-      [
-        :close,
-        "a pod that asks to be closed does not start where it cannot be",
-        "A host with nothing to enforce with says so today and runs the pod; one that asks for more than that is refused.",
-        []
-      ],
-      [
         :environment,
         "a second environment on one host meets nothing of the first",
         "Not its pods, not its names, not its store.",
-        ["what a network policy forbids does not pass"]
+        []
       ],
       [
         :environment,
@@ -924,11 +948,7 @@ def owed()
         :environment,
         "an airgap is off until it is asked for and then closed before anything starts",
         "Turned on by the declaration alone; the road out is never made, so there is nothing to shut.",
-        [
-          "what a network policy forbids does not pass",
-          "a pod with no way out cannot ask for a name outside either",
-          "a pod that asks to be closed does not start where it cannot be"
-        ]
+        []
       ],
       [
         :environment,
@@ -939,7 +959,7 @@ def owed()
       [
         :environment,
         "a try that could not have succeeded proves nothing",
-        "Something inside must answer first, and each try is shown to succeed where the gap was left open.",
+        "Something inside must answer first, and each try is shown to succeed where the road was left open.",
         ["nothing starts behind an airgap until the closing is proven"]
       ],
       [
@@ -950,20 +970,20 @@ def owed()
       ],
       [
         :environment,
-        "a gap that opened and shut between two tries is told",
+        "a road that opened and shut between two tries is told",
         "The rules have a number that rises when they change, and a try reads it too.",
         ["an airgap is tried from inside and outside for as long as it lives"]
       ],
       [
         :environment,
         "a disturbed airgap is told and what was tried in it stops counting",
-        "The alarm names the road, the side and the time. It is never ready again, even if the gap closes.",
-        ["a gap that opened and shut between two tries is told"]
+        "The alarm names the road, the side and the time. It is never ready again, even if the road is shut again.",
+        ["a road that opened and shut between two tries is told"]
       ],
       [
         :environment,
-        "a watcher that falls silent is told like a gap that opened",
-        "No answer is not a closed gap.",
+        "a watcher that falls silent is told like a road that opened",
+        "No answer is not a shut road.",
         ["an airgap is tried from inside and outside for as long as it lives"]
       ],
       [
@@ -978,7 +998,7 @@ def owed()
         "What was declared, tried and seen is one signed chain; a row that was changed or left out shows.",
         [
           "a disturbed airgap is told and what was tried in it stops counting",
-          "a watcher that falls silent is told like a gap that opened"
+          "a watcher that falls silent is told like a road that opened"
         ]
       ],
       [
@@ -1425,7 +1445,7 @@ def decided()
     "this spec is about the engenho system; the clusters that run today are not weighed in it",
     "a tie between systems is negotiated and proven once, then proven again and watched for as long as it lasts; by default it wears away",
     "a cloud is first tried from an engenho that already runs: a controller on it raises whole environments, with its decisions in blue and our own Rust under them",
-    "an environment may be airgapped by its declaration: closed, proven closed, and an alarm when the gap is ever disturbed",
+    "an environment may be airgapped by its declaration: closed, proven closed, and an alarm when that is ever disturbed",
     "what environments are is written in this spec before any of it is built"
   ]
 end
@@ -1443,7 +1463,7 @@ def questions()
       against: "an app in a namespace is quicker, but tries no inception"
     },
     {
-      asks: "what follows when a gap is disturbed",
+      asks: "what follows when an airgap is disturbed",
       built_as: "it is told, nothing in it counts any more, and it is left standing to be looked at",
       against: "stopping or removing it at once is safer, and loses what would explain it"
     }

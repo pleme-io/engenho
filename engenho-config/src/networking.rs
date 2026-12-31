@@ -101,6 +101,68 @@ pub enum PodNetworkMode {
     Off,
 }
 
+/// Whose network a native pod stands in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativePods {
+    /// The one of its machine, with every port of it.
+    #[default]
+    Host,
+    /// Its own: an interface, and an address out of this node's range. A pod
+    /// with `hostNetwork` still has the machine's.
+    Own,
+}
+
+/// What is done with the rules a network policy asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyMode {
+    /// They are worked out, and the policy says that nothing holds them.
+    #[default]
+    Computed,
+    /// They are in the kernel of the node a pod runs on, before its first
+    /// program is.
+    Enforce,
+}
+
+/// Which pods the rules hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyCovers {
+    /// Those a policy selects, as Kubernetes has it.
+    #[default]
+    Selected,
+    /// Every one: what no policy allows does not pass.
+    All,
+}
+
+/// Who makes the interface of a native pod with a network of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PodLinkMaker {
+    /// This daemon.
+    #[default]
+    Engenho,
+    /// The plugins that the machine's own CNI configuration names.
+    Cni,
+}
+
+/// Where every installer of plugins puts them.
+fn default_cni_plugins() -> Vec<std::path::PathBuf> {
+    vec!["/opt/cni/bin".into()]
+}
+
+/// Whom a native pod with a network of its own is told to ask for a name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PodNames {
+    /// What its `dnsPolicy` says: the system, where this daemon answers.
+    #[default]
+    System,
+    /// Nobody but whom its own `dnsConfig` names.
+    None,
+}
+
 /// Whether this daemon answers the names of the system.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -163,6 +225,26 @@ pub struct NetworkingConfig {
     /// for the container runtime to read. Absent, none is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cni_config: Option<std::path::PathBuf>,
+    /// Whose network a native pod stands in. A pod that runs keeps what it
+    /// started with.
+    #[serde(default)]
+    pub native_pods: NativePods,
+    /// Who makes the interface of a native pod with a network of its own. A
+    /// pod that runs keeps what it started with.
+    #[serde(default)]
+    pub pod_link: PodLinkMaker,
+    /// Where the CNI plugins are.
+    #[serde(default = "default_cni_plugins")]
+    pub cni_plugins: Vec<std::path::PathBuf>,
+    /// What is done with the rules a network policy asks for.
+    #[serde(default)]
+    pub policy: PolicyMode,
+    /// Which pods the rules hold, where they are enforced.
+    #[serde(default)]
+    pub policy_covers: PolicyCovers,
+    /// Whom a native pod with a network of its own is told to ask for a name.
+    #[serde(default)]
+    pub pod_names: PodNames,
     /// Whether this daemon answers the names of the system.
     #[serde(default)]
     pub dns: DnsMode,
@@ -184,6 +266,12 @@ impl TieredConfig for NetworkingConfig {
             pod_cidr: String::new(),
             node_prefix: default_node_prefix(),
             cni_config: None,
+            native_pods: NativePods::Host,
+            pod_link: PodLinkMaker::Engenho,
+            cni_plugins: default_cni_plugins(),
+            policy: PolicyMode::Computed,
+            policy_covers: PolicyCovers::Selected,
+            pod_names: PodNames::System,
             dns: DnsMode::Auto,
             dns_listen_addr: default_dns_listen_addr(),
             cluster_domain: default_cluster_domain(),
@@ -201,6 +289,12 @@ impl TieredConfig for NetworkingConfig {
             pod_cidr: default_pod_cidr(),
             node_prefix: default_node_prefix(),
             cni_config: None,
+            native_pods: NativePods::Host,
+            pod_link: PodLinkMaker::Engenho,
+            cni_plugins: default_cni_plugins(),
+            policy: PolicyMode::Computed,
+            policy_covers: PolicyCovers::Selected,
+            pod_names: PodNames::System,
             dns: DnsMode::Auto,
             dns_listen_addr: default_dns_listen_addr(),
             cluster_domain: default_cluster_domain(),
@@ -228,6 +322,12 @@ impl TieredConfig for NetworkingConfig {
             },
             node_prefix: self.node_prefix,
             cni_config: self.cni_config.or_else(|| base.cni_config.clone()),
+            native_pods: self.native_pods,
+            pod_link: self.pod_link,
+            cni_plugins: self.cni_plugins,
+            policy: self.policy,
+            policy_covers: self.policy_covers,
+            pod_names: self.pod_names,
             dns: self.dns,
             dns_listen_addr: self.dns_listen_addr,
             cluster_domain: self.cluster_domain,
@@ -278,6 +378,21 @@ impl NetworkingConfig {
             return Err(refused(
                 "networking.cluster_domain",
                 "a domain in lower case, such as cluster.local",
+            ));
+        }
+        if self.native_pods == NativePods::Own
+            && self.pod_link == PodLinkMaker::Engenho
+            && self.pod_network == PodNetworkMode::Off
+        {
+            return Err(refused(
+                "networking.native_pods",
+                "own takes addresses out of this node's range, and networking.pod_network is off; networking.pod_link: cni takes them from the plugins",
+            ));
+        }
+        if self.policy == PolicyMode::Enforce && self.pod_network == PodNetworkMode::Off {
+            return Err(refused(
+                "networking.policy",
+                "enforce knows a pod by its address in networking.pod_cidr, and networking.pod_network is off",
             ));
         }
         if self.pod_network == PodNetworkMode::NodeRanges {
@@ -403,6 +518,57 @@ mod tests {
             };
             assert!(off.validate().is_ok(), "nobody cuts it");
         }
+    }
+
+    #[test]
+    fn a_pod_has_a_network_of_its_own_only_where_there_is_a_range() {
+        let with = |pod_network, native_pods| NetworkingConfig {
+            pod_network,
+            native_pods,
+            ..NetworkingConfig::prescribed_default()
+        };
+        assert_eq!(
+            NetworkingConfig::prescribed_default().native_pods,
+            NativePods::Host
+        );
+        assert!(
+            with(PodNetworkMode::NodeRanges, NativePods::Own)
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            with(PodNetworkMode::Off, NativePods::Own)
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_policy_is_enforced_only_where_a_pod_is_known_by_its_address() {
+        let with = |pod_network, policy| NetworkingConfig {
+            pod_network,
+            policy,
+            ..NetworkingConfig::prescribed_default()
+        };
+        let starts = NetworkingConfig::prescribed_default();
+        assert_eq!(
+            (starts.policy, starts.policy_covers, starts.pod_names),
+            (
+                PolicyMode::Computed,
+                PolicyCovers::Selected,
+                PodNames::System
+            )
+        );
+        assert!(
+            with(PodNetworkMode::NodeRanges, PolicyMode::Enforce)
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            with(PodNetworkMode::Off, PolicyMode::Enforce)
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]

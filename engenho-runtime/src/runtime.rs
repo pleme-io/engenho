@@ -270,6 +270,7 @@ impl Runtime {
         rec.enter(BootPhase::OpenStore).map_err(|e| rec.failed(e))?;
         let (store, boot_kind, gossip) = boot_store(&boot).await.map_err(|e| rec.failed(e))?;
         rec.observe(boot_kind);
+        boot.pods.walls.read_from(&store);
 
         // 3–6. Everything else is built over the store. On failure the
         //    assembly has dropped what it built and stopped the apiserver if
@@ -2437,6 +2438,44 @@ const fn kubelet_backend_kind(kind: CfgBackendKind) -> KubeletBackendKind {
 }
 
 /// Construct the container backend from the operator's config choice.
+/// What native pods with a network of their own are given. The loopback is
+/// theirs, so they find the API server where the other machines do.
+fn native_network(boot: &BootConfig) -> engenho_kubelet::config_bridge::NativeNetwork {
+    let own = boot.pods.native == engenho_config::NativePods::Own;
+    let listens = boot.listen_addr.parse::<SocketAddr>().ok();
+    let apiserver = listens.filter(|at| !at.ip().is_loopback()).and_then(|at| {
+        let named = boot
+            .member_ip()
+            .or_else(|| advertised_ip(&boot.advertise_address));
+        let bound = Some(at.ip()).filter(|ip| !ip.is_unspecified());
+        Some((bound.or(named)?.to_string(), at.port()))
+    });
+    if own && apiserver.is_none() {
+        warn!(
+            listen_addr = %boot.listen_addr,
+            "a pod with a network of its own cannot reach the API server there, and is told of none"
+        );
+    }
+    if !own && boot.pods.walls.hold_pods() {
+        warn!(
+            "networking.policy is enforce and networking.native_pods is host: a native pod shares \
+             its machine's network, and no policy holds it"
+        );
+    }
+    engenho_kubelet::config_bridge::NativeNetwork {
+        own,
+        all: boot.pods.all,
+        by_plugins: boot.pods.by_plugins,
+        plugins: boot.pods.plugins.clone(),
+        plugins_configured_in: CNI_CONFIG_DIR.into(),
+        range: boot.pods.own.clone(),
+        apiserver,
+        names: boot.names.as_ref().and_then(|names| names.for_pods()),
+        told_names: boot.pods.told_names,
+        walls: boot.pods.walls.clone(),
+    }
+}
+
 fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, RuntimeError> {
     let kind = kubelet_backend_kind(boot.kubelet_backend);
     // A node-level fact, set once here rather than resolved per pod — and it
@@ -2505,6 +2544,7 @@ fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, Runtime
             boot.native_slices,
             boot.native_seatbelt,
             boot.native_pod_ip(),
+            Some(native_network(boot)),
             boot.volume_limits,
             match boot.native_workloads {
                 engenho_config::NativeWorkloads::Bound => {
@@ -3935,54 +3975,19 @@ fn write_kubeconfig_file(
 /// to let one operator point engenho at an empty dir by accident.
 const CNI_CONFIG_DIR: &str = "/etc/cni/net.d";
 
-/// Whether this node's pods are attached by a CNI plugin chain.
-///
-/// ── ★ CORRECTED 2026-09-14: THIS SAID `Invoked` ON LINUX AND IT WAS FALSE ──
-/// `CniInstall::Invoked` is defined as *"the plugin chain ran; the pod IP is
-/// the chain's result"*, and `Planned` as *"NO plugin was executed — the pod IP
-/// came from the container runtime instead"*. The second is what actually
-/// happens on every engenho node: `engenho_cni::exec::run_chain` has **zero
-/// non-test callers** (measured across the whole tree), so no chain has ever
-/// run and every pod IP comes from podman.
-///
-/// Measured on rio the same day, which is what makes this a correction rather
-/// than a tidy-up. Its Node object carried:
-///
-/// ```text
-/// engenho.io/cni-install  Invoked
-/// engenho.io/cni-network  cbr0
-/// engenho.io/cni-config   /etc/cni/net.d/10-flannel.conflist
-/// ```
-///
-/// All three are wrong together, and the third explains the second: that
-/// flannel conflist belongs to **k3s**, which shares `/etc/cni/net.d` with us —
-/// exactly the first-lexical-wins hazard `cni_status.rs`'s own header warns
-/// about. engenho attaches pods to podman's `engenho-net`, never to `cbr0`.
-///
-/// The annotation exists so an operator debugging an unreachable pod knows
-/// *before* they "start reading plugin logs that do not exist" (that file's
-/// words). Publishing `Invoked` sent them to flannel's logs for a pod that
-/// never touched flannel — the annotation defeating its own stated purpose.
-///
-/// The original reasoning was sound about the wrong question: darwin genuinely
-/// *cannot* run a plugin, so a target-conditional constant is right for
-/// CAPABILITY. But this constant is read as a claim about what HAPPENED, and
-/// "this build could execute plugins" is not "this build did". It stays
-/// `Planned` on every target until `run_chain` has a production caller, and the
-/// commit that gives it one flips this line — with the Linux arm restored,
-/// since the darwin arm was never in question.
-///
-/// ★ AND THAT CALLER IS `butai`, NOT THE CRI BACKEND. Worth writing down
-/// because it is the obvious wrong guess: under CRI the kubelet does NOT
-/// invoke CNI. The vendored `runtime/v1/api.proto` mentions netns and CNI
-/// exactly zero times, there is no field for a kubelet to hand a network
-/// namespace down, and `StopPodSandbox`'s own contract is that it "reclaims
-/// network resources (e.g., IP addresses) allocated to the sandbox" — i.e.
-/// containerd/CRI-O allocated them. The same is true of podman, which owns its
-/// own bridge. So `run_chain` has no caller precisely because engenho has never
-/// been the runtime; it acquires one when engenho IS the runtime, in `butai`'s
-/// sandbox creation, and not before.
-const CNI_INSTALL: engenho_cni::exec::CniInstall = engenho_cni::exec::CniInstall::Planned;
+/// Whether a CNI plugin chain links this node's pods, for the annotation an
+/// operator reads before looking for the logs of a plugin. A container runtime
+/// links its own pods and engenho sees no chain run, so only a native pod whose
+/// link the plugins make counts.
+fn cni_install(boot: &BootConfig) -> engenho_cni::exec::CniInstall {
+    let native = boot.kubelet_backend == engenho_config::KubeletBackendKind::Native
+        && boot.pods.native == engenho_config::NativePods::Own;
+    if cfg!(target_os = "linux") && native && boot.pods.by_plugins {
+        engenho_cni::exec::CniInstall::Invoked
+    } else {
+        engenho_cni::exec::CniInstall::Planned
+    }
+}
 
 /// Build + spawn every child the catalog enables (T2.6) into ONE owned
 /// [`Children`] set: the drivers gated on `controllers.enable.*`, the
@@ -4616,10 +4621,8 @@ impl Parts {
             // NetworkPolicy: translate every policy into enforcer rules AND
             // record whether they are actually enforced. Without it a
             // default-deny policy applies cleanly and restricts nothing, with
-            // no object anywhere saying so. The backend is
-            // `ComputedNetworkPolicyEnforcer` because engenho runs on darwin
-            // with pods in a podman VM: there is no kernel here to install a
-            // filter into — a named, operator-visible state, not a stub.
+            // no object anywhere saying so. The walls put them into the kernel
+            // where `networking.policy` is `enforce`.
             Driver::NetworkPolicy => {
                 let enforcer = Arc::new(
                     engenho_controllers::network_policy::ComputedNetworkPolicyEnforcer::new(),
@@ -4630,6 +4633,7 @@ impl Parts {
                         store.clone(),
                         enforcer,
                     )
+                    .with_walls(self.boot.pods.walls.clone())
                     .with_event_sink(events()),
                 )
             }
@@ -4662,7 +4666,7 @@ impl Parts {
                     store.clone(),
                     self.boot.node_name.clone(),
                     std::path::PathBuf::from(CNI_CONFIG_DIR),
-                    CNI_INSTALL,
+                    cni_install(&self.boot),
                 ),
             ),
             // Node-declared manifests: server-side apply every object in
@@ -4757,7 +4761,8 @@ impl Parts {
                     self.boot.pods.all,
                     this_machines_routes(),
                     self.boot.pods.cni_config.clone(),
-                ),
+                )
+                .telling(self.boot.pods.own.clone()),
             ),
             // Kubelet: bound Pod → container via the backend.
             Driver::Kubelet => self.watch(
@@ -4852,6 +4857,7 @@ pub(crate) fn listener_task(
                 store,
                 domain,
                 ours.into_iter().flatten().collect(),
+                boot.pods.walls.clone(),
             );
             ChildTask::new(
                 beat.clone(),

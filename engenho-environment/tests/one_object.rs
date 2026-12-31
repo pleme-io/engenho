@@ -88,7 +88,7 @@ fn declared(name: &str, ends: Option<&str>) -> Value {
     let mut environment = json!({
         "apiVersion": "engenho.io/v1", "kind": "Environment",
         "metadata": { "name": name },
-        "spec": { "holds": { "closures": [closure("web"), closure("db")] } }
+        "spec": { "contents": { "closures": [closure("web"), closure("db")] } }
     });
     if let Some(ends) = ends {
         environment["spec"]["ends"] = json!(ends);

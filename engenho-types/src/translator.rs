@@ -535,12 +535,12 @@ impl SystemdServiceTranslator {
     /// Render the typed manifest Value into canonical systemd
     /// INI bytes (the `[Unit]` / `[Service]` / `[Install]` shape).
     ///
-    /// Built as a typed [`crate::egress::SystemdUnit`] AST + rendered
+    /// Built as a typed [`crate::emission::SystemdUnit`] AST + rendered
     /// through its `Display` chokepoint (★★ TYPED EMISSION — no
     /// `format!()` of INI syntax).
     #[must_use]
     pub fn to_unit_file(intent: &WorkloadIntent) -> String {
-        use crate::egress::{SystemdSection, SystemdUnit, SystemdValue};
+        use crate::emission::{SystemdSection, SystemdUnit, SystemdValue};
         let manifest = SystemdServiceTranslator.write(intent);
         let mut unit = SystemdUnit::new();
         for section in ["Unit", "Service", "Install"] {
@@ -689,7 +689,7 @@ impl WorkloadTranslator for SystemdServiceTranslator {
         service.insert("Type".into(), Value::String("notify".into()));
         // ExecStart is a typed podman argv rendered to its command
         // line — not a `format!()` shell string (★★ TYPED EMISSION).
-        let exec_start = crate::egress::PodmanRunArgv::new(&intent.name, &intent.image);
+        let exec_start = crate::emission::PodmanRunArgv::new(&intent.name, &intent.image);
         service.insert(
             "ExecStart".into(),
             Value::String(exec_start.to_command_line()),

@@ -6,6 +6,7 @@ Secure is what a pod gets by saying nothing: a non-root account, no new privileg
     default_uid #=> 65532
 """
 
+use("network_enforced", [:reason])
 use("retsu", %i[last without])
 
 @doc """
@@ -84,6 +85,15 @@ def hidden_paths()
 end
 
 @doc """
+name_sockets: Where the host answers names over a socket. What it asks leaves from the host's network, so a pod whose network is another one never sees these.
+
+    member?("/run/nscd", name_sockets) #=> true
+"""
+def name_sockets()
+  %w[/run/nscd /run/avahi-daemon]
+end
+
+@doc """
 under?: Whether a path is the base or below it.
 
     under?("/var/lib/x", "/var/lib") #=> true
@@ -95,16 +105,17 @@ def under?(path, base)
 end
 
 @doc """
-hide_list: The hidden paths that do not hold or sit inside one of the container's own volumes.
+hide_list: The hidden paths that do not hold or sit inside one of the container's own volumes, and the name sockets where it is refused the network.
 
-    hide_list(["/var/lib/app"]) == without(hidden_paths, "/var/lib") #=> true
+    hide_list(["/var/lib/app"], nil) == without(hidden_paths, "/var/lib") #=> true
+    last(hide_list([], {"effects" => ["clock"]})) #=> "/run/avahi-daemon"
 """
-def hide_list(volumes)
+def hide_list(volumes, access)
   filter(
     fn(hidden)
       not any?((v) -> under?(v, hidden) or under?(hidden, v), volumes)
     end,
-    hidden_paths
+    append(hidden_paths, named_if(not effect?(access, "network"), name_sockets))
   )
 end
 
@@ -1135,7 +1146,7 @@ def system_account_warning(declared)
 end
 
 @doc """
-network_conflict: Why a pod's hostNetwork and its access disagree, or nil. Every pod with the network effect shares the host's network today, so hostNetwork alone changes nothing and is not refused.
+network_conflict: Why a pod's hostNetwork and its access disagree, or nil. hostNetwork alone is what a pod may ask for, and is not refused.
 
     network_conflict({"declared" => {"host_network" => true}, "access" => {"effects" => ["clock"]}}) #=> "hostNetwork and an access without the network effect contradict"
     network_conflict({"declared" => {"host_network" => true}}) #=> nil
@@ -1146,6 +1157,36 @@ def network_conflict(facts)
   if field(declared, "host_network", false) and
       not effect?(field(facts, "access", nil), "network")
     "hostNetwork and an access without the network effect contradict"
+  end
+end
+
+@doc """
+open_reason: What leaves this container's network open on this node, or nil where it gets an empty one or is held to the network policies. A pod that shares its machine's network is held to none.
+
+    open_reason({"can_enforce" => true, "access" => {"effects" => ["clock"]}}) #=> nil
+    open_reason({"can_enforce" => true}) #=> "its access may use the network, and this node holds no network policy"
+    open_reason({"can_enforce" => true, "holds_networks" => true}) #=> nil
+    open_reason({"holds_networks" => true, "declared" => {"host_network" => true}}) #=> "it shares its machine's network, which no policy holds"
+    open_reason({"mode" => "audit", "can_enforce" => true, "access" => {"effects" => []}}) #=> "this node's native_security is audit, which holds nothing"
+"""
+def open_reason(facts)
+  mode = field(facts, "mode", "enforce")
+  if field(facts, "runtime_gate", false)
+    "the container runtime that runs it is not told to cut it off"
+  elsif effect?(field(facts, "access", nil), "network")
+    if not field(facts, "holds_networks", false)
+      "its access may use the network, and this node holds no network policy"
+    elsif field(field(facts, "declared", {}), "host_network", false)
+      "it shares its machine's network, which no policy holds"
+    end
+  elsif mode != "enforce"
+    "this node's native_security is #{mode}, which holds nothing"
+  elsif seatbelt_held?(facts)
+    nil
+  elsif not field(facts, "can_enforce", false)
+    "this node's daemon cannot enclose a pod"
+  elsif granted?(facts)
+    "its root grant keeps no enclosure"
   end
 end
 
@@ -1264,10 +1305,11 @@ def verdict_text(refused, ids, confine, warnings, facts?)
         landlock_of(facts, own, scratch_list(own))
       end,
       "hide" => if confine
-        hide_list(visible_paths(facts, own))
+        hide_list(visible_paths(facts, own), access)
       else
         []
       end,
+      "name_sockets" => name_sockets,
       "scratch" => if confine
         scratch_list(own)
       else
@@ -1424,8 +1466,11 @@ def enclose(facts_text)
     refusal(facts)
   end
   outside = outside_range(field(facts, "declared", {}))
+  unenforced = reason(field(facts, "network", nil), open_reason(facts))
   if outside != nil
     verdict_text(outside, [nil, nil], false, [])
+  elsif unenforced != nil
+    verdict_text(unenforced, [nil, nil], false, [])
   elsif mode == "off"
     verdict_text(nil, declared_only(facts), false, [], facts)
   elsif seatbelt_held?(facts)
@@ -1637,8 +1682,10 @@ end
 
 def enforced(extra)
   {
-    "mode" => "enforce",
-    "can_enforce" => true,
+    "mode" => field(extra, "mode", "enforce"),
+    "can_enforce" => extra["can_enforce"] != false,
+    "runtime_gate" => field(extra, "runtime_gate", false),
+    "network" => field(extra, "network", nil),
     "declared" => field(extra, "declared", {}),
     "volumes" => field(extra, "volumes", []),
     "access" => field(extra, "access", nil),
@@ -1648,6 +1695,53 @@ def enforced(extra)
     "read_only_volumes" => field(extra, "read_only_volumes", []),
     "grant" => field(extra, "grant", nil)
   }
+end
+
+test "a pod that asks for its network to be enforced starts only where it is"
+  shut = {"effects" => ["clock"]}
+  held = answer(enforced({"network" => "enforce", "access" => shut}))
+  assert held.refused.nil?
+  assert last(held.namespaces) == "net"
+  open = [
+    [{"network" => "enforce"}, "no network policy"],
+    [
+      {"network" => "enforce", "access" => shut, "mode" => "off"},
+      "native_security is off"
+    ],
+    [
+      {"network" => "enforce", "access" => shut, "mode" => "audit"},
+      "native_security is audit"
+    ],
+    [
+      {"network" => "enforce", "access" => shut, "can_enforce" => false},
+      "cannot enclose"
+    ],
+    [
+      {"network" => "enforce", "access" => shut, "grant" => "why"},
+      "root grant"
+    ],
+    [
+      {"network" => "enforce", "access" => shut, "runtime_gate" => true},
+      "container runtime"
+    ],
+    [{"network" => "please", "access" => shut}, "takes the value enforce"]
+  ]
+  assert every?(
+    (row) -> contains?(answer(enforced(row[0])).refused, row[1]),
+    open
+  )
+end
+
+test "a pod that does not ask runs where nothing enforces its network"
+  assert answer(enforced({})).refused.nil?
+  assert answer(enforced({"mode" => "off"})).refused.nil?
+  assert answer(enforced({"runtime_gate" => true})).refused.nil?
+end
+
+test "a Mac that holds a pod's network runs a pod that asks for it to be enforced"
+  asks = {"network" => "enforce", "access" => {"effects" => ["clock"]}}
+  assert answer(on_a_mac("declared", asks)).refused.nil?
+  assert contains?(answer(on_a_mac("off", asks)).refused, "cannot enclose")
 end
 
 test "an access narrows the enclosure and never widens it"
@@ -1816,7 +1910,7 @@ test "the sockets a host service answers on are hidden, and a pod's own volume s
     (p) -> member?(p, hidden_paths),
     %w[/run/engenho /run/tailscale /run/systemd /run/udev]
   )
-  assert not member?("/run/engenho", hide_list(["/run/engenho/x"]))
+  assert not member?("/run/engenho", hide_list(["/run/engenho/x"], nil))
 end
 
 test "a kept capability stays enclosed and filtered, and anything else still needs a grant"
@@ -2199,6 +2293,30 @@ test "a contradiction is refused even with a grant"
   assert v.refused == "runAsNonRoot and runAsUser 0 contradict"
 end
 
+test "a pod that asks for its network to be enforced starts where policies are held, and not on its machine's network"
+  asks = fn(held, of_the_host)
+    answer(
+      {
+        "can_enforce" => true,
+        "network" => "enforce",
+        "holds_networks" => held,
+        "declared" => {"host_network" => of_the_host}
+      }
+    )
+  end
+  assert asks(true, false).refused.nil?
+  assert contains?(asks(true, true).refused, "shares its machine's network")
+  assert contains?(asks(false, false).refused, "holds no network policy")
+end
+
+test "a pod refused the network does not see where its machine answers names"
+  shut = answer(enforced({"access" => {"effects" => ["clock"]}}))
+  assert member?("/run/nscd", shut.hide)
+  open = answer(enforced({"declared" => {}}))
+  assert not member?("/run/nscd", open.hide)
+  assert member?("/run/nscd", open.name_sockets)
+end
+
 test "an enclosed container hides the host's private paths, except where its own volume lives"
   v = answer(
     {
@@ -2420,6 +2538,7 @@ def on_a_mac(held, extra)
   {
     "mode" => field(extra, "mode", "enforce"),
     "can_enforce" => false,
+    "network" => field(extra, "network", nil),
     "seatbelt" => {"held" => held, "ready" => field(extra, "ready", true)},
     "volumes" => field(extra, "volumes", []),
     "read_only_volumes" => field(extra, "read_only_volumes", []),

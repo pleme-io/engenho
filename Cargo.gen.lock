@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "a9dbc081b83334f8c04f15d1161bcee07af6c35432c47d45678672f0de83ac16",
+  "cargo_lock_sha256": "dcff2851edf672bf46a99ca3d6aa7b670df7f5c8b21c1acb07d00e1626f1a825",
   "manifest_sha256": {
     "Cargo.toml": "64e525568fef67022edbdab18b539e8e462b15512c6a92ce3fc936aee8d9697c",
     "engenho-apiserver/Cargo.toml": "89b501b2a183b07826787ff15380e31638fda56d0f5a0fb2fdfddd94c9779e19",
@@ -23,7 +23,7 @@
     "engenho-kube-client/Cargo.toml": "13c087c13387687e3eef012b93241130f91e18d2e1bc6a154aebdba25d401d71",
     "engenho-kube-codegen/Cargo.toml": "7ab3d1dc28ff9350251c270452fa2d9d0bac586ab1457d21df2f88654f02e55f",
     "engenho-kube-proto/Cargo.toml": "ceee7a3b75abb4c1dec379a1d8c8bbb2cc1f6b613afd186f4c8eb17bb844493f",
-    "engenho-kubelet/Cargo.toml": "7d136f73875a6dfcfcd199f90c9f26ff2511b62ba2cdd6ff3c783c8c8bed98b7",
+    "engenho-kubelet/Cargo.toml": "594f6bf7851e98de52a2268ceb19a60a6d7fd5505b4dcd3982140439eb21b341",
     "engenho-mcp/Cargo.toml": "2d34bdb27493966f1ca44828393bae7c7b3efd4585e568e9a6e8f8a0b7919910",
     "engenho-oracle/Cargo.toml": "9b0da2a6c1d469c28eb0617b8d71df0b0bf6db7751596956e0bb74a6ac979984",
     "engenho-revoada/Cargo.toml": "ddc1cee69537a0bc6cbc42d785c59dbbdabdd3ec2c803248f16dfc44afdc1013",
@@ -7805,392 +7805,6 @@
           {
             "name": "protox",
             "package_key": "protox-0.9.1",
-            "kind": "build",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "host"
-          }
-        ],
-        "features": []
-      },
-      "engenho-kubelet-0.53.197": {
-        "runtime_dependencies": [
-          {
-            "name": "anyhow",
-            "package_key": "anyhow-1.0.104",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "async_trait",
-            "package_key": "async-trait-0.1.92",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "host"
-          },
-          {
-            "name": "axum",
-            "package_key": "axum-0.7.9",
-            "kind": "normal",
-            "features": [
-              "ws"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "base64",
-            "package_key": "base64-0.22.1",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "blake3",
-            "package_key": "blake3-1.8.7",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "ed25519_dalek",
-            "package_key": "ed25519-dalek-2.2.0",
-            "kind": "normal",
-            "features": [
-              "pem",
-              "pkcs8"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "engenho_blue",
-            "package_key": "engenho-blue-0.53.197",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "engenho_config",
-            "package_key": "engenho-config-0.53.197",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "engenho_controllers",
-            "package_key": "engenho-controllers-0.53.197",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "engenho_csi",
-            "package_key": "engenho-csi-0.53.197",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "engenho_store",
-            "package_key": "engenho-store-0.53.197",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "engenho_substrate",
-            "package_key": "engenho-substrate-0.53.197",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "engenho_types",
-            "package_key": "engenho-types-0.53.197",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "futures_util",
-            "package_key": "futures-util-0.3.34",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "http_body_util",
-            "package_key": "http-body-util-0.1.5",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "hyper",
-            "package_key": "hyper-1.12.0",
-            "kind": "normal",
-            "features": [
-              "client",
-              "http1"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "hyper_util",
-            "package_key": "hyper-util-0.1.21",
-            "kind": "normal",
-            "features": [
-              "tokio"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "libc",
-            "package_key": "libc-0.2.191",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "miniz_oxide",
-            "package_key": "miniz_oxide-0.8.9",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "prost",
-            "package_key": "prost-0.14.6",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "reqwest",
-            "package_key": "reqwest-0.12.28",
-            "kind": "normal",
-            "features": [
-              "charset",
-              "http2",
-              "json",
-              "rustls-tls",
-              "rustls-tls-native-roots",
-              "system-proxy"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "rustix",
-            "package_key": "rustix-1.1.6",
-            "kind": "normal",
-            "features": [
-              "event",
-              "fs",
-              "mount",
-              "param",
-              "pipe",
-              "process",
-              "pty",
-              "system",
-              "termios",
-              "thread"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "serde",
-            "package_key": "serde-1.0.229",
-            "kind": "normal",
-            "features": [
-              "derive"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "serde_json",
-            "package_key": "serde_json-1.0.157",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "tatara_wasm",
-            "package_key": "tatara-wasm-0.2.833",
-            "kind": "normal",
-            "features": [
-              "wasi-http"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "thiserror",
-            "package_key": "thiserror-2.0.21",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "tokio",
-            "package_key": "tokio-1.54.1",
-            "kind": "normal",
-            "features": [
-              "full"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "tokio_tungstenite",
-            "package_key": "tokio-tungstenite-0.24.0",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "tonic",
-            "package_key": "tonic-0.14.9",
-            "kind": "normal",
-            "features": [
-              "codegen",
-              "transport"
-            ],
-            "uses_default_features": false,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "tonic_prost",
-            "package_key": "tonic-prost-0.14.9",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "tower",
-            "package_key": "tower-0.5.3",
-            "kind": "normal",
-            "features": [
-              "util"
-            ],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          },
-          {
-            "name": "tracing",
-            "package_key": "tracing-0.1.44",
-            "kind": "normal",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "target"
-          }
-        ],
-        "build_dependencies": [
-          {
-            "name": "protox",
-            "package_key": "protox-0.9.1",
-            "kind": "build",
-            "features": [],
-            "uses_default_features": true,
-            "optional": false,
-            "target": null,
-            "tree": "host"
-          },
-          {
-            "name": "tonic_prost_build",
-            "package_key": "tonic-prost-build-0.14.9",
             "kind": "build",
             "features": [],
             "uses_default_features": true,
@@ -34691,6 +34305,402 @@
             "build_dependencies": [],
             "features": []
           },
+          "engenho-kubelet-0.53.197": {
+            "runtime_dependencies": [
+              {
+                "name": "anyhow",
+                "package_key": "anyhow-1.0.104",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "async_trait",
+                "package_key": "async-trait-0.1.92",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              },
+              {
+                "name": "axum",
+                "package_key": "axum-0.7.9",
+                "kind": "normal",
+                "features": [
+                  "ws"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "base64",
+                "package_key": "base64-0.22.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "blake3",
+                "package_key": "blake3-1.8.7",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "ed25519_dalek",
+                "package_key": "ed25519-dalek-2.2.0",
+                "kind": "normal",
+                "features": [
+                  "pem",
+                  "pkcs8"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_blue",
+                "package_key": "engenho-blue-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_cni",
+                "package_key": "engenho-cni-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_config",
+                "package_key": "engenho-config-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_controllers",
+                "package_key": "engenho-controllers-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_csi",
+                "package_key": "engenho-csi-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_store",
+                "package_key": "engenho-store-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_substrate",
+                "package_key": "engenho-substrate-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_types",
+                "package_key": "engenho-types-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "futures_util",
+                "package_key": "futures-util-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "http_body_util",
+                "package_key": "http-body-util-0.1.5",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "hyper",
+                "package_key": "hyper-1.12.0",
+                "kind": "normal",
+                "features": [
+                  "client",
+                  "http1"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "hyper_util",
+                "package_key": "hyper-util-0.1.21",
+                "kind": "normal",
+                "features": [
+                  "tokio"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "miniz_oxide",
+                "package_key": "miniz_oxide-0.8.9",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "prost",
+                "package_key": "prost-0.14.6",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "reqwest",
+                "package_key": "reqwest-0.12.28",
+                "kind": "normal",
+                "features": [
+                  "charset",
+                  "http2",
+                  "json",
+                  "rustls-tls",
+                  "rustls-tls-native-roots",
+                  "system-proxy"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "rustix",
+                "package_key": "rustix-1.1.6",
+                "kind": "normal",
+                "features": [
+                  "event",
+                  "fs",
+                  "mount",
+                  "param",
+                  "pipe",
+                  "process",
+                  "pty",
+                  "system",
+                  "termios",
+                  "thread"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "serde",
+                "package_key": "serde-1.0.229",
+                "kind": "normal",
+                "features": [
+                  "derive"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "serde_json",
+                "package_key": "serde_json-1.0.157",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tatara_wasm",
+                "package_key": "tatara-wasm-0.2.833",
+                "kind": "normal",
+                "features": [
+                  "wasi-http"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "thiserror",
+                "package_key": "thiserror-2.0.21",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tokio",
+                "package_key": "tokio-1.54.1",
+                "kind": "normal",
+                "features": [
+                  "full"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tokio_tungstenite",
+                "package_key": "tokio-tungstenite-0.24.0",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tonic",
+                "package_key": "tonic-0.14.9",
+                "kind": "normal",
+                "features": [
+                  "codegen",
+                  "transport"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tonic_prost",
+                "package_key": "tonic-prost-0.14.9",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tower",
+                "package_key": "tower-0.5.3",
+                "kind": "normal",
+                "features": [
+                  "util"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tracing",
+                "package_key": "tracing-0.1.44",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [
+              {
+                "name": "protox",
+                "package_key": "protox-0.9.1",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              },
+              {
+                "name": "tonic_prost_build",
+                "package_key": "tonic-prost-build-0.14.9",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              }
+            ],
+            "features": []
+          },
           "hyper-util-0.1.21": {
             "runtime_dependencies": [
               {
@@ -36798,6 +36808,422 @@
               }
             ],
             "build_dependencies": [],
+            "features": []
+          },
+          "engenho-kubelet-0.53.197": {
+            "runtime_dependencies": [
+              {
+                "name": "anyhow",
+                "package_key": "anyhow-1.0.104",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "async_trait",
+                "package_key": "async-trait-0.1.92",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              },
+              {
+                "name": "axum",
+                "package_key": "axum-0.7.9",
+                "kind": "normal",
+                "features": [
+                  "ws"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "base64",
+                "package_key": "base64-0.22.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "blake3",
+                "package_key": "blake3-1.8.7",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "ed25519_dalek",
+                "package_key": "ed25519-dalek-2.2.0",
+                "kind": "normal",
+                "features": [
+                  "pem",
+                  "pkcs8"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_blue",
+                "package_key": "engenho-blue-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_cni",
+                "package_key": "engenho-cni-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_config",
+                "package_key": "engenho-config-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_controllers",
+                "package_key": "engenho-controllers-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_csi",
+                "package_key": "engenho-csi-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_store",
+                "package_key": "engenho-store-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_substrate",
+                "package_key": "engenho-substrate-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_types",
+                "package_key": "engenho-types-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "futures",
+                "package_key": "futures-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"linux\")",
+                "tree": "target"
+              },
+              {
+                "name": "futures_util",
+                "package_key": "futures-util-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "http_body_util",
+                "package_key": "http-body-util-0.1.5",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "hyper",
+                "package_key": "hyper-1.12.0",
+                "kind": "normal",
+                "features": [
+                  "client",
+                  "http1"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "hyper_util",
+                "package_key": "hyper-util-0.1.21",
+                "kind": "normal",
+                "features": [
+                  "tokio"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "miniz_oxide",
+                "package_key": "miniz_oxide-0.8.9",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "prost",
+                "package_key": "prost-0.14.6",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "reqwest",
+                "package_key": "reqwest-0.12.28",
+                "kind": "normal",
+                "features": [
+                  "charset",
+                  "http2",
+                  "json",
+                  "rustls-tls",
+                  "rustls-tls-native-roots",
+                  "system-proxy"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "rtnetlink",
+                "package_key": "rtnetlink-0.24.0",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"linux\")",
+                "tree": "target"
+              },
+              {
+                "name": "rustix",
+                "package_key": "rustix-1.1.6",
+                "kind": "normal",
+                "features": [
+                  "event",
+                  "fs",
+                  "mount",
+                  "param",
+                  "pipe",
+                  "process",
+                  "pty",
+                  "system",
+                  "termios",
+                  "thread"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "serde",
+                "package_key": "serde-1.0.229",
+                "kind": "normal",
+                "features": [
+                  "derive"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "serde_json",
+                "package_key": "serde_json-1.0.157",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tatara_wasm",
+                "package_key": "tatara-wasm-0.2.833",
+                "kind": "normal",
+                "features": [
+                  "wasi-http"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "thiserror",
+                "package_key": "thiserror-2.0.21",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tokio",
+                "package_key": "tokio-1.54.1",
+                "kind": "normal",
+                "features": [
+                  "full"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tokio_tungstenite",
+                "package_key": "tokio-tungstenite-0.24.0",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tonic",
+                "package_key": "tonic-0.14.9",
+                "kind": "normal",
+                "features": [
+                  "codegen",
+                  "transport"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tonic_prost",
+                "package_key": "tonic-prost-0.14.9",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tower",
+                "package_key": "tower-0.5.3",
+                "kind": "normal",
+                "features": [
+                  "util"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tracing",
+                "package_key": "tracing-0.1.44",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [
+              {
+                "name": "protox",
+                "package_key": "protox-0.9.1",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              },
+              {
+                "name": "tonic_prost_build",
+                "package_key": "tonic-prost-build-0.14.9",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              }
+            ],
             "features": []
           },
           "hyper-util-0.1.21": {
@@ -39144,6 +39570,422 @@
               }
             ],
             "build_dependencies": [],
+            "features": []
+          },
+          "engenho-kubelet-0.53.197": {
+            "runtime_dependencies": [
+              {
+                "name": "anyhow",
+                "package_key": "anyhow-1.0.104",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "async_trait",
+                "package_key": "async-trait-0.1.92",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              },
+              {
+                "name": "axum",
+                "package_key": "axum-0.7.9",
+                "kind": "normal",
+                "features": [
+                  "ws"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "base64",
+                "package_key": "base64-0.22.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "blake3",
+                "package_key": "blake3-1.8.7",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "ed25519_dalek",
+                "package_key": "ed25519-dalek-2.2.0",
+                "kind": "normal",
+                "features": [
+                  "pem",
+                  "pkcs8"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_blue",
+                "package_key": "engenho-blue-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_cni",
+                "package_key": "engenho-cni-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_config",
+                "package_key": "engenho-config-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_controllers",
+                "package_key": "engenho-controllers-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_csi",
+                "package_key": "engenho-csi-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_store",
+                "package_key": "engenho-store-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_substrate",
+                "package_key": "engenho-substrate-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_types",
+                "package_key": "engenho-types-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "futures",
+                "package_key": "futures-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"linux\")",
+                "tree": "target"
+              },
+              {
+                "name": "futures_util",
+                "package_key": "futures-util-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "http_body_util",
+                "package_key": "http-body-util-0.1.5",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "hyper",
+                "package_key": "hyper-1.12.0",
+                "kind": "normal",
+                "features": [
+                  "client",
+                  "http1"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "hyper_util",
+                "package_key": "hyper-util-0.1.21",
+                "kind": "normal",
+                "features": [
+                  "tokio"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "miniz_oxide",
+                "package_key": "miniz_oxide-0.8.9",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "prost",
+                "package_key": "prost-0.14.6",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "reqwest",
+                "package_key": "reqwest-0.12.28",
+                "kind": "normal",
+                "features": [
+                  "charset",
+                  "http2",
+                  "json",
+                  "rustls-tls",
+                  "rustls-tls-native-roots",
+                  "system-proxy"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "rtnetlink",
+                "package_key": "rtnetlink-0.24.0",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"linux\")",
+                "tree": "target"
+              },
+              {
+                "name": "rustix",
+                "package_key": "rustix-1.1.6",
+                "kind": "normal",
+                "features": [
+                  "event",
+                  "fs",
+                  "mount",
+                  "param",
+                  "pipe",
+                  "process",
+                  "pty",
+                  "system",
+                  "termios",
+                  "thread"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "serde",
+                "package_key": "serde-1.0.229",
+                "kind": "normal",
+                "features": [
+                  "derive"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "serde_json",
+                "package_key": "serde_json-1.0.157",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tatara_wasm",
+                "package_key": "tatara-wasm-0.2.833",
+                "kind": "normal",
+                "features": [
+                  "wasi-http"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "thiserror",
+                "package_key": "thiserror-2.0.21",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tokio",
+                "package_key": "tokio-1.54.1",
+                "kind": "normal",
+                "features": [
+                  "full"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tokio_tungstenite",
+                "package_key": "tokio-tungstenite-0.24.0",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tonic",
+                "package_key": "tonic-0.14.9",
+                "kind": "normal",
+                "features": [
+                  "codegen",
+                  "transport"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tonic_prost",
+                "package_key": "tonic-prost-0.14.9",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tower",
+                "package_key": "tower-0.5.3",
+                "kind": "normal",
+                "features": [
+                  "util"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tracing",
+                "package_key": "tracing-0.1.44",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [
+              {
+                "name": "protox",
+                "package_key": "protox-0.9.1",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              },
+              {
+                "name": "tonic_prost_build",
+                "package_key": "tonic-prost-build-0.14.9",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              }
+            ],
             "features": []
           },
           "hyper-util-0.1.21": {
@@ -41566,6 +42408,402 @@
             "build_dependencies": [],
             "features": []
           },
+          "engenho-kubelet-0.53.197": {
+            "runtime_dependencies": [
+              {
+                "name": "anyhow",
+                "package_key": "anyhow-1.0.104",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "async_trait",
+                "package_key": "async-trait-0.1.92",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              },
+              {
+                "name": "axum",
+                "package_key": "axum-0.7.9",
+                "kind": "normal",
+                "features": [
+                  "ws"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "base64",
+                "package_key": "base64-0.22.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "blake3",
+                "package_key": "blake3-1.8.7",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "ed25519_dalek",
+                "package_key": "ed25519-dalek-2.2.0",
+                "kind": "normal",
+                "features": [
+                  "pem",
+                  "pkcs8"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_blue",
+                "package_key": "engenho-blue-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_cni",
+                "package_key": "engenho-cni-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_config",
+                "package_key": "engenho-config-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_controllers",
+                "package_key": "engenho-controllers-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_csi",
+                "package_key": "engenho-csi-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_store",
+                "package_key": "engenho-store-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_substrate",
+                "package_key": "engenho-substrate-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_types",
+                "package_key": "engenho-types-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "futures_util",
+                "package_key": "futures-util-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "http_body_util",
+                "package_key": "http-body-util-0.1.5",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "hyper",
+                "package_key": "hyper-1.12.0",
+                "kind": "normal",
+                "features": [
+                  "client",
+                  "http1"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "hyper_util",
+                "package_key": "hyper-util-0.1.21",
+                "kind": "normal",
+                "features": [
+                  "tokio"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "miniz_oxide",
+                "package_key": "miniz_oxide-0.8.9",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "prost",
+                "package_key": "prost-0.14.6",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "reqwest",
+                "package_key": "reqwest-0.12.28",
+                "kind": "normal",
+                "features": [
+                  "charset",
+                  "http2",
+                  "json",
+                  "rustls-tls",
+                  "rustls-tls-native-roots",
+                  "system-proxy"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "rustix",
+                "package_key": "rustix-1.1.6",
+                "kind": "normal",
+                "features": [
+                  "event",
+                  "fs",
+                  "mount",
+                  "param",
+                  "pipe",
+                  "process",
+                  "pty",
+                  "system",
+                  "termios",
+                  "thread"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "serde",
+                "package_key": "serde-1.0.229",
+                "kind": "normal",
+                "features": [
+                  "derive"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "serde_json",
+                "package_key": "serde_json-1.0.157",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tatara_wasm",
+                "package_key": "tatara-wasm-0.2.833",
+                "kind": "normal",
+                "features": [
+                  "wasi-http"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "thiserror",
+                "package_key": "thiserror-2.0.21",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tokio",
+                "package_key": "tokio-1.54.1",
+                "kind": "normal",
+                "features": [
+                  "full"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tokio_tungstenite",
+                "package_key": "tokio-tungstenite-0.24.0",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tonic",
+                "package_key": "tonic-0.14.9",
+                "kind": "normal",
+                "features": [
+                  "codegen",
+                  "transport"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tonic_prost",
+                "package_key": "tonic-prost-0.14.9",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tower",
+                "package_key": "tower-0.5.3",
+                "kind": "normal",
+                "features": [
+                  "util"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tracing",
+                "package_key": "tracing-0.1.44",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [
+              {
+                "name": "protox",
+                "package_key": "protox-0.9.1",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              },
+              {
+                "name": "tonic_prost_build",
+                "package_key": "tonic-prost-build-0.14.9",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              }
+            ],
+            "features": []
+          },
           "hyper-util-0.1.21": {
             "runtime_dependencies": [
               {
@@ -43698,6 +44936,422 @@
               }
             ],
             "build_dependencies": [],
+            "features": []
+          },
+          "engenho-kubelet-0.53.197": {
+            "runtime_dependencies": [
+              {
+                "name": "anyhow",
+                "package_key": "anyhow-1.0.104",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "async_trait",
+                "package_key": "async-trait-0.1.92",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              },
+              {
+                "name": "axum",
+                "package_key": "axum-0.7.9",
+                "kind": "normal",
+                "features": [
+                  "ws"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "base64",
+                "package_key": "base64-0.22.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "blake3",
+                "package_key": "blake3-1.8.7",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "ed25519_dalek",
+                "package_key": "ed25519-dalek-2.2.0",
+                "kind": "normal",
+                "features": [
+                  "pem",
+                  "pkcs8"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_blue",
+                "package_key": "engenho-blue-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_cni",
+                "package_key": "engenho-cni-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_config",
+                "package_key": "engenho-config-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_controllers",
+                "package_key": "engenho-controllers-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_csi",
+                "package_key": "engenho-csi-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_store",
+                "package_key": "engenho-store-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_substrate",
+                "package_key": "engenho-substrate-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_types",
+                "package_key": "engenho-types-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "futures",
+                "package_key": "futures-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"linux\")",
+                "tree": "target"
+              },
+              {
+                "name": "futures_util",
+                "package_key": "futures-util-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "http_body_util",
+                "package_key": "http-body-util-0.1.5",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "hyper",
+                "package_key": "hyper-1.12.0",
+                "kind": "normal",
+                "features": [
+                  "client",
+                  "http1"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "hyper_util",
+                "package_key": "hyper-util-0.1.21",
+                "kind": "normal",
+                "features": [
+                  "tokio"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "miniz_oxide",
+                "package_key": "miniz_oxide-0.8.9",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "prost",
+                "package_key": "prost-0.14.6",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "reqwest",
+                "package_key": "reqwest-0.12.28",
+                "kind": "normal",
+                "features": [
+                  "charset",
+                  "http2",
+                  "json",
+                  "rustls-tls",
+                  "rustls-tls-native-roots",
+                  "system-proxy"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "rtnetlink",
+                "package_key": "rtnetlink-0.24.0",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"linux\")",
+                "tree": "target"
+              },
+              {
+                "name": "rustix",
+                "package_key": "rustix-1.1.6",
+                "kind": "normal",
+                "features": [
+                  "event",
+                  "fs",
+                  "mount",
+                  "param",
+                  "pipe",
+                  "process",
+                  "pty",
+                  "system",
+                  "termios",
+                  "thread"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "serde",
+                "package_key": "serde-1.0.229",
+                "kind": "normal",
+                "features": [
+                  "derive"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "serde_json",
+                "package_key": "serde_json-1.0.157",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tatara_wasm",
+                "package_key": "tatara-wasm-0.2.833",
+                "kind": "normal",
+                "features": [
+                  "wasi-http"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "thiserror",
+                "package_key": "thiserror-2.0.21",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tokio",
+                "package_key": "tokio-1.54.1",
+                "kind": "normal",
+                "features": [
+                  "full"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tokio_tungstenite",
+                "package_key": "tokio-tungstenite-0.24.0",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tonic",
+                "package_key": "tonic-0.14.9",
+                "kind": "normal",
+                "features": [
+                  "codegen",
+                  "transport"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tonic_prost",
+                "package_key": "tonic-prost-0.14.9",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tower",
+                "package_key": "tower-0.5.3",
+                "kind": "normal",
+                "features": [
+                  "util"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tracing",
+                "package_key": "tracing-0.1.44",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [
+              {
+                "name": "protox",
+                "package_key": "protox-0.9.1",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              },
+              {
+                "name": "tonic_prost_build",
+                "package_key": "tonic-prost-build-0.14.9",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              }
+            ],
             "features": []
           },
           "hyper-util-0.1.21": {
@@ -46069,6 +47723,422 @@
               }
             ],
             "build_dependencies": [],
+            "features": []
+          },
+          "engenho-kubelet-0.53.197": {
+            "runtime_dependencies": [
+              {
+                "name": "anyhow",
+                "package_key": "anyhow-1.0.104",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "async_trait",
+                "package_key": "async-trait-0.1.92",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              },
+              {
+                "name": "axum",
+                "package_key": "axum-0.7.9",
+                "kind": "normal",
+                "features": [
+                  "ws"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "base64",
+                "package_key": "base64-0.22.1",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "blake3",
+                "package_key": "blake3-1.8.7",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "ed25519_dalek",
+                "package_key": "ed25519-dalek-2.2.0",
+                "kind": "normal",
+                "features": [
+                  "pem",
+                  "pkcs8"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_blue",
+                "package_key": "engenho-blue-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_cni",
+                "package_key": "engenho-cni-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_config",
+                "package_key": "engenho-config-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_controllers",
+                "package_key": "engenho-controllers-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_csi",
+                "package_key": "engenho-csi-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_store",
+                "package_key": "engenho-store-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_substrate",
+                "package_key": "engenho-substrate-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "engenho_types",
+                "package_key": "engenho-types-0.53.197",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "futures",
+                "package_key": "futures-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"linux\")",
+                "tree": "target"
+              },
+              {
+                "name": "futures_util",
+                "package_key": "futures-util-0.3.34",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "http_body_util",
+                "package_key": "http-body-util-0.1.5",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "hyper",
+                "package_key": "hyper-1.12.0",
+                "kind": "normal",
+                "features": [
+                  "client",
+                  "http1"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "hyper_util",
+                "package_key": "hyper-util-0.1.21",
+                "kind": "normal",
+                "features": [
+                  "tokio"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "libc",
+                "package_key": "libc-0.2.191",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "miniz_oxide",
+                "package_key": "miniz_oxide-0.8.9",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "prost",
+                "package_key": "prost-0.14.6",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "reqwest",
+                "package_key": "reqwest-0.12.28",
+                "kind": "normal",
+                "features": [
+                  "charset",
+                  "http2",
+                  "json",
+                  "rustls-tls",
+                  "rustls-tls-native-roots",
+                  "system-proxy"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "rtnetlink",
+                "package_key": "rtnetlink-0.24.0",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": "cfg(target_os = \"linux\")",
+                "tree": "target"
+              },
+              {
+                "name": "rustix",
+                "package_key": "rustix-1.1.6",
+                "kind": "normal",
+                "features": [
+                  "event",
+                  "fs",
+                  "mount",
+                  "param",
+                  "pipe",
+                  "process",
+                  "pty",
+                  "system",
+                  "termios",
+                  "thread"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "serde",
+                "package_key": "serde-1.0.229",
+                "kind": "normal",
+                "features": [
+                  "derive"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "serde_json",
+                "package_key": "serde_json-1.0.157",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tatara_wasm",
+                "package_key": "tatara-wasm-0.2.833",
+                "kind": "normal",
+                "features": [
+                  "wasi-http"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "thiserror",
+                "package_key": "thiserror-2.0.21",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tokio",
+                "package_key": "tokio-1.54.1",
+                "kind": "normal",
+                "features": [
+                  "full"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tokio_tungstenite",
+                "package_key": "tokio-tungstenite-0.24.0",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tonic",
+                "package_key": "tonic-0.14.9",
+                "kind": "normal",
+                "features": [
+                  "codegen",
+                  "transport"
+                ],
+                "uses_default_features": false,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tonic_prost",
+                "package_key": "tonic-prost-0.14.9",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tower",
+                "package_key": "tower-0.5.3",
+                "kind": "normal",
+                "features": [
+                  "util"
+                ],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              },
+              {
+                "name": "tracing",
+                "package_key": "tracing-0.1.44",
+                "kind": "normal",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "target"
+              }
+            ],
+            "build_dependencies": [
+              {
+                "name": "protox",
+                "package_key": "protox-0.9.1",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              },
+              {
+                "name": "tonic_prost_build",
+                "package_key": "tonic-prost-build-0.14.9",
+                "kind": "build",
+                "features": [],
+                "uses_default_features": true,
+                "optional": false,
+                "target": null,
+                "tree": "host"
+              }
+            ],
             "features": []
           },
           "hyper-util-0.1.21": {

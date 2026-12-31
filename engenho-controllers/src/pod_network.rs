@@ -22,6 +22,38 @@ use crate::service_router::{DatapathInstall, IptablesRouter};
 /// Where each range of pod addresses is.
 pub type PodRoutes = BTreeMap<Cidr, Ipv4Addr>;
 
+/// The range of this node's pods, known once the node has been given one: told
+/// by [`PodNetwork`], read by whatever hands the addresses out.
+#[derive(Clone, Debug, Default)]
+pub struct OwnRange(Arc<std::sync::Mutex<Option<Cidr>>>);
+
+impl OwnRange {
+    /// The range, when there is one.
+    #[must_use]
+    pub fn get(&self) -> Option<Cidr> {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Say which range it is now.
+    pub fn set(&self, range: Option<Cidr>) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = range;
+    }
+}
+
+impl PartialEq for OwnRange {
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl Eq for OwnRange {}
+
 /// Why the routes could not be set.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -263,6 +295,7 @@ pub struct PodNetwork {
     all: Option<Cidr>,
     routes: Arc<dyn RouteTable>,
     cni_config: Option<PathBuf>,
+    tells: OwnRange,
 }
 
 impl PodNetwork {
@@ -282,7 +315,15 @@ impl PodNetwork {
             all,
             routes,
             cni_config,
+            tells: OwnRange::default(),
         }
+    }
+
+    /// Tell `whom` the range of this node as soon as it has one.
+    #[must_use]
+    pub fn telling(mut self, whom: OwnRange) -> Self {
+        self.tells = whom;
+        self
     }
 
     async fn attach(&self, all: Cidr, own: Cidr, file: &Path) -> Result<bool, ControllerError> {
@@ -342,6 +383,7 @@ impl Controller for PodNetwork {
                 }
             }
         }
+        self.tells.set(own);
         if let (Some(all), Some(own), Some(file)) = (self.all, own, &self.cni_config) {
             report.record(Effect::answered(self.attach(all, own, file).await?));
         }

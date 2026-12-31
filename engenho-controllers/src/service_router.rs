@@ -370,7 +370,7 @@ impl IptablesRouter {
     /// no I/O. Test helper exposed publicly so callers can inspect
     /// what the router would emit.
     ///
-    /// Built as a typed [`engenho_types::egress::IptablesScript`] +
+    /// Built as a typed [`engenho_types::emission::IptablesScript`] +
     /// rendered through its `Display` chokepoint (★★ TYPED EMISSION —
     /// no `format!()` of iptables syntax).
     #[must_use]
@@ -427,7 +427,7 @@ impl IptablesRouter {
         desired: &BTreeMap<String, ServiceRoute>,
         installed: &BTreeMap<String, ServiceRoute>,
     ) -> String {
-        use engenho_types::egress::IptablesScript;
+        use engenho_types::emission::IptablesScript;
         let mut script = IptablesScript::new();
         script.table("nat").chain(Self::ROOT_CHAIN);
         let mut kept = BTreeSet::new();
@@ -825,12 +825,12 @@ impl IpvsRouter {
     ///
     /// Format: sequence of `-A` (add-service) + `-a` (add-real-server)
     /// lines that ipvsadm-restore consumes. Built as a typed
-    /// [`engenho_types::egress::IpvsScript`] + rendered through its
+    /// [`engenho_types::emission::IpvsScript`] + rendered through its
     /// `Display` chokepoint (★★ TYPED EMISSION — no `format!()` of
     /// ipvsadm syntax).
     #[must_use]
     pub fn render_script(route: &ServiceRoute) -> String {
-        use engenho_types::egress::{IpvsLine, IpvsScript};
+        use engenho_types::emission::{IpvsLine, IpvsScript};
         let mut script = IpvsScript::new();
         for port in &route.ports {
             // -A: add virtual service. -t = TCP, -u = UDP.
@@ -915,7 +915,7 @@ impl ServiceRouter for IpvsRouter {
             state.routes.get(service_id).cloned()
         };
         if let Some(route) = route {
-            use engenho_types::egress::{IpvsLine, IpvsScript};
+            use engenho_types::emission::{IpvsLine, IpvsScript};
             let mut script = IpvsScript::new();
             for port in &route.ports {
                 script.push(IpvsLine::DeleteService {

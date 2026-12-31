@@ -59,6 +59,20 @@ def stages()
       says: "the store under faults, judged, and what a write costs"
     },
     {
+      name: "containers",
+      lands: false,
+      jobs: 1,
+      cores: 4,
+      builds: checks(
+        %w[
+          a-pod-has-a-network-of-its-own-beside-others
+          a-plugin-of-the-machine-links-a-pod-beside-others
+          what-a-network-policy-forbids-does-not-pass-beside-others
+        ]
+      ),
+      says: "whole systems on the kernel of the builder; run it when the network of pods changed"
+    },
+    {
       name: "machines",
       lands: false,
       jobs: 1,
@@ -73,6 +87,9 @@ def stages()
           two-versions-of-engenho-share-one-system-while-it-is-upgraded
           two-versions-serve-one-system-while-links-are-cut
           a-pod-on-one-machine-reaches-a-pod-on-another
+          engenhos-that-all-lost-each-other-keep-their-stores-and-their-seats
+          no-client-is-refused-while-a-whole-system-is-upgraded
+          the-maker-of-environments-is-a-pod-and-engenho-runs-without-it
           the-first-engenho-starts-with-nothing-else-running
           cri-vm
           cri-vm-crio
@@ -142,7 +159,7 @@ def build_argv(stage, builder, rev)
 end
 
 @doc """
-verdict_of: what a finished build says. A builder that was not reached, or a build that was killed, proves nothing about the change: it is blind, and never red. A builder that named its own failure was reached, whatever status came back.
+verdict_of: what a finished build says. A builder that was not reached or can not run it, or a build that was killed, proves nothing about the change: it is blind, and never red. A builder that named its own failure was reached, whatever status came back.
 
     verdict_of(0, "") #=> :pass
     verdict_of(255, "") #=> :blind
@@ -169,7 +186,9 @@ def killed?(log)
       "signal: 15",
       "exit code 137",
       "exit code 143",
-      "No space left on device"
+      "No space left on device",
+      "required system or feature not available",
+      "the machine was held up and its times say nothing"
     ]
   )
 end
@@ -271,8 +290,23 @@ def next_verdict(so_far, judge, stage)
   end
 end
 
+@doc """
+git_call: the words git is started with. A line to the remote that died is given up after a minute; without this git waits on it for ever.
+
+    last(git_call(["fetch"])) #=> "fetch"
+"""
+def git_call(args)
+  flatten(
+    [
+      "-c",
+      "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4",
+      args
+    ]
+  )
+end
+
 def git(*args)
-  exec_capture("git", *args)
+  exec_capture("git", *git_call(args))
 end
 
 @doc """
@@ -450,7 +484,7 @@ def main()
   exit_with(exit_of(verdict))
 end
 
-test "what lands is every stage but whole machines, the cheapest first"
+test "what lands is every stage but whole systems, the cheapest first"
   assert names(true) == %w[shape compile tests store]
   assert map((s) -> s[:name], stages_of("land")) == names(true)
   assert map((s) -> s[:name], stages_of("machines")) == ["machines"]
@@ -469,6 +503,34 @@ test "a build that was killed is blind and a build that failed is red"
     "process didn't exit successfully (signal: 9, SIGKILL)"
   ) == :blind
   assert verdict_of(1, "error[E0063]: missing field") == :fail
+end
+
+test "a builder that has not what a build asks for says nothing about the change"
+  assert verdict_of(1, "Reason: required system or feature not available") ==
+    :blind
+end
+
+test "a time taken on a machine that was held up is blind and a slow store is red"
+  assert verdict_of(
+    1,
+    "1000 objects, 4 times: the machine was held up and its times say nothing: [write_p99_ms 82 is over 30]"
+  ) == :blind
+  assert verdict_of(
+    1,
+    join_lines(
+      [
+        "1000 objects: measured again, the machine was late too",
+        "1000 objects: [write_p99_ms 82 is over 30]"
+      ]
+    )
+  ) == :fail
+end
+
+test "git does not wait for ever on a line that died"
+  call = git_call(%w[fetch origin])
+  assert first(call) == "-c"
+  assert contains?(join(call, " "), "ServerAliveCountMax=")
+  assert last(call) == "origin"
 end
 
 test "a builder that named its failure is red though the line to it broke"

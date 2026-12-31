@@ -131,13 +131,13 @@ census_predicates! {
     /// would refuse: names that are no names of files, a pod of another
     /// system, a claim on the volume of another, a snapshot with the content
     /// of another, a namespace labelled as another, a pod under a root grant.
-    NodeWouldRefuse => "node-would-refuse", "rows 72-78",
+    NodeWouldRefuse => "node-would-refuse", "rows 76-82",
         "pods, claims, snapshots and namespaces the newer rules stop or change";
     /// Pods with a `hostPath`, or a `subPath` of a volume pods write, that did
     /// not ask for mounts of their own. A native node that gives them none
     /// uses the path as it is: refused with `runtime.unheld_mounts: refuse`,
     /// and on a node that began with that rule.
-    MountsByPath => "mounts-by-path", "row 84",
+    MountsByPath => "mounts-by-path", "row 88",
         "pods whose hostPath or subPath a native node cannot hold still";
     /// Disagreements the store's boot found in its own durable image
     /// ([`engenho_store::ImageTripwire`]). A data directory only.

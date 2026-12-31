@@ -63,6 +63,7 @@ impl EnclosureGate {
                         memory_bytes: 0,
                         landlock_abi: 0,
                         seatbelt: None,
+                        holds_networks: false,
                     },
                 )
                 .await,
@@ -74,13 +75,15 @@ fn declares_nothing(c: &Confinement) -> bool {
     *c == Confinement::default()
 }
 
-fn refusal(mode: NativeSecurity, verdict: Option<Result<Verdict, String>>) -> Option<String> {
+fn refusal(
+    mode: NativeSecurity,
+    asks_network_enforced: bool,
+    verdict: Option<Result<Verdict, String>>,
+) -> Option<String> {
     match (verdict?, mode) {
         (Ok(verdict), _) => verdict.refused,
-        (Err(_), NativeSecurity::Off | NativeSecurity::Audit) => None,
-        (Err(why), NativeSecurity::Enforce) => {
-            Some(format!("the kakoi program did not answer: {why}"))
-        }
+        (Err(_), NativeSecurity::Off | NativeSecurity::Audit) if !asks_network_enforced => None,
+        (Err(why), _) => Some(format!("the kakoi program did not answer: {why}")),
     }
 }
 
@@ -165,7 +168,11 @@ impl ContainerRuntime for EnclosureGate {
 
     #[allow(clippy::disallowed_methods)]
     async fn start(&self, spec: &ContainerSpec) -> Result<ContainerStatus, KubeletError> {
-        if let Some(why) = refusal(self.mode, self.verdict(spec).await) {
+        if let Some(why) = refusal(
+            self.mode,
+            spec.confinement.network.is_some(),
+            self.verdict(spec).await,
+        ) {
             return Err(KubeletError::Backend(format!(
                 "{} backend: {why}",
                 self.inner.name()
@@ -237,6 +244,46 @@ mod tests {
         let fake = FakeBackend::new();
         let gate = EnclosureGate::new(Arc::new(fake.clone()), mode);
         (fake, gate)
+    }
+
+    /// The mode a node is in lets a pod run that it cannot hold; a pod that
+    /// asks for its network to be enforced is the one that is never let through.
+    #[tokio::test]
+    async fn a_pod_that_asks_for_its_network_to_be_enforced_does_not_start_where_it_is_not() {
+        for mode in [
+            NativeSecurity::Off,
+            NativeSecurity::Audit,
+            NativeSecurity::Enforce,
+        ] {
+            let (fake, gate) = gate(mode);
+            let plain = Confinement::default();
+            gate.start(&spec(plain.clone()))
+                .await
+                .expect("asks nothing");
+            assert_eq!(started(&fake).await, 1);
+            let asks = serde_json::json!({
+                "metadata": {"annotations": {crate::kakoi::NETWORK_ANNOTATION: "enforce"}}
+            });
+            let shown = gate
+                .start(&spec(plain.inheriting_pod(&asks)))
+                .await
+                .expect_err("refused")
+                .to_string();
+            assert!(shown.contains(crate::kakoi::NETWORK_ANNOTATION), "{shown}");
+            assert_eq!(started(&fake).await, 1, "it never reached the runtime");
+        }
+        for (mode, asks_network_enforced, refused) in [
+            (NativeSecurity::Off, true, true),
+            (NativeSecurity::Audit, true, true),
+            (NativeSecurity::Audit, false, false),
+            (NativeSecurity::Enforce, false, true),
+        ] {
+            let silent = Some(Err("no answer".to_string()));
+            assert_eq!(
+                refusal(mode, asks_network_enforced, silent).is_some(),
+                refused
+            );
+        }
     }
 
     async fn started(fake: &FakeBackend) -> usize {
@@ -324,13 +371,19 @@ mod tests {
     fn a_program_that_did_not_answer_refuses_only_under_enforce() {
         let failed = || Some(Err("no program".to_string()));
         assert!(
-            refusal(NativeSecurity::Enforce, failed())
+            refusal(NativeSecurity::Enforce, false, failed())
                 .expect("refused")
                 .contains("no program")
         );
-        assert_eq!(refusal(NativeSecurity::Audit, failed()), None);
-        assert_eq!(refusal(NativeSecurity::Off, failed()), None);
-        assert_eq!(refusal(NativeSecurity::Enforce, None), None);
+        assert_eq!(refusal(NativeSecurity::Audit, false, failed()), None);
+        assert_eq!(refusal(NativeSecurity::Off, false, failed()), None);
+        assert_eq!(refusal(NativeSecurity::Enforce, false, None), None);
+        for mode in [NativeSecurity::Audit, NativeSecurity::Off] {
+            assert!(
+                refusal(mode, true, failed()).is_some(),
+                "nobody can say that its network is enforced"
+            );
+        }
         assert!(warnings(NativeSecurity::Audit, failed())[0].contains("no program"));
         assert!(warnings(NativeSecurity::Enforce, failed()).is_empty());
         assert!(warnings(NativeSecurity::Off, failed()).is_empty());

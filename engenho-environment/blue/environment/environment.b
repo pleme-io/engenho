@@ -58,10 +58,10 @@ end
 @doc """
 closures_of: What it holds that starts here.
 
-    closures_of({"spec" => {"holds" => {"closures" => [{"name" => "a"}]}}}) #=> [{"name" => "a"}]
+    closures_of({"spec" => {"contents" => {"closures" => [{"name" => "a"}]}}}) #=> [{"name" => "a"}]
 """
 def closures_of(environment)
-  field(field(spec_of(environment), "holds", {}), "closures", [])
+  field(field(spec_of(environment), "contents", {}), "closures", [])
 end
 
 def marks_of(environment)
@@ -150,19 +150,19 @@ unmet: What was asked for that this maker can not give, or nil. It is said befor
 """
 def unmet(environment)
   spec = spec_of(environment)
-  holds = field(spec, "holds", {})
+  contents = field(spec, "contents", {})
   place = field(spec, "place", "namespace")
   if place != "namespace"
     "this maker has no hands for a #{place} yet"
   elsif field(spec, "airgap", false)
     "this maker can not close an airgap yet"
-  elsif length(field(spec, "reaches", [])) != 0
+  elsif length(field(spec, "egress", [])) != 0
     "this maker can not hold an environment to what it may reach yet"
   elsif field(spec, "seed", "nothing") != "nothing"
     "this maker can not begin with #{field(spec, "seed", "")} data yet"
-  elsif length(field(holds, "charts", [])) != 0
+  elsif length(field(contents, "charts", [])) != 0
     "this maker can not start charts yet"
-  elsif field(holds, "engenho", false)
+  elsif field(contents, "engenho", false)
     "a system of its own needs a machine, not a namespace"
   end
 end
@@ -484,18 +484,18 @@ end
 @doc """
 asked: All a person may write. What is left out is filled in by the server, so the shortest declaration is a name and what it holds.
 
-    asked["required"] #=> ["holds"]
+    asked["required"] #=> ["contents"]
 """
 def asked()
   record_of(
-    ["holds"],
+    ["contents"],
     {
       "place" => one_of(
         %w[namespace machine cloud],
         "namespace",
         "Where it stands."
       ),
-      "holds" => {
+      "contents" => {
         "type" => "object",
         "minProperties" => 1,
         "description" => "What is in it.",
@@ -533,7 +533,7 @@ def asked()
           "hours" => most_of("How long it may stand.")
         }
       },
-      "reaches" => list_of(
+      "egress" => list_of(
         text("A name or an address outside."),
         64,
         "What outside it may call. Nothing, unless it is said."
@@ -546,7 +546,7 @@ def asked()
       "whenDisturbed" => one_of(
         %w[tell stop remove],
         "tell",
-        "What follows when the gap was disturbed."
+        "What follows when the airgap was disturbed."
       )
     }
   )
@@ -655,7 +655,7 @@ def definition(_facts)
 end
 
 test "the shortest declaration needs only what it holds"
-  assert asked["required"] == ["holds"]
+  assert asked["required"] == ["contents"]
 end
 
 test "nothing is made for an environment that asks for what is not built"

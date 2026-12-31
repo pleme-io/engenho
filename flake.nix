@@ -382,19 +382,28 @@
             workloadStopSeconds = if runtime.workloadStopSeconds == null then 15 else runtime.workloadStopSeconds;
             cri = runtime.kubeletBackend == "cri"
               || lib.any (c: c.backend == "cri") (if runtime.runtimeClasses == null then [ ] else runtime.runtimeClasses);
+            bridged = cfg.config.networking.cniConfig != null || cfg.config.networking.podLink == "cni";
+            ownNetwork = cfg.config.networking.nativePods == "own";
+            listenAddr = if runtime.listenAddr == null then "127.0.0.1:6443" else runtime.listenAddr;
             killMode = if outlive then "process" else "control-group";
             serviceConfig = config.systemd.services.engenho-daemon.serviceConfig;
           in
           lib.mkIf (cfg.daemon.enable or false) {
-            systemd.services.engenho-daemon.path = lib.mkIf (cfg.config.networking.datapathMode != "compute_only") [ pkgs.iptables ];
+            systemd.services.engenho-daemon.path = lib.mkIf (cfg.config.networking.datapathMode != "compute_only" || ownNetwork || cfg.config.networking.policy == "enforce") [ pkgs.iptables ];
+            # A directory that is removed takes with it what covers it in a pod.
+            systemd.services.nscd.serviceConfig.RuntimeDirectoryPreserve = lib.mkIf config.services.nscd.enable "yes";
+            networking.firewall.interfaces."epod+" = lib.mkIf ownNetwork {
+              allowedTCPPorts = [ 53 (lib.toInt (lib.last (lib.splitString ":" listenAddr))) ];
+              allowedUDPPorts = [ 53 ];
+            };
             networking.firewall.interfaces.engenho0 = lib.mkIf (cfg.config.networking.cniConfig != null) {
               allowedTCPPorts = [ 53 ];
               allowedUDPPorts = [ 53 ];
             };
             # An answer from one pod to another on this machine passes the rules
             # that gave the Service its address.
-            boot.kernelModules = lib.mkIf (cfg.config.networking.cniConfig != null) [ "br_netfilter" ];
-            boot.kernel.sysctl = lib.mkIf (cfg.config.networking.cniConfig != null) {
+            boot.kernelModules = lib.mkIf bridged [ "br_netfilter" ];
+            boot.kernel.sysctl = lib.mkIf bridged {
               "net.bridge.bridge-nf-call-iptables" = 1;
               "net.bridge.bridge-nf-call-ip6tables" = 1;
             };
@@ -679,6 +688,39 @@
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
+          };
+          a-pod-has-a-network-of-its-own = import ./nix/tests/a-pod-has-a-network-of-its-own.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
+          a-pod-has-a-network-of-its-own-beside-others = import ./nix/tests/a-pod-has-a-network-of-its-own.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            inside = "containers";
+          };
+          a-plugin-of-the-machine-links-a-pod = import ./nix/tests/a-plugin-of-the-machine-links-a-pod.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
+          a-plugin-of-the-machine-links-a-pod-beside-others = import ./nix/tests/a-plugin-of-the-machine-links-a-pod.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            inside = "containers";
+          };
+          what-a-network-policy-forbids-does-not-pass = import ./nix/tests/what-a-network-policy-forbids-does-not-pass.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
+          what-a-network-policy-forbids-does-not-pass-beside-others = import ./nix/tests/what-a-network-policy-forbids-does-not-pass.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            inside = "containers";
           };
           the-first-engenho-starts-with-nothing-else-running = import ./nix/tests/the-first-engenho-starts-with-nothing-else-running.nix {
             pkgs = pkgsFor system;

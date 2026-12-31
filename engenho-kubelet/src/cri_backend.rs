@@ -39,7 +39,7 @@ use crate::backend::{
 };
 use crate::cri::{Endpoint, RunState, v1};
 use crate::error::KubeletError;
-use crate::pod_sandbox::{PodDnsConfig, SystemNames};
+use crate::pod_sandbox::{SystemNames, resolver_of};
 
 /// Where CRI runtimes are told to write container logs, and where this
 /// backend reads them back from.
@@ -355,6 +355,35 @@ fn adoptable(containers: &[v1::Container]) -> Option<&v1::Container> {
         .find(|c| c.state == v1::ContainerState::ContainerRunning as i32)
 }
 
+/// What a pod's sandboxes in the runtime say to do next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SandboxPlan {
+    /// The newest ready sandbox serves the pod.
+    Reuse(String),
+    /// No sandbox is ready: run one under `attempt`, after the dead ones go.
+    /// The runtime reserves a sandbox's name, its attempt included, for as
+    /// long as it lists it, so a used attempt is never asked for again.
+    Run { attempt: u32, dead: Vec<String> },
+}
+
+fn sandbox_plan(sandboxes: &[v1::PodSandbox]) -> SandboxPlan {
+    let ready = sandboxes
+        .iter()
+        .filter(|s| s.state == v1::PodSandboxState::SandboxReady as i32)
+        .max_by_key(|s| s.created_at);
+    if let Some(s) = ready {
+        return SandboxPlan::Reuse(s.id.clone());
+    }
+    SandboxPlan::Run {
+        attempt: sandboxes
+            .iter()
+            .map(|s| s.metadata.as_ref().map_or(0, |m| m.attempt))
+            .max()
+            .map_or(0, |last| last.saturating_add(1)),
+        dead: sandboxes.iter().map(|s| s.id.clone()).collect(),
+    }
+}
+
 /// The sandboxes this backend made whose pod is not among `bound_pods`: what
 /// a restarted kubelet releases.
 fn unclaimed<'a>(
@@ -506,34 +535,52 @@ impl CriBackend {
             )));
         }
         let key = PodKey::of(&spec.pod);
-        if let Some(sandbox) = self.sandboxes.lock().await.get(&key) {
-            return Ok((key, sandbox.clone()));
-        }
         let host_resolv = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
-        let cfg = sandbox_config(&key, spec, &host_resolv, self.names.as_ref());
+        let mut cfg = sandbox_config(&key, spec, &host_resolv, self.names.as_ref());
         let mut rt = self.runtime().await?;
-        let ready = rt
+        let found = rt
             .list_pod_sandbox(v1::ListPodSandboxRequest {
                 filter: Some(v1::PodSandboxFilter {
-                    state: Some(v1::PodSandboxStateValue {
-                        state: v1::PodSandboxState::SandboxReady as i32,
-                    }),
-                    label_selector: [(POD_UID_LABEL.to_string(), key.uid.clone())]
-                        .into_iter()
-                        .collect(),
+                    label_selector: [
+                        (POD_UID_LABEL.to_string(), key.uid.clone()),
+                        (MANAGED_LABEL.to_string(), "true".to_string()),
+                    ]
+                    .into_iter()
+                    .collect(),
                     ..Default::default()
                 }),
             })
             .await
             .map_err(|e| KubeletError::Backend(format!("ListPodSandbox: {e}")))?
             .into_inner()
-            .items
-            .into_iter()
-            .next()
-            .map(|s| s.id);
-        let sandbox_id = match ready {
-            Some(id) => id,
-            None => {
+            .items;
+        let sandbox_id = match sandbox_plan(&found) {
+            SandboxPlan::Reuse(id) => {
+                let known = self.sandboxes.lock().await.get(&key).cloned();
+                if let Some(sandbox) = known.filter(|s| s.id == id) {
+                    return Ok((key, sandbox));
+                }
+                id
+            }
+            SandboxPlan::Run { attempt, dead } => {
+                for id in dead {
+                    rt.stop_pod_sandbox(v1::StopPodSandboxRequest {
+                        pod_sandbox_id: id.clone(),
+                    })
+                    .await
+                    .map_err(|e| KubeletError::Backend(format!("StopPodSandbox {id}: {e}")))?;
+                    if let Err(e) = rt
+                        .remove_pod_sandbox(v1::RemovePodSandboxRequest {
+                            pod_sandbox_id: id.clone(),
+                        })
+                        .await
+                    {
+                        tracing::warn!(sandbox = %id, error = %e, "a dead sandbox was not removed; its pod runs in a new one");
+                    }
+                }
+                if let Some(m) = cfg.metadata.as_mut() {
+                    m.attempt = attempt;
+                }
                 rt.run_pod_sandbox(run_sandbox_request(&cfg, &self.runtime_handler))
                     .await
                     .map_err(|e| KubeletError::Backend(format!("RunPodSandbox: {e}")))?
@@ -965,39 +1012,20 @@ fn namespace_options(c: &crate::backend::Confinement) -> v1::NamespaceOption {
     }
 }
 
-/// The resolver a pod is given, as upstream's kubelet builds it.
-///
-/// `ClusterFirst`, the default, asks `names`, what answers the names of the
-/// system. `Default`, `ClusterFirst` in the network of the node, and any
-/// policy while nothing answers get the node's own: `None` lets the runtime
-/// copy its resolv.conf. A pod's `dnsConfig` is added to either; an option it
-/// names takes the place of one that was there. Under `dnsPolicy: None` it is
-/// the whole resolver.
+/// The resolver a pod is given; `None` lets the runtime copy the node's.
 fn dns_config(
     key: &PodKey,
     spec: &ContainerSpec,
     host_resolv: &str,
     names: Option<&SystemNames>,
 ) -> Option<v1::DnsConfig> {
-    let pod = &spec.sandbox.dns;
-    let node = || PodDnsConfig::from_resolv_conf(host_resolv);
-    let asks_the_system = match spec.sandbox.dns_policy.as_str() {
-        "ClusterFirst" => !spec.confinement.host_network,
-        "ClusterFirstWithHostNet" => true,
-        _ => false,
-    };
-    let mut out = match names.filter(|_| asks_the_system) {
-        Some(names) => names.resolver(&key.namespace, node()),
-        None if spec.sandbox.dns_policy == "None" => PodDnsConfig::default(),
-        None if pod.is_empty() => return None,
-        None => node(),
-    };
-    let word = |option: &str| option.split(':').next().unwrap_or_default().to_owned();
-    let named: Vec<String> = pod.options.iter().map(|option| word(option)).collect();
-    out.options.retain(|option| !named.contains(&word(option)));
-    out.nameservers.extend(pod.nameservers.iter().cloned());
-    out.searches.extend(pod.searches.iter().cloned());
-    out.options.extend(pod.options.iter().cloned());
+    let out = resolver_of(
+        &key.namespace,
+        &spec.sandbox,
+        spec.confinement.host_network,
+        host_resolv,
+        names,
+    )?;
     Some(v1::DnsConfig {
         servers: out.nameservers,
         searches: out.searches,
@@ -2023,6 +2051,52 @@ mod tests {
                 .expect("endpoint")
                 .readoption(),
             crate::backend::Readoption::AdoptsRunning
+        );
+    }
+
+    #[test]
+    fn a_pod_whose_sandbox_died_is_run_in_a_new_one_under_a_name_never_used() {
+        let sb =
+            |id: &str, state: v1::PodSandboxState, attempt: u32, created_at: i64| v1::PodSandbox {
+                id: id.into(),
+                state: state as i32,
+                created_at,
+                metadata: Some(v1::PodSandboxMetadata {
+                    attempt,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+        let dead = v1::PodSandboxState::SandboxNotready;
+        let ready = v1::PodSandboxState::SandboxReady;
+        assert_eq!(
+            sandbox_plan(&[]),
+            SandboxPlan::Run {
+                attempt: 0,
+                dead: vec![]
+            }
+        );
+        assert_eq!(
+            sandbox_plan(&[sb("a", dead, 0, 1)]),
+            SandboxPlan::Run {
+                attempt: 1,
+                dead: vec!["a".into()]
+            }
+        );
+        assert_eq!(
+            sandbox_plan(&[sb("b", dead, 4, 2), sb("a", dead, 0, 1)]),
+            SandboxPlan::Run {
+                attempt: 5,
+                dead: vec!["b".into(), "a".into()]
+            }
+        );
+        assert_eq!(
+            sandbox_plan(&[
+                sb("a", dead, 0, 1),
+                sb("b", ready, 1, 2),
+                sb("c", ready, 2, 3)
+            ]),
+            SandboxPlan::Reuse("c".into())
         );
     }
 

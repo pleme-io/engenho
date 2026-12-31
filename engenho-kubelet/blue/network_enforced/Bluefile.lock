@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "bluefile_b3": "b3:395a806e96014c4ac0fc6dfec36d2ec884f3a4a01efa876dec4bd97e05385a49",
+  "manifest": {
+    "schema": 1,
+    "name": "network_enforced",
+    "version": "0.1.0",
+    "needs": {},
+    "when": "anytime",
+    "sources": {},
+    "packages": [],
+    "runs": {},
+    "tools": [],
+    "checks": {},
+    "apps": {},
+    "catalog": null
+  },
+  "sources": {}
+}

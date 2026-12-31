@@ -55,6 +55,14 @@ config:
         fallback_interval_seconds: 30
       consistency:
         default_tier: strong
+      # The network of a pod (docs/NETWORK.md). Each starts where nothing
+      # changes; the other value is beside it.
+      networking:
+        native_pods: host        # own
+        pod_link: engenho        # cni
+        pod_names: system        # none
+        policy: computed         # enforce
+        policy_covers: selected  # all
   discovered:
     podNamespace: true
     podName: true

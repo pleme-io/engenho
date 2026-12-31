@@ -9,12 +9,13 @@
 //!   * [`CiliumNetworkPolicyAdapter`] (renders `CiliumNetworkPolicy` CRD YAML
 //!     into a directory, for a cilium-operator to pick up)
 //!
-//! No backend installs kernel rules itself; an iptables backend is not
-//! written.
+//! These work a rule out and hand it on. What puts the policies into the
+//! kernel of a node is [`crate::policy_walls`].
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::service_router::DatapathInstall;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -100,29 +101,6 @@ engenho_substrate::impl_error_kind! {
     }
 }
 
-/// Whether a backend actually INSTALLS the policy datapath, or only
-/// computes it.
-///
-/// ★ THE SAME SPLIT `DatapathInstall` MAKES FOR kube-proxy, AND FOR THE
-/// SAME REASON. A `NetworkPolicy` that is parsed, selected and tracked but
-/// never installed in a kernel allows every packet it claims to deny. That
-/// is not a partial implementation, it is the opposite of the stated
-/// semantics — and it is the one failure shape where silence is a security
-/// claim rather than a missing feature. Making the distinction a value on
-/// the trait means a caller cannot hold an enforcer without being able to
-/// ask which of the two it got.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PolicyDatapath {
-    /// Rules are computed, selected and observable, but NO packet filter
-    /// is installed anywhere. The fail-safe state on a topology that
-    /// cannot host the filter (engenho on darwin, pods inside a podman
-    /// VM). Traffic is UNRESTRICTED; the policy is a plan, not a control.
-    Computed,
-    /// The backend installed the filter (iptables / eBPF / a Cilium CRD a
-    /// running cilium-operator loads). Traffic is actually restricted.
-    Installed,
-}
-
 /// Pluggable network-policy backend trait.
 #[async_trait]
 pub trait NetworkPolicyEnforcer: Send + Sync {
@@ -131,12 +109,12 @@ pub trait NetworkPolicyEnforcer: Send + Sync {
 
     /// Whether this backend installs the datapath or only computes it.
     ///
-    /// Defaults to [`PolicyDatapath::Installed`] — the kernel backends —
+    /// Defaults to [`DatapathInstall::Installed`] — the kernel backends —
     /// so a NEW backend that forgets to override is claimed to enforce and
     /// will be caught by the honesty test, rather than defaulting to the
     /// permissive answer that nobody notices.
-    fn datapath(&self) -> PolicyDatapath {
-        PolicyDatapath::Installed
+    fn datapath(&self) -> DatapathInstall {
+        DatapathInstall::Installed
     }
 
     /// Install / refresh a rule. Idempotent.
@@ -209,8 +187,8 @@ impl NetworkPolicyEnforcer for FakeNetworkPolicyEnforcer {
 
     /// A test double installs nothing, and neither does the darwin
     /// topology it stands in for.
-    fn datapath(&self) -> PolicyDatapath {
-        PolicyDatapath::Computed
+    fn datapath(&self) -> DatapathInstall {
+        DatapathInstall::Computed
     }
 
     async fn upsert(&self, rule: &NetworkPolicyRule) -> Result<(), NetworkPolicyError> {
@@ -271,12 +249,12 @@ impl CiliumNetworkPolicyAdapter {
 
     /// Render the `CiliumNetworkPolicy` CRD YAML for one rule. Pure.
     ///
-    /// Builds a typed [`engenho_types::egress::CiliumNetworkPolicy`]
+    /// Builds a typed [`engenho_types::emission::CiliumNetworkPolicy`]
     /// + renders it through `serde_norway` (per the ★★ TYPED EMISSION
     /// rule — no `format!()` of YAML syntax).
     #[must_use]
     pub fn render_crd(rule: &NetworkPolicyRule) -> String {
-        use engenho_types::egress::{CiliumDirection, CiliumNetworkPolicy};
+        use engenho_types::emission::{CiliumDirection, CiliumNetworkPolicy};
         let name = rule.policy_id.replace('/', "-");
         let direction = match rule.direction {
             Direction::Ingress => CiliumDirection::Ingress,
@@ -521,8 +499,8 @@ impl NetworkPolicyEnforcer for ComputedNetworkPolicyEnforcer {
 
     /// Computed, always. This backend has no path to `Installed`, so the
     /// permissive answer cannot be reached by a configuration mistake.
-    fn datapath(&self) -> PolicyDatapath {
-        PolicyDatapath::Computed
+    fn datapath(&self) -> DatapathInstall {
+        DatapathInstall::Computed
     }
 
     async fn upsert(&self, rule: &NetworkPolicyRule) -> Result<(), NetworkPolicyError> {
@@ -545,7 +523,7 @@ mod computed_backend_tests {
     #[tokio::test]
     async fn the_production_computed_backend_tracks_but_never_claims_enforcement() {
         let e = ComputedNetworkPolicyEnforcer::new();
-        assert_eq!(e.datapath(), PolicyDatapath::Computed);
+        assert_eq!(e.datapath(), DatapathInstall::Computed);
         // The operator-facing name must not be the word "fake": that is the
         // whole reason this type is not the test double.
         assert_eq!(e.name(), "computed");

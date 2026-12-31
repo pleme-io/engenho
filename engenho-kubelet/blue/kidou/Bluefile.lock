@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "bluefile_b3": "b3:fc6d27f0e63ef556d08e39d9c11c70beeb7ae1f164a1dab13d7903b2786133c9",
+  "manifest": {
+    "schema": 1,
+    "name": "kidou",
+    "version": "0.1.0",
+    "needs": {
+      "network_enforced": "^0.1.0"
+    },
+    "when": "anytime",
+    "sources": {},
+    "packages": [],
+    "runs": {},
+    "tools": [],
+    "checks": {},
+    "apps": {},
+    "catalog": null
+  },
+  "sources": {}
+}

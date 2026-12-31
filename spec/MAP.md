@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 119 | 117 | 6 | 2 |
+| 126 | 113 | 5 | 2 |
 
 ```mermaid
 flowchart LR
@@ -25,6 +25,7 @@ flowchart LR
 - not seen is its own answer, never read as healthy, absent or zero
 - every byte has a class, and every class has a way back
 - a thing has one writer, and the writer stands outside it
+- what engenho can do is a setting that a chart can turn; a new one starts where nothing changes
 
 ## The plan
 
@@ -33,9 +34,9 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 |  | wave | owes | gives | tried on | what you see at the end |
 |---|---|---|---|---|---|
 | ⚪ | raise | 0 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
-| ⚪ | close | 5 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
+| ⚪ | close | 1 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
 | ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
-| ⚪ | airgap | 9 | an environment is closed, proven closed, and told when it is not | the same builder | the gap is opened on purpose in every way we know, and each one is told |
+| ⚪ | airgap | 9 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
 | ⚪ | rehearse | 11 | the whole way to a cloud and back, on the simulated one | the simulated cloud | every step is cut once, and the cloud is empty after each |
 | ⚪ | store | 9 | a store that is judged by others, holds more than memory, and comes back | engenhos in virtual machines | a judge we did not write finds nothing lost, and a system is made again from git and one key |
 | ⚪ | bus | 23 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
@@ -86,7 +87,60 @@ Each has one meaning. An object is what is true, a hold is who may change it, a 
 | edge | what a system declares about who and what may be in it | none | boundary |
 | duty | work that is held, so it is done by as many as it needs and no more | leader election | role |
 | environment | something whole that is raised from one declaration, used, and taken down | none | sandbox |
-| airgap | no road between an environment and the outside, proven before it is used and tried for as long as it lives | none |  |
+| road | a way a packet or a question for a name can take between the inside and the outside; it is open or shut | what a NetworkPolicy allows |  |
+| gap | a time in which a service does not answer; never an airgap | downtime |  |
+| airgap | no road between an environment and the outside, proven before it is used and tried for as long as it lives; its parts are roads, open or shut | NetworkPolicy, with nothing that proves it | open gap, gap opened, gap that opened, gap was opened, disturbed gap, gap is disturbed, gap holds |
+
+## Where our words end
+
+A word has one meaning inside an edge. What crosses it is translated in one named place.
+
+| from outside | theirs wins | held side by side in |
+|---|---|---|
+| Kubernetes | always, for a kind, a field or a state somebody else reads | the column `kubernetes` of the glossary |
+| a contract of the world: CNI, CSI, CRI, OCI, etcd | inside the crate that speaks it, and no further | that crate |
+| a vendor whose files engenho writes, such as Cilium, Traefik or nginx | in the file, never in the type that asks for it | `engenho-types/src/emission.rs` |
+| whoever runs on engenho | never: what they call a thing is theirs, like the name one system gives another | their own repository |
+
+| one word in two parts | means in both |
+|---|---|
+| cloud | somebody else's machines, asked for over their API |
+| ends | where the life of a thing stops, as a state or as a time |
+| faces | what others see of engenho: an API, or the kinds written in it |
+| hands | what does the work, where the brain only decides |
+| inception | how the first system starts from nothing |
+| machine | one computer that can be started and ended, real or virtual |
+| name | what a thing is called |
+| record | what was seen, chained by hash and signed |
+
+| types with the same cases | stand | because |
+|---|---|---|
+| AdmissionWebhooks, Asks, HolderCheck, NativeSecurity, TokenHolders | 🔴 one name owed | how hard a rule is held: off, audit, enforce |
+| CaBound, CaFact, CertFact, FileFact | 🔴 one name owed | what was found on disk: there, not there, not readable |
+| FakeIngressEvent, FakeNpEvent, FakeRouterEvent | 🔴 one name owed | what a backend in a test was told |
+| HttpMethod, HttpMethod | 🔴 one name owed | an HTTP method |
+| Verb, Verb | 🔴 one name owed | what is done to an object over the API |
+| Subresource, Subresource | 🔴 one name owed | a subresource of the API |
+| CrdScope, Scope | 🔴 one name owed | whether a kind lives in a namespace |
+| CiliumDirection, Direction | 🔴 one name owed | into a pod or out of it |
+| BindSource, BoundSource | 🔴 one name owed | what a mount is made from |
+| TaskStop, TaskStop | 🔴 one name owed | how a task of ours ended |
+| ConsistencyTier, ConsistencyTierKind | ✅ setting | how a write travels |
+| NewestReads, NewestReads | ✅ setting | who answers for the newest |
+| FailureReasons, HealthReasons | ✅ setting | whether a reason is told |
+| BatchProtobuf, BatchProtobuf | ✅ setting | whether it is served |
+| CustomResourceSchema, Enforcement | ✅ setting | how a schema is held |
+| StoreShape, StoreShape | ✅ setting | how the store lies on disk |
+| KeptClass, LightClass | ✅ setting | what is written lightly |
+| NativeWorkloads, WorkloadLifetime | ✅ setting | whether a pod outlives us |
+| DeletionGeneration, DeletionGeneration | ✅ setting | what a deletion counts |
+| Collects, OwnerCollection | ✅ setting | whose orphans are collected |
+| Patch, PatchBody, PatchType | ✅ apart | a patch, its body and its media type |
+| Endpoint, Peer | ✅ apart | where one calls, and who is calling |
+| IngressError, RouterError | ✅ apart | two backends that can refuse |
+| FailureClass, RetryClass | ✅ apart | why it failed, and what follows |
+| ChangeKind, TxnOp | ✅ apart | what happened, and what is asked |
+| Verificacao, VerificacaoKind | ✅ apart | a check, and its name alone |
 
 ## Systems
 
@@ -369,7 +423,7 @@ flowchart LR
 |---|---|---|---|
 | maker | the controller starts as a pod on a throwaway engenho | it makes and removes a namespace, and engenho runs without it | ➖ |
 | beside | it raises a whole engenho system in a machine on the same host | the system says who it is, runs a pod, and is gone | ➖ |
-| shut | the same, airgapped, and then the gap is opened on purpose | the alarm is told, and the result stops counting | ➖ |
+| shut | the same, airgapped, and then a road is opened on purpose | the alarm is told, and the result stops counting | ➖ |
 | simulated | the same declaration, in a cloud that loses and repeats answers | every step is stopped once, and the cloud is empty at the end | ➖ |
 | real | the same declaration, in our own account, by a person's word for that run | one engenho on spot says how long it took, and the account is empty after | 🔴 yes |
 
@@ -380,13 +434,13 @@ Only what it holds must be said.
 | part | says | starts as |
 |---|---|---|
 | place | where it stands: a namespace, a machine, or a cloud | a namespace |
-| holds | what is in it: charts, closures, or a bare engenho system | must be said |
+| contents | what is in it: charts, closures, or a bare engenho system | must be said |
 | seed | what it begins with: nothing, made data, or a copy | nothing |
 | ends | when it is taken down, whatever happens | 2h after it was asked for |
 | most | how much it may use and cost | one machine |
-| reaches | what outside it may call, one row each | nothing |
+| egress | what outside it may call, one row each | nothing |
 | airgap | whether being closed is proven and watched, and what is carried in | off |
-| when_disturbed | what follows after a disturbed gap was told: nothing more, stop, or remove | nothing more |
+| when_disturbed | what follows after a disturbed airgap was told: nothing more, stop, or remove | nothing more |
 
 ## Where it stands
 
@@ -422,15 +476,15 @@ stateDiagram-v2
 |---|---|---|
 | wanted | declared; what it needs is known to fit, or it is refused | 1m |
 | making | its ground is made and closed; nothing of its own has started | 30m |
-| proving | the gap is tried, then what it holds starts and says it is ready | 30m |
+| proving | the airgap is tried, then what it holds starts and says it is ready | 30m |
 | ready | in use, and tried again on a beat | its declared time |
-| disturbed | the gap opened or nobody could say it was closed; told, and never ready again | its declared time |
+| disturbed | a road was open or nobody could say it was shut; told, and never ready again | its declared time |
 | removing | all it made is ended, then looked for | 30m, then a person is told and it goes on |
 | gone | nothing with its mark was found; what it proved is kept | for good |
 
 ## The airgap
 
-Off until it is asked for. The first part keeps the gap; the others are how we know.
+Off until it is asked for. The first part keeps it; the others are how we know.
 
 | part | does | catches |
 |---|---|---|
@@ -450,7 +504,7 @@ Off until it is asked for. The first part keeps the gap; the others are how we k
 | inward | each address inside, asked from outside | 🔒 not answer |
 
 - a try proves the roads that were tried, at the time they were tried; between two tries the number of the rules is what is trusted
-- whoever holds the host holds the gap: a host that lies about its rules is found only by a try from another machine
+- whoever holds the host holds the airgap: a host that lies about its rules is found only by a try from another machine
 - it is about networks; what leaves by timing, by a shared processor or by a person is not seen
 - a simulated cloud says our steps are right; only a real one says the cloud does what we believe
 
@@ -467,7 +521,7 @@ Seen, never asked.
 | made | each thing that was made for it: its kind, its name there, and whether it was seen since |
 | looked | once it is being removed: the mark it looked for, in which kinds, and how many are left |
 | enter | how to reach it, by reference; never a key |
-| gap | off, or the last good try, the number of the rules then, and the roads tried |
+| airgap | off, or the last good try, the number of the rules then, and the roads tried |
 | disturbed | the first road that was open, from which side, and when |
 | record | the hash of the last row of its record |
 | counts | whether what was tried in it may be believed, and why not |
@@ -519,7 +573,7 @@ Each is a test.
 | a second interface is put into a pod or a machine | it is told, by the road it opens |
 | a name outside is asked for | no answer, and no question leaves |
 | the network inside is dead | the tries prove nothing, and it is not ready |
-| the watcher is stopped | it is told like an open gap |
+| the watcher is stopped | it is told like an open road |
 | a file is carried in with another hash | it does not enter, and nothing starts |
 | a row of the record is changed or left out | the check without us says which |
 | a road is opened before the first program starts | the program does not start |
@@ -550,7 +604,7 @@ What is there, and what the plan adds.
 | a machine | tests that start a whole engenho in a machine with no network card | the same machine raised by a pod, from an image, with an end |
 | ground in a cloud | pangea-operator applies declared infrastructure and refuses to delete what nobody asked to | the declared ground of one environment, and its limit |
 | buying a machine | nothing | the cloud's verbs, first over the simulated one |
-| the alarm | events, conditions and numbers that any watcher reads | one number for each environment that says its gap holds, and an alarm on its absence too |
+| the alarm | events, conditions and numbers that any watcher reads | one number for each environment that says its airgap holds, and an alarm on its absence too |
 | the record | BLAKE3 chains and ed25519 signatures, used by the store | the rows of `record`, and a check that runs without us |
 
 ## Inception
@@ -587,7 +641,7 @@ flowchart TD
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
-  close["close · 4<br/>a pod reaches what it declared and nothing else"]
+  close["close · 0<br/>a pod reaches what it declared and nothing else"]
   environment["environment · 11<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
   leave["leave · 0<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
@@ -598,7 +652,6 @@ flowchart TD
   reshape["reshape · 8<br/>a system is split, joined to another or redrawn while it serves"]
   split["split · 4<br/>one system writes faster than one log allows"]
   etcd_face["etcd_face · 1<br/>someone else's control plane keeps its state here"]
-  close --> environment
   boot --> environment
   breathe --> abroad
   environment --> abroad
@@ -677,10 +730,6 @@ flowchart TD
 
 ### close: a pod reaches what it declared and nothing else
 
-- ⚪ **a pod has a network of its own**. A pod that may reach out has its own interface and address; today it shares the host's.
-- ⚪ **what a network policy forbids does not pass**. The rules are in the kernel before the pod's first program runs, and a packet is what says so.
-- ⚪ **a pod with no way out cannot ask for a name outside either**. A name is a way out: what is asked reaches whoever answers.
-- ⚪ **a pod that asks to be closed does not start where it cannot be**. A host with nothing to enforce with says so today and runs the pod; one that asks for more than that is refused.
 
 ### environment: one declaration raises a whole environment, closed if it asks, and leaves nothing behind
 
@@ -688,11 +737,11 @@ flowchart TD
 - ⚪ **a whole system stands in a machine of its own and proves itself**. A bare engenho starts from the image, says who it is, runs a pod, and is taken down.
 - ⚪ **an airgap is off until it is asked for and then closed before anything starts**. Turned on by the declaration alone; the road out is never made, so there is nothing to shut.
 - ⚪ **nothing starts behind an airgap until the closing is proven**. A pod's first program waits until every road was tried from where it stands.
-- ⚪ **a try that could not have succeeded proves nothing**. Something inside must answer first, and each try is shown to succeed where the gap was left open.
+- ⚪ **a try that could not have succeeded proves nothing**. Something inside must answer first, and each try is shown to succeed where the road was left open.
 - ⚪ **an airgap is tried from inside and outside for as long as it lives**. The rules in place are read against the declared ones, and the roads are tried again on a beat.
-- ⚪ **a gap that opened and shut between two tries is told**. The rules have a number that rises when they change, and a try reads it too.
-- ⚪ **a disturbed airgap is told and what was tried in it stops counting**. The alarm names the road, the side and the time. It is never ready again, even if the gap closes.
-- ⚪ **a watcher that falls silent is told like a gap that opened**. No answer is not a closed gap.
+- ⚪ **a road that opened and shut between two tries is told**. The rules have a number that rises when they change, and a try reads it too.
+- ⚪ **a disturbed airgap is told and what was tried in it stops counting**. The alarm names the road, the side and the time. It is never ready again, even if the road is shut again.
+- ⚪ **a watcher that falls silent is told like a road that opened**. No answer is not a shut road.
 - ⚪ **what crosses an airgap is carried by hash and named in the declaration**. Closures and data come in as files with a hash; only results go out, and each is listed.
 - ⚪ **the proof of an airgap can be checked by someone who was not there**. What was declared, tried and seen is one signed chain; a row that was changed or left out shows.
 
@@ -797,7 +846,6 @@ Read from the code. When the code changes, the check says so.
 | the whole state is written to disk again and again | `engenho-store/src/fjall_store.rs` | one change writes one change to disk |
 | the whole state is held in memory | `engenho-store/src/state.rs` | what is stored may be larger than memory |
 | the etcd door refuses every write | `engenho-etcd/src/server.rs` | a kube apiserver we did not write runs on engenho |
-| a network policy is worked out and never enforced | `engenho-controllers/src/network_policy.rs` | what a network policy forbids does not pass |
 
 ## Decided
 
@@ -819,7 +867,7 @@ By the operator, newest last.
 - this spec is about the engenho system; the clusters that run today are not weighed in it
 - a tie between systems is negotiated and proven once, then proven again and watched for as long as it lasts; by default it wears away
 - a cloud is first tried from an engenho that already runs: a controller on it raises whole environments, with its decisions in blue and our own Rust under them
-- an environment may be airgapped by its declaration: closed, proven closed, and an alarm when the gap is ever disturbed
+- an environment may be airgapped by its declaration: closed, proven closed, and an alarm when that is ever disturbed
 - what environments are is written in this spec before any of it is built
 
 ## For the operator
@@ -829,7 +877,7 @@ Built as written until answered.
 | ❓ | built as | against |
 |---|---|---|
 | what does the first environment hold | a bare engenho system in a machine on the same host, since that is what is tried in a cloud next | an app in a namespace is quicker, but tries no inception |
-| what follows when a gap is disturbed | it is told, nothing in it counts any more, and it is left standing to be looked at | stopping or removing it at once is safer, and loses what would explain it |
+| what follows when an airgap is disturbed | it is told, nothing in it counts any more, and it is left standing to be looked at | stopping or removing it at once is safer, and loses what would explain it |
 
 ## Rings
 
@@ -953,6 +1001,18 @@ Declared in git, held in memory. Each names everything a change is felt in.
 | pace | how many machines may change at once | 1, then a tenth | drift, notice, idle, leaving |
 | patience | how long a pod waits before a dearer source that is on | 2m | waiting, asked |
 
+## The network of a pod, as settings
+
+Every one starts as what a node does today.
+
+| setting | says | may be | starts as | never |
+|---|---|---|---|---|
+| native_pods | whether a native pod stands in the network of its host or has its own | host, own | host | own without a range of addresses for the node: the pod is refused and told why |
+| policy | what is done with the rules a network policy asks for | computed, enforce | computed | enforce where the kernel does not take the rules: the pods they are for do not start |
+| policy_covers | which pods the rules hold | selected, all | selected | a pod nobody selected shut by surprise: `all` is said, never assumed |
+| pod_names | who answers a pod with a network of its own when it asks for a name | system, none | system | an answer that leaves by a road the pod does not have |
+| pod_link | who makes the interface of a native pod | engenho, cni | engenho | cni without a file that says how: the pod is refused and told why |
+
 ## Laws of growing
 
 In the order they win.
@@ -1017,6 +1077,7 @@ Each is held by a test of the same name.
 | truth | What is asked and what is seen differ inside one object, and a node's lease differs from a leader's. A status that cannot be seen again is told apart from one that can. |
 | truth | The quorum commits a ceiling, numbers under it are given from memory, and a new leader starts above it. |
 | truth | A job that finished, a volume that was bound, an outside id; and a status that allows an act, such as a disruption budget. |
+| truth | Its address, its kubelet port and its size are said when it starts and not again. Lost, they cut its pods off from the others. |
 | truth | The number was safe, but its memory holds what the store no longer does. |
 | truth | A node's lease is light. A leader's lease is a decision, and is kept. |
 | truth | It has not heard yet, which is not the same as silence. |
@@ -1036,6 +1097,12 @@ Each is held by a test of the same name.
 | judgement | One copy of each cluster loop acts at a time. |
 | judgement | A pod no node can take says so, in the condition a scaler reads. |
 | judgement | A cordoned node takes no new pod, and the reason is the true one. |
+| judgement | A node that holds no network policy says so and runs the pod. One that carries `kakoi.pleme.io/network` starts only where its network is enforced, whatever the node enforces otherwise. |
+| hands | Where `networking.native_pods` is `own`, a native pod has an interface, ports and an address of its own, out of its node's range, and keeps them while engenho starts again. The setting starts as `host`. |
+| hands | Where `networking.policy` is `enforce`, the rules of a pod with a network of its own are in the kernel before its first program runs, and follow the policies, pods and namespaces afterwards. The setting starts as `computed`, and then the policy says that nothing holds it. |
+| truth | A name is a way out: what is asked reaches whoever answers. A pod that may send only to the system is refused every name that is not the system's, and a pod whose network is not its machine's does not see the machine's own name sockets. |
+| truth | Where the setting says so, the CNI plugins that the machine's own file names make the interface of a native pod and give its address, and the same plugins take it away. Without such a file the pod does not start and says why. |
+| truth | The settings, the option of the module, the value of the chart and the spec are compared, name by name. |
 | judgement | What a pod needs is read from its image, never written by hand. |
 | judgement | A silent node is told as unknown, once, where everyone can see it. |
 | faces | A disruption budget stops an eviction and is named in the refusal. |

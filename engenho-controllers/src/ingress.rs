@@ -45,7 +45,7 @@ pub struct IngressRoute {
     /// Backend service port.
     pub backend_port: u16,
     /// Optional TLS secret name. None = HTTP-only.
-    pub tls_secret: Option<String>,
+    pub tls_secret_name: Option<String>,
 }
 
 /// K8s Ingress pathType enum.
@@ -230,12 +230,12 @@ impl TraefikIngressBackend {
     ///
     /// The Traefik match expression is domain logic (path-type →
     /// `Path`/`PathPrefix`); the YAML document itself is built as a
-    /// typed [`engenho_types::egress::TraefikIngressRoute`] + rendered
+    /// typed [`engenho_types::emission::TraefikIngressRoute`] + rendered
     /// through `serde_norway` (★★ TYPED EMISSION — no `format!()` of
     /// YAML syntax).
     #[must_use]
     pub fn render_crd(route: &IngressRoute) -> String {
-        use engenho_types::egress::TraefikIngressRoute;
+        use engenho_types::emission::TraefikIngressRoute;
         let match_rule = match route.path_type {
             PathType::Exact => format!("Host(`{}`) && Path(`{}`)", route.host, route.path),
             PathType::Prefix | PathType::ImplementationSpecific => {
@@ -247,7 +247,7 @@ impl TraefikIngressBackend {
             match_rule,
             route.backend_service.clone(),
             route.backend_port,
-            route.tls_secret.clone(),
+            route.tls_secret_name.clone(),
         )
         .to_yaml()
     }
@@ -309,7 +309,7 @@ impl IngressBackend for TraefikIngressBackend {
             path_type: PathType::Prefix,
             backend_service: String::new(),
             backend_port: 0,
-            tls_secret: None,
+            tls_secret_name: None,
         };
         let file = self.output_dir.join(Self::route_filename(&proxy));
         let _ = std::fs::remove_file(&file); // tolerate already-gone
@@ -355,15 +355,15 @@ impl NginxIngressBackend {
 
     /// Render the nginx server-block snippet for one route. Pure.
     ///
-    /// Builds a typed [`engenho_types::egress::NginxServerBlock`] +
+    /// Builds a typed [`engenho_types::emission::NginxServerBlock`] +
     /// renders it through the block's `Display` chokepoint (★★ TYPED
     /// EMISSION — no `format!()` of nginx syntax: the matcher and the
     /// upstream are typed values). The `listen` / `location` matcher
     /// choices are domain logic.
     #[must_use]
     pub fn render_server_block(route: &IngressRoute) -> String {
-        use engenho_types::egress::{NginxLocation, NginxServerBlock, NginxUpstream};
-        let listen = if route.tls_secret.is_some() {
+        use engenho_types::emission::{NginxLocation, NginxServerBlock, NginxUpstream};
+        let listen = if route.tls_secret_name.is_some() {
             "443 ssl"
         } else {
             "80"
@@ -377,7 +377,7 @@ impl NginxIngressBackend {
         NginxServerBlock {
             listen: listen.to_string(),
             server_name: route.host.clone(),
-            tls_secret: route.tls_secret.clone(),
+            tls_secret_name: route.tls_secret_name.clone(),
             location,
             proxy_pass: NginxUpstream {
                 host: route.backend_service.clone(),
@@ -430,7 +430,7 @@ impl IngressBackend for NginxIngressBackend {
             path_type: PathType::Prefix,
             backend_service: String::new(),
             backend_port: 0,
-            tls_secret: None,
+            tls_secret_name: None,
         };
         let file = self.output_dir.join(Self::route_filename(&proxy));
         let _ = std::fs::remove_file(&file);
@@ -556,7 +556,7 @@ impl IngressController {
                     path_type,
                     backend_service: service_name,
                     backend_port: service_port,
-                    tls_secret: tls,
+                    tls_secret_name: tls,
                 });
             }
         }
@@ -643,7 +643,7 @@ mod tests {
             path_type: PathType::Prefix,
             backend_service: "podinfo".into(),
             backend_port: 80,
-            tls_secret: None,
+            tls_secret_name: None,
         }
     }
 
@@ -720,7 +720,7 @@ mod tests {
     #[test]
     fn nginx_render_with_tls_uses_listen_443_and_ssl_block() {
         let mut r = sample_route();
-        r.tls_secret = Some("podinfo-tls".into());
+        r.tls_secret_name = Some("podinfo-tls".into());
         let snippet = NginxIngressBackend::render_server_block(&r);
         assert!(snippet.contains("listen 443 ssl;"));
         assert!(snippet.contains("ssl_certificate     /etc/nginx/tls/podinfo-tls.crt;"));
@@ -785,7 +785,7 @@ mod tests {
     #[test]
     fn traefik_render_crd_with_tls_uses_websecure() {
         let mut r = sample_route();
-        r.tls_secret = Some("podinfo-tls".into());
+        r.tls_secret_name = Some("podinfo-tls".into());
         let yaml = TraefikIngressBackend::render_crd(&r);
         assert!(yaml.contains("- websecure"));
         assert!(yaml.contains("secretName: podinfo-tls"));
@@ -868,7 +868,7 @@ mod tests {
         assert_eq!(routes[0].host, "x.example.com");
         assert_eq!(routes[0].backend_service, "x");
         assert_eq!(routes[0].backend_port, 80);
-        assert!(routes[0].tls_secret.is_none());
+        assert!(routes[0].tls_secret_name.is_none());
     }
 
     #[test]
@@ -891,7 +891,7 @@ mod tests {
             }
         });
         let routes = IngressController::extract_routes("default/x", &ingress);
-        assert_eq!(routes[0].tls_secret.as_deref(), Some("x-tls"));
+        assert_eq!(routes[0].tls_secret_name.as_deref(), Some("x-tls"));
     }
 
     #[test]

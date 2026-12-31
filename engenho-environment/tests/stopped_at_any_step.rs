@@ -135,7 +135,7 @@ async fn live(rules: &Rules, writes: usize) -> Life {
     let api = MockKubeClient::new();
     api.insert(Thing::<Environment>::from(json!({
         "metadata": { "name": "try", "uid": "u-1", "creationTimestamp": "2026-12-29T12:00:00Z" },
-        "spec": { "ends": "1h", "holds": { "closures": [
+        "spec": { "ends": "1h", "contents": { "closures": [
             { "name": "web", "path": "/nix/store/x-web" },
             { "name": "db", "path": "/nix/store/x-db" }
         ] } }

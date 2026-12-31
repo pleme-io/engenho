@@ -6,6 +6,8 @@ Rust hands each word the facts as JSON text and applies the JSON verdict; no wor
     restart_delay_ms(2) #=> 800
 """
 
+use("network_enforced", [:reason])
+
 @doc """
 access_annotation: The pod annotation that carries the service's rendered access declaration, as JSON.
 
@@ -358,6 +360,18 @@ def refusal_of(component, access, app)
 end
 
 @doc """
+open_reason: What this component may reach, or nil where it is granted no peer and no port.
+
+    open_reason({effects: ["clock"], listen: [], egress: []}) #=> nil
+    open_reason({effects: ["network"], listen: [80], egress: []}) #=> "its access lets it use the network"
+"""
+def open_reason(access)
+  if network_of(access) != {"bind" => [], "connect" => []}
+    "its access lets it use the network"
+  end
+end
+
+@doc """
 admit: The verdict for one container of a wasm pod: the component to load, its grant, its limits, the port a proxy component is served on and what was withheld, or the reason it is refused.
 
     json_read(admit(json_stringify({"image" => "docker.io/x:1"}))).component #=> nil
@@ -366,7 +380,12 @@ def admit(facts_text)
   facts = json_read(facts_text)
   component = component_of(facts)
   access = access_of(facts)
-  refused = refusal_of(component, access, app_of(facts))
+  untrue = refusal_of(component, access, app_of(facts))
+  refused = if untrue != nil
+    untrue
+  else
+    reason(field(facts, "network", nil), open_reason(access))
+  end
   if refused.nil?
     json_stringify(
       {

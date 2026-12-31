@@ -194,12 +194,19 @@ impl Names {
 }
 
 /// Which addresses pods get.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct PodAddresses {
     /// What every node's range is cut from; none, and no node has one.
     pub(crate) all: Option<engenho_cni::Cidr>,
     pub(crate) node_prefix: u8,
     pub(crate) cni_config: Option<PathBuf>,
+    pub(crate) native: engenho_config::NativePods,
+    pub(crate) by_plugins: bool,
+    pub(crate) plugins: Vec<PathBuf>,
+    pub(crate) told_names: bool,
+    /// This node's own, told by what watches the nodes.
+    pub(crate) own: engenho_controllers::pod_network::OwnRange,
+    pub(crate) walls: std::sync::Arc<engenho_controllers::policy_walls::PolicyWalls>,
 }
 
 impl BootConfig {
@@ -294,6 +301,12 @@ impl BootConfig {
             pod_cidr,
             node_prefix,
             cni_config,
+            native_pods,
+            pod_link,
+            cni_plugins,
+            policy: _,
+            policy_covers: _,
+            pod_names,
             dns,
             dns_listen_addr,
             cluster_domain,
@@ -479,6 +492,12 @@ impl BootConfig {
                 },
                 node_prefix: *node_prefix,
                 cni_config: cni_config.clone(),
+                native: *native_pods,
+                by_plugins: *pod_link == engenho_config::PodLinkMaker::Cni,
+                plugins: cni_plugins.clone(),
+                told_names: *pod_names == engenho_config::PodNames::System,
+                own: engenho_controllers::pod_network::OwnRange::default(),
+                walls: walls(networking, node_name),
             },
             names: match dns {
                 engenho_config::DnsMode::On => true,
@@ -503,6 +522,38 @@ impl BootConfig {
     pub(crate) fn windows(&self, scheduler_fallback: Duration) -> Windows {
         Windows::new(self.fallback, self.debounce, scheduler_fallback)
     }
+}
+
+/// What holds this node's pods to the network policies.
+fn walls(
+    networking: &NetworkingConfig,
+    node_name: &str,
+) -> std::sync::Arc<engenho_controllers::policy_walls::PolicyWalls> {
+    use engenho_controllers::policy_walls::{Holds, KernelFilter, PolicyWalls};
+
+    let range = match networking.policy {
+        engenho_config::PolicyMode::Computed => None,
+        engenho_config::PolicyMode::Enforce => engenho_cni::Cidr::parse(&networking.pod_cidr).ok(),
+    };
+    let every = networking.policy_covers == engenho_config::PolicyCovers::All;
+    let names = (networking.dns != engenho_config::DnsMode::Off)
+        .then(|| {
+            networking
+                .dns_listen_addr
+                .parse::<std::net::SocketAddrV4>()
+                .ok()
+        })
+        .flatten()
+        .map(|at| *at.ip());
+    std::sync::Arc::new(PolicyWalls::new(
+        node_name.to_owned(),
+        range.map(|range| Holds {
+            every,
+            range,
+            names,
+        }),
+        std::sync::Arc::new(KernelFilter),
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

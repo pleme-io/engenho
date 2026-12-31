@@ -5,7 +5,9 @@ engenho's spec held against engenho's code, both ways. `blue run spec/check.b` s
 """
 
 use("jisho", [:keys])
+use("junjo", [:sort])
 use("retsu", %i[first flat_map index_of is_empty last size])
+use("ronri", [:any])
 
 use("shiyou", %i[chapters claims layers promises standings])
 
@@ -43,6 +45,8 @@ use(
     walk
   ]
 )
+
+use("shiyou/words", %i[shared twins])
 
 use(
   "tsukiawase",
@@ -245,15 +249,215 @@ def retired_in(all, debts)
   flat_map(
     debts,
     fn(o)
-      told = split(words_of([o[:name], o[:says]]), " ")
+      told = one_spaced(words_of([o[:name], o[:says]]))
       flat_map(
         all,
         fn(w)
           map(
             (old) -> "#{o[:name]}: the word is #{w[:word]}, not #{old}",
-            filter((old) -> member?(old, told), w[:instead_of])
+            filter((old) -> contains?(told, " #{old} "), w[:instead_of])
           )
         end
+      )
+    end
+  )
+end
+
+@doc """
+one_spaced: a text with one space before, after and between its words, so that a phrase is found whole.
+
+    one_spaced("a  gap") #=> " a gap "
+"""
+def one_spaced(text)
+  " #{join(filter((w) -> w != "", split(text, " ")), " ")} "
+end
+
+@doc """
+rows_in: the words that stand alone on a line of a table in the spec, which is where a row begins.
+
+    rows_in("[\n        :road,\n  :a, :b\n") #=> ["road"]
+"""
+def rows_in(text)
+  alone = map((l) -> replace(l, " ", ""), split(text, line_break))
+  map(
+    (l) -> replace(replace(l, ":", ""), ",", ""),
+    filter(
+      fn(l)
+        starts_with?(l, ":") and
+          ends_with?(l, ",") and
+          length(split(l, ",")) == 2
+      end,
+      alone
+    )
+  )
+end
+
+@doc """
+tables_in: the words a part of the spec defines as a table.
+
+    tables_in("def road()\nend") #=> ["road"]
+"""
+def tables_in(text)
+  map(
+    (l) -> replace(replace(l, "def ", ""), "()", ""),
+    filter(
+      (l) -> starts_with?(l, "def ") and ends_with?(l, "()"),
+      split(text, line_break)
+    )
+  )
+end
+
+@doc """
+homonyms: the words one part defines as a table and another uses for a row, when nobody said they mean the same. `parts` are the texts, `known` the words that are said to.
+
+    homonyms(["def road()", "      :road,"], []) #=> ["the word road is a table in one part of the spec and a row in another: say in `shared` what it means in both, or choose another"]
+    homonyms(["def road()", "      :road,"], [:road]) #=> []
+    homonyms(["def road()", ""], [:road]) #=> ["the word road is said to be shared, and it is not"]
+"""
+def homonyms(parts, known)
+  read = map((t) -> {tables: tables_in(t), rows: distinct(rows_in(t))}, parts)
+  met = distinct(
+    flat_map(
+      read,
+      fn(p)
+        filter(
+          fn(w)
+            not member?(w, p[:rows]) and any((q) -> member?(w, q[:rows]), read)
+          end,
+          p[:tables]
+        )
+      end
+    )
+  )
+  said = map(to_s, known)
+  append(
+    map(
+      fn(w)
+        "the word #{w} is a table in one part of the spec and a row in another: say in `shared` what it means in both, or choose another"
+      end,
+      filter((w) -> not member?(w, said), met)
+    ),
+    map(
+      (w) -> "the word #{w} is said to be shared, and it is not",
+      filter((w) -> not member?(w, met), said)
+    )
+  )
+end
+
+def capitals()
+  split("A B C D E F G H I J K L M N O P Q R S T U V W X Y Z", " ")
+end
+
+def up_to(text, marks)
+  reduce((t, m) -> first(split(t, m)), text, marks)
+end
+
+@doc """
+types_in: every type of a Rust text that is one of several cases, with its cases in order of the alphabet.
+
+    types_in("\npub enum Way {\n    In,\n    Out(u8),\n}\n") #=> [{name: "Way", cases: "In Out"}]
+"""
+def types_in(text)
+  map(
+    fn(t)
+      body = first(split(t, join_lines(["", "}"])))
+      cases = filter(
+        fn(l)
+          starts_with?(l, "    ") and
+            any((c) -> starts_with?(l, "    #{c}"), capitals)
+        end,
+        split(body, line_break)
+      )
+      {
+        name: up_to(t, [" ", "{", "<"]),
+        cases: join(
+          sort(
+            map(
+              (l) -> up_to(replace(l, "    ", ""), ["(", " ", ",", "{"]),
+              cases
+            )
+          ),
+          " "
+        )
+      }
+    end,
+    drop(1, split(text, join_lines(["", "pub enum "])))
+  )
+end
+
+def names_by_cases(types)
+  reduce(
+    fn(acc, t)
+      held = if member?(t[:cases], keys(acc))
+        get(acc, t[:cases])
+      else
+        []
+      end
+      assoc(acc, t[:cases], append(held, [t[:name]]))
+    end,
+    {},
+    types
+  )
+end
+
+@doc """
+twinned: the names of types that share all their cases, two cases at least.
+
+    twinned([{name: "A", cases: "X Y"}, {name: "B", cases: "X Y"}, {name: "C", cases: "X"}]) #=> [["A", "B"]]
+"""
+def twinned(types)
+  many = filter((t) -> contains?(t[:cases], " "), types)
+  by = names_by_cases(many)
+  filter((n) -> length(n) > 1, map((c) -> sort(get(by, c)), keys(by)))
+end
+
+@doc """
+unlike: where the types that share their cases and those the spec knows of part.
+
+    unlike([["A", "B"]], []) #=> ["the types A, B have the same cases: give them one name, or say in `twins` why there are two"]
+    unlike([], [["A", "B"]]) #=> ["the types A, B are said to be twins, and they are not: take the row away"]
+"""
+def unlike(found, known)
+  append(
+    map(
+      fn(n)
+        "the types #{join(n, ", ")} have the same cases: give them one name, or say in `twins` why there are two"
+      end,
+      filter((n) -> not member?(n, known), found)
+    ),
+    map(
+      fn(n)
+        "the types #{join(n, ", ")} are said to be twins, and they are not: take the row away"
+      end,
+      filter((n) -> not member?(n, found), known)
+    )
+  )
+end
+
+def spec_parts()
+  map(
+    read_file,
+    filter(
+      (p) -> ends_with?(p, ".b") and not contains?(p, "/words/"),
+      walk_dir(at("spec/shiyou"))
+    )
+  )
+end
+
+def types_of(names)
+  flat_map(
+    names,
+    fn(n)
+      flat_map(
+        filter(
+          fn(p)
+            ends_with?(p, ".rs") and
+              not contains?(p, "/tests/") and
+              not contains?(p, "/generated_v1")
+          end,
+          sources_of(n)
+        ),
+        (p) -> types_in(read_file(p))
       )
     end
   )
@@ -433,6 +637,8 @@ def drift()
       :is,
       keys(standings)
     ),
+    homonyms(spec_parts, map((s) -> s[:word], shared)),
+    unlike(twinned(types_of(names)), map((t) -> t[:names], twins)),
     scale_drift
   )
 end

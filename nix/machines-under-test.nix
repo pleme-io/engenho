@@ -54,6 +54,24 @@ in
 rec {
   inherit image pause pauseRef imagesBefore;
 
+  # The machines of a test: each with a kernel of its own (`machines`), or all on
+  # the kernel of the builder (`containers`), which takes far less memory and asks
+  # the builder for `uid-range`. What boots, loads a kernel module or switches to
+  # a specialisation is tested in machines.
+  running = inside: nodes: {
+    machines.nodes = lib.mapAttrs (_: node: {
+      imports = [ node ];
+      virtualisation = { memorySize = 2048; cores = 2; diskSize = 4096; };
+    }) nodes;
+    containers.containers = nodes;
+  }.${inside};
+
+  # The account of the pods. A container inside a build knows 65536 accounts, and
+  # those engenho gives a namespace begin above them, so there the pod names one.
+  account = inside: lib.optionalAttrs (inside == "containers") {
+    securityContext = { runAsUser = 1000; runAsGroup = 1000; };
+  };
+
   containerd = {
     imports = [
       (imagesBefore "containerd" (lib.concatMapStringsSep "\n" (i: "${pkgs.containerd}/bin/ctr -n k8s.io images import ${i}") [ image pause ]))
@@ -67,7 +85,7 @@ rec {
   # The first of `members` forms it.
   memberOf = { system, members, name, nodes, shared ? { } }: {
     networking.firewall.enable = false;
-    environment.systemPackages = [ pkgs.kubectl ];
+    environment.systemPackages = [ pkgs.kubectl pkgs.iptables ];
     systemd.tmpfiles.rules = [
       "d /var/lib/shared-ca 0700 root root -"
       "C /var/lib/shared-ca/ca.crt 0600 root root - ${ca}/ca.crt"
