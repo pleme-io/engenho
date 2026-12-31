@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 130 | 112 | 5 | 2 |
+| 131 | 111 | 5 | 2 |
 
 ```mermaid
 flowchart LR
