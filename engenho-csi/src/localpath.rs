@@ -266,7 +266,17 @@ impl pb::controller_server::Controller for LocalPathDriver {
         // own teardown relies on it: a retry after a partial failure must
         // not wedge.
         if let Some(record) = self.record(&r.volume_id) {
-            let _ = std::fs::remove_dir_all(&record.data_path);
+            // A pod wrote it, so it is removed whatever its depth, beside
+            // whoever else asks. One that takes longer is asked for again.
+            const AT_ONCE: std::time::Duration = std::time::Duration::from_secs(60);
+            let data = record.data_path.clone();
+            tokio::task::spawn_blocking(move || {
+                use engenho_substrate::held::{Limits, remove_tree};
+                remove_tree(&data, &Limits::only_time(AT_ONCE))
+            })
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?
+            .map_err(|e| Status::aborted(format!("removing {}: {e}", r.volume_id)))?;
             let _ = std::fs::remove_file(self.record_path(&r.volume_id));
         }
         Ok(Response::new(pb::DeleteVolumeResponse {}))

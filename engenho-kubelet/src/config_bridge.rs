@@ -183,6 +183,7 @@ pub fn make_container_runtime_on_node(
         engenho_config::NativeSlices::default(),
         engenho_config::NativeSeatbelt::default(),
         crate::native_backend::SHARED_LOOPBACK,
+        engenho_substrate::held::VolumeLimits::default(),
         native_lifetime,
         None,
     )
@@ -216,6 +217,7 @@ pub fn make_container_runtime_with_classes(
     native_slices: engenho_config::NativeSlices,
     native_seatbelt: engenho_config::NativeSeatbelt,
     native_pod_ip: std::net::IpAddr,
+    volume_limits: engenho_substrate::held::VolumeLimits,
     native_lifetime: crate::native_survival::WorkloadLifetime,
     data_dir: Option<&std::path::Path>,
 ) -> Result<Arc<dyn ContainerRuntime>, BackendRefused> {
@@ -234,6 +236,7 @@ pub fn make_container_runtime_with_classes(
             native_slices,
             native_seatbelt,
             native_pod_ip,
+            volume_limits,
             lifetime,
             data_dir,
         )
@@ -266,6 +269,7 @@ fn make_one_runtime(
     native_slices: engenho_config::NativeSlices,
     native_seatbelt: engenho_config::NativeSeatbelt,
     native_pod_ip: std::net::IpAddr,
+    volume_limits: engenho_substrate::held::VolumeLimits,
     native_lifetime: crate::native_survival::WorkloadLifetime,
     data_dir: Option<&std::path::Path>,
 ) -> Result<Arc<dyn ContainerRuntime>, BackendRefused> {
@@ -393,6 +397,7 @@ fn make_one_runtime(
             .with_slices(native_slices)
             .with_seatbelt(native_seatbelt)
             .with_pod_ip(native_pod_ip)
+            .with_volume_limits(volume_limits)
             .with_lifetime(native_lifetime)
             .map_err(|e| BackendRefused::NativeSurvival(e.to_string()))?;
             Arc::new(match apiserver {
@@ -514,6 +519,7 @@ mod tests {
             engenho_config::NativeSlices::default(),
             engenho_config::NativeSeatbelt::default(),
             crate::native_backend::SHARED_LOOPBACK,
+            engenho_substrate::held::VolumeLimits::default(),
             crate::native_survival::WorkloadLifetime::Bound,
             None,
         )

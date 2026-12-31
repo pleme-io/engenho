@@ -46,7 +46,8 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use engenho_substrate::held::Held;
+use engenho_substrate::errands::Errands;
+use engenho_substrate::held::{Held, Limits, VolumeLimits};
 use engenho_types::generated_v1_34::core_v1::{ConfigMap, Secret};
 use engenho_types::generated_v1_34::{
     EmptyDirVolumeSource, KeyToPath, SecretVolumeSource, Volume, VolumeMount,
@@ -959,6 +960,58 @@ mod host_path_policy_tests {
         let p = HostPathPolicy::allowing(["/"]);
         assert!(p.permits(Path::new("/etc/shadow")));
     }
+
+    #[test]
+    fn what_is_engenhos_own_is_permitted_to_nobody_whatever_is_allowed() {
+        let at = tempfile::tempdir().unwrap();
+        let at = at.path().canonicalize().unwrap();
+        for dir in [
+            "data/control",
+            "data/pods/a",
+            "data/local-path/v",
+            "manifests",
+            "free",
+        ] {
+            std::fs::create_dir_all(at.join(dir)).unwrap();
+        }
+        let led = [("by", "manifests"), ("free/key", "data/control")];
+        for (link, to) in led {
+            std::os::unix::fs::symlink(at.join(to), at.join(link)).unwrap();
+        }
+        for allowed in [Path::new("/"), &at] {
+            let p = HostPathPolicy::allowing([allowed])
+                .never([at.join("data"), at.join("by")])
+                .but([at.join("data/pods")])
+                .but_of_a_volume(at.join("data/local-path"));
+            for (path, may) in [
+                ("", false),
+                ("manifests", false),
+                ("manifests/x.yaml", false),
+                ("by", false),
+                ("data", false),
+                ("data/control", false),
+                ("data/not/yet", false),
+                ("data/pods", true),
+                ("data/pods/a", true),
+                ("data/local-path/v", false),
+                ("free", true),
+                ("free/key", false),
+                ("free/key/not/yet", false),
+                ("free/not/yet", true),
+            ] {
+                let path = at.join(path);
+                assert_eq!(p.permits(&path), may, "{}", path.display());
+                assert_eq!(p.settled(&path).is_ok(), may, "{}", path.display());
+            }
+            assert!(!at.join("data/not").exists(), "nothing is made to find out");
+            assert!(!p.permits(Path::new("/")));
+            assert!(!p.is_unconfined());
+            assert!(p.permits_a_volume(&at.join("data/local-path/v")));
+            for path in ["data/local-path", "data/control", "by", "free/key"] {
+                assert!(!p.permits_a_volume(&at.join(path)), "{path}");
+            }
+        }
+    }
 }
 
 /// Which host paths a pod may mount directly.
@@ -984,15 +1037,19 @@ mod host_path_policy_tests {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostPathPolicy {
     allowed: Vec<PathBuf>,
+    #[serde(default)]
+    never: Vec<PathBuf>,
+    #[serde(default)]
+    but: Vec<PathBuf>,
+    #[serde(default)]
+    but_of_a_volume: Vec<PathBuf>,
 }
 
 impl HostPathPolicy {
     /// Permit nothing. The default, and today's behaviour.
     #[must_use]
     pub fn deny_all() -> Self {
-        Self {
-            allowed: Vec::new(),
-        }
+        Self::default()
     }
 
     /// Permit any path at or below one of `prefixes`.
@@ -1004,14 +1061,65 @@ impl HostPathPolicy {
     {
         Self {
             allowed: prefixes.into_iter().map(Into::into).collect(),
+            ..Self::default()
         }
+    }
+
+    /// Permit nothing in one of `places`, nor what one of them is in, whatever
+    /// is allowed.
+    #[must_use]
+    pub fn never(mut self, places: impl IntoIterator<Item = PathBuf>) -> Self {
+        for place in places {
+            // Under its other name too.
+            self.never.extend([led_to(&place), place]);
+        }
+        self
+    }
+
+    /// Permit what is allowed in `places`, though they are in one that is not.
+    #[must_use]
+    pub fn but(mut self, places: impl IntoIterator<Item = PathBuf>) -> Self {
+        for place in places {
+            self.but.extend([led_to(&place), place]);
+        }
+        self
+    }
+
+    /// Permit `place` to a `PersistentVolume`: that is where engenho makes
+    /// them.
+    #[must_use]
+    pub fn but_of_a_volume(mut self, place: PathBuf) -> Self {
+        self.but_of_a_volume.extend([led_to(&place), place]);
+        self
+    }
+
+    /// Whether `path`, which has no link in it, holds what is engenho's own.
+    fn is_own(&self, path: &Path) -> bool {
+        !self.but.iter().any(|but| path.starts_with(but))
+            && self
+                .never
+                .iter()
+                .any(|own| path.starts_with(own) || own.starts_with(path))
+    }
+
+    /// Whether a `PersistentVolume` may be `path`.
+    #[must_use]
+    pub fn permits_a_volume(&self, path: &Path) -> bool {
+        let made_here = |path: &Path| {
+            self.but_of_a_volume
+                .iter()
+                .any(|but| path != but && path.starts_with(but))
+        };
+        [path.to_owned(), led_to(path)]
+            .iter()
+            .all(|path| made_here(path) || !self.is_own(path))
     }
 
     /// Whether every path is permitted, so that a link leads to nothing that
     /// is not.
     #[must_use]
     pub fn is_unconfined(&self) -> bool {
-        self.allowed.iter().any(|p| p == Path::new("/"))
+        self.never.is_empty() && self.allowed.iter().any(|p| p == Path::new("/"))
     }
 
     /// Where a permitted `path` is now with no link in it, made when it is
@@ -1037,13 +1145,22 @@ impl HostPathPolicy {
         }
         let real = within.canonicalize()?;
         let rel = path.strip_prefix(within).map_err(|_| refused())?;
-        if rel.as_os_str().is_empty() {
-            return Ok(real);
+        // Looked at before anything is made there, and again where it led.
+        if self.is_own(&led_to(path)) {
+            return Err(refused());
         }
-        let settled = settle_sub_path(&real, &rel.to_string_lossy())
-            .map_err(|e| std::io::Error::other(e.to_string()))?
-            .ok_or_else(refused)?;
-        Ok(real.join(settled))
+        let settled = if rel.as_os_str().is_empty() {
+            real
+        } else {
+            let settled = settle_sub_path(&real, &rel.to_string_lossy())
+                .map_err(|e| std::io::Error::other(e.to_string()))?
+                .ok_or_else(refused)?;
+            real.join(settled)
+        };
+        if self.is_own(&settled) {
+            return Err(refused());
+        }
+        Ok(settled)
     }
 
     /// Is `path` mountable under this policy?
@@ -1060,7 +1177,7 @@ impl HostPathPolicy {
         }
         // `starts_with` on Path is COMPONENT-WISE, which is the point: the
         // string form would accept `/allowed-evil` for the prefix `/allowed`.
-        self.leads_nowhere_else(path)
+        self.leads_nowhere_else(path) && !self.is_own(path) && !self.is_own(&led_to(path))
     }
 
     /// Whether what is at `path` now, links followed, is permitted too. A pod
@@ -1079,6 +1196,16 @@ impl HostPathPolicy {
                     .is_none_or(|at| at.canonicalize().is_ok_and(|to| to.starts_with(&within)))
             })
     }
+}
+
+/// Where `path` leads now, as far as it exists, the links followed.
+fn led_to(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|at| {
+            let rest = path.strip_prefix(at).ok()?;
+            Some(at.canonicalize().ok()?.join(rest))
+        })
+        .unwrap_or_else(|| path.to_owned())
 }
 
 /// The PURE resolver / interpreter — fetch the referenced ConfigMaps/Secrets
@@ -1325,6 +1452,14 @@ where
                 claim_name,
                 read_only,
             } => match resolve_pvc_volume(&vol.name, &claim_name, read_only, &fetch)? {
+                PvcBacking::HostDir(MountSource::PvcHostDir { path, .. })
+                    if !host_path_policy.permits_a_volume(&path) =>
+                {
+                    return Err(VolumeResolveError::Unsupported {
+                        vol: vol.name.clone(),
+                        reason: "HostPathIsEngenhos",
+                    });
+                }
                 PvcBacking::HostDir(source) => source,
                 // The side effect lives HERE, alongside the other
                 // materializations, not inside the pure resolver.
@@ -1815,6 +1950,8 @@ pub struct PodmanVolumeMaterializer {
     /// What backs an `emptyDir`: a podman volume, or a host directory under
     /// [`data_root`](Self::data_root) for a node with no container runtime.
     empty_dirs: EmptyDirBacking,
+    limits: VolumeLimits,
+    removals: Errands<Result<(), VolumeResolveError>>,
 }
 
 /// What backs an `emptyDir` volume.
@@ -1835,6 +1972,8 @@ impl Default for PodmanVolumeMaterializer {
             data_root: default_data_root(),
             service_is_remote: tokio::sync::OnceCell::new(),
             empty_dirs: EmptyDirBacking::PodmanVolume,
+            limits: VolumeLimits::default(),
+            removals: Errands::default(),
         }
     }
 }
@@ -1992,6 +2131,13 @@ impl PodmanVolumeMaterializer {
         self
     }
 
+    /// This one, following what a pod wrote no further than `limits`.
+    #[must_use]
+    pub fn within(mut self, limits: VolumeLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
     /// Builder: back every `emptyDir` with a host directory instead of a
     /// podman volume.
     #[must_use]
@@ -2041,13 +2187,32 @@ impl PodmanVolumeMaterializer {
     /// Remove `<data_root>/<pod>/<volume>`, and the pod's directory with its
     /// last volume. Any other path is not this materializer's and is refused;
     /// what is gone already is success.
-    fn remove_dir_of_a_pod(&self, dir: &Path) -> Result<(), VolumeResolveError> {
+    ///
+    /// The pod wrote it, so it is removed beside whoever asks, and whoever asks
+    /// while that is under way is told so.
+    async fn remove_dir_of_a_pod(&self, dir: &Path) -> Result<(), VolumeResolveError> {
+        let key = dir.to_string_lossy();
+        let remove = {
+            let (root, dir, limits) = (self.data_root.clone(), dir.to_owned(), self.limits);
+            move || Self::remove_dir_of(&root, &dir, &limits.only_time())
+        };
+        let failed = |detail: String| VolumeResolveError::RemoveMaterialized {
+            path: dir.to_path_buf(),
+            detail,
+        };
+        match self.removals.run(&key, remove).await {
+            None => Err(failed("it is still being removed".to_owned())),
+            Some(done) => done.unwrap_or_else(|why| Err(failed(why))),
+        }
+    }
+
+    fn remove_dir_of(root: &Path, dir: &Path, limits: &Limits) -> Result<(), VolumeResolveError> {
         let failed = |detail: String| VolumeResolveError::RemoveMaterialized {
             path: dir.to_path_buf(),
             detail,
         };
         let mut below = dir
-            .strip_prefix(&self.data_root)
+            .strip_prefix(root)
             .into_iter()
             .flat_map(Path::components)
             .map(|c| c.as_os_str().to_str().unwrap_or_default());
@@ -2056,12 +2221,12 @@ impl PodmanVolumeMaterializer {
         };
         one_name("pod", pod)?;
         one_name("volume name", volume)?;
-        let removed = Held::root(&self.data_root)
+        let removed = Held::root(root)
             .and_then(|root| root.held(pod))
-            .and_then(|pod| pod.remove(volume));
+            .and_then(|pod| pod.remove(volume, limits));
         match removed {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(e.to_string())),
-            _ => remove_if_empty(&self.data_root.join(pod)),
+            _ => remove_if_empty(&root.join(pod)),
         }
     }
 
@@ -2386,7 +2551,7 @@ impl VolumeMaterializer for PodmanVolumeMaterializer {
     ) -> Result<(), VolumeResolveError> {
         if self.empty_dirs == EmptyDirBacking::HostDir {
             let dir = self.empty_dir_host_dir(namespace, pod, pod_uid, volume);
-            return self.remove_dir_of_a_pod(&dir);
+            return self.remove_dir_of_a_pod(&dir).await;
         }
         if self
             .volume_rm(&Self::empty_dir_volume_name(
@@ -2402,7 +2567,7 @@ impl VolumeMaterializer for PodmanVolumeMaterializer {
     }
 
     async fn remove_materialized(&self, dir: &MaterializedDir) -> Result<(), VolumeResolveError> {
-        self.remove_dir_of_a_pod(dir.path())
+        self.remove_dir_of_a_pod(dir.path()).await
     }
 }
 

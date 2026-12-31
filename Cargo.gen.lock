@@ -34,7 +34,7 @@
     "engenho-substrate-core/Cargo.toml": "d7d9bef9398700b668532744a3d993259946f03633b00811ce22dfdd292371b7",
     "engenho-substrate-incubator/Cargo.toml": "3b5f25d85008a0ae19c65ce9628ddbb8e11b5aafa63f9b6681d5d4e97dda8855",
     "engenho-substrate-props/Cargo.toml": "d5a75c33f45b46eddd6d7d4a7166e002f10b0787e57dc35bbbdd1521e126bec6",
-    "engenho-substrate/Cargo.toml": "1a10dc9c0d10746216a4b6b6f9ada55b826ef57b5e0e7354ea9bdc636b920a0f",
+    "engenho-substrate/Cargo.toml": "5da77a05dff01109db2518b65d291a7571edbec710cc40e8431499fd6f20d1bb",
     "engenho-sui-typescape/Cargo.toml": "30fde1a3a1db010241fa2d2c10c14a4953dcbb9979d760cf0843622f3b694207",
     "engenho-teia/Cargo.toml": "c0b840a05f7e1a944503ea3701d4f1f2a4e3656b3c334d9029e8ceb6ee8cbbcc",
     "engenho-types/Cargo.toml": "db73ac6ee09d29dd3e33af9245a0b26fde27cfe78c2ea17c5f6483fc411e564d",
@@ -9556,7 +9556,8 @@
               "full",
               "macros",
               "rt",
-              "sync"
+              "sync",
+              "time"
             ],
             "uses_default_features": true,
             "optional": false,

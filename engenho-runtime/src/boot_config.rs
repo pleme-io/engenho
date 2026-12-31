@@ -136,6 +136,8 @@ pub(crate) struct BootConfig {
     pub(crate) pods_replaced_within: std::time::Duration,
     /// `runtime.token_keys_overlap_seconds`.
     pub(crate) token_keys_overlap: std::time::Duration,
+    /// `runtime.volume_walk_depth`, `_entries` and `_seconds`.
+    pub(crate) volume_limits: engenho_substrate::held::VolumeLimits,
     /// `runtime.gossip_seconds`.
     pub(crate) gossip_every: std::time::Duration,
     /// `runtime.duties_quiet_seconds`.
@@ -362,6 +364,9 @@ impl BootConfig {
             pods_serve_on_seconds,
             pods_replaced_within_seconds,
             token_keys_overlap_seconds,
+            volume_walk_depth,
+            volume_walk_entries,
+            volume_walk_seconds,
             gossip_seconds,
             duties_quiet_seconds,
             tls,
@@ -443,6 +448,14 @@ impl BootConfig {
             token_keys_overlap: std::time::Duration::from_secs(u64::from(
                 *token_keys_overlap_seconds,
             )),
+            volume_limits: engenho_substrate::held::VolumeLimits {
+                tree: engenho_substrate::held::Limits {
+                    depth: usize::try_from(*volume_walk_depth).unwrap_or(usize::MAX),
+                    entries: *volume_walk_entries,
+                    until: None,
+                },
+                time: std::time::Duration::from_secs(u64::from(*volume_walk_seconds)),
+            },
             gossip_every: std::time::Duration::from_secs(u64::from(*gossip_seconds)),
             duties_quiet: std::time::Duration::from_secs(u64::from(*duties_quiet_seconds)),
             tls: ApiserverTls::read(tls)?,

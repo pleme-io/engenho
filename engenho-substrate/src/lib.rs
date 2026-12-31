@@ -93,6 +93,7 @@ pub mod chained_verifier;
 pub mod closure_types;
 pub mod derivation;
 pub mod drv_disk;
+pub mod errands;
 pub mod freshness;
 pub mod gossip_ledger;
 pub mod ledger;

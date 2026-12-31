@@ -3,8 +3,10 @@
 //! is one walk, [`engenho_substrate::held::Held`], which cannot.
 //!
 //! What this holds is that nobody reads a directory by path without saying
-//! here why no pod writes it. It reads the source, so it holds the spelling
-//! `read_dir(` and not what a dependency does.
+//! here why no pod writes it, and that nobody removes a tree by path at all:
+//! the standard library goes down it by recursion, and a pod says how deep it
+//! is. It reads the source, so it holds the spellings `read_dir(` and
+//! `remove_dir_all(` and not what a dependency does.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -102,17 +104,21 @@ fn shipped(text: &str) -> &str {
         .find(|(at, _)| {
             let rest = &text[*at..];
             let (cfg, after) = rest.split_once('\n').unwrap_or((rest, ""));
-            cfg.contains("test") && after.trim_start().starts_with("mod ")
+            cfg.contains("test")
+                && after
+                    .lines()
+                    .find(|line| line.starts_with(|c: char| c.is_ascii_alphabetic()))
+                    .is_some_and(|line| line.starts_with("mod "))
         })
         .map_or(text.len(), |(at, _)| at);
     &text[..tests]
 }
 
-#[test]
-fn a_directory_is_read_by_path_only_where_no_pod_writes_it() {
+/// How often each shipped file of these members says `what`.
+fn said_in(members: &[&str], what: &str) -> BTreeMap<String, usize> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let mut read = BTreeMap::new();
-    for member in ["cni", "controllers", "csi", "kubelet", "runtime", "unit"] {
+    let mut said = BTreeMap::new();
+    for member in members {
         let mut files = Vec::new();
         sources(&root.join(format!("engenho-{member}/src")), &mut files);
         assert!(!files.is_empty(), "{member}");
@@ -121,24 +127,35 @@ fn a_directory_is_read_by_path_only_where_no_pod_writes_it() {
             let times = shipped(&text)
                 .lines()
                 .filter(|line| !line.trim_start().starts_with("//"))
-                .filter(|line| line.contains("fs::read_dir("))
+                .filter(|line| line.contains(what))
                 .count();
             if times > 0 {
-                let name = file
-                    .strip_prefix(root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned();
-                read.insert(name, times);
+                let name = file.strip_prefix(root).unwrap().to_string_lossy();
+                said.insert(name.into_owned(), times);
             }
         }
     }
-    let said: BTreeMap<String, usize> = NO_POD_WRITES_THESE
+    said
+}
+
+#[test]
+fn a_directory_is_read_by_path_only_where_no_pod_writes_it() {
+    let known: BTreeMap<String, usize> = NO_POD_WRITES_THESE
         .iter()
         .map(|(file, times, _)| ((*file).to_owned(), *times))
         .collect();
+    let members = ["cni", "controllers", "csi", "kubelet", "runtime", "unit"];
     assert_eq!(
-        read, said,
+        said_in(&members, "fs::read_dir("),
+        known,
         "walk it with Held, or say here why no pod writes it"
     );
+}
+
+#[test]
+fn no_tree_a_pod_may_have_made_is_removed_by_recursion() {
+    let members = ["cni", "controllers", "csi", "kubelet", "unit"];
+    let found: Vec<String> = said_in(&members, "remove_dir_all(").into_keys().collect();
+    let known = ["engenho-unit/src/credentials.rs"];
+    assert_eq!(found, known, "remove it with held::remove_tree");
 }

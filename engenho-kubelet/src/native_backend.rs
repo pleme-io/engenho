@@ -117,7 +117,8 @@ use crate::native_survival::{Handle, Projection, Record, Store, WorkloadLifetime
 use crate::pod_volume::BoundSource;
 use crate::private_mounts::NativeMounts;
 use engenho_config::{NativeFsGroup, NativeSeatbelt, NativeSlices};
-use engenho_substrate::held::Held;
+use engenho_substrate::errands::Errands;
+use engenho_substrate::held::{Held, Left, Limits, VolumeLimits};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -429,12 +430,12 @@ enum Admission {
 
 /// Give a volume and everything in it to an account. The pod may be writing
 /// it meanwhile, so it is walked held.
-fn chown_tree(path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
-    Held::directory(path)?.give(Some(uid), Some(gid))
+fn chown_tree(path: &Path, uid: u32, gid: u32, limits: &Limits) -> std::io::Result<Left> {
+    Held::directory(path)?.give(Some(uid), Some(gid), limits, &|_| None)
 }
 
-fn give_to_group(path: &Path, gid: u32, read_only: bool) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+fn give_to_group(path: &Path, gid: u32, read_only: bool, limits: &Limits) -> std::io::Result<Left> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let meta = std::fs::symlink_metadata(path)?;
     let of_a_file = if read_only { 0o440 } else { 0o660 };
     let wanted = |mode: u32, is_dir: bool| {
@@ -447,26 +448,29 @@ fn give_to_group(path: &Path, gid: u32, read_only: bool) -> std::io::Result<()> 
     };
     let mode = meta.permissions().mode() & 0o7777;
     if !meta.is_dir() {
+        if meta.is_file() && meta.nlink() > 1 {
+            return Ok(Left {
+                entries: 1,
+                first: Some(path.to_owned()),
+            });
+        }
         if meta.is_file() {
             std::os::unix::fs::lchown(path, None, Some(gid))?;
             if let Some(mode) = wanted(mode, false) {
                 std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
             }
         }
-        return Ok(());
+        return Ok(Left::default());
     }
     let held = Held::directory(path)?;
-    held.give_itself(None, Some(gid))?;
+    let left = held.give(None, Some(gid), limits, &|entry| {
+        wanted(entry.mode, entry.is_dir())
+    })?;
+    // The directory last: what `OnRootMismatch` goes by says that all is done.
     if let Some(mode) = wanted(mode, true) {
         held.open_to(mode)?;
     }
-    held.walk(&mut |_, entry| {
-        if entry.is_link() {
-            return Ok(());
-        }
-        entry.give(None, Some(gid))?;
-        wanted(entry.mode, entry.is_dir()).map_or(Ok(()), |mode| entry.open_to(mode))
-    })
+    Ok(left)
 }
 
 fn lacks_bits(mode: u32, mask: u32) -> bool {
@@ -940,6 +944,10 @@ pub struct NativeBackend {
     state: Arc<Mutex<HashMap<String, NativeContainer>>>,
     survival: Option<Arc<Store>>,
     kubernetes_service: Option<(String, u16)>,
+    volume_limits: VolumeLimits,
+    gifts: Errands<std::io::Result<Left>>,
+    /// What each container's pod is still to be told of its volumes.
+    left: Mutex<HashMap<String, Vec<String>>>,
 }
 
 /// How long a killed process has to be gone once its time to stop is up.
@@ -1186,22 +1194,19 @@ impl NativeBackend {
     /// volumes upstream's kubelet gives it: emptyDir, the materialized ones and
     /// a persistentVolumeClaim's. A host path is left alone: it belongs to
     /// whoever declared it.
-    fn hand_over_volumes(
+    ///
+    /// A pod says how large they are, so it is done beside the start, which is
+    /// tried again while it is under way.
+    async fn hand_over_volumes(
         &self,
         spec: &ContainerSpec,
         verdict: &Verdict,
     ) -> Result<(), NativeError> {
         use crate::pod_volume::MountSource;
-        let failed = |path: &Path| {
-            let path = path.to_path_buf();
-            move |e: std::io::Error| NativeError::VolumePath {
-                path,
-                detail: e.to_string(),
-            }
-        };
         let confinement = self.confinement_of(spec);
         let fs_group = confinement.fs_group.and_then(|gid| u32::try_from(gid).ok());
         let on_mismatch = confinement.fs_group_change_policy.as_deref() == Some("OnRootMismatch");
+        let mut told = Vec::new();
         for m in &spec.mounts {
             let (path, made, forced_read_only) = match &m.source {
                 MountSource::EmptyDirHostDir(p) => (p.as_path(), true, false),
@@ -1209,17 +1214,68 @@ impl NativeBackend {
                 MountSource::PvcHostDir { path, read_only } => (path.as_path(), false, *read_only),
                 _ => continue,
             };
-            if made && let Some(uid) = verdict.uid {
-                chown_tree(path, uid, verdict.gid.unwrap_or(uid)).map_err(failed(path))?;
+            let owner = verdict
+                .uid
+                .filter(|_| made)
+                .map(|uid| (uid, verdict.gid.unwrap_or(uid)));
+            let read_only = m.read_only || forced_read_only;
+            let group = fs_group.map(|gid| (gid, read_only));
+            if owner.is_none() && group.is_none() {
+                continue;
             }
-            if let Some(gid) = fs_group {
-                let read_only = m.read_only || forced_read_only;
-                if !(on_mismatch && group_matches(path, gid, read_only)) {
-                    give_to_group(path, gid, read_only).map_err(failed(path))?;
+            let failed = |detail: String| NativeError::VolumePath {
+                path: path.to_path_buf(),
+                detail,
+            };
+            let give = {
+                let (path, limits) = (path.to_owned(), self.volume_limits);
+                move || {
+                    let limits = limits.from_now();
+                    let mut left = Left::default();
+                    if let Some((uid, gid)) = owner {
+                        left = chown_tree(&path, uid, gid, &limits)?;
+                    }
+                    if let Some((gid, read_only)) = group
+                        && !(on_mismatch && group_matches(&path, gid, read_only))
+                    {
+                        left = give_to_group(&path, gid, read_only, &limits)?;
+                    }
+                    Ok(left)
                 }
+            };
+            let key = format!("{} {owner:?} {group:?}", path.display());
+            let left: std::io::Result<Left> = match self.gifts.run(&key, give).await {
+                None => return Err(failed("it is still being given to its pod".to_owned())),
+                Some(done) => done.map_err(failed)?,
+            };
+            let left = left.map_err(|e| failed(e.to_string()))?;
+            if left.entries > 0 {
+                told.push(format!(
+                    "the volume at {} is given to its pod but for {} that keep their owner, with \
+                     another name elsewhere or on another device; the first is {}",
+                    m.mount_path,
+                    left.entries,
+                    left.first.unwrap_or_default().display()
+                ));
             }
         }
+        if !told.is_empty() {
+            self.lock_left().insert(Self::container_id(spec), told);
+        }
         Ok(())
+    }
+
+    fn lock_left(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<String>>> {
+        self.left
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Follow what a pod wrote no further than `limits`.
+    #[must_use]
+    pub fn with_volume_limits(mut self, limits: VolumeLimits) -> Self {
+        self.volume_limits = limits;
+        self
     }
 
     /// Build a backend that writes container logs under `log_dir`.
@@ -1239,6 +1295,9 @@ impl NativeBackend {
             state: Arc::new(Mutex::new(HashMap::new())),
             survival: None,
             kubernetes_service: None,
+            volume_limits: VolumeLimits::default(),
+            gifts: Errands::default(),
+            left: Mutex::default(),
         }
     }
 
@@ -1751,10 +1810,13 @@ impl ContainerRuntime for NativeBackend {
     }
 
     async fn confinement_warnings(&self, spec: &ContainerSpec) -> Vec<String> {
-        match self.verdict_for(spec).await {
+        let mut told = match self.verdict_for(spec).await {
             Ok(verdict) => verdict.warnings,
             Err(e) => vec![e.to_string()],
-        }
+        };
+        let left = self.lock_left().remove(&Self::container_id(spec));
+        told.extend(left.unwrap_or_default());
+        told
     }
 
     fn resource_enforcement(&self) -> ResourceEnforcement {
@@ -1784,7 +1846,7 @@ impl ContainerRuntime for NativeBackend {
             Self::verify_mounts(spec)?;
         }
         let private_mounts = private.is_some();
-        self.hand_over_volumes(spec, &verdict)?;
+        self.hand_over_volumes(spec, &verdict).await?;
 
         let env = self.env_of(spec);
         let id = Self::container_id(spec);
@@ -3324,7 +3386,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink("/nowhere/at/all", root.path().join("link")).unwrap();
         let (uid, gid) = (rustix::process::getuid(), rustix::process::getgid());
-        chown_tree(root.path(), uid.as_raw(), gid.as_raw())
+        chown_tree(root.path(), uid.as_raw(), gid.as_raw(), &Limits::DEFAULT)
             .expect("the link is changed, and what it names is not asked for");
     }
 
@@ -3339,12 +3401,18 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), tree.join("link")).unwrap();
         let before = gid_of(&outside.path().join("kept"));
         let target = another_group_than(gid_of(&tree));
-        chown_tree(&tree, rustix::process::getuid().as_raw(), target).expect("chown");
+        chown_tree(
+            &tree,
+            rustix::process::getuid().as_raw(),
+            target,
+            &Limits::DEFAULT,
+        )
+        .expect("chown");
         for path in [tree.clone(), tree.join("nested"), tree.join("nested/file")] {
             assert_eq!(gid_of(&path), target, "{}", path.display());
         }
         assert_eq!(gid_of(&outside.path().join("kept")), before);
-        assert!(chown_tree(&root.path().join("absent"), 0, 0).is_err());
+        assert!(chown_tree(&root.path().join("absent"), 0, 0, &Limits::DEFAULT).is_err());
     }
 
     #[tokio::test]
@@ -3406,14 +3474,14 @@ mod tests {
             ..Verdict::default()
         };
         let b = NativeBackend::new(Isolation::HostProcess, "/tmp/nb-test-logs", Cgroups::Off);
-        b.hand_over_volumes(&s, &verdict).expect("hands over");
+        b.hand_over_volumes(&s, &verdict).await.expect("hands over");
         assert_eq!(gid_of(&empty_dir), target);
         assert_eq!(gid_of(&config), target);
         assert_eq!(gid_of(&config.join("k")), target);
         assert_eq!(gid_of(&host), host_gid, "a host path is left alone");
 
         std::fs::remove_dir_all(&empty_dir).unwrap();
-        let err = b.hand_over_volumes(&s, &verdict).expect_err("gone");
+        let err = b.hand_over_volumes(&s, &verdict).await.expect_err("gone");
         assert!(err.to_string().contains("empty"), "{err}");
     }
 
@@ -3475,14 +3543,14 @@ mod tests {
         (root, s, verdict)
     }
 
-    #[test]
-    fn a_pvc_volume_is_handed_to_the_pods_fs_group_and_untouched_without_one() {
+    #[tokio::test]
+    async fn a_pvc_volume_is_handed_to_the_pods_fs_group_and_untouched_without_one() {
         let (root, s, verdict) = fs_group_pvc(None);
         let pv = root.path().join("pvc");
         let gid = gid_of(&pv);
         let fs_group = another_group_than(gid);
         let b = NativeBackend::new(Isolation::HostProcess, "/tmp/nb-test-logs", Cgroups::Off);
-        b.hand_over_volumes(&s, &verdict).expect("hands over");
+        b.hand_over_volumes(&s, &verdict).await.expect("hands over");
         for path in [pv.clone(), pv.join("nested"), pv.join("nested/file")] {
             assert_eq!(gid_of(&path), gid, "{}", path.display());
         }
@@ -3491,7 +3559,7 @@ mod tests {
 
         let (root, s, verdict) = fs_group_pvc(Some(fs_group));
         let pv = root.path().join("pvc");
-        b.hand_over_volumes(&s, &verdict).expect("hands over");
+        b.hand_over_volumes(&s, &verdict).await.expect("hands over");
         for path in [pv.clone(), pv.join("nested"), pv.join("nested/file")] {
             assert_eq!(gid_of(&path), fs_group, "{}", path.display());
         }
@@ -3500,9 +3568,9 @@ mod tests {
         assert_eq!(mode_of(&pv.join("nested/file")), 0o664);
     }
 
-    #[test]
-    fn the_off_switch_and_a_host_path_keep_their_group_and_on_root_mismatch_skips_a_matching_root()
-    {
+    #[tokio::test]
+    async fn the_off_switch_and_a_host_path_keep_their_group_and_on_root_mismatch_skips_a_matching_root()
+     {
         use crate::pod_volume::{MountSource, ResolvedMount};
         let (root, mut s, verdict) = fs_group_pvc(None);
         let pv = root.path().join("pvc");
@@ -3519,12 +3587,16 @@ mod tests {
         });
         let off = NativeBackend::new(Isolation::HostProcess, "/tmp/nb-test-logs", Cgroups::Off)
             .with_fs_group(NativeFsGroup::Off);
-        off.hand_over_volumes(&s, &verdict).expect("hands over");
+        off.hand_over_volumes(&s, &verdict)
+            .await
+            .expect("hands over");
         assert_eq!(gid_of(&pv), gid, "the off switch leaves a pvc alone");
         assert_eq!(mode_of(&pv), 0o755);
 
         let on = NativeBackend::new(Isolation::HostProcess, "/tmp/nb-test-logs", Cgroups::Off);
-        on.hand_over_volumes(&s, &verdict).expect("hands over");
+        on.hand_over_volumes(&s, &verdict)
+            .await
+            .expect("hands over");
         assert_eq!(gid_of(&pv), fs_group);
         assert_eq!(
             gid_of(&host),
@@ -3539,10 +3611,14 @@ mod tests {
             std::fs::set_permissions(&later, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
         s.confinement.fs_group_change_policy = Some("OnRootMismatch".to_string());
-        on.hand_over_volumes(&s, &verdict).expect("hands over");
+        on.hand_over_volumes(&s, &verdict)
+            .await
+            .expect("hands over");
         assert_eq!(mode_of(&later), 0o644, "a matching root is skipped");
         s.confinement.fs_group_change_policy = Some("Always".to_string());
-        on.hand_over_volumes(&s, &verdict).expect("hands over");
+        on.hand_over_volumes(&s, &verdict)
+            .await
+            .expect("hands over");
         assert_eq!(mode_of(&later), 0o664);
     }
 
@@ -3606,8 +3682,8 @@ mod tests {
         assert!(!group_matches(&root.path().join("absent"), gid, false));
     }
 
-    #[test]
-    fn a_read_only_mount_or_a_read_only_claim_gives_the_fs_group_read_and_never_write() {
+    #[tokio::test]
+    async fn a_read_only_mount_or_a_read_only_claim_gives_the_fs_group_read_and_never_write() {
         use crate::pod_volume::MountSource;
         let b = NativeBackend::new(Isolation::HostProcess, "/tmp/nb-test-logs", Cgroups::Off);
         for (claim_read_only, mount_read_only) in [(true, false), (false, true)] {
@@ -3619,7 +3695,7 @@ mod tests {
             if let MountSource::PvcHostDir { read_only, .. } = &mut s.mounts[0].source {
                 *read_only = claim_read_only;
             }
-            b.hand_over_volumes(&s, &verdict).expect("hands over");
+            b.hand_over_volumes(&s, &verdict).await.expect("hands over");
             let case = format!("claim {claim_read_only} mount {mount_read_only}");
             assert_eq!(gid_of(&pv), fs_group, "{case}");
             assert_eq!(mode_of(&pv), 0o2755, "{case}");

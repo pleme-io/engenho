@@ -2809,6 +2809,10 @@ impl PodmanBackend {
 
 #[async_trait]
 impl ContainerRuntime for PodmanBackend {
+    async fn confinement_warnings(&self, spec: &ContainerSpec) -> Vec<String> {
+        crate::pins::unheld(spec)
+    }
+
     fn name(&self) -> &'static str {
         "podman"
     }

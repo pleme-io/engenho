@@ -174,6 +174,7 @@ mod node_lease;
 mod node_manifests;
 mod node_registration;
 mod on_duty;
+mod own_places;
 mod panics;
 pub mod publish;
 mod reach;

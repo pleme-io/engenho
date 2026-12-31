@@ -6,12 +6,21 @@
 //! between. This one opens each directory from the one it is in, never
 //! through a link, and does to an entry what it does through that handle.
 //! It is the only walk: `no_walk_by_path` fails for another.
+//!
+//! A pod also chooses how deep and how large its tree is. The walk keeps its
+//! own stack and holds one directory at a time, so no tree costs it the
+//! thread's stack or the process's descriptors; it goes back up by `..` and
+//! makes sure that it is where it came from. Of what is in a directory it
+//! keeps the names of directories alone. How far it goes is declared in
+//! [`Limits`]. A removal has no end but time: whatever a pod made can be
+//! taken away, over several tries if it must.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{Error, ErrorKind, Result, Write};
+use std::io::{Error, ErrorKind, Read as _, Result, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rustix::fs::{AtFlags, Dir, FileType, Gid, Mode, OFlags, Uid};
 
@@ -46,6 +55,250 @@ const NEW: OFlags = OFlags::WRONLY
     .union(OFlags::EXCL)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
+
+/// How far a walk goes. What is beyond is refused, with the reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Directories in each other. A path longer than the kernel takes names
+    /// nothing, so 2048 is every directory a program can name.
+    pub depth: usize,
+    /// Entries in all.
+    pub entries: u64,
+    /// When it has to be over.
+    pub until: Option<Instant>,
+}
+
+impl Limits {
+    /// What a volume may hold for root to walk it all.
+    pub const DEFAULT: Self = Self {
+        depth: 2048,
+        entries: 10_000_000,
+        until: None,
+    };
+
+    /// No end but this long from now.
+    #[must_use]
+    pub fn only_time(for_long: Duration) -> Self {
+        Self {
+            depth: usize::MAX,
+            entries: u64::MAX,
+            until: Instant::now().checked_add(for_long),
+        }
+    }
+
+    /// The same, over in this long from now.
+    #[must_use]
+    pub fn within(self, for_long: Duration) -> Self {
+        Self {
+            until: Instant::now().checked_add(for_long),
+            ..self
+        }
+    }
+}
+
+/// The limit a tree goes beyond, which is no error that trying again mends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beyond {
+    /// More directories in each other than this.
+    Depth(usize),
+    /// More entries than this.
+    Entries(u64),
+    /// More bytes of directory names than this, side by side.
+    Names(usize),
+}
+
+impl std::fmt::Display for Beyond {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Depth(most) => write!(f, "it is deeper than {most} directories"),
+            Self::Entries(most) => write!(f, "it holds more than {most} entries"),
+            Self::Names(most) => write!(
+                f,
+                "it has directories side by side whose names take more than {most} bytes"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Beyond {}
+
+impl Beyond {
+    /// The limit that `error` tells of.
+    #[must_use]
+    pub fn of(error: &Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref().copied()
+    }
+}
+
+/// What of a volume root walks, and for how long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolumeLimits {
+    /// The size of the tree.
+    pub tree: Limits,
+    /// The time for it.
+    pub time: Duration,
+}
+
+impl Default for VolumeLimits {
+    fn default() -> Self {
+        Self {
+            tree: Limits::DEFAULT,
+            time: Duration::from_secs(1800),
+        }
+    }
+}
+
+impl VolumeLimits {
+    /// These, from now on.
+    #[must_use]
+    pub fn from_now(&self) -> Limits {
+        self.tree.within(self.time)
+    }
+
+    /// Any tree, as long as its time lasts: for what is removed.
+    #[must_use]
+    pub fn only_time(&self) -> Limits {
+        Limits::only_time(self.time)
+    }
+}
+
+/// What a walk does with what it meets.
+trait Visit {
+    /// An entry. A directory is entered after it.
+    fn entry(&mut self, path: &Path, entry: &Entry<'_>) -> Result<()>;
+    /// The directory `name` is entered.
+    fn enter(&mut self, _name: &OsStr) -> Result<()> {
+        Ok(())
+    }
+    /// The directory `name` of `of` is done.
+    fn leave(&mut self, _of: &Held, _name: &OsStr) -> Result<()> {
+        Ok(())
+    }
+    /// Something is mounted there. It is not entered.
+    fn mounted(&mut self, path: &Path) -> Result<()>;
+    /// A directory of another device, though nothing is mounted there: a part
+    /// of its own of the filesystem. Whether it is entered.
+    fn elsewhere(&mut self, _path: &Path) -> bool {
+        true
+    }
+    /// Whether a directory is read again until nothing is in it.
+    const EMPTIES: bool = false;
+}
+
+/// Which directory it is, however it was reached.
+type Which = (u64, u64);
+
+struct Level {
+    /// Its name in the one above; empty for where the walk began.
+    name: OsString,
+    which: Which,
+    /// The directories in it that are still to be entered.
+    below: std::vec::IntoIter<OsString>,
+    /// It is to be read again.
+    again: bool,
+}
+
+/// A walk under way.
+struct Walk<'a, V> {
+    limits: &'a Limits,
+    visitor: &'a mut V,
+    device: u64,
+    entries: u64,
+    /// Bytes of the names kept.
+    kept: usize,
+    path: PathBuf,
+}
+
+impl<V: Visit> Walk<'_, V> {
+    /// Names of directories kept at once. What a pod names costs memory here.
+    const NAMES: usize = 64 * 1024 * 1024;
+    /// Directories read at a time by a walk that has no end but time.
+    const AT_A_TIME: usize = 1000;
+
+    fn in_time(&self) -> Result<()> {
+        match self.limits.until {
+            Some(until) if Instant::now() >= until => {
+                Err(Error::new(ErrorKind::TimedOut, "its time is over"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Visit what is in `dir` and is no directory, and read which are.
+    fn read(&mut self, dir: &Held) -> Result<(std::vec::IntoIter<OsString>, bool)> {
+        let mut below = Vec::new();
+        let mut any = false;
+        for entry in Dir::read_from(&dir.0)? {
+            let entry = entry?;
+            let name = OsStr::from_bytes(entry.file_name().to_bytes());
+            if name == "." || name == ".." {
+                continue;
+            }
+            self.in_time()?;
+            any = true;
+            self.entries = self
+                .entries
+                .checked_sub(1)
+                .ok_or_else(|| Error::other(Beyond::Entries(self.limits.entries)))?;
+            if entry.file_type() != FileType::Directory {
+                match dir.look(name)? {
+                    None => continue,
+                    Some((entry, None)) => {
+                        self.path.push(name);
+                        self.meet(&entry)?;
+                        self.path.pop();
+                        continue;
+                    }
+                    Some((_, Some(_))) => {}
+                }
+            }
+            self.kept += name.len();
+            if self.kept > Self::NAMES {
+                return Err(Error::other(Beyond::Names(Self::NAMES)));
+            }
+            below.push(name.to_owned());
+            if V::EMPTIES && below.len() >= Self::AT_A_TIME {
+                break;
+            }
+        }
+        Ok((below.into_iter(), V::EMPTIES && any))
+    }
+
+    /// Something that is no directory.
+    fn meet(&mut self, entry: &Entry<'_>) -> Result<()> {
+        if entry.which.0 == self.device {
+            self.visitor.entry(&self.path, entry)
+        } else {
+            self.visitor.mounted(&self.path)
+        }
+    }
+
+    /// Whether the directory `below` is to be entered.
+    fn enters(&mut self, below: &Held, which: Which) -> Result<bool> {
+        let elsewhere = which.0 != self.device;
+        if below.is_mounted().unwrap_or(elsewhere) {
+            self.visitor.mounted(&self.path)?;
+            return Ok(false);
+        }
+        Ok(!elsewhere || self.visitor.elsewhere(&self.path))
+    }
+}
+
+/// What of a tree was left with its owner.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Left {
+    /// How many entries.
+    pub entries: u64,
+    /// The first of them.
+    pub first: Option<PathBuf>,
+}
+
+impl Left {
+    fn one(&mut self, path: &Path) {
+        self.entries += 1;
+        self.first.get_or_insert_with(|| path.to_owned());
+    }
+}
 
 /// An open directory.
 pub struct Held(OwnedFd);
@@ -134,55 +387,200 @@ impl Held {
         Err(last)
     }
 
-    fn names(&self) -> Result<Vec<OsString>> {
-        let mut names = Vec::new();
-        for entry in Dir::read_from(&self.0)? {
-            let name = entry?.file_name().to_bytes().to_vec();
-            if name != b"." && name != b".." {
-                names.push(OsString::from_vec(name));
-            }
-        }
-        Ok(names)
+    fn which(&self) -> Result<Which> {
+        let at = rustix::fs::fstat(&self.0)?;
+        Ok(which(&at))
     }
 
-    /// Visit every entry below, each directory before what is in it. One that
-    /// goes while the walk is under way was not there.
-    ///
-    /// # Errors
-    ///
-    /// The first that `visit` gives, or an entry that cannot be read. A
-    /// directory that became something else in between is one.
-    pub fn walk(&self, visit: &mut dyn FnMut(&Path, &Entry<'_>) -> Result<()>) -> Result<()> {
-        self.walk_under(Path::new(""), visit)
+    /// Whether something is mounted here, when the kernel says so. A
+    /// directory of this very device may be.
+    #[cfg(target_os = "linux")]
+    fn is_mounted(&self) -> Option<bool> {
+        use rustix::fs::{StatxAttributes, StatxFlags};
+        let at = rustix::fs::statx(&self.0, "", AtFlags::EMPTY_PATH, StatxFlags::TYPE).ok()?;
+        let said = at.stx_attributes_mask.contains(StatxAttributes::MOUNT_ROOT);
+        said.then(|| at.stx_attributes.contains(StatxAttributes::MOUNT_ROOT))
     }
 
-    fn walk_under(
-        &self,
-        under: &Path,
-        visit: &mut dyn FnMut(&Path, &Entry<'_>) -> Result<()>,
-    ) -> Result<()> {
-        for name in self.names()? {
-            let Some((entry, below)) = self.look(&name)? else {
+    #[cfg(not(target_os = "linux"))]
+    #[allow(clippy::unused_self)]
+    const fn is_mounted(&self) -> Option<bool> {
+        None
+    }
+
+    /// The one walk. It holds this directory and the one it is in.
+    fn visit<V: Visit>(&self, limits: &Limits, visitor: &mut V) -> Result<()> {
+        /// As deep as a walk goes that has no end but time.
+        const SHALLOW: usize = 64;
+        let begun = self.which()?;
+        let mut walk = Walk {
+            limits,
+            visitor,
+            device: begun.0,
+            entries: limits.entries,
+            kept: 0,
+            path: PathBuf::new(),
+        };
+        let (below, again) = walk.read(self)?;
+        let mut levels = vec![Level {
+            name: OsString::new(),
+            which: begun,
+            below,
+            again,
+        }];
+        let mut here: Option<Self> = None;
+        let mut brought_up = 0_u64;
+        while let Some(level) = levels.last_mut() {
+            walk.in_time()?;
+            let dir = here.as_ref().unwrap_or(self);
+            let Some(name) = level.below.next() else {
+                if level.again {
+                    (level.below, level.again) = walk.read(dir)?;
+                    continue;
+                }
+                let done = levels.pop().map(|level| level.name).unwrap_or_default();
+                let Some(above) = levels.last() else {
+                    break;
+                };
+                // Where it came from, and nowhere else: a directory that a
+                // pod moved meanwhile has another above it.
+                let up = Self(rustix::fs::openat(&dir.0, "..", DIRECTORY, Mode::empty())?);
+                if up.which()? != above.which {
+                    return Err(Error::other("a directory was moved while it was walked"));
+                }
+                walk.path.pop();
+                walk.visitor.leave(&up, &done)?;
+                here = (levels.len() > 1).then_some(up);
                 continue;
             };
-            let path = under.join(&name);
-            visit(&path, &entry)?;
-            if let Some(below) = below {
-                below.walk_under(&path, visit)?;
+            walk.kept = walk.kept.saturating_sub(name.len());
+            let Some((entry, below)) = dir.look(&name)? else {
+                continue;
+            };
+            walk.path.push(&name);
+            let Some(below) = below else {
+                walk.meet(&entry)?;
+                walk.path.pop();
+                continue;
+            };
+            let which = below.which()?;
+            if !walk.enters(&below, which)? {
+                walk.path.pop();
+                continue;
             }
+            if V::EMPTIES && levels.len() >= SHALLOW {
+                // Moved up, so that what a try took away stays away: one that
+                // had to come to the bottom first might never have the time.
+                self.bring_up(dir, &name, &mut brought_up)?;
+                levels[0].again = true;
+                walk.path.pop();
+                continue;
+            }
+            walk.visitor.entry(&walk.path, &entry)?;
+            if levels.len() >= limits.depth {
+                return Err(Error::other(Beyond::Depth(limits.depth)));
+            }
+            walk.visitor.enter(&name)?;
+            let (dirs, again) = walk.read(&below)?;
+            levels.push(Level {
+                name,
+                which,
+                below: dirs,
+                again,
+            });
+            here = Some(below);
         }
         Ok(())
     }
 
-    /// Give this directory and everything below it to `uid` and `gid`. A link
-    /// is given itself, never what it names.
+    /// Move the directory `name` of `from` into this one, under a name that is
+    /// free.
+    fn bring_up(&self, from: &Self, name: &OsStr, next: &mut u64) -> Result<()> {
+        loop {
+            let free = format!(".engenho-goes-{next}");
+            *next += 1;
+            match rustix::fs::statat(&self.0, &*free, AtFlags::SYMLINK_NOFOLLOW) {
+                Err(rustix::io::Errno::NOENT) => {
+                    return Ok(rustix::fs::renameat(&from.0, name, &self.0, &*free)?);
+                }
+                Err(e) => return Err(e.into()),
+                Ok(_) => {}
+            }
+        }
+    }
+
+    /// Visit every entry below, each directory before what is in it. One that
+    /// goes while the walk is under way was not there, and what is mounted
+    /// below is not entered.
     ///
     /// # Errors
     ///
-    /// The first entry that could not be given.
-    pub fn give(&self, uid: Option<u32>, gid: Option<u32>) -> Result<()> {
+    /// The first that `visit` gives, an entry that cannot be read, or a tree
+    /// beyond `limits`.
+    pub fn walk(
+        &self,
+        limits: &Limits,
+        visit: &mut dyn FnMut(&Path, &Entry<'_>) -> Result<()>,
+    ) -> Result<()> {
+        struct Each<'a>(&'a mut dyn FnMut(&Path, &Entry<'_>) -> Result<()>);
+        impl Visit for Each<'_> {
+            fn entry(&mut self, path: &Path, entry: &Entry<'_>) -> Result<()> {
+                (self.0)(path, entry)
+            }
+            fn mounted(&mut self, _: &Path) -> Result<()> {
+                Ok(())
+            }
+        }
+        self.visit(limits, &mut Each(visit))
+    }
+
+    /// Give this directory and everything below it to `uid` and `gid`, with
+    /// the permission bits `mode` says for an entry's own. A link is given
+    /// itself, never what it names.
+    ///
+    /// A file of several names keeps its owner: one of them may be outside,
+    /// and then it is not this volume's to give. So does what is mounted
+    /// below.
+    ///
+    /// # Errors
+    ///
+    /// The first entry that could not be given, or a tree beyond `limits`.
+    pub fn give(
+        &self,
+        uid: Option<u32>,
+        gid: Option<u32>,
+        limits: &Limits,
+        mode: &dyn Fn(&Entry<'_>) -> Option<u32>,
+    ) -> Result<Left> {
+        struct Gives<'a> {
+            to: (Option<u32>, Option<u32>),
+            mode: &'a dyn Fn(&Entry<'_>) -> Option<u32>,
+            left: Left,
+        }
+        impl Visit for Gives<'_> {
+            fn entry(&mut self, path: &Path, entry: &Entry<'_>) -> Result<()> {
+                if !entry.give(self.to.0, self.to.1, (self.mode)(entry))? {
+                    self.left.one(path);
+                }
+                Ok(())
+            }
+            fn mounted(&mut self, path: &Path) -> Result<()> {
+                self.left.one(path);
+                Ok(())
+            }
+            fn elsewhere(&mut self, path: &Path) -> bool {
+                self.left.one(path);
+                false
+            }
+        }
         self.give_itself(uid, gid)?;
-        self.walk(&mut |_, entry| entry.give(uid, gid))
+        let mut gives = Gives {
+            to: (uid, gid),
+            mode,
+            left: Left::default(),
+        };
+        self.visit(limits, &mut gives)?;
+        Ok(gives.left)
     }
 
     /// Give this directory alone to `uid` and `gid`.
@@ -196,53 +594,80 @@ impl Held {
     }
 
     /// Copy everything below into `to`: a file with its mode, a link as the
-    /// link it is, and nothing of any other kind.
+    /// link it is, and nothing of any other kind. The bytes of the files.
     ///
     /// # Errors
     ///
-    /// The first entry that is not read or not written.
-    pub fn copy_into(&self, to: &Self) -> Result<()> {
-        for name in self.names()? {
-            let Some((entry, below)) = self.look(&name)? else {
-                continue;
-            };
-            if let Some(below) = below {
-                made(rustix::fs::mkdirat(&to.0, &name, Mode::from(0o777)))?;
-                below.copy_into(&to.child(&name)?)?;
-                continue;
+    /// The first entry that is not read or not written, something mounted
+    /// below, or a tree beyond `limits`.
+    pub fn copy_into(&self, to: &Self, limits: &Limits) -> Result<u64> {
+        struct Copies<'a> {
+            to: &'a Held,
+            until: Option<Instant>,
+            /// Where it writes, and which directories lie above that.
+            here: Option<Held>,
+            above: Vec<Which>,
+            bytes: u64,
+        }
+        impl Visit for Copies<'_> {
+            fn entry(&mut self, _: &Path, entry: &Entry<'_>) -> Result<()> {
+                let to = self.here.as_ref().unwrap_or(self.to);
+                match entry.kind {
+                    FileType::Directory => {
+                        made(rustix::fs::mkdirat(&to.0, entry.name, Mode::from(0o777)))?;
+                    }
+                    FileType::Symlink => {
+                        let of = &entry.of.0;
+                        let target = rustix::fs::readlinkat(of, entry.name, Vec::new())?;
+                        rustix::fs::symlinkat(target.as_c_str(), &to.0, entry.name)?;
+                    }
+                    FileType::RegularFile => {
+                        let from = entry.open()?;
+                        let file = rustix::fs::openat(&to.0, entry.name, NEW, Mode::from(0o600))?;
+                        let file = std::fs::File::from(file);
+                        self.bytes += copy_file(&from, &file, self.until)?;
+                        file.set_permissions(from.metadata()?.permissions())?;
+                    }
+                    _ => {}
+                }
+                Ok(())
             }
-            match entry.kind {
-                FileType::Symlink => {
-                    let target = rustix::fs::readlinkat(&self.0, &name, Vec::new())?;
-                    rustix::fs::symlinkat(target.as_c_str(), &to.0, &name)?;
+            fn enter(&mut self, name: &OsStr) -> Result<()> {
+                let to = self.here.as_ref().unwrap_or(self.to);
+                self.above.push(to.which()?);
+                self.here = Some(to.child(name)?);
+                Ok(())
+            }
+            fn leave(&mut self, _: &Held, _: &OsStr) -> Result<()> {
+                let above = self.above.pop();
+                if let Some(here) = self.here.take()
+                    && !self.above.is_empty()
+                {
+                    let up = rustix::fs::openat(&here.0, "..", DIRECTORY, Mode::empty())?;
+                    let up = Held(up);
+                    if Some(up.which()?) != above {
+                        return Err(Error::other("the copy was moved while it was made"));
+                    }
+                    self.here = Some(up);
                 }
-                FileType::RegularFile => {
-                    let mut from = entry.open()?;
-                    let mut file: std::fs::File =
-                        rustix::fs::openat(&to.0, &name, NEW, Mode::from(0o600))?.into();
-                    std::io::copy(&mut from, &mut file)?;
-                    file.set_permissions(from.metadata()?.permissions())?;
-                }
-                _ => {}
+                Ok(())
+            }
+            fn mounted(&mut self, path: &Path) -> Result<()> {
+                Err(Error::other(format!(
+                    "something is mounted at {}",
+                    path.display()
+                )))
             }
         }
-        Ok(())
-    }
-
-    /// The bytes of every file below.
-    ///
-    /// # Errors
-    ///
-    /// An entry that cannot be read.
-    pub fn bytes(&self) -> Result<u64> {
-        let mut all = 0_u64;
-        self.walk(&mut |_, entry| {
-            if !entry.is_dir() {
-                all = all.saturating_add(entry.size);
-            }
-            Ok(())
-        })?;
-        Ok(all)
+        let mut copies = Copies {
+            to,
+            until: limits.until,
+            here: None,
+            above: Vec::new(),
+            bytes: 0,
+        };
+        self.visit(limits, &mut copies)?;
+        Ok(copies.bytes)
     }
 
     /// The directory `name`, made when it is missing.
@@ -292,8 +717,6 @@ impl Held {
     fn write_here(&self, file: &str, bytes: &[u8]) -> Result<()> {
         let aside = format!(".{}.engenho-new", blake3::hash(file.as_bytes()).to_hex());
         gone(rustix::fs::unlinkat(&self.0, &*aside, AtFlags::empty()))?;
-        let new =
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let mut to: std::fs::File =
             rustix::fs::openat(&self.0, &*aside, NEW, Mode::from(0o666))?.into();
         to.write_all(bytes)?;
@@ -307,21 +730,103 @@ impl Held {
     /// # Errors
     ///
     /// `name` is no name, or an entry that cannot be removed.
-    pub fn remove(&self, name: &str) -> Result<()> {
-        self.remove_child(OsStr::new(one(name)?))
-    }
-
-    fn remove_child(&self, name: &OsStr) -> Result<()> {
-        let below = match self.look(name)? {
-            None => return Ok(()),
-            Some((_, None)) => return gone(rustix::fs::unlinkat(&self.0, name, AtFlags::empty())),
-            Some((_, Some(below))) => below,
-        };
-        for child in below.names()? {
-            below.remove_child(&child)?;
+    pub fn remove(&self, name: &str, limits: &Limits) -> Result<()> {
+        struct Removes;
+        impl Visit for Removes {
+            const EMPTIES: bool = true;
+            fn entry(&mut self, _: &Path, entry: &Entry<'_>) -> Result<()> {
+                if entry.is_dir() {
+                    return Ok(());
+                }
+                gone(rustix::fs::unlinkat(
+                    &entry.of.0,
+                    entry.name,
+                    AtFlags::empty(),
+                ))
+            }
+            fn leave(&mut self, of: &Held, name: &OsStr) -> Result<()> {
+                gone(rustix::fs::unlinkat(&of.0, name, AtFlags::REMOVEDIR))
+            }
+            fn mounted(&mut self, path: &Path) -> Result<()> {
+                Err(Error::new(
+                    ErrorKind::ResourceBusy,
+                    format!("something is mounted at {}", path.display()),
+                ))
+            }
         }
-        gone(rustix::fs::unlinkat(&self.0, name, AtFlags::REMOVEDIR))
+        let name = OsStr::new(one(name)?);
+        match self.look(name)? {
+            None => Ok(()),
+            Some((_, None)) => gone(rustix::fs::unlinkat(&self.0, name, AtFlags::empty())),
+            Some((_, Some(below))) => {
+                below.visit(limits, &mut Removes)?;
+                gone(rustix::fs::unlinkat(&self.0, name, AtFlags::REMOVEDIR))
+            }
+        }
     }
+}
+
+/// Remove the directory `path` and everything below it, whatever its depth.
+///
+/// # Errors
+///
+/// It has no name, or an entry cannot be removed in time.
+pub fn remove_tree(path: &Path, limits: &Limits) -> Result<()> {
+    let (Some(above), Some(name)) = (path.parent(), path.file_name().and_then(OsStr::to_str))
+    else {
+        return Err(refused(&path.to_string_lossy()));
+    };
+    match Held::root(above) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        above => above?.remove(name, limits),
+    }
+}
+
+/// Copy what is written of `from`: a hole stays one, since a file of a few
+/// bytes may be said to be larger than any disk. How large it is.
+fn copy_file(from: &std::fs::File, to: &std::fs::File, until: Option<Instant>) -> Result<u64> {
+    use rustix::fs::SeekFrom;
+    /// Copied between two looks at the time.
+    const AT_ONCE: u64 = 64 * 1024 * 1024;
+    let size = from.metadata()?.len();
+    let mut at = 0;
+    while at < size {
+        let start = match rustix::fs::seek(from, SeekFrom::Data(at)) {
+            Ok(start) => start,
+            Err(rustix::io::Errno::NXIO) => break,
+            Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOTSUP) => at,
+            Err(e) => return Err(e.into()),
+        };
+        let end = rustix::fs::seek(from, SeekFrom::Hole(start)).unwrap_or(size);
+        rustix::fs::seek(from, SeekFrom::Start(start))?;
+        rustix::fs::seek(to, SeekFrom::Start(start))?;
+        at = start;
+        while at < end {
+            if until.is_some_and(|t| Instant::now() >= t) {
+                return Err(Error::new(ErrorKind::TimedOut, "its time is over"));
+            }
+            let mut from = from;
+            let mut to = to;
+            let part = std::io::copy(&mut (&mut from).take((end - at).min(AT_ONCE)), &mut to)?;
+            if part == 0 {
+                // It was cut short meanwhile.
+                to.set_len(at)?;
+                return Ok(at);
+            }
+            at += part;
+        }
+    }
+    to.set_len(size)?;
+    Ok(size)
+}
+
+fn which(at: &rustix::fs::Stat) -> Which {
+    #[allow(clippy::cast_sign_loss, clippy::unnecessary_cast)]
+    (at.st_dev as u64, at.st_ino)
+}
+
+fn has_other_names(at: &rustix::fs::Stat) -> bool {
+    FileType::from_raw_mode(at.st_mode) != FileType::Directory && at.st_nlink > 1
 }
 
 /// One entry of a held directory, as it was when it was looked at.
@@ -329,6 +834,7 @@ pub struct Entry<'a> {
     of: &'a Held,
     name: &'a OsStr,
     kind: FileType,
+    which: Which,
     /// The permission bits.
     pub mode: u32,
     /// The bytes of a file.
@@ -346,6 +852,7 @@ impl<'a> Entry<'a> {
             of,
             name,
             kind: FileType::from_raw_mode(at.st_mode),
+            which: which(&at),
             mode: u32::from(at.st_mode) & 0o7777,
             size: u64::try_from(at.st_size).unwrap_or_default(),
         })
@@ -363,34 +870,66 @@ impl<'a> Entry<'a> {
         self.kind == FileType::Symlink
     }
 
-    /// Give the entry itself away.
+    /// Give the entry itself away, with the permission bits `mode`. Whether
+    /// it was: what has other names is not, since one may be outside.
+    ///
+    /// It is given through a handle, so what was looked at is what is given.
     ///
     /// # Errors
     ///
     /// It could not be.
-    pub fn give(&self, uid: Option<u32>, gid: Option<u32>) -> Result<()> {
+    pub fn give(&self, uid: Option<u32>, gid: Option<u32>, mode: Option<u32>) -> Result<bool> {
+        let gone_by_now = |e: rustix::io::Errno| match e {
+            rustix::io::Errno::NOENT => Ok(true),
+            e => Err(e.into()),
+        };
         let (owner, group) = owners(uid, gid);
-        let itself = AtFlags::SYMLINK_NOFOLLOW;
-        gone(rustix::fs::chownat(
-            &self.of.0, self.name, owner, group, itself,
-        ))
+        #[cfg(target_os = "linux")]
+        let given = {
+            let how = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let itself = match rustix::fs::openat(&self.of.0, self.name, how, Mode::empty()) {
+                Ok(itself) => itself,
+                Err(e) => return gone_by_now(e),
+            };
+            let at = rustix::fs::fstat(&itself)?;
+            if has_other_names(&at) || which(&at).0 != self.which.0 {
+                return Ok(false);
+            }
+            rustix::fs::chownat(&itself, "", owner, group, AtFlags::EMPTY_PATH)?;
+            at
+        };
+        #[cfg(not(target_os = "linux"))]
+        let given = {
+            let itself = AtFlags::SYMLINK_NOFOLLOW;
+            let at = match rustix::fs::statat(&self.of.0, self.name, itself) {
+                Ok(at) => at,
+                Err(e) => return gone_by_now(e),
+            };
+            if has_other_names(&at) {
+                return Ok(false);
+            }
+            if let Err(e) = rustix::fs::chownat(&self.of.0, self.name, owner, group, itself) {
+                return gone_by_now(e);
+            }
+            at
+        };
+        if let Some(mode) = mode {
+            self.open_to(mode, which(&given))?;
+        }
+        Ok(true)
     }
 
-    /// Set the permission bits of a file or a directory. Nothing else has any
-    /// that count, and a link in its place is not followed.
-    ///
-    /// # Errors
-    ///
-    /// It could not be opened, or changed.
-    pub fn open_to(&self, mode: u32) -> Result<()> {
+    /// Set the permission bits of the file or directory that is `given`.
+    /// Nothing else has any that count.
+    fn open_to(&self, mode: u32, given: Which) -> Result<()> {
         if !matches!(self.kind, FileType::Directory | FileType::RegularFile) {
             return Ok(());
         }
         let how = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         match rustix::fs::openat(&self.of.0, self.name, how, Mode::empty()) {
-            Ok(at) => Held(at).open_to(mode),
-            // It is a link by now, which has no mode, or gone.
-            Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOENT) => Ok(()),
+            Ok(at) if which(&rustix::fs::fstat(&at)?) == given => Held(at).open_to(mode),
+            // Another is there by now, or none.
+            Ok(_) | Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOENT) => Ok(()),
             Err(e) => Err(e.into()),
         }
     }
@@ -475,9 +1014,9 @@ mod tests {
         });
 
         let held = Held::root(&volume).unwrap();
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let end = Instant::now() + Duration::from_secs(60);
         let (mut leaked, mut copied, mut walked, mut rounds) = (0, 0, 0, 0_u32);
-        while std::time::Instant::now() < end && (leaked == 0 || rounds < 300) {
+        while Instant::now() < end && (leaked == 0 || rounds < 300) {
             rounds += 1;
             let (by_path, ours) = (at.path().join("by-path"), at.path().join("ours"));
             let _ = copy_by_path(&volume, &by_path);
@@ -485,10 +1024,10 @@ mod tests {
             std::fs::create_dir(&ours).unwrap();
             // A file that is a link by the time it is opened ends a copy; a
             // directory that is one is looked at again.
-            let _ = held.copy_into(&Held::root(&ours).unwrap());
+            let _ = held.copy_into(&Held::root(&ours).unwrap(), &Limits::DEFAULT);
             assert_eq!(of_the_host(&ours), 0);
             copied += u32::from(ours.join("sub/7").is_file() || ours.join("link/7").is_file());
-            held.walk(&mut |path, entry| {
+            held.walk(&Limits::DEFAULT, &mut |path, entry| {
                 assert!(
                     entry.is_dir() || entry.is_link() || entry.size == 4,
                     "{}",
@@ -499,7 +1038,10 @@ mod tests {
             })
             .expect("a pod that moves its directory does not hold up the walk");
             let _ = std::fs::remove_dir_all(&by_path);
-            Held::root(at.path()).unwrap().remove("ours").unwrap();
+            Held::root(at.path())
+                .unwrap()
+                .remove("ours", &Limits::DEFAULT)
+                .unwrap();
         }
         over.store(true, Ordering::Relaxed);
         pod.join().unwrap();
@@ -526,20 +1068,129 @@ mod tests {
             .unwrap();
         std::os::unix::fs::symlink("/nowhere", from.join("link")).unwrap();
         let held = Held::root(&from).unwrap();
-        assert_eq!(held.bytes().unwrap(), 5 + "/nowhere".len() as u64);
         let me = std::fs::metadata(&from).unwrap();
-        held.give(Some(me.uid()), Some(me.gid())).unwrap();
-        held.copy_into(&Held::root(&to).unwrap()).unwrap();
+        let opened = |entry: &Entry<'_>| Some(entry.mode | 0o040);
+        let all = Limits::DEFAULT;
+        let copied = held.copy_into(&Held::root(&to).unwrap(), &all).unwrap();
+        assert_eq!(copied, 5);
         assert_eq!(std::fs::read(to.join("a/b/run")).unwrap(), b"12345");
         assert_eq!(mode(&to.join("a/b/run")), 0o750);
         assert_eq!(
             std::fs::read_link(to.join("link")).unwrap(),
             Path::new("/nowhere")
         );
-        held.walk(&mut |_, entry| entry.open_to(entry.mode | 0o040))
+        let left = held
+            .give(Some(me.uid()), Some(me.gid()), &all, &opened)
             .unwrap();
-        assert_eq!(mode(&from.join("a/b/run")), 0o750);
+        assert_eq!(left, Left::default());
         assert_eq!(mode(&from.join("a")) & 0o040, 0o040);
+
+        // A hole is no reason to write one.
+        let holed = std::fs::File::create(from.join("holed")).unwrap();
+        holed.set_len(1 << 40).unwrap();
+        (&holed).write_all(b"start").unwrap();
+        let again = at.path().join("again");
+        std::fs::create_dir(&again).unwrap();
+        let copied = held.copy_into(&Held::root(&again).unwrap(), &all).unwrap();
+        assert_eq!(copied, (1 << 40) + 5);
+        let made = std::fs::metadata(again.join("holed")).unwrap();
+        assert_eq!(made.len(), 1 << 40);
+        assert!(made.blocks() * 512 < 1 << 30, "{}", made.blocks());
+        assert!(std::fs::read(again.join("a/b/run")).unwrap() == b"12345");
+        std::fs::remove_file(from.join("holed")).unwrap();
+
+        // One name of it may be anywhere.
+        let other = at.path().join("other-name");
+        std::fs::hard_link(from.join("a/b/run"), &other).unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let left = held
+            .give(Some(me.uid()), Some(me.gid()), &all, &opened)
+            .unwrap();
+        assert_eq!((left.entries, left.first), (1, Some("a/b/run".into())));
+        assert_eq!(mode(&other), 0o700, "it is as it was");
+    }
+
+    /// Deeper than a path, than the stack of a thread and than the open files
+    /// of a process.
+    fn deep(at: &Path, levels: usize) {
+        std::fs::create_dir(at).unwrap();
+        let mut here = Held::root(at).unwrap();
+        for _ in 0..levels {
+            here = here.below("d").unwrap();
+        }
+        here.write("last", b"x").unwrap();
+    }
+
+    #[test]
+    fn a_tree_of_any_depth_is_refused_or_removed_and_ends_nothing() {
+        let at = tempfile::tempdir().unwrap();
+        let (tree, to) = (at.path().join("tree"), at.path().join("to"));
+        // A Mac takes a time that grows with the depth for each directory.
+        let levels = if cfg!(target_os = "linux") {
+            100_000
+        } else {
+            2_500
+        };
+        deep(&tree, levels);
+        std::fs::create_dir(&to).unwrap();
+        // The stack of a thread the runtime works with is no larger.
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let held = Held::root(&tree).unwrap();
+                let above = Held::root(tree.parent().unwrap()).unwrap();
+                let refused = [
+                    held.copy_into(&Held::root(&to).unwrap(), &Limits::DEFAULT)
+                        .unwrap_err(),
+                    held.give(None, None, &Limits::DEFAULT, &|_| None)
+                        .unwrap_err(),
+                ];
+                for why in refused {
+                    assert_eq!(Beyond::of(&why), Some(Beyond::Depth(2048)), "{why}");
+                }
+                let mut met = 0;
+                held.walk(&Limits::only_time(Duration::MAX), &mut |_, _| {
+                    met += 1;
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(met, levels + 1, "without a limit it comes to the end");
+                let short = || Limits::only_time(Duration::from_millis(100));
+                let late = above.remove("tree", &short()).unwrap_err();
+                assert_eq!(late.kind(), ErrorKind::TimedOut);
+                let mut tries = 1;
+                while let Err(why) = above.remove("tree", &short()) {
+                    assert_eq!(why.kind(), ErrorKind::TimedOut, "{why}");
+                    tries += 1;
+                    assert!(tries < 10_000, "each try takes some of it away");
+                }
+                assert!(!tree.exists());
+                above
+                    .remove("to", &Limits::only_time(Duration::MAX))
+                    .unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_tree_of_too_many_entries_is_refused_and_still_removed() {
+        let at = tempfile::tempdir().unwrap();
+        let tree = at.path().join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        for n in 0..30 {
+            std::fs::write(tree.join(n.to_string()), b"x").unwrap();
+        }
+        let few = Limits {
+            entries: 20,
+            ..Limits::DEFAULT
+        };
+        let held = Held::root(&tree).unwrap();
+        let why = held.walk(&few, &mut |_, _| Ok(())).unwrap_err();
+        assert_eq!(Beyond::of(&why), Some(Beyond::Entries(20)));
+        remove_tree(&tree, &Limits::only_time(Duration::MAX)).unwrap();
+        assert!(!tree.exists());
     }
 
     #[test]
@@ -555,7 +1206,7 @@ mod tests {
 
         for bad in ["..", "../host", "/etc", "a/b", ""] {
             assert!(inside.below(bad).is_err(), "{bad:?}");
-            assert!(inside.remove(bad).is_err(), "{bad:?}");
+            assert!(inside.remove(bad, &Limits::DEFAULT).is_err(), "{bad:?}");
         }
         for bad in ["../host/x", "/tmp/x", "a/../../host/x", "", "link/x"] {
             assert!(inside.write(bad, b"no").is_err(), "{bad:?}");
@@ -564,9 +1215,9 @@ mod tests {
         assert_eq!(std::fs::read(root.join("a/b/c")).unwrap(), b"yes");
         inside.write("file", b"new").unwrap();
         assert_eq!(std::fs::read(root.join("file")).unwrap(), b"new");
-        inside.remove("link").unwrap();
-        inside.remove("a").unwrap();
-        inside.remove("a").unwrap();
+        inside.remove("link", &Limits::DEFAULT).unwrap();
+        inside.remove("a", &Limits::DEFAULT).unwrap();
+        inside.remove("a", &Limits::DEFAULT).unwrap();
         assert!(!root.join("a").exists());
         assert_eq!(std::fs::read(host.join("keep")).unwrap(), b"mine");
         assert_eq!(std::fs::read_dir(&host).unwrap().count(), 1);

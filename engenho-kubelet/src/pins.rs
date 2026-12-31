@@ -68,7 +68,7 @@ pub fn pin(spec: &ContainerSpec) -> Result<(Vec<ResolvedMount>, Pinned), Kubelet
         .iter()
         .find(|mount| may_have_moved(mount, &spec.paths));
     match moved {
-        Some(mount) if spec.paths.unheld == UnheldMounts::Refuse => {
+        Some(mount) if spec.paths.unheld != UnheldMounts::ByPath => {
             Err(KubeletError::Backend(format!(
                 "the mount at {} names a path that a pod may change before it is mounted, and only \
                  an engenho that is root on Linux can hold it; runtime.unheld_mounts: by_path \
@@ -78,6 +78,27 @@ pub fn pin(spec: &ContainerSpec) -> Result<(Vec<ResolvedMount>, Pinned), Kubelet
         }
         _ => Ok((spec.mounts.clone(), Pinned::default())),
     }
+}
+
+/// What the pod of `spec` is told of the mounts a runtime was given by path,
+/// though a pod could move them.
+#[must_use]
+pub fn unheld(spec: &ContainerSpec) -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    if rustix::process::geteuid().is_root() {
+        return Vec::new();
+    }
+    spec.mounts
+        .iter()
+        .filter(|mount| may_have_moved(mount, &spec.paths))
+        .map(|mount| {
+            format!(
+                "the mount at {} was not held still: a pod that writes what is above it may lead \
+                 it elsewhere",
+                mount.mount_path
+            )
+        })
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -312,6 +333,16 @@ mod where_nothing_can_be_held {
             (mount(host(), None), "/", true),
         ] {
             assert_eq!(on(&mount, allowed, UnheldMounts::Refuse), held, "{mount:?}");
+            assert_eq!(on(&mount, allowed, UnheldMounts::Auto), held, "{mount:?}");
+            let told = unheld(&ContainerSpec {
+                mounts: vec![mount.clone()],
+                paths: Paths {
+                    host: HostPathPolicy::allowing([allowed]),
+                    unheld: UnheldMounts::ByPath,
+                },
+                ..ContainerSpec::default()
+            });
+            assert_eq!(told.is_empty(), held, "{mount:?}");
             assert!(on(&mount, allowed, UnheldMounts::ByPath), "{mount:?}");
         }
     }

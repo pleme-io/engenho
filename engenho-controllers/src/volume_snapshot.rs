@@ -44,7 +44,8 @@
 //! Every host effect sits behind [`SnapshotEnv`], so the controller is
 //! unit-testable without touching a disk ([`FakeSnapshotEnv`]).
 
-use engenho_substrate::held::Held;
+use engenho_substrate::errands::Errands;
+use engenho_substrate::held::{Held, Limits, VolumeLimits, remove_tree};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -73,68 +74,62 @@ pub const SNAPSHOT_DRIVER: &str = "engenho.io/local-path";
 /// Mirrors [`crate::pv_binder::ProvisionerEnv`] deliberately: one trait, only
 /// the effects, so the reconcile logic is pure and testable.
 pub trait SnapshotEnv: Send + Sync {
-    /// Recursively copy `src` to `dst`, replacing `dst` if it exists.
+    /// Recursively copy `src` to `dst`, replacing `dst` if it exists, and
+    /// say how many bytes that was.
     ///
     /// # Errors
     ///
     /// A human-readable message on any failure. A failed copy leaves the
     /// snapshot NOT ready — never ready-with-no-data.
-    fn copy_tree(&self, src: &str, dst: &str) -> Result<(), String>;
+    fn copy_tree(&self, src: &str, dst: &str) -> Result<u64, String>;
 
     /// Whether a path exists (used to refuse a snapshot of a missing source
     /// rather than creating an empty one).
     fn exists(&self, path: &str) -> bool;
-
-    /// Total bytes under `path`, for `status.restoreSize`.
-    ///
-    /// # Errors
-    ///
-    /// A human-readable message on any failure.
-    fn size_bytes(&self, path: &str) -> Result<u64, String>;
 }
 
 /// The real filesystem implementation.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct HostSnapshotEnv;
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HostSnapshotEnv {
+    /// How far it follows what a pod wrote.
+    pub limits: VolumeLimits,
+}
 
 impl SnapshotEnv for HostSnapshotEnv {
-    fn copy_tree(&self, src: &str, dst: &str) -> Result<(), String> {
-        let dst_path = std::path::Path::new(dst);
-        if dst_path.exists() {
-            std::fs::remove_dir_all(dst_path).map_err(|e| e.to_string())?;
+    fn copy_tree(&self, src: &str, dst: &str) -> Result<u64, String> {
+        let dst = std::path::Path::new(dst);
+        remove_tree(dst, &self.limits.only_time()).map_err(|e| e.to_string())?;
+        let copied = copy_dir_recursive(std::path::Path::new(src), dst, &self.limits.from_now());
+        if copied.is_err() {
+            // Half a copy is no snapshot, and may be as large as the whole.
+            let _ = remove_tree(dst, &self.limits.only_time());
         }
-        copy_dir_recursive(std::path::Path::new(src), dst_path).map_err(|e| e.to_string())
+        copied.map_err(|e| e.to_string())
     }
 
     fn exists(&self, path: &str) -> bool {
         std::path::Path::new(path).exists()
     }
-
-    fn size_bytes(&self, path: &str) -> Result<u64, String> {
-        dir_size(std::path::Path::new(path)).map_err(|e| e.to_string())
-    }
 }
 
-/// Recursive directory copy. `std::fs` has no recursive copy, and shelling out
-/// to `cp -r` is banned (★ NO SHELL) — this is the typed equivalent.
-/// Copy a directory with everything in it.
+/// Copy a directory with everything in it, and say how many bytes that was.
+/// A pod may be writing `src`, so it is walked held, and no further than
+/// `limits`.
 ///
 /// # Errors
 ///
-/// The first entry that is not read or written.
-pub fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+/// The first entry that is not read or written, or a tree beyond `limits`.
+pub fn copy_dir_recursive(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+    limits: &Limits,
+) -> std::io::Result<u64> {
     std::fs::create_dir_all(dst)?;
-    // A pod may be writing `src`, so it is walked held.
-    Held::root(src)?.copy_into(&Held::root(dst)?)
+    Held::root(src)?.copy_into(&Held::root(dst)?, limits)
 }
 
-/// Recursive byte count, the size half of the same walk.
-fn dir_size(path: &std::path::Path) -> std::io::Result<u64> {
-    if path.is_file() {
-        return Ok(path.metadata()?.len());
-    }
-    Held::root(path)?.bytes()
-}
+/// How long a snapshot that could not be taken is left before the next try.
+const TRIED_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The snapshot controller.
 pub struct VolumeSnapshotController {
@@ -143,6 +138,8 @@ pub struct VolumeSnapshotController {
     /// `<snapshot_root>/<snapshot-ns>-<snapshot-name>`.
     snapshot_root: String,
     env: Arc<dyn SnapshotEnv>,
+    /// Each with what it was a copy of, and for whom.
+    copies: Errands<(String, Result<u64, String>)>,
 }
 
 impl VolumeSnapshotController {
@@ -153,6 +150,7 @@ impl VolumeSnapshotController {
             store,
             snapshot_root,
             env,
+            copies: Errands::default(),
         }
     }
 
@@ -179,6 +177,14 @@ impl VolumeSnapshotController {
             .and_then(|s| s.get("readyToUse"))
             .and_then(Value::as_bool)
             .unwrap_or(false)
+    }
+
+    /// Whether it could not be taken a moment ago.
+    fn failed_lately(snap: &Value) -> bool {
+        snap.pointer("/status/error/time")
+            .and_then(Value::as_str)
+            .and_then(engenho_types::time::age_since_rfc3339)
+            .is_some_and(|age| age < TRIED_AGAIN_AFTER)
     }
 }
 
@@ -215,7 +221,7 @@ impl Controller for VolumeSnapshotController {
         report.objects_examined = snaps.len();
 
         for (key, snap) in &snaps {
-            if Self::is_ready(snap) {
+            if Self::is_ready(snap) || Self::failed_lately(snap) {
                 report.objects_skipped += 1;
                 continue;
             }
@@ -285,10 +291,40 @@ impl Controller for VolumeSnapshotController {
             // ── Copy ─────────────────────────────────────────────────────
             let dst = self.snapshot_path(ns, name);
             self.store.still_held().await?;
-            self.env
-                .copy_tree(src, &dst)
-                .map_err(|e| ControllerError::Internal(["snapshot copy failed: ", &e].concat()))?;
-            let size = self.env.size_bytes(&dst).unwrap_or(0);
+            let uid = snap.pointer("/metadata/uid").and_then(Value::as_str);
+            let of = format!("{src} for {}", uid.unwrap_or_default());
+            let copy = {
+                let (env, src, dst) = (self.env.clone(), src.to_owned(), dst.clone());
+                let of = of.clone();
+                move || (of, env.copy_tree(&src, &dst))
+            };
+            let size = match self.copies.run(&dst, copy).await {
+                None => {
+                    report.objects_skipped += 1;
+                    report.note = Some(format!("{ns}/{name} is still being copied"));
+                    continue;
+                }
+                // Of one that had this name before.
+                Some(Ok((made_of, _))) if made_of != of => {
+                    report.objects_skipped += 1;
+                    report.note = Some(format!("{ns}/{name} is copied anew"));
+                    continue;
+                }
+                Some(Ok((_, Ok(size)))) => size,
+                Some(Ok((_, Err(why))) | Err(why)) => {
+                    // This one alone, and said where it is read.
+                    let message = format!("the volume is not copied: {why}");
+                    let part = json!({ "status": {
+                        "readyToUse": false,
+                        "error": {
+                            "message": message,
+                            "time": engenho_types::time::now_rfc3339_utc()
+                        }
+                    } });
+                    report.record(write_part(&self.store, key, snap, part).await?);
+                    continue;
+                }
+            };
 
             // ── The VolumeSnapshotContent ────────────────────────────────
             // A namespace and a name joined by a hyphen are not one snapshot's.
@@ -371,20 +407,16 @@ impl FakeSnapshotEnv {
 }
 
 impl SnapshotEnv for FakeSnapshotEnv {
-    fn copy_tree(&self, src: &str, dst: &str) -> Result<(), String> {
+    fn copy_tree(&self, src: &str, dst: &str) -> Result<u64, String> {
         self.copies
             .lock()
             .unwrap()
             .push((src.to_string(), dst.to_string()));
-        Ok(())
+        Ok(0)
     }
 
     fn exists(&self, path: &str) -> bool {
         !self.missing.lock().unwrap().iter().any(|p| p == path)
-    }
-
-    fn size_bytes(&self, _path: &str) -> Result<u64, String> {
-        Ok(0)
     }
 }
 
@@ -399,7 +431,7 @@ mod a_copy {
         std::fs::write(&host, b"of the host").unwrap();
         std::fs::write(src.join("mine"), b"mine").unwrap();
         std::os::unix::fs::symlink(&host, src.join("link")).unwrap();
-        super::copy_dir_recursive(&src, &dst).unwrap();
+        super::copy_dir_recursive(&src, &dst, &super::Limits::DEFAULT).unwrap();
         assert_eq!(std::fs::read(dst.join("mine")).unwrap(), b"mine");
         assert_eq!(std::fs::read_link(dst.join("link")).unwrap(), host);
         std::fs::remove_dir_all(&at).unwrap();
@@ -471,5 +503,106 @@ mod snapshot_paths {
         env.mark_missing("/gone");
         assert!(!env.exists("/gone"));
         assert!(env.exists("/still-here"));
+    }
+}
+
+#[cfg(test)]
+mod ticks {
+    use super::*;
+    use std::time::Duration;
+
+    /// One volume cannot be copied and one takes its time.
+    #[derive(Default)]
+    struct Volumes(FakeSnapshotEnv);
+
+    impl SnapshotEnv for Volumes {
+        fn copy_tree(&self, src: &str, dst: &str) -> Result<u64, String> {
+            self.0.copy_tree(src, dst)?;
+            match src {
+                "/deep" => Err("it is deeper than 2048 directories".into()),
+                "/slow" => {
+                    std::thread::sleep(Duration::from_secs(3));
+                    Ok(7)
+                }
+                _ => Ok(5),
+            }
+        }
+        fn exists(&self, _: &str) -> bool {
+            true
+        }
+    }
+
+    fn snapshot_key(name: &str) -> ResourceKey {
+        ResourceKey::namespaced(
+            SNAPSHOT_GROUP,
+            SNAPSHOT_VERSION,
+            "VolumeSnapshot",
+            "a",
+            name,
+        )
+    }
+
+    async fn put(store: &StoreMesh, key: ResourceKey, value: Value) {
+        let put = ResourceCommand::put(key, value, Reason::Operator);
+        store.propose(put).await.unwrap();
+    }
+
+    async fn takes(store: &StoreMesh, name: &str, claim: &str, uid: &str) {
+        let value = json!({
+            "apiVersion": "snapshot.storage.k8s.io/v1", "kind": "VolumeSnapshot",
+            "metadata": {"name": name, "namespace": "a", "uid": uid},
+            "spec": {"source": {"persistentVolumeClaimName": claim}}
+        });
+        put(store, snapshot_key(name), value).await;
+    }
+
+    #[tokio::test]
+    async fn one_volume_that_is_refused_or_slow_keeps_no_other_from_its_snapshot() {
+        use engenho_store::{InProcessRouter, default_config};
+        let cfg = default_config("controllers-volume-snapshot").unwrap();
+        let mesh = StoreMesh::start(1, "in-process://1".into(), InProcessRouter::new(), cfg);
+        let store = Arc::new(mesh.await.unwrap());
+        store.initialize_singleton().await.unwrap();
+        assert!(store.wait_for_leadership(Duration::from_secs(3)).await);
+        for name in ["deep", "good", "slow"] {
+            let claim = json!({"metadata": {"name": name, "namespace": "a", "uid": name},
+                "spec": {"volumeName": name}, "status": {"phase": "Bound"}});
+            let volume = json!({"metadata": {"name": name}, "spec": {
+                "hostPath": {"path": format!("/{name}")},
+                "claimRef": {"namespace": "a", "name": name, "uid": name}}});
+            let key = ResourceKey::namespaced("", "v1", "PersistentVolumeClaim", "a", name);
+            put(&store, key, claim).await;
+            let key = ResourceKey::cluster_scoped("", "v1", "PersistentVolume", name);
+            put(&store, key, volume).await;
+            takes(&store, name, name, name).await;
+        }
+        let env = Arc::new(Volumes::default());
+        let takes_them = VolumeSnapshotController::new(store.clone(), "/s".into(), env.clone());
+        let status = async |name: &str| {
+            let snapshot = store.get(&snapshot_key(name)).await.unwrap();
+            snapshot.get("status").cloned().unwrap_or_default()
+        };
+        let begun = std::time::Instant::now();
+        takes_them.tick().await.unwrap();
+        assert!(begun.elapsed() < Duration::from_secs(3), "nobody waited");
+        assert_eq!(status("good").await["readyToUse"], true);
+        assert_eq!(status("slow").await, Value::Null);
+        let deep = status("deep").await;
+        assert_eq!(deep["readyToUse"], false);
+        let why = deep["error"]["message"].as_str().unwrap();
+        assert!(why.contains("deeper than 2048"), "{why}");
+
+        // Another takes the name while the copy is under way: what is made of
+        // the first volume is never the second's.
+        takes(&store, "slow", "good", "another").await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        takes_them.tick().await.unwrap();
+        assert_eq!(status("slow").await, Value::Null);
+        takes_them.tick().await.unwrap();
+        assert_eq!(status("slow").await["restoreSize"], 5);
+        let copies = env.0.copies();
+        let times = |src: &str| copies.iter().filter(|(from, _)| from == src).count();
+        assert_eq!(times("/deep"), 1, "it is not tried again at once");
+        assert_eq!((times("/slow"), times("/good")), (1, 2));
     }
 }
