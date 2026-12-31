@@ -164,5 +164,15 @@ pkgs.testers.runNixOSTest {
         host.succeed(K + "-n env-three apply -f ${service}")
         assert until(page("default", "web.env-three.svc.cluster.local")).strip() == "three"
         assert not get("env-three", "networkpolicies")["items"]
+
+    with subtest("a pod sees its account under a path that is hidden from it, and nothing beside it"):
+        host.succeed("mkdir -p /run/secrets && echo of-the-host > /run/secrets/theirs && chmod 755 /run/secrets && chmod 644 /run/secrets/theirs")
+        host.succeed(K + "-n env-three delete pod asks --wait=true --timeout=30s")
+        until(K + "-n env-three wait --for=condition=Ready pod/asks --timeout=10s")
+        SA = "/run/secrets/kubernetes.io/serviceaccount"
+        for at_path in (SA, "/var" + SA):
+            host.succeed(by("env-three", f"cat {at_path}/token"))
+        assert host.succeed(by("env-three", "ls /run/secrets")).split() == ["kubernetes.io"]
+        refused(by("env-three", "touch /run/secrets/mine"))
   '';
 }
