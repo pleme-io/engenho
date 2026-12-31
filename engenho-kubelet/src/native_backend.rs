@@ -963,6 +963,7 @@ pub struct NativeBackend {
     security: NativeSecurity,
     seatbelt: NativeSeatbelt,
     accounts: NativeAccounts,
+    users: crate::kakoi::UsersToGive,
     slices: NativeSlices,
     pod_ip: std::net::IpAddr,
     mounts: NativeMounts,
@@ -1061,6 +1062,14 @@ impl NativeBackend {
     #[must_use]
     pub fn with_accounts(mut self, accounts: NativeAccounts) -> Self {
         self.accounts = accounts;
+        self
+    }
+
+    /// Say which ids stand for those of pods with `hostUsers: false`. The
+    /// default is none, which leaves such a pod the machine's users.
+    #[must_use]
+    pub fn with_users(mut self, users: crate::kakoi::UsersToGive) -> Self {
+        self.users = users;
         self
     }
 
@@ -1330,6 +1339,7 @@ impl NativeBackend {
         let mut node = Node::measured(self.security, self.seatbelt, self.cgroups.default_bounds());
         node.holds_networks = self.holds_networks();
         node.accounts = self.accounts;
+        node.users = self.users;
         kakoi
             .enclose(
                 Asked {
@@ -1374,9 +1384,10 @@ impl NativeBackend {
                 _ => continue,
             };
             if made && let Some(uid) = verdict.uid {
-                chown_tree(path, uid, verdict.gid.unwrap_or(uid)).map_err(failed(path))?;
+                let gid = verdict.outside(verdict.gid.unwrap_or(uid));
+                chown_tree(path, verdict.outside(uid), gid).map_err(failed(path))?;
             }
-            if let Some(gid) = fs_group {
+            if let Some(gid) = fs_group.map(|gid| verdict.outside(gid)) {
                 let read_only = m.read_only || forced_read_only;
                 if !(on_mismatch && group_matches(path, gid, read_only)) {
                     give_to_group(path, gid, read_only).map_err(failed(path))?;
@@ -1393,6 +1404,7 @@ impl NativeBackend {
             security: NativeSecurity::default(),
             seatbelt: NativeSeatbelt::default(),
             accounts: NativeAccounts::default(),
+            users: crate::kakoi::UsersToGive::default(),
             slices: NativeSlices::default(),
             pod_ip: SHARED_LOOPBACK,
             mounts: NativeMounts::default(),

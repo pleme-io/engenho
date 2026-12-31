@@ -685,6 +685,12 @@
             package = self.packages.${system}.default;
             inside = "containers";
           };
+          a-pod-with-users-of-its-own-is-root-inside-and-nobody-outside = import ./nix/tests/a-pod-with-users-of-its-own-is-root-inside-and-nobody-outside.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            inside = "containers";
+          };
           a-plugin-of-the-machine-links-a-pod = import ./nix/tests/a-plugin-of-the-machine-links-a-pod.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
