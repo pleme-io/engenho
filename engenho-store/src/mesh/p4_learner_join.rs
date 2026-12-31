@@ -381,6 +381,39 @@ async fn the_lead_is_handed_over_also_where_an_answer_takes_its_time() {
     }
 }
 
+/// One write can meet any number of changes of the lead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_waits_for_a_leader_as_often_as_the_lead_moves() {
+    let ca_key = b"the shared cluster CA key";
+    let a = Member::form(gate(ca_key)).await;
+    let b = Member::start(gate(ca_key)).await;
+    let c = Member::start(gate(ca_key)).await;
+    b.join(&[&a]).await;
+    c.join(&[&a]).await;
+    a.mesh.seat([a.id(), b.id(), c.id()].into()).await.unwrap();
+
+    let enough = std::sync::atomic::AtomicBool::new(false);
+    let writes = async |on: &Member, by: String| {
+        let mut made = 0;
+        while !enough.load(std::sync::atomic::Ordering::Relaxed) {
+            write(on, &format!("{by}-{made}")).await;
+            made += 1;
+        }
+    };
+    let moves = async {
+        for (leads, heir) in [(&a, &b), (&b, &c), (&c, &a)].into_iter().cycle().take(45) {
+            leads.mesh.hand_over(heir.id()).await.unwrap();
+            assert!(heir.mesh.wait_for_leadership(BOUND).await);
+        }
+        enough.store(true, std::sync::atomic::Ordering::Relaxed);
+    };
+    let many = futures::future::join_all((0..24).map(|n| {
+        let on = [&a, &b, &c][n % 3];
+        writes(on, format!("w{n}"))
+    }));
+    tokio::join!(many, moves);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_lead_is_handed_over_while_every_member_takes_writes() {
     let ca_key = b"the shared cluster CA key";

@@ -487,7 +487,8 @@ impl<N: MeshNetwork> Registration for N {
 /// How many of the longest elections a member waits for the others before it
 /// trusts its own disk.
 const TRUST_AFTER: u32 = 10;
-const FORWARD_HOPS: usize = 3;
+/// How long a write follows the lead from one member to the next.
+const FOLLOWED_FOR: Duration = Duration::from_secs(10);
 const ANSWERED_WITHIN: Duration = Duration::from_secs(5);
 /// How long a reader waits only to learn how old its answer is.
 const AGE_ASKED_WITHIN: Duration = Duration::from_millis(250);
@@ -1305,16 +1306,14 @@ impl StoreMesh {
     }
 
     async fn forward(&self, command: LoggedCommand) -> Result<ApplyResult, StoreError> {
-        let mut hops = 0;
-        let mut waited_for_election = false;
+        let until = tokio::time::Instant::now() + FOLLOWED_FOR;
+        let in_time = || tokio::time::Instant::now() < until;
         loop {
             let (Some(leader), Some(addr)) = self.leader_known() else {
-                if waited_for_election {
-                    return Err(StoreError::NoLeader);
+                if in_time() && self.wait_for_a_known_leader(FORWARD_CATCH_UP).await {
+                    continue;
                 }
-                waited_for_election = true;
-                self.wait_for_a_known_leader(FORWARD_CATCH_UP).await;
-                continue;
+                return Err(StoreError::NoLeader);
             };
             if leader == self.node_id {
                 let _open = self.light.open().await;
@@ -1344,15 +1343,13 @@ impl StoreMesh {
                 Err(refused) => refused,
             };
             match refused {
-                ForwardRefused::NotLeader { leader: None, .. } if hops < FORWARD_HOPS => {
-                    hops += 1;
+                ForwardRefused::NotLeader { leader: None, .. } if in_time() => {
                     tokio::time::sleep(FORWARD_ELECTION_PAUSE).await;
                 }
                 ForwardRefused::NotLeader { leader: None, .. } => return Err(StoreError::NoLeader),
                 ForwardRefused::NotLeader {
                     leader: Some(_), ..
-                } if hops < FORWARD_HOPS => {
-                    hops += 1;
+                } if in_time() => {
                     self.wait_for_another_leader(leader, FORWARD_CATCH_UP).await;
                 }
                 ForwardRefused::Failed(reason) => {
@@ -1368,11 +1365,13 @@ impl StoreMesh {
         }
     }
 
-    /// Wait until this member knows of a leader, or `within` elapses.
-    pub async fn wait_for_a_known_leader(&self, within: Duration) {
+    /// Wait until this member knows of a leader, or `within` elapses, and say
+    /// whether it does.
+    pub async fn wait_for_a_known_leader(&self, within: Duration) -> bool {
         let mut metrics = self.raft.metrics();
-        let _ =
-            tokio::time::timeout(within, metrics.wait_for(|m| m.current_leader.is_some())).await;
+        tokio::time::timeout(within, metrics.wait_for(|m| m.current_leader.is_some()))
+            .await
+            .is_ok_and(|known| known.is_ok())
     }
 
     async fn wait_for_another_leader(&self, than: RaftNodeId, within: Duration) {
