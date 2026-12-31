@@ -35,7 +35,7 @@ A pod may carry blue's `access` value as the annotation `kakoi.pleme.io/access`.
 
 ## A pod that asks for its network to be enforced
 
-A node holds no `NetworkPolicy` yet: it says so in an event and runs the pod. A pod that must not run without it carries `kakoi.pleme.io/network: enforce`, and starts only where its network is enforced, in every mode of the node.
+By default a node holds no `NetworkPolicy`: it says so in an event and runs the pod. `networking.policy: enforce` puts the rules in its kernel ([NETWORK.md](NETWORK.md)). A pod that must not run without it carries `kakoi.pleme.io/network: enforce`, and starts only where its network is enforced, in every mode of the node.
 
 | The pod | It starts |
 |---|---|
@@ -242,7 +242,7 @@ Read 2026-11-04 from engenho's source, against Kubernetes Pod Security Standards
 | # | Root | Where it lands |
 |---|---|---|
 | 2 | The fleet default in `nix/modules/pleme/nixos/engenho-node.nix` is `audit`, not `enforce` | each node brought across, then the default raised |
-| 4 | A pod with the network effect still shares the host's network: `hostNetwork` is true in effect, which fails even the Baseline standard, and `NetworkPolicy` is computed and never installed | a per-pod netns with nftables default deny, from `egress` and `listen` |
+| 4 | A pod with the network effect still shares the host's network: `hostNetwork` is true in effect, which fails even the Baseline standard, and `NetworkPolicy` is computed and not installed. Both are the defaults: `networking.native_pods: own` and `networking.policy: enforce` change them | a per-pod netns with nftables default deny, from `egress` and `listen` |
 | 10 | An OCI image a pod names is not verified; `TameshiAttestationWebhook` has no caller and no registry producer | a registry verifier behind `SignatureVerifier` |
 | 11 | The CA runs to 2100, and a client leaf copied before rotation stays valid with nothing to revoke it | CA rollover and a revocation list |
 
