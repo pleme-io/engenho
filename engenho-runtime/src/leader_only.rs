@@ -84,6 +84,12 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn three() -> Vec<Arc<StoreMesh>> {
+        let nodes = started().await;
+        seat(&nodes).await;
+        nodes
+    }
+
+    async fn started() -> Vec<Arc<StoreMesh>> {
         let router = InProcessRouter::new();
         let mut nodes = Vec::new();
         for id in 1..=3u64 {
@@ -98,6 +104,10 @@ pub(crate) mod tests {
                 .unwrap(),
             ));
         }
+        nodes
+    }
+
+    async fn seat(nodes: &[Arc<StoreMesh>]) {
         nodes[0]
             .initialize_with_voters(
                 (1..=3u64)
@@ -106,7 +116,6 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        nodes
     }
 
     pub(crate) async fn leader(nodes: &[Arc<StoreMesh>]) -> Arc<StoreMesh> {
@@ -129,7 +138,7 @@ pub(crate) mod tests {
     ) -> Arc<StoreMesh> {
         let deadline = tokio::time::Instant::now() + BOUND;
         loop {
-            heir.campaign().await.unwrap();
+            let stood = heir.campaign().await;
             let attempt = tokio::time::Instant::now() + Duration::from_secs(1);
             while tokio::time::Instant::now() < attempt {
                 for node in nodes {
@@ -141,8 +150,29 @@ pub(crate) mod tests {
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "leadership never left node {from}"
+                "leadership never left node {from}, and the heir's last try was {stood:?}"
             );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_heir_that_has_no_seat_yet_is_asked_again() {
+        let nodes = started().await;
+        assert!(nodes[1].campaign().await.is_err(), "it has no seat yet");
+        let (next, ()) = tokio::join!(handed_over(&nodes, &nodes[1], 0), seat(&nodes));
+        assert!((1..=3).contains(&next.node_id()));
+        drop(next);
+        ended(nodes).await;
+    }
+
+    async fn ended(nodes: Vec<Arc<StoreMesh>>) {
+        for node in nodes {
+            Arc::try_unwrap(node)
+                .ok()
+                .unwrap()
+                .terminate()
+                .await
+                .unwrap();
         }
     }
 
@@ -192,14 +222,7 @@ pub(crate) mod tests {
         );
 
         drop((first, second));
-        for node in nodes {
-            Arc::try_unwrap(node)
-                .ok()
-                .unwrap()
-                .terminate()
-                .await
-                .unwrap();
-        }
+        ended(nodes).await;
     }
 
     #[test]

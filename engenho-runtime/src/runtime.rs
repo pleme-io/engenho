@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::kubelet_publish::KubeletPublish;
 use arc_swap::ArcSwap;
 use engenho_apiserver::pki_rotation::{CertRenewer, LeafKind, Leases, OwnedSans};
 use engenho_apiserver::{
@@ -2543,6 +2544,7 @@ fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, Runtime
             boot.native_fs_group,
             boot.native_slices,
             boot.native_seatbelt,
+            boot.native_accounts,
             boot.native_pod_ip(),
             Some(native_network(boot)),
             boot.volume_limits,
@@ -4811,6 +4813,8 @@ pub(crate) fn listener_task(
                 node_name: boot.node_name.clone(),
                 advertise_address: boot.advertise_address.clone(),
                 member_ip: boot.member_ip(),
+                again: boot.node_said_again,
+                retry: crate::kubelet_publish::RETRY,
             };
             let auth = boot.kubelet_auth;
             ChildTask::new(
@@ -5092,43 +5096,6 @@ fn build_kubelet(
 /// and killing a working control plane because one auxiliary port is taken
 /// trades a partial outage for a total one. This is ONE attempt; when it
 /// ends, [`serve_rebinding`] records it and binds again after a backoff.
-/// What the kubelet listener needs to publish where it bound on this node's
-/// Node. The store is held weakly, like the listener's kubelet.
-#[derive(Clone)]
-pub(crate) struct KubeletPublish {
-    store: std::sync::Weak<StoreMesh>,
-    node_name: String,
-    advertise_address: String,
-    /// Where the other members find this machine.
-    member_ip: Option<std::net::IpAddr>,
-}
-
-impl KubeletPublish {
-    /// Merge the bound endpoint into this node's Node, so an apiserver on
-    /// another node can reach the pods here. A failure is a warning: the
-    /// local node's own apiserver reaches its kubelet without the Node.
-    async fn publish(&self, bound: SocketAddr) {
-        let Some(store) = self.store.upgrade() else {
-            return;
-        };
-        let endpoint = crate::node_registration::KubeletEndpointFields::derive(
-            &self.node_name,
-            bound,
-            &self.advertise_address,
-            self.member_ip,
-        );
-        let host = HostOwned::measured(&self.node_name).reachable_at(endpoint);
-        if let Err(e) = register_node(&store, &self.node_name, &host).await {
-            warn!(
-                node = %self.node_name,
-                error = %e,
-                "could not publish the kubelet endpoint on the Node; pods here are \
-                 unreachable for exec, attach, port-forward and logs from other nodes"
-            );
-        }
-    }
-}
-
 async fn serve_kubelet_http(
     addr: String,
     api: Arc<dyn engenho_kubelet::server::KubeletApi>,
@@ -5140,9 +5107,7 @@ async fn serve_kubelet_http(
         Ok(listener) => {
             let local = listener.local_addr().ok();
             endpoint.store(local.map(Arc::new));
-            if let Some(bound) = local {
-                publish.publish(bound).await;
-            }
+            let said = local.map(|bound| publish.keep(bound));
             let bound = local.map_or_else(|| addr.clone(), |a| a.to_string());
             info!(addr = %bound, "kubelet HTTP surface bound");
             let server = engenho_kubelet::server::KubeletServer::new(api);
@@ -5150,7 +5115,16 @@ async fn serve_kubelet_http(
                 engenho_config::KubeletAuth::Required => server.routes_requiring(kubelet_token()),
                 engenho_config::KubeletAuth::Off => server.routes(),
             };
-            let served = axum::serve(listener, app).await;
+            let said = async move {
+                if let Some(said) = said {
+                    said.await;
+                }
+                std::future::pending::<std::convert::Infallible>().await
+            };
+            let served = tokio::select! {
+                served = axum::serve(listener, app).into_future() => served,
+                never = said => match never {},
+            };
             endpoint.store(None);
             match served {
                 Ok(()) => warn!(addr = %bound, "kubelet HTTP surface stopped"),
@@ -5534,6 +5508,7 @@ mod tests {
     use crate::child::DeathCause;
     use crate::child::{ChildHandle, ChildState};
     use crate::impl_census::{Implementors, workspace_sources};
+    use crate::publish::PublishOutcome;
     use crate::read_census::{Census, Section};
     use engenho_config::KubeletBackendKind as CfgKind;
     use engenho_controllers::{Beat, KindFilter, TickClass};
@@ -5621,7 +5596,16 @@ mod tests {
             }),
             boot.clone(),
         );
-        publisher.publish(&boot).unwrap();
+        for record in publisher.publish(&boot).unwrap() {
+            if let PublishOutcome::Written { path, .. } | PublishOutcome::Failed { path, .. } =
+                &record.outcome
+            {
+                assert!(
+                    std::path::Path::new(path).starts_with(&boot.data_dir),
+                    "a test writes to its own folder only: {record:?}"
+                );
+            }
+        }
         let path = data_dir_kubeconfig(&boot);
         let before = std::fs::read_to_string(&path).unwrap();
 
@@ -5693,6 +5677,12 @@ mod tests {
             SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         cfg.runtime.data_dir = std::env::temp_dir().join(unique);
+        cfg.runtime.kubeconfig_publish_path = cfg
+            .runtime
+            .data_dir
+            .join("published-kubeconfig")
+            .display()
+            .to_string();
         // Hermetic: never the host's `/etc/engenho/manifests.d`.
         cfg.runtime.node_manifests_dir = cfg.runtime.data_dir.join("manifests.d");
         // Not there, so each tick says so.

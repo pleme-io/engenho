@@ -194,7 +194,12 @@ def promises()
       [
         :truth,
         "what a machine says of itself once is kept by the quorum",
-        "Its address, its kubelet port and its size are said when it starts and not again. Lost, they cut its pods off from the others."
+        "Its address, its kubelet port and its size. Lost, they cut its pods off from the others."
+      ],
+      [
+        :truth,
+        "a machine whose address is not on its node says it again",
+        "A write that failed is made again, and later it looks whether its address is still there. A node that was deleted is not made again."
       ],
       [
         :truth,
@@ -430,6 +435,11 @@ def promises()
         :engenho,
         "a service account token is good on every node",
         "The key they are signed with is one for the system, and a machine is told it when it is let in."
+      ],
+      [
+        :engenho,
+        "a native pod runs as an account its machine has",
+        "`runtime.native_accounts` names the range. An engenho in a container has fewer accounts than a whole machine."
       ],
       [
         :engenho,

@@ -64,6 +64,7 @@ impl EnclosureGate {
                         landlock_abi: 0,
                         seatbelt: None,
                         holds_networks: false,
+                        accounts: engenho_config::NativeAccounts::default(),
                     },
                 )
                 .await,

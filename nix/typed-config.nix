@@ -356,6 +356,18 @@ in
         `every`: all of them. Needs `nativeSecurity` at `enforce`, and has no
         effect off macOS.
       '';
+      nativeAccounts = optional (types.strMatching "[0-9]+-[0-9]+") ''
+        The accounts a machine gives to the namespaces of its native pods, as
+        `first-last`. engenho's default is `100000-165535`. An engenho inside a
+        container has only the accounts it was given, often 65536: there
+        `10000-59999` holds. Set it before the first pod: a pod that starts
+        after a change has another account than the one that owns its files.
+      '';
+      nodeSaidAgainSeconds = optional types.ints.unsigned ''
+        How often a machine looks whether its `Node` still says where it is
+        reached, and says it again where it does not. engenho's default is
+        `300`. `0`: only until it was said once.
+      '';
       nativeSlices = optional (types.enum [ "placed" "ignored" ]) ''
         Whether a native pod's `engenho.pleme.io/slice` annotation places its
         cgroup leaf under that systemd slice (`placed`, engenho's default: the
@@ -1108,6 +1120,8 @@ in
         native_slices = cfg.runtime.nativeSlices;
         native_pod_address = cfg.runtime.nativePodAddress;
         native_seatbelt = cfg.runtime.nativeSeatbelt;
+        native_accounts = cfg.runtime.nativeAccounts;
+        node_said_again_seconds = cfg.runtime.nodeSaidAgainSeconds;
         host_path_allowlist = cfg.runtime.hostPathAllowlist;
         node_manifests_dir = cfg.runtime.nodeManifestsDir;
         # DERIVED, never a second hand-list: an explicit `podmanBinary` wins,

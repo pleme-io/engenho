@@ -259,6 +259,7 @@ pub fn make_container_runtime_on_node(
         native_fs_group,
         engenho_config::NativeSlices::default(),
         engenho_config::NativeSeatbelt::default(),
+        engenho_config::NativeAccounts::default(),
         crate::native_backend::SHARED_LOOPBACK,
         None,
         engenho_substrate::held::VolumeLimits::default(),
@@ -294,6 +295,7 @@ pub fn make_container_runtime_with_classes(
     native_fs_group: engenho_config::NativeFsGroup,
     native_slices: engenho_config::NativeSlices,
     native_seatbelt: engenho_config::NativeSeatbelt,
+    native_accounts: engenho_config::NativeAccounts,
     native_pod_ip: std::net::IpAddr,
     native_network: Option<NativeNetwork>,
     volume_limits: engenho_substrate::held::VolumeLimits,
@@ -314,6 +316,7 @@ pub fn make_container_runtime_with_classes(
             native_fs_group,
             native_slices,
             native_seatbelt,
+            native_accounts,
             native_pod_ip,
             native_network.clone(),
             volume_limits,
@@ -348,6 +351,7 @@ fn make_one_runtime(
     native_fs_group: engenho_config::NativeFsGroup,
     native_slices: engenho_config::NativeSlices,
     native_seatbelt: engenho_config::NativeSeatbelt,
+    native_accounts: engenho_config::NativeAccounts,
     native_pod_ip: std::net::IpAddr,
     native_network: Option<NativeNetwork>,
     volume_limits: engenho_substrate::held::VolumeLimits,
@@ -477,6 +481,7 @@ fn make_one_runtime(
             .with_fs_group(native_fs_group)
             .with_slices(native_slices)
             .with_seatbelt(native_seatbelt)
+            .with_accounts(native_accounts)
             .with_pod_ip(native_pod_ip)
             .with_volume_limits(volume_limits)
             .with_lifetime(native_lifetime)
@@ -607,6 +612,7 @@ mod tests {
             engenho_config::NativeFsGroup::default(),
             engenho_config::NativeSlices::default(),
             engenho_config::NativeSeatbelt::default(),
+            engenho_config::NativeAccounts::default(),
             crate::native_backend::SHARED_LOOPBACK,
             None,
             engenho_substrate::held::VolumeLimits::default(),

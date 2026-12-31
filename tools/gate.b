@@ -60,7 +60,7 @@ def stages()
     },
     {
       name: "containers",
-      lands: false,
+      lands: true,
       jobs: 1,
       cores: 4,
       builds: checks(
@@ -70,7 +70,7 @@ def stages()
           what-a-network-policy-forbids-does-not-pass-beside-others
         ]
       ),
-      says: "whole systems on the kernel of the builder; run it when the network of pods changed"
+      says: "whole systems on the kernel of the builder"
     },
     {
       name: "machines",
@@ -107,7 +107,7 @@ end
 @doc """
 names: the stages, or only the ones main asks for.
 
-    last(names(true)) #=> "store"
+    last(names(true)) #=> "containers"
 """
 def names(landing)
   map((s) -> s[:name], filter((s) -> s[:lands] or not landing, stages))
@@ -484,8 +484,8 @@ def main()
   exit_with(exit_of(verdict))
 end
 
-test "what lands is every stage but whole systems, the cheapest first"
-  assert names(true) == %w[shape compile tests store]
+test "what lands is every stage but whole machines, the cheapest first"
+  assert names(true) == %w[shape compile tests store containers]
   assert map((s) -> s[:name], stages_of("land")) == names(true)
   assert map((s) -> s[:name], stages_of("machines")) == ["machines"]
 end

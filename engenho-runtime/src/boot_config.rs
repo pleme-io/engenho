@@ -120,6 +120,8 @@ pub(crate) struct BootConfig {
     pub(crate) native_slices: engenho_config::NativeSlices,
     pub(crate) native_pod_address: engenho_config::NativePodAddress,
     pub(crate) native_seatbelt: engenho_config::NativeSeatbelt,
+    pub(crate) native_accounts: engenho_config::NativeAccounts,
+    pub(crate) node_said_again: std::time::Duration,
     /// `runtime.podman_binary`, read with `kubelet_backend`.
     pub(crate) podman_binary: Option<String>,
     /// `runtime.host_path_allowlist`.
@@ -369,6 +371,8 @@ impl BootConfig {
             native_slices,
             native_pod_address,
             native_seatbelt,
+            native_accounts,
+            node_said_again_seconds,
             podman_binary,
             host_path_allowlist,
             node_manifests_dir,
@@ -449,6 +453,8 @@ impl BootConfig {
             native_slices: *native_slices,
             native_pod_address: *native_pod_address,
             native_seatbelt: *native_seatbelt,
+            native_accounts: *native_accounts,
+            node_said_again: std::time::Duration::from_secs(u64::from(*node_said_again_seconds)),
             podman_binary: podman_binary.clone(),
             host_path_allowlist: host_path_allowlist.clone(),
             node_manifests_dir: node_manifests_dir.clone(),

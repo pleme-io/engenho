@@ -13,7 +13,7 @@ use crate::backend::Confinement;
 use crate::blue_worker::BlueWorker;
 
 /// How a node treats a native container's security.
-pub use engenho_config::{NativeSeatbelt, NativeSecurity};
+pub use engenho_config::{NativeAccounts, NativeSeatbelt, NativeSecurity};
 
 const FILES: &[(&str, &str)] = &[
     NETWORK_FILE,
@@ -62,6 +62,12 @@ struct Declared<'a> {
 }
 
 #[derive(Serialize)]
+struct Accounts {
+    first: u32,
+    count: u32,
+}
+
+#[derive(Serialize)]
 struct Facts<'a> {
     arch: &'a str,
     namespace: &'a str,
@@ -76,6 +82,7 @@ struct Facts<'a> {
     seatbelt: Option<Seatbelt>,
     kernel_decides: bool,
     holds_networks: bool,
+    accounts: Accounts,
     grant: Option<&'a str>,
     access: Option<serde_json::Value>,
     access_invalid: bool,
@@ -125,6 +132,8 @@ pub struct Node {
     pub seatbelt: Option<Seatbelt>,
     /// A pod with a network of its own is held to the network policies here.
     pub holds_networks: bool,
+    /// The accounts it gives to namespaces.
+    pub accounts: NativeAccounts,
 }
 
 impl Node {
@@ -143,6 +152,7 @@ impl Node {
                 ready: held != NativeSeatbelt::Off && crate::seatbelt::ready(),
             }),
             holds_networks: false,
+            accounts: NativeAccounts::default(),
         }
     }
 }
@@ -359,6 +369,10 @@ impl Kakoi {
             read_only_volumes,
             kernel_decides: cfg!(target_os = "linux"),
             holds_networks: node.holds_networks,
+            accounts: Accounts {
+                first: node.accounts.first(),
+                count: node.accounts.count(),
+            },
             grant: root_grant.as_deref(),
             access_invalid: matches!(parsed, Some(Err(_))),
             access: parsed.and_then(Result::ok),
@@ -1374,7 +1388,23 @@ mod tests {
             landlock_abi: 6,
             seatbelt: None,
             holds_networks: false,
+            accounts: NativeAccounts::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_native_pod_runs_as_an_account_its_machine_has() {
+        let mut small = node(NativeSecurity::Enforce, true);
+        small.accounts = "10000-59999".parse().expect("a range");
+        let v = verdict_in("own", &Confinement::default(), &[], &small).await;
+        let uid = v.uid.expect("a namespace has an account");
+        assert!((10_000..60_000).contains(&uid), "{uid}");
+        assert_eq!(v.gid, Some(uid));
+
+        let usual = node(NativeSecurity::Enforce, true);
+        let v = verdict_in("own", &Confinement::default(), &[], &usual).await;
+        let uid = v.uid.expect("a namespace has an account");
+        assert!((100_000..165_536).contains(&uid), "{uid}");
     }
 
     #[tokio::test]
@@ -1401,12 +1431,21 @@ mod tests {
     }
 
     async fn verdict_of(c: &Confinement, volumes: &[String], node: &Node) -> Verdict {
+        verdict_in("", c, volumes, node).await
+    }
+
+    async fn verdict_in(
+        namespace: &str,
+        c: &Confinement,
+        volumes: &[String],
+        node: &Node,
+    ) -> Verdict {
         let resources = crate::backend::Resources::default();
         kakoi()
             .enclose(
                 Asked {
                     confinement: c,
-                    namespace: "",
+                    namespace,
                     volumes,
                     read_only_volumes: &[],
                     resources: &resources,

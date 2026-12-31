@@ -460,6 +460,102 @@ pub enum NativeSeatbelt {
     Every,
 }
 
+/// The accounts a machine gives to the namespaces of its native pods, as
+/// `first-last`. A namespace has the same one on every machine with the same
+/// range. An engenho inside a container has only the accounts it was given,
+/// often 65536, so the default of 100000 to 165535 is past its last one. Two
+/// namespaces may share an account, and the fewer there are the likelier it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct NativeAccounts {
+    first: u32,
+    last: u32,
+}
+
+/// Why a range of accounts is none a machine can give.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[allow(missing_docs)]
+pub enum NotAccounts {
+    #[error("`{0}` is no range of accounts: write the first and the last, as in `100000-165535`")]
+    Unread(String),
+    #[error("accounts below 1000 belong to the machine's own services, and {0} is one")]
+    OfTheMachine(u32),
+    #[error("{0} is the account of nobody, and the range holds it")]
+    OfNobody(u32),
+    #[error("no account is above 4294967293, and {0} is")]
+    PastTheLast(u32),
+}
+
+impl NativeAccounts {
+    const NOBODY: std::ops::RangeInclusive<u32> = 65_532..=65_534;
+
+    /// The first account.
+    #[must_use]
+    pub const fn first(self) -> u32 {
+        self.first
+    }
+
+    /// How many there are.
+    #[must_use]
+    pub const fn count(self) -> u32 {
+        self.last - self.first + 1
+    }
+
+    fn between(first: u32, last: u32) -> Result<Self, NotAccounts> {
+        if first < 1000 {
+            return Err(NotAccounts::OfTheMachine(first));
+        }
+        if last > u32::MAX - 2 {
+            return Err(NotAccounts::PastTheLast(last));
+        }
+        if let Some(held) = Self::NOBODY
+            .into_iter()
+            .find(|id| (first..=last).contains(id))
+        {
+            return Err(NotAccounts::OfNobody(held));
+        }
+        Ok(Self { first, last })
+    }
+}
+
+impl Default for NativeAccounts {
+    fn default() -> Self {
+        Self {
+            first: 100_000,
+            last: 165_535,
+        }
+    }
+}
+
+impl std::str::FromStr for NativeAccounts {
+    type Err = NotAccounts;
+
+    fn from_str(text: &str) -> Result<Self, NotAccounts> {
+        let unread = || NotAccounts::Unread(text.to_owned());
+        let (first, last) = text.split_once('-').ok_or_else(unread)?;
+        let first = first.trim().parse().map_err(|_| unread())?;
+        let last = last.trim().parse().map_err(|_| unread())?;
+        if last < first {
+            return Err(unread());
+        }
+        Self::between(first, last)
+    }
+}
+
+impl TryFrom<String> for NativeAccounts {
+    type Error = NotAccounts;
+
+    fn try_from(text: String) -> Result<Self, NotAccounts> {
+        text.parse()
+    }
+}
+
+impl From<NativeAccounts> for String {
+    fn from(accounts: NativeAccounts) -> Self {
+        [accounts.first.to_string(), accounts.last.to_string()].join("-")
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(missing_docs)]
@@ -973,6 +1069,14 @@ pub struct RuntimeConfig {
     #[allow(missing_docs)]
     #[serde(default)]
     pub native_seatbelt: NativeSeatbelt,
+    #[allow(missing_docs)]
+    #[serde(default)]
+    pub native_accounts: NativeAccounts,
+    /// How often a machine looks whether its `Node` still says where it is
+    /// reached, and says it again where it does not. Zero: only until it was
+    /// said once.
+    #[serde(default = "node_said_again_seconds")]
+    pub node_said_again_seconds: u32,
     /// Optional explicit podman binary path.
     ///
     /// Used by the shell-out backend, and by the `PodmanApi` backend ONLY on
@@ -1060,6 +1164,10 @@ pub struct RuntimeConfig {
 
 const fn light_room() -> u64 {
     64
+}
+
+const fn node_said_again_seconds() -> u32 {
+    300
 }
 
 const fn history_kept_seconds() -> u32 {
@@ -1190,6 +1298,8 @@ impl TieredConfig for RuntimeConfig {
             native_slices: NativeSlices::Placed,
             native_pod_address: NativePodAddress::Auto,
             native_seatbelt: NativeSeatbelt::Off,
+            native_accounts: NativeAccounts::default(),
+            node_said_again_seconds: node_said_again_seconds(),
             podman_binary: None,
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::new(),
@@ -1305,6 +1415,8 @@ impl TieredConfig for RuntimeConfig {
             native_slices: NativeSlices::Placed,
             native_pod_address: NativePodAddress::Auto,
             native_seatbelt: NativeSeatbelt::Off,
+            native_accounts: NativeAccounts::default(),
+            node_said_again_seconds: node_said_again_seconds(),
             podman_binary: None,
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::from(DEFAULT_NODE_MANIFESTS_DIR),
@@ -1420,6 +1532,8 @@ impl TieredConfig for RuntimeConfig {
             native_slices: self.native_slices,
             native_pod_address: self.native_pod_address,
             native_seatbelt: self.native_seatbelt,
+            native_accounts: self.native_accounts,
+            node_said_again_seconds: self.node_said_again_seconds,
             // No "unset" sentinel on an enum whose safe arm is also a
             // meaningful value, so the overlay's value wins — same rule as
             // `durable` and `kubelet_backend` above. A node asking for
@@ -1807,6 +1921,8 @@ mod tests {
             native_slices: NativeSlices::Placed,
             native_pod_address: NativePodAddress::Auto,
             native_seatbelt: NativeSeatbelt::Off,
+            native_accounts: NativeAccounts::default(),
+            node_said_again_seconds: node_said_again_seconds(),
             podman_binary: None,
             host_path_allowlist: Vec::new(),
             node_manifests_dir: PathBuf::new(),
@@ -2819,6 +2935,39 @@ mod native_seatbelt_tests {
         assert!(
             EngenhoConfig::from_yaml_with_defaults("runtime:\n  native_seatbelt: maybe\n").is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod native_accounts_tests {
+    use super::{NativeAccounts, NotAccounts};
+    use crate::EngenhoConfig;
+
+    #[test]
+    fn a_range_of_accounts_is_read_and_one_that_no_machine_can_give_is_refused() {
+        let cfg = EngenhoConfig::from_yaml_with_defaults("{}\n").unwrap();
+        let usual = cfg.runtime.native_accounts;
+        assert_eq!((usual.first(), usual.count()), (100_000, 65_536));
+        let cfg =
+            EngenhoConfig::from_yaml_with_defaults("runtime:\n  native_accounts: 10000-59999\n")
+                .unwrap();
+        let few = cfg.runtime.native_accounts;
+        assert_eq!((few.first(), few.count()), (10_000, 50_000));
+        assert_eq!(String::from(few), "10000-59999");
+        for (text, why) in [
+            ("10000", NotAccounts::Unread("10000".into())),
+            ("9-a", NotAccounts::Unread("9-a".into())),
+            ("60000-50000", NotAccounts::Unread("60000-50000".into())),
+            ("999-5000", NotAccounts::OfTheMachine(999)),
+            ("10000-65535", NotAccounts::OfNobody(65_532)),
+            ("65534-70000", NotAccounts::OfNobody(65_534)),
+            ("100000-4294967294", NotAccounts::PastTheLast(4_294_967_294)),
+        ] {
+            assert_eq!(text.parse::<NativeAccounts>(), Err(why), "{text}");
+        }
+        for text in ["1000-65531", "65535-65535", "100000-4294967293"] {
+            assert!(text.parse::<NativeAccounts>().is_ok(), "{text}");
+        }
     }
 }
 
