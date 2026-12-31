@@ -1080,11 +1080,27 @@ impl Kubelet {
         reason: engenho_controllers::event_recorder::Reason,
         message: impl Into<String>,
     ) {
+        let pod = self.store.get(key).await;
+        let namespace = key.namespace.as_deref().unwrap_or("default");
+        let uid = pod.as_ref().map(pod_uid).unwrap_or_default();
+        self.emit_of(namespace, &key.name, uid, reason, message)
+            .await;
+    }
+
+    /// `kubectl describe` finds the events of a pod by its uid alone.
+    async fn emit_of(
+        &self,
+        namespace: &str,
+        name: &str,
+        uid: &str,
+        reason: engenho_controllers::event_recorder::Reason,
+        message: impl Into<String>,
+    ) {
         engenho_controllers::event_recorder::record_pod_event(
             self.events.as_ref(),
-            key.namespace.as_deref().unwrap_or("default"),
-            &key.name,
-            None,
+            namespace,
+            name,
+            Some(uid).filter(|uid| !uid.is_empty()),
             reason,
             message,
             KUBELET_COMPONENT,
@@ -4732,15 +4748,12 @@ impl Kubelet {
     /// [`LaunchFailed`]: the runtime's error and what it cost on the curve.
     async fn report_unenforced_confinement(&self, spec: &ContainerSpec) {
         for why in self.backend.confinement_warnings(spec).await {
-            engenho_controllers::event_recorder::record_pod_event(
-                self.events.as_ref(),
+            self.emit_of(
                 &spec.pod.namespace,
                 &spec.pod.name,
-                None,
+                &spec.pod.uid,
                 engenho_controllers::event_recorder::Reason::ConfinementNotEnforced,
                 format!("container {}: {why}", spec.pod.container_name),
-                KUBELET_COMPONENT,
-                &engenho_types::time::now_rfc3339_utc(),
             )
             .await;
         }
@@ -4755,19 +4768,16 @@ impl Kubelet {
         if spec.resources.is_unset() {
             return;
         }
-        engenho_controllers::event_recorder::record_pod_event(
-            self.events.as_ref(),
+        self.emit_of(
             &spec.pod.namespace,
             &spec.pod.name,
-            None,
+            &spec.pod.uid,
             engenho_controllers::event_recorder::Reason::ResourcesNotEnforced,
             ResourcesNotEnforced {
                 container: &spec.pod.container_name,
                 why,
             }
             .to_string(),
-            KUBELET_COMPONENT,
-            &engenho_types::time::now_rfc3339_utc(),
         )
         .await;
     }

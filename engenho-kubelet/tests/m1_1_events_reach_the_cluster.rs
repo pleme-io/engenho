@@ -107,6 +107,22 @@ fn reasons(evs: &[Value]) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn every_event_of_a_pod_names_it_by_its_uid() {
+    let (store, _backend, kubelet) = boot("events-uid").await;
+    put_pod(&store, "one").await;
+    kubelet.tick().await.unwrap();
+
+    let key = ResourceKey::namespaced("", "v1", "Pod", "default", "one");
+    let pod = store.get(&key).await.expect("the pod");
+    let uid = pod["metadata"]["uid"].as_str().expect("a uid");
+    let evs = events(&store).await;
+    assert!(!evs.is_empty());
+    for event in &evs {
+        assert_eq!(event["involvedObject"]["uid"], uid, "{event}");
+    }
+}
+
+#[tokio::test]
 async fn e1_e2_e3_lifecycle_events_land_in_the_store() {
     let (store, backend, kubelet) = boot("events").await;
     put_pod(&store, "crasher").await;
