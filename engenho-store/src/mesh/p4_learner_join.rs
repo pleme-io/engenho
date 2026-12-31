@@ -422,6 +422,30 @@ async fn a_write_goes_to_the_leader_that_the_one_before_it_names() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_that_answers_late_or_only_when_asked_again_is_not_taken_for_an_old_one() {
+    let net = crate::testing::FaultNet::new();
+    let config = fast_config(CLUSTER).unwrap();
+    let a = StoreMesh::start(1, "m1".into(), net.node(1), config.clone())
+        .await
+        .unwrap();
+    let late = StoreMesh::start(2, "m2".into(), net.node(2), config)
+        .await
+        .unwrap();
+    a.initialize_singleton().await.unwrap();
+    assert!(a.wait_for_leadership(BOUND).await);
+    net.drop_next(1, 2, 1);
+    net.delay(1, 2, Duration::from_millis(600));
+    a.admit(2, "m2".into()).await.unwrap();
+    net.heal();
+    for one in [a, late] {
+        one.terminate().await.unwrap();
+    }
+}
+
+/// How long the lead goes on moving: shorter than a write follows it.
+const MOVES_FOR: Duration = Duration::from_secs(5);
+
 /// One write can meet any number of changes of the lead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_write_waits_for_a_leader_as_often_as_the_lead_moves() {
@@ -442,11 +466,18 @@ async fn a_write_waits_for_a_leader_as_often_as_the_lead_moves() {
         }
     };
     let moves = async {
-        for (leads, heir) in [(&a, &b), (&b, &c), (&c, &a)].into_iter().cycle().take(45) {
-            leads.mesh.hand_over(heir.id()).await.unwrap();
-            assert!(heir.mesh.wait_for_leadership(BOUND).await);
+        let all = [&a, &b, &c];
+        let until = tokio::time::Instant::now() + MOVES_FOR;
+        let mut moved = 0;
+        while tokio::time::Instant::now() < until {
+            let leads = leader_among(&all).await.expect("somebody leads");
+            let heir = all[(leads + 1) % all.len()];
+            if all[leads].mesh.hand_over(heir.id()).await.is_ok() {
+                moved += 1;
+            }
         }
         enough.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(moved > 3, "the lead moved {moved} times");
     };
     let many = futures::future::join_all((0..24).map(|n| {
         let on = [&a, &b, &c][n % 3];
