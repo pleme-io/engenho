@@ -1699,4 +1699,61 @@ async fn a_pod_says_and_is_told_the_address_of_its_machine() {
     let status = &store.get(&pod_key("asks")).await.unwrap()["status"];
     assert_eq!(status["hostIP"], "10.0.0.7");
     assert_eq!(status["hostIPs"], json!([{ "ip": "10.0.0.7" }]));
+    teardown(store, kubelet).await;
+}
+
+#[tokio::test]
+async fn a_pod_of_a_machine_that_is_alone_is_not_told_the_loopback() {
+    use engenho_kubelet::kubelet::MachineAt;
+    let from_pods = Some("169.254.1.1".parse().unwrap());
+    let told = Some("10.0.0.7".parse().unwrap());
+    for (machine_at, says, is_told) in [
+        (MachineAt { told, from_pods }, "10.0.0.7", "10.0.0.7"),
+        (
+            MachineAt {
+                told: None,
+                from_pods,
+            },
+            "127.0.0.1",
+            "169.254.1.1",
+        ),
+        (MachineAt::default(), "127.0.0.1", "127.0.0.1"),
+    ] {
+        let store = boot_store().await;
+        let node = json!({
+            "kind": "Node", "apiVersion": "v1", "metadata": { "name": "node-A" },
+            "status": { "addresses": [{ "type": "InternalIP", "address": "127.0.0.1" }] }
+        });
+        let pod = json!({
+            "kind": "Pod", "apiVersion": "v1", "metadata": { "name": "asks" },
+            "spec": { "nodeName": "node-A", "containers": [{
+                "name": "main", "image": "img", "env": [{
+                    "name": "HOST_IP",
+                    "valueFrom": { "fieldRef": { "fieldPath": "status.hostIP" } }
+                }]
+            }] }
+        });
+        let node_key = ResourceKey::cluster_scoped("", "v1", "Node", "node-A");
+        for (key, value) in [(node_key, node), (pod_key("asks"), pod)] {
+            store
+                .propose(ResourceCommand::Put {
+                    key,
+                    value,
+                    expected: None,
+                    reason: Reason::Operator,
+                })
+                .await
+                .unwrap();
+        }
+        let backend = Arc::new(FakeBackend::new());
+        let kubelet =
+            Kubelet::new(store.clone(), backend.clone(), "node-A").with_machine_at(machine_at);
+        kubelet.tick().await.unwrap();
+        let (id, _) = backend.containers().await.remove(0);
+        let env = backend.spec_of(&id).await.unwrap().env;
+        assert_eq!(env.get("HOST_IP").map(String::as_str), Some(is_told));
+        let status = &store.get(&pod_key("asks")).await.unwrap()["status"];
+        assert_eq!(status["hostIP"], says);
+        teardown(store, kubelet).await;
+    }
 }

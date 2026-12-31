@@ -16,7 +16,9 @@ pkgs.testers.runNixOSTest {
 
   imports = [ (parts.running inside { host = tried.host [ "shut" "leaks" "untried" ]; }) ];
 
-  testScript = tried.script + ''
+  testScript = { nodes, containers, ... }: tried.script + ''
+    ADDRESS = "${(nodes // containers).host.networking.primaryIPAddress}"
+
     def step(name):
         return get("default", f"environment/{name}")["status"]["step"]
 
@@ -36,13 +38,13 @@ pkgs.testers.runNixOSTest {
         print(said)
         assert len(said.splitlines()) == 5 and said.count(": shut") == 5, said
         at = trier["status"]["hostIP"]
-        assert at == get("default", "node/host")["status"]["addresses"][0]["address"], at
+        assert at == ADDRESS and "host=:6443" in said, (at, said)
         for pod in ("web", "asks"):
             first = get("env-shut", f"pod/{pod}")["status"]["initContainerStatuses"][0]
             assert first["name"] == "roads" and first["state"]["terminated"]["exitCode"] == 0, first
 
     with subtest("one road is open, and nothing starts"):
-        maker_with("${leaks}")
+        maker_with("""${leaks}""")
         host.succeed(K + "apply -f ${airgapped "leaks"}")
         until(K + "get environment leaks -o jsonpath='{.status.step}' | grep -x 'a road is open: cloud'")
         host.sleep(15)
@@ -53,7 +55,7 @@ pkgs.testers.runNixOSTest {
         assert step("shut") == "all it holds is ready", step("shut")
 
     with subtest("with no road to try it stands closed, and says that nobody tried"):
-        maker_with("${nobody}")
+        maker_with("""${nobody}""")
         host.succeed(K + "apply -f ${airgapped "untried"}")
         until(K + "get environment untried -o jsonpath='{.status.step}' | grep -x 'all it holds is ready, and nobody tried its roads'")
         assert names("env-untried") == ["asks", "web"], names("env-untried")

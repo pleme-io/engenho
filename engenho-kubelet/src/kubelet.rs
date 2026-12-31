@@ -808,6 +808,30 @@ impl Default for TestClock {
     }
 }
 
+/// Where a machine is that says only the loopback of itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MachineAt {
+    /// The address it was told to say.
+    pub told: Option<std::net::IpAddr>,
+    /// Where its pods with a network of their own find it, whose loopback is
+    /// not the machine's.
+    pub from_pods: Option<std::net::IpAddr>,
+}
+
+impl MachineAt {
+    fn said(self, node: &Value) -> Option<std::net::IpAddr> {
+        let own = engenho_controllers::pod_network::address_of(node).map(std::net::IpAddr::from);
+        own.filter(|at| !at.is_loopback()).or(self.told).or(own)
+    }
+
+    fn told_to_pods(self, node: &Value) -> Option<std::net::IpAddr> {
+        let said = self.said(node);
+        said.filter(|at| !at.is_loopback())
+            .or(self.from_pods)
+            .or(said)
+    }
+}
+
 /// Per-node kubelet. Implements [`Controller`] so it slots into the
 /// standard [`engenho_controllers::ControllerRuntime`] + benefits from
 /// `WatchDriver` event-driven wakeup.
@@ -885,6 +909,7 @@ pub struct Kubelet {
     /// a filesystem write.
     last_sa_refresh: Mutex<Option<(Instant, Vec<u8>)>>,
     node_name: String,
+    machine_at: MachineAt,
     /// One pass over the pods at a time.
     passing: Mutex<()>,
     /// Set once this machine is no member any more: nothing is started here
@@ -972,6 +997,7 @@ impl Kubelet {
             last_lease_renewal: Mutex::new(None),
             last_sa_refresh: Mutex::new(None),
             node_name: node_name.into(),
+            machine_at: MachineAt::default(),
             passing: Mutex::new(()),
             emptying: std::sync::atomic::AtomicBool::new(false),
             caught_up: std::sync::atomic::AtomicBool::new(false),
@@ -1019,6 +1045,14 @@ impl Kubelet {
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Builder: where this machine is, for when its Node says only the
+    /// loopback, as one that is alone does.
+    #[must_use]
+    pub const fn with_machine_at(mut self, machine_at: MachineAt) -> Self {
+        self.machine_at = machine_at;
         self
     }
 
@@ -1568,8 +1602,8 @@ impl Kubelet {
                     .pointer("/spec/nodeName")
                     .and_then(|node| node.as_str())
                     .and_then(|node| sources.get(&("Node".to_owned(), node.to_owned())))
-                    .and_then(engenho_controllers::pod_network::address_of)
-                    .map(|at| at.to_string())
+                    .and_then(|at| at.as_str())
+                    .map(str::to_owned)
                     .or_else(|| Some(pod.pointer("/status/hostIP")?.as_str()?.to_owned())),
                 other => {
                     return Err(invalid(format!(
@@ -3799,8 +3833,9 @@ impl Kubelet {
                 out.insert((kind, name), val);
             }
         }
-        if let Some(node) = self.store.get(&self.node_key()).await {
-            out.insert(("Node".to_owned(), self.node_name.clone()), node);
+        let node = self.store.get(&self.node_key()).await;
+        if let Some(at) = node.and_then(|node| self.machine_at.told_to_pods(&node)) {
+            out.insert(("Node".to_owned(), self.node_name.clone()), json!(at));
         }
         out
     }
@@ -6431,10 +6466,7 @@ impl Kubelet {
         }
         let mut desired = desired.clone();
         let node = self.store.get(&self.node_key()).await;
-        if let Some(at) = node
-            .as_ref()
-            .and_then(engenho_controllers::pod_network::address_of)
-        {
+        if let Some(at) = node.as_ref().and_then(|node| self.machine_at.said(node)) {
             desired["hostIP"] = json!(at);
             desired["hostIPs"] = json!([{ "ip": at }]);
         }

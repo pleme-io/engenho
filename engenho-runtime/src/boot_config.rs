@@ -218,6 +218,17 @@ impl BootConfig {
         crate::membership::advertised(bind, &self.advertise_address).map(|at| at.ip())
     }
 
+    /// Where this machine is when its Node says only the loopback.
+    pub(crate) fn machine_at(&self) -> engenho_kubelet::kubelet::MachineAt {
+        let own = self.pods.native == engenho_config::NativePods::Own && !self.pods.by_plugins;
+        engenho_kubelet::kubelet::MachineAt {
+            told: self
+                .member_ip()
+                .or_else(|| crate::runtime::advertised_ip(&self.advertise_address)),
+            from_pods: own.then_some(engenho_kubelet::pod_link::HOST_END.into()),
+        }
+    }
+
     /// What a native pod says its address is. It shares the network of its
     /// machine, so it is found where the machine is.
     pub(crate) fn native_pod_ip(&self) -> std::net::IpAddr {

@@ -16,6 +16,10 @@ use engenho_cni::ipam::IpamError;
 
 use crate::backend::PodIdentity;
 
+/// Whom a pod sends everything to that is not for itself: the host's end of
+/// its link. No pod is ever given it.
+pub const HOST_END: std::net::Ipv4Addr = std::net::Ipv4Addr::new(169, 254, 1, 1);
+
 /// Where a pod with a network of its own is.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PodLink {
@@ -87,7 +91,9 @@ pub use kernel::KernelLinks;
 
 #[cfg(target_os = "linux")]
 mod kernel {
-    use super::{BTreeSet, Ipv4Addr, LinkError, PathBuf, PodIdentity, PodLink, PodLinks, Roads};
+    use super::{
+        BTreeSet, HOST_END, Ipv4Addr, LinkError, PathBuf, PodIdentity, PodLink, PodLinks, Roads,
+    };
     use crate::pod_plugins::Plugins;
     use std::os::fd::{AsFd as _, AsRawFd as _};
     use std::path::Path;
@@ -104,9 +110,6 @@ mod kernel {
     use rustix::mount::UnmountFlags;
     use rustix::thread::{LinkNameSpaceType, UnshareFlags};
 
-    /// Whom a pod sends everything to that is not for itself: the host's end
-    /// of its link. No pod is ever given it.
-    const HOST_END: Ipv4Addr = Ipv4Addr::new(169, 254, 1, 1);
     const INSIDE: &str = "eth0";
     const LOOPBACK_LINK: u32 = 1;
     /// The mark on every route that is engenho's.

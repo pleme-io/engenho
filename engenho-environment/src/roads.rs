@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::ErrorKind;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -81,7 +81,8 @@ pub enum Untried {
         "{0}: a road is world, names, host or cloud, then = and an address and a port, or a name"
     )]
     NoRoad(String),
-    /// The machine the pod runs on was not named.
+    /// The machine the pod runs on was not named, or by the loopback, which is
+    /// the pod itself.
     #[error("nobody said where the host is")]
     NoHost,
 }
@@ -123,6 +124,7 @@ impl Road {
         let to = if self.to.starts_with(':') {
             let host = host
                 .filter(|host| !host.is_empty())
+                .filter(|host| !host.parse::<IpAddr>().is_ok_and(|at| at.is_loopback()))
                 .ok_or(Untried::NoHost)?;
             [host, &self.to].concat()
         } else {
@@ -244,9 +246,12 @@ mod tests {
         let at = |side: &str| road([side, "=127.0.0.1:", &port.to_string()].concat());
         let host = road([":", &port.to_string()].concat().replace(':', "host=:"));
 
-        let open = tried(&[at("cloud"), host.clone()], SOON, Some("127.0.0.1")).await;
+        let open = tried(&[at("cloud"), at("host")], SOON, None).await;
         assert_eq!(open.unwrap(), BTreeSet::from([Side::Host, Side::Cloud]));
-        assert_eq!(tried(&[host], SOON, None).await, Err(Untried::NoHost));
+        for nobody in [None, Some(""), Some("127.0.0.1"), Some("::1")] {
+            let said = tried(std::slice::from_ref(&host), SOON, nobody).await;
+            assert_eq!(said, Err(Untried::NoHost), "{nobody:?}");
+        }
 
         drop(door);
         let refused = tried(&[at("world")], SOON, None).await;

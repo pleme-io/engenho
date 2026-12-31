@@ -5085,6 +5085,7 @@ fn build_kubelet(
         kubelet
             .with_sa_projector(sa_projector)
             .serving_on(boot.pods_serve_on)
+            .with_machine_at(boot.machine_at())
             .with_volume_materializer(csi_materializer)
             // Deny-all unless this node named prefixes. Load-bearing for the
             // native backend, whose only honourable volume shape is a hostPath
