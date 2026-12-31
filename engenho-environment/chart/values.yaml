@@ -3,6 +3,10 @@
 image: ""
 # How many seconds pass between two looks.
 beatSeconds: 5
+# Whether an environment is closed to all that is not in it: `closed` or
+# `open`. A node holds it where `networking.policy` is `enforce`; elsewhere the
+# environment says that nothing does.
+edge: closed
 resources:
   requests:
     memory: 64Mi

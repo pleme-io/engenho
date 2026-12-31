@@ -68,6 +68,7 @@ def stages()
           a-pod-has-a-network-of-its-own-beside-others
           a-plugin-of-the-machine-links-a-pod-beside-others
           what-a-network-policy-forbids-does-not-pass-beside-others
+          a-second-environment-on-one-host-meets-nothing-of-the-first
         ]
       ),
       says: "whole systems on the kernel of the builder"

@@ -99,6 +99,8 @@ With `policy: enforce`:
 | ✅ | who answers names counts as a pod `k8s-app: kube-dns` of `kube-system` |
 | ✅ | while the kernel does not show the filter what passes on `engenho0`, no policy is called held |
 | ✅ | a pod that may send to the system only gets the system's names only; any other is refused |
+| ✅ | a namespace with the annotation `engenho.io/names: own` learns no name of another namespace, forward or reverse |
+| ⚠️ | a pod of a container runtime that has no address in its status yet is told every name of the system |
 | ➖ | what the machine itself sends its pods passes, as upstream has it |
 | ➖ | a pod of a container runtime is held as soon as it has an address, not before it starts |
 | ❌ | a pod that shares its machine's network is held by nothing |
@@ -119,6 +121,7 @@ The rules are the chains `ENGENHO-POLICY`, `ENGENHO-IN-<address>` and
 Proof: `nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix`,
 `nix/tests/a-pod-has-a-network-of-its-own.nix`,
 `nix/tests/what-a-network-policy-forbids-does-not-pass.nix`,
+`nix/tests/a-second-environment-on-one-host-meets-nothing-of-the-first.nix`,
 `nix/tests/a-plugin-of-the-machine-links-a-pod.nix`, and
 `a_service_name_resolves_on_every_node` in `engenho/tests/joins_a_system.rs`.
 

@@ -778,6 +778,11 @@ def promises()
       ],
       [
         :makers,
+        "a second environment on one host meets nothing of the first",
+        "Its pods reach each other and nobody else, and nobody else reaches them. A name of another namespace is not there for them, and with their own account they read nothing of it. The chart's `edge` turns that off, and where no kernel holds the policies the environment says so."
+      ],
+      [
+        :makers,
         "an environment that was removed left nothing and says what it looked for",
         "It is gone when its mark was found nowhere, twice. It says which kinds it looked for and how many are left, and the whole API is read to check that."
       ]

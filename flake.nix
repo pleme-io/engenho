@@ -719,6 +719,14 @@
             maker = environmentBase.packages.${system}.default;
             chart = environmentChart system;
           };
+          a-second-environment-on-one-host-meets-nothing-of-the-first = import ./nix/tests/a-second-environment-on-one-host-meets-nothing-of-the-first.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            maker = environmentBase.packages.${system}.default;
+            chart = environmentChart system;
+            inside = "containers";
+          };
           a-service-finishes-before-engenho-ends = import ./nix/tests/a-service-finishes-before-engenho-ends.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;

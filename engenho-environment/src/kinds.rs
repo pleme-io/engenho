@@ -81,6 +81,9 @@ impl<K: Known> KubeResource for Thing<K> {
     }
 }
 
+/// The annotation in which a network policy says whether anything holds it.
+const HELD: &str = "engenho.io/network-policy-enforcement";
+
 /// One thing that carries the mark of an environment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Found {
@@ -92,6 +95,8 @@ pub struct Found {
     pub name: String,
     /// Whether it says it is ready.
     pub ready: bool,
+    /// Whether it says that a kernel holds it, as a network policy does.
+    pub held: bool,
     /// Whether it was asked to go.
     pub going: bool,
     /// Which one it is, among all that ever had its name.
@@ -110,6 +115,7 @@ impl<K: Known> From<&Thing<K>> for Found {
             ready: thing.value["status"]["conditions"]
                 .as_array()
                 .is_some_and(|all| all.iter().any(ready)),
+            held: thing.value["metadata"]["annotations"][HELD] == "Installed",
             going: thing.some("/metadata/deletionTimestamp").is_some(),
             uid: thing.text("/metadata/uid").to_owned(),
         }
@@ -178,8 +184,8 @@ macro_rules! kind {
 }
 
 macro_rules! made {
-    ($($name:ident $resource:literal $scope:ident),+ $(,)?) => {
-        $(kind!($name "" $resource $scope);)+
+    ($($name:ident $group:literal $resource:literal $scope:ident),+ $(,)?) => {
+        $(kind!($name $group $resource $scope);)+
 
         /// Every kind a maker makes, which is every kind it looks for.
         pub const MADE: &[&str] = &[$(stringify!($name)),+];
@@ -226,7 +232,8 @@ kind!(
 );
 
 made!(
-    Namespace "namespaces" Cluster,
-    ResourceQuota "resourcequotas" Namespaced,
-    Pod "pods" Namespaced,
+    Namespace "" "namespaces" Cluster,
+    NetworkPolicy "networking.k8s.io" "networkpolicies" Namespaced,
+    ResourceQuota "" "resourcequotas" Namespaced,
+    Pod "" "pods" Namespaced,
 );

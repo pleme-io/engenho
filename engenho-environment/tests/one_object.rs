@@ -46,8 +46,12 @@ fn maker(api: &Api, rules: Rules) -> Maker<ReqwestKubeClient> {
 /// Every object of these kinds that is in the environment's namespace.
 async fn inside(api: &Api) -> Vec<Value> {
     let mut all = Vec::new();
-    for plural in ["pods", "resourcequotas"] {
-        let path = ["/api/v1/namespaces/env-try/", plural].concat();
+    for (group, plural) in [
+        ("/api/v1", "pods"),
+        ("/api/v1", "resourcequotas"),
+        ("/apis/networking.k8s.io/v1", "networkpolicies"),
+    ] {
+        let path = [group, "/namespaces/env-try/", plural].concat();
         all.extend(api.read(&path).await["items"].as_array().unwrap().clone());
     }
     all
@@ -115,7 +119,7 @@ async fn an_environment_ends_at_its_time_though_its_maker_is_gone() {
     api.make(ALL, &declared("try", Some("1m"))).await;
     until_state(&maker, &api, Duration::ZERO, "proving").await;
     drop(maker);
-    assert_eq!(inside(&api).await.len(), 3);
+    assert_eq!(inside(&api).await.len(), 4);
     until_no_namespace(&api, 1_200).await;
     engenho.shutdown().await.unwrap();
 }
@@ -161,7 +165,7 @@ async fn an_environment_that_was_removed_left_nothing_and_says_what_it_looked_fo
                 || object["metadata"]["namespace"] == "env-try"
                 || object["metadata"]["name"] == "env-try")
     };
-    assert!(everything(&api).await.iter().filter(|o| of_it(o)).count() >= 4);
+    assert!(everything(&api).await.iter().filter(|o| of_it(o)).count() >= 5);
 
     let gone = until_state(&maker, &api, Duration::from_secs(3 * 3_600), "gone").await;
     let left: Vec<_> = everything(&api)
@@ -175,7 +179,7 @@ async fn an_environment_that_was_removed_left_nothing_and_says_what_it_looked_fo
         gone["status"]["looked"],
         json!({
             "mark": ([MARK, "=", uid].concat()),
-            "kinds": ["Namespace", "ResourceQuota", "Pod"],
+            "kinds": ["Namespace", "NetworkPolicy", "ResourceQuota", "Pod"],
             "left": 0
         })
     );
@@ -209,7 +213,11 @@ async fn an_environment_is_one_object_and_all_of_it_is_found_from_it() {
     let mut names: Vec<&str> = ["env-try"].into();
     names.extend(there.iter().filter_map(|o| o["metadata"]["name"].as_str()));
     names.sort_unstable();
-    assert_eq!(names, ["db", "env-try", "most", "web"]);
+    assert_eq!(names, ["db", "edge", "env-try", "most", "web"]);
+    assert_eq!(
+        ready["status"]["step"],
+        "all it holds is ready, and nothing here holds its edge"
+    );
     let mut said: Vec<&str> = ready["status"]["made"]
         .as_array()
         .unwrap()

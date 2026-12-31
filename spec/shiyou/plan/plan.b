@@ -33,7 +33,7 @@ def waves()
         "two engenhos in virtual machines",
         "a packet that is not allowed does not arrive, on one machine and between two",
         [:close],
-        ["a second environment on one host meets nothing of the first"]
+        []
       ],
       [
         :beside,

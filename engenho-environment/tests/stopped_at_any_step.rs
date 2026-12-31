@@ -226,6 +226,7 @@ async fn a_maker_stopped_at_any_step_goes_on_where_it_was_and_makes_nothing_twic
         whole.made.keys().collect::<Vec<_>>(),
         [
             "Namespace/env-try",
+            "NetworkPolicy/edge",
             "Pod/db",
             "Pod/web",
             "ResourceQuota/most"
