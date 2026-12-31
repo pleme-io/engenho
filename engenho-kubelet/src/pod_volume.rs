@@ -1115,6 +1115,17 @@ impl HostPathPolicy {
             .all(|path| made_here(path) || !self.is_own(path))
     }
 
+    /// Whether `path` is a permitted place itself, and below no other: what is
+    /// below one, a pod that mounts it writes.
+    #[must_use]
+    pub fn names_no_less(&self, path: &Path) -> bool {
+        self.allowed.iter().any(|p| p == path)
+            && !self
+                .allowed
+                .iter()
+                .any(|p| p != path && path.starts_with(p))
+    }
+
     /// Whether every path is permitted, so that a link leads to nothing that
     /// is not.
     #[must_use]
