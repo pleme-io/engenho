@@ -3162,6 +3162,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_claim_is_not_given_what_is_engenhos_own() {
+        let pod = json!({ "spec": { "volumes": [
+            { "name": "data", "persistentVolumeClaim": { "claimName": "mine" } }
+        ] } });
+        let policy = HostPathPolicy::deny_all()
+            .never(["/data".into()])
+            .but_of_a_volume("/data/local-path".into());
+        for (path, why) in [
+            ("/data/local-path/mine", None),
+            ("/srv/mine", None),
+            ("/data/pki", Some("HostPathIsEngenhos")),
+            ("/", Some("HostPathIsEngenhos")),
+        ] {
+            let claim = json!({ "metadata": { "name": "mine", "namespace": "ns" },
+                "spec": { "volumeName": "pv" }, "status": { "phase": "Bound" } });
+            let volume = json!({ "spec": { "hostPath": { "path": path } } });
+            let fetch = pvc_fetch(vec![
+                ("PersistentVolumeClaim", "mine", claim),
+                ("PersistentVolume", "pv", volume),
+            ]);
+            let mat = FakeVolumeMaterializer::new();
+            let given =
+                resolve_pod_volumes_with_policy(&pod, "ns", "p", fetch, &mat, &policy).await;
+            assert_eq!(given.err().map(|e| e.pending_reason()), why, "{path}");
+        }
+    }
+
+    #[tokio::test]
     async fn pvc_bound_to_local_path_pv_resolves_to_hostdir() {
         let pod = json!({
             "spec": { "volumes": [
