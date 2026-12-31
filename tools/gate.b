@@ -312,10 +312,14 @@ def killed?(log)
 end
 
 @doc """
-told: the lines of a log that say what broke: a compiler error and what stands below it, a failed test, a panic.
+told: the lines of a log that say what broke: a compiler error and what stands below it, a failed test, a panic, what a test of whole machines asked for in vain. Each line is read by itself, since a log of machines has tens of thousands.
 """
 def told(log)
-  found = reduce(tell, {kept: [], below: 0}, lines(strip_ansi(log)))
+  found = reduce(
+    (acc, line) -> tell(acc, strip_ansi(line)),
+    {kept: [], below: 0},
+    lines(log)
+  )
   found[:kept]
 end
 
@@ -343,6 +347,7 @@ def breaks?(line)
   text = trim(last(split(line, "> ")))
   starts_with?(text, "error") or
     contains?(text, "panicked at") or
+    starts_with?(text, "!!!") and contains?(text, "Failed:") or
     starts_with?(text, "test ") and contains?(text, "FAILED")
 end
 
@@ -705,6 +710,21 @@ test "a log is told by its errors and what stands below them"
   assert told(log) == ["a> error[E0063]: missing field", "a>   --> src/a.rs:3"]
   assert told(unlines(["a> test one ... ok"])) == []
   assert length(told(unlines(["a> test one ... FAILED"]))) == 1
+end
+
+test "a test of whole machines says what it asked for in vain"
+  line = "vm-test-run-x> !!! RequestedAssertionFailed: command `apply` failed (exit code 1)"
+  assert first(told(unlines(["vm-test-run-x> !!! Traceback", line]))) == line
+  assert told(unlines(["vm-test-run-x> ant # Failed to chase"])) == []
+end
+
+test "a long log is told in seconds"
+  log = unlines(
+    map((n) -> "\u{1b}[32mant\u{1b}[0m # line #{to_s(n)}", range(1, 20000))
+  )
+  began = now_ms
+  assert told(log) == []
+  assert now_ms - began < 20000
 end
 
 test "nothing runs after a stage that did not pass"
