@@ -228,7 +228,7 @@ pkgs.testers.runNixOSTest {
         again()
     # It stops, and the next one is taken.
     machine.succeed(K + "delete pod swaps")
-    machine.wait_until_fails("pgrep -f bin/swaps", timeout=120)
+    machine.wait_until_fails("pgrep -f '[b]in/swaps'", timeout=120)
     taken()
     again()
     assert taken()["readyToUse"]
