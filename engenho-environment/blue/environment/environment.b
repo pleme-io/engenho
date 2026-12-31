@@ -306,22 +306,21 @@ end
 started: The pod of one closure. Where the roads are tried, its program waits until they were tried from where it stands.
 """
 def started(facts, closure)
-  made = pod(field(facts, "environment", {}), closure)
-  if tries?(facts)
-    memory = "#{field(closure, "memoryMiB", 128)}Mi"
-    spec = put(made["spec"], "initContainers", [trying(facts, memory)])
-    put(made, "spec", spec)
+  before = if tries?(facts)
+    [trying(facts, "#{field(closure, "memoryMiB", 128)}Mi")]
   else
-    made
+    []
   end
+  pod(field(facts, "environment", {}), closure, before)
 end
 
-def pod(environment, closure)
+def pod(environment, closure, before)
   {
     "apiVersion" => "v1",
     "kind" => "Pod",
     "metadata" => inside(environment, field(closure, "name", "")),
     "spec" => {
+      "initContainers" => before,
       "containers" => [
         {
           "name" => field(closure, "name", ""),
