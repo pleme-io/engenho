@@ -840,6 +840,10 @@ impl Run {
         let container = format!("{}-{container}", selector(self.kind));
         ContainerSpec {
             name: format!("{NAMESPACE}_{pod}_{container}"),
+            paths: engenho_kubelet::pins::Paths {
+                unheld: engenho_config::UnheldMounts::ByPath,
+                ..Default::default()
+            },
             image: self.fixture.image.clone(),
             command: command.iter().map(|s| (*s).to_string()).collect(),
             pull_policy: Some(PullPolicy::Never),
