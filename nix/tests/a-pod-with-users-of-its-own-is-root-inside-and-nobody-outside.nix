@@ -21,6 +21,7 @@ let
         {
           inherit name;
           image = "nix:${pkgs.busybox}";
+          env = [ { name = "PATH"; value = "${pkgs.busybox}/bin"; } ];
           command = [ "sh" "-c" "id -u > /own/id && cat /proc/self/uid_map > /own/map && exec sleep 1000000" ];
           volumeMounts = [ { name = "own"; mountPath = "/own"; } ];
         }
@@ -62,11 +63,14 @@ pkgs.testers.runNixOSTest {
     K = "KUBECONFIG=/var/lib/engenho/kubeconfig timeout 30 kubectl "
     FIRST, EACH = ${toString first}, ${toString each}
 
+    def told():
+        print(host.execute("export KUBECONFIG=/var/lib/engenho/kubeconfig; kubectl get pods -o yaml; kubectl get events; for pod in own usual past; do echo == $pod; kubectl logs $pod; done; journalctl -u engenho-daemon.service --no-pager -n 60")[1])
+
     def until(command):
         try:
             return host.wait_until_succeeds(command, timeout=240)
         except Exception:
-            print(host.execute(K + "get pods -A -o yaml; KUBECONFIG=/var/lib/engenho/kubeconfig kubectl get events -A; journalctl -u engenho-daemon.service --no-pager -n 150")[1])
+            told()
             raise
 
     def events(name):
@@ -74,7 +78,11 @@ pkgs.testers.runNixOSTest {
         return [e["message"] for e in said if e["involvedObject"]["name"] == name]
 
     def inside(name, command):
-        return host.succeed(K + f"exec {name} -- sh -c '{command}'").strip()
+        failed, said = host.execute(K + f"exec {name} -- sh -c '{command}'")
+        if failed:
+            told()
+        assert not failed, said
+        return said.strip()
 
     def main_of(name):
         return host.succeed("pgrep -x sleep").split()
