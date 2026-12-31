@@ -65,6 +65,7 @@ impl EnclosureGate {
                         seatbelt: None,
                         holds_networks: false,
                         accounts: engenho_config::NativeAccounts::default(),
+                        users: crate::kakoi::UsersToGive::default(),
                     },
                 )
                 .await,

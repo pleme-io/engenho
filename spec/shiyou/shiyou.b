@@ -443,6 +443,11 @@ def promises()
       ],
       [
         :engenho,
+        "a pod with users of its own is root inside and nobody outside",
+        "`hostUsers: false` on a machine that names ids for it in `runtime.native_users`. It needs no root grant, and stays enclosed."
+      ],
+      [
+        :engenho,
         "a machine that leaves is drained first and forgotten after",
         "Deleting its Node starts it: its pods go under their budgets, then its daemons, then its membership; it learns that it left, stops what still runs, and its key opens nothing again."
       ],

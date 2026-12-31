@@ -24,6 +24,7 @@ def stages()
       builds: checks(
         %w[
           typed-config
+          a-spec-edit-rebuilds-no-daemon
           spec
           gen-confirm
           flake-surface
@@ -74,6 +75,7 @@ def stages()
       builds: checks(
         %w[
           a-pod-has-a-network-of-its-own-beside-others
+          a-pod-with-users-of-its-own-is-root-inside-and-nobody-outside
           a-plugin-of-the-machine-links-a-pod-beside-others
           what-a-network-policy-forbids-does-not-pass-beside-others
           a-second-environment-on-one-host-meets-nothing-of-the-first

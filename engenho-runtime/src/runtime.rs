@@ -2564,6 +2564,7 @@ fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, Runtime
             boot.native_slices,
             boot.native_seatbelt,
             boot.native_accounts,
+            boot.native_users,
             boot.native_pod_ip(),
             Some(native_network(boot)),
             match boot.native_workloads {
