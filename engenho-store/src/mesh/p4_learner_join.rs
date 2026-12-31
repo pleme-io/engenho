@@ -381,6 +381,47 @@ async fn the_lead_is_handed_over_also_where_an_answer_takes_its_time() {
     }
 }
 
+/// Nobody told this member that the lead moved, and nobody will: it hears it
+/// from the one that led.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_goes_to_the_leader_that_the_one_before_it_names() {
+    let net = crate::testing::FaultNet::new();
+    let mut all = Vec::new();
+    for id in 1..=3 {
+        let at = format!("m{id}");
+        let config = fast_config(CLUSTER).unwrap();
+        all.push(
+            StoreMesh::start(id, at, net.node(id), config)
+                .await
+                .unwrap(),
+        );
+    }
+    all[0].initialize_singleton().await.unwrap();
+    assert!(all[0].wait_for_leadership(BOUND).await);
+    for id in 2..=3 {
+        all[0].admit(id, format!("m{id}")).await.unwrap();
+    }
+    all[0].promote_voter(2).await.unwrap();
+    let at = all[0].current_revision().await;
+    assert!(all[2].wait_for_revision(at, BOUND).await);
+    assert!(all[2].wait_for_a_known_leader(BOUND).await);
+
+    net.cut(2, 3);
+    all[0].hand_over(2).await.unwrap();
+    assert_eq!(all[2].leader_known().0, Some(1), "it did not hear");
+    let key = config_map("told");
+    let value = json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "told", "namespace": "default"}});
+    all[2]
+        .propose(ResourceCommand::put(key.clone(), value, Reason::Operator))
+        .await
+        .unwrap();
+    assert!(all[1].get(&key).await.is_some(), "the leader has it");
+    net.heal();
+    for one in all {
+        one.terminate().await.unwrap();
+    }
+}
+
 /// One write can meet any number of changes of the lead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_write_waits_for_a_leader_as_often_as_the_lead_moves() {
