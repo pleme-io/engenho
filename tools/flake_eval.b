@@ -68,10 +68,16 @@ def verdict(status, jobs)
   end
 end
 
+@doc """
+say: Prints one line.
+"""
 def say(text)
   write_stdout("#{text}#{line_break}")
 end
 
+@doc """
+told: Evaluates one output of the flake, prints what is broken, and answers with its verdict.
+"""
 def told(output, system, memory)
   ran = exec_capture(*argv_for(output, system, memory))
   jobs = jobs_in(stdout_of(ran))
@@ -88,6 +94,9 @@ def told(output, system, memory)
   v
 end
 
+@doc """
+main: Evaluates every output named, and exits with the worst verdict.
+"""
 def main()
   if length(argv) < 3
     say("flake-eval SYSTEM MEMORY_MIB OUTPUT...")

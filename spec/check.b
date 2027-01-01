@@ -75,10 +75,18 @@ def root()
   getenv("SPEC_ROOT", ".")
 end
 
+@doc """
+at: A path inside the repository being checked.
+"""
 def at(path)
   path_join(root, path)
 end
 
+@doc """
+quoted_in: Every quoted text in a line, in order.
+
+    quoted_in("a \"b\" c") #=> ["b"]
+"""
 def quoted_in(text)
   parts = split(text, "\"")
   map((i) -> parts[i], filter((i) -> i % 2 == 1, range(0, size(parts))))
@@ -119,10 +127,16 @@ def uses_in(text)
   )
 end
 
+@doc """
+manifests: Each crate's name with its manifest.
+"""
 def manifests(names)
   map((n) -> [n, read_file(at("#{n}/Cargo.toml"))], names)
 end
 
+@doc """
+sources_of: Every Rust and blue file under a directory.
+"""
 def sources_of(dir)
   filter((p) -> ends_with?(p, ".rs") or ends_with?(p, ".b"), walk_dir(at(dir)))
 end
@@ -161,6 +175,9 @@ def unrun(paths, flake, gate)
   )
 end
 
+@doc """
+tests_of: The name of every test the repository has, in its crates, its tools and its machines.
+"""
 def tests_of(names)
   distinct(
     append(
@@ -173,6 +190,9 @@ def tests_of(names)
   )
 end
 
+@doc """
+read_at: A file's text, or the text of every source under a directory.
+"""
 def read_at(path)
   if ends_with?(path, ".rs") or ends_with?(path, ".toml")
     read_file(at(path))
@@ -181,6 +201,9 @@ def read_at(path)
   end
 end
 
+@doc """
+texts_for: The text behind every claim, read once for each file.
+"""
 def texts_for(said)
   reduce(
     (acc, f) -> assoc(acc, f, read_at(f)),
@@ -189,10 +212,18 @@ def texts_for(said)
   )
 end
 
+@doc """
+under_docs: Whether a document is in `docs/`.
+
+    under_docs("docs/A.md") #=> true
+"""
 def under_docs(name)
   starts_with?(name, "docs/")
 end
 
+@doc """
+documents: Every document that exists: the written ones outside `docs/`, and all inside it.
+"""
 def documents(written)
   append(
     filter((n) -> not under_docs(n) and path_exists(at(n)), written),
@@ -258,10 +289,20 @@ def unanswered(kind, what, all, field, declared)
   )
 end
 
+@doc """
+listed: The rows with one field as a list of one.
+
+    listed([{a: 1}], :a) #=> [{a: [1]}]
+"""
 def listed(all, field)
   map((x) -> assoc(x, field, [get(x, field)]), all)
 end
 
+@doc """
+named: The rows with one of their fields as their name.
+
+    named([{what: "x"}], :what) #=> [{what: "x", name: "x"}]
+"""
 def named(all, field)
   map((x) -> assoc(x, :name, get(x, field)), all)
 end
@@ -370,10 +411,18 @@ def homonyms(parts, known)
   )
 end
 
+@doc """
+capitals: The letters a type's name may start with.
+"""
 def capitals()
   split("A B C D E F G H I J K L M N O P Q R S T U V W X Y Z", " ")
 end
 
+@doc """
+up_to: A text up to the first of the marks.
+
+    up_to("a(b<c", ["(", "<"]) #=> "a"
+"""
 def up_to(text, marks)
   reduce((t, m) -> first(split(t, m)), text, marks)
 end
@@ -411,6 +460,9 @@ def types_in(text)
   )
 end
 
+@doc """
+names_by_cases: The names of the types that have the same cases, under those cases.
+"""
 def names_by_cases(types)
   reduce(
     fn(acc, t)
@@ -460,6 +512,9 @@ def unlike(found, known)
   )
 end
 
+@doc """
+spec_parts: The text of every part of the spec but its words.
+"""
 def spec_parts()
   map(
     read_file,
@@ -470,6 +525,9 @@ def spec_parts()
   )
 end
 
+@doc """
+types_of: Every type the crates write by hand.
+"""
 def types_of(names)
   flat_map(
     names,
@@ -533,6 +591,9 @@ def miscounted(steps, debts)
   )
 end
 
+@doc """
+scale_drift: Every difference between the spec of growing and the code, its plan and its tests.
+"""
 def scale_drift()
   rung_names = map((r) -> r[:name], rungs)
   classes = classes_in(read_file(at("engenho-types/src/state_class.rs")))
@@ -742,6 +803,9 @@ def status(found)
   end
 end
 
+@doc """
+main: Compares the code with the spec, prints every difference, and exits by what it found.
+"""
 def main()
   found = drift
   write_stdout(unlines(verdict(found, owed)))

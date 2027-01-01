@@ -22,6 +22,11 @@ def options(args)
   reduce(option_step, [[], [], nil], args)
 end
 
+@doc """
+option_step: The words and options read so far with one more argument.
+
+    option_step([[], [], nil], "a") #=> [["a"], [], nil]
+"""
 def option_step(acc, a)
   pos = first(acc)
   flags = acc[1]
@@ -93,6 +98,11 @@ def critest_summary(text)
   }
 end
 
+@doc """
+summary_count: One count of a test run's summary, or nil when it is not there.
+
+    summary_count([], "Passed") #=> nil
+"""
 def summary_count(summary, word)
   if length(summary) == 0
     nil
@@ -150,6 +160,9 @@ def live_manifest(ns, runtime, image)
   )
 end
 
+@doc """
+kube_args: A kubectl call on a node, with the node's own file and context.
+"""
 def kube_args(node, opts, rest)
   append(
     [
@@ -166,10 +179,16 @@ def kube_args(node, opts, rest)
   )
 end
 
+@doc """
+run_bounded: A command that is stopped when its time is up.
+"""
 def run_bounded(ms, argv)
   exec_within(ms, *argv)
 end
 
+@doc """
+pod_state: The phase of the smoke pod, or why it cannot be read.
+"""
 def pod_state(node, opts, ns)
   cap = run_bounded(
     90000,
@@ -194,6 +213,9 @@ def phase_of(text)
   end
 end
 
+@doc """
+await_running: Waits for the smoke pod to run, for a number of tries.
+"""
 def await_running(node, opts, ns, tries)
   state = pod_state(node, opts, ns)
   if state[:phase] == "Running" or tries <= 0
@@ -246,6 +268,11 @@ def live(node, runtime, opts)
   end
 end
 
+@doc """
+live_verdict: A live check passes when the pod ran and was cleaned up.
+
+    live_verdict(true, false) #=> :fail
+"""
 def live_verdict(running, cleaned)
   if running and cleaned
     :pass
@@ -254,6 +281,11 @@ def live_verdict(running, cleaned)
   end
 end
 
+@doc """
+live_reason: Why a live check ended as it did.
+
+    live_reason(true, true, {}) #=> "running, cleaned up"
+"""
 def live_reason(running, cleaned, state)
   if running and cleaned
     "running, cleaned up"
@@ -264,6 +296,9 @@ def live_reason(running, cleaned, state)
   end
 end
 
+@doc """
+flake_ref: The flake to build from, copied to the builder when one is named. It is nil when that copy fails.
+"""
 def flake_ref(opts)
   builder = flag(opts, "builder", nil)
   source = flag(opts, "flake", ".")
@@ -285,6 +320,9 @@ def flake_ref(opts)
   end
 end
 
+@doc """
+build_argv: The call that builds one check, here or on a builder.
+"""
 def build_argv(opts, ref, check)
   attr = "#{ref}#checks.x86_64-linux.#{check}"
   base = [
@@ -337,6 +375,11 @@ def vm(runtime, check, opts, ref)
   end
 end
 
+@doc """
+vm_verdict: A machine test's verdict. One that ran out of time is blind, not failed.
+
+    vm_verdict(1, true) #=> :blind
+"""
 def vm_verdict(status, timed_out)
   if status == 0
     :pass
@@ -347,6 +390,11 @@ def vm_verdict(status, timed_out)
   end
 end
 
+@doc """
+vm_reason: Why a machine test ended as it did.
+
+    vm_reason(0, "x") #=> "green"
+"""
 def vm_reason(status, tail)
   if status == 0
     "green"
@@ -394,6 +442,11 @@ def critest(node, runtime, opts)
   end
 end
 
+@doc """
+critest_verdict: The verdict for a number of failures, blind when there is no number.
+
+    critest_verdict(nil) #=> :blind
+"""
 def critest_verdict(failed)
   if failed.nil?
     :blind
@@ -404,6 +457,11 @@ def critest_verdict(failed)
   end
 end
 
+@doc """
+critest_reason: The counts of a run in words.
+
+    critest_reason({failed: nil}) #=> "no summary line in critest.log"
+"""
 def critest_reason(s)
   if s[:failed].nil?
     "no summary line in critest.log"
@@ -412,6 +470,9 @@ def critest_reason(s)
   end
 end
 
+@doc """
+conformance_of: Every check of one runtime: its machine test, and the live ones when a node is named.
+"""
 def conformance_of(pair, opts, ref, node)
   vm_result = vm(first(pair), pair[1], opts, ref)
   if node.nil?
@@ -421,11 +482,17 @@ def conformance_of(pair, opts, ref, node)
   end
 end
 
+@doc """
+line_of: One result as a line.
+"""
 def line_of(r)
   mark = upcase(to_s(r[:verdict]))
   "#{mark} #{r[:layer]} #{to_s(r[:runtime])} #{to_s(r[:node])}: #{to_s(r[:reason])}"
 end
 
+@doc """
+finish: Prints the results with their receipt, and exits by the verdict.
+"""
 def finish(command, results, opts)
   v = verdict_of(results)
   receipt = json_stringify(
@@ -448,6 +515,9 @@ def finish(command, results, opts)
   exit_with(exit_of(v))
 end
 
+@doc """
+usage: Prints how the program is called, and exits 2.
+"""
 def usage()
   write_stderr(
     unlines(
@@ -473,6 +543,9 @@ def with_command(args, command)
   end
 end
 
+@doc """
+main: Runs the checks the caller names: live, critest or conformance.
+"""
 def main()
   opts = options(with_command(argv, getenv("ENGENHO_CRI_COMMAND")))
   pos = first(opts)

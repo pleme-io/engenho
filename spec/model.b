@@ -9,6 +9,11 @@ use("junjo", [:sort_by])
 use("retsu", %i[flat_map is_empty size])
 use("shiyou/system", [:tie])
 
+@doc """
+sorted_by_text: A list in the order of its texts, so two states with the same parts are one state.
+
+    sorted_by_text([:b, :a]) #=> [:a, :b]
+"""
 def sorted_by_text(xs)
   sort_by((x) -> to_s(x), xs)
 end
@@ -22,6 +27,11 @@ def begin_handover()
   {keep: :serving, rev: 0, to: nil, has: {b: -1, c: -1}, open: [], sent: []}
 end
 
+@doc """
+say: The state with a message sent, once.
+
+    say({sent: []}, :m) #=> {sent: [:m]}
+"""
 def say(s, m)
   if member?(m, s[:sent])
     s
@@ -30,6 +40,11 @@ def say(s, m)
   end
 end
 
+@doc """
+when_true: One move when it is allowed, none when it is not.
+
+    when_true(false, () -> 1) #=> []
+"""
 def when_true(yes, made)
   if yes
     [made()]
@@ -38,6 +53,9 @@ def when_true(yes, made)
   end
 end
 
+@doc """
+home_moves: What the home of an object can do next in a handover.
+"""
 def home_moves(s)
   append(
     when_true(
@@ -50,6 +68,9 @@ def home_moves(s)
   )
 end
 
+@doc """
+releases: The ways the home can give an object up. The rule `:hasty` forgets the last copy, and `:unnamed` names nobody.
+"""
 def releases(s, rule)
   at = if rule == :hasty
     0
@@ -72,6 +93,9 @@ def releases(s, rule)
   )
 end
 
+@doc """
+other_moves: What the two that wait can do next. The rule `:eager` opens without being told to.
+"""
 def other_moves(s, rule)
   flat_map(
     %i[b c],
@@ -116,6 +140,11 @@ def every_state(step, start)
   walk_on(step, [start], [start])
 end
 
+@doc """
+walk_on: Every state that can be reached from the fresh ones, added to the seen.
+
+    walk_on((x) -> [x], [1], [1]) #=> [1]
+"""
 def walk_on(step, seen, fresh)
   found = filter((s) -> not member?(s, seen), distinct(flat_map(fresh, step)))
   if is_empty(found)
@@ -134,6 +163,9 @@ def homes_of(s)
   size(s[:open]) + size(filter((k) -> k == :serving, [s[:keep]]))
 end
 
+@doc """
+handed_over: Every state a handover can reach when the home follows our rule.
+"""
 def handed_over()
   every_state((s) -> after_one(:ours, s), begin_handover)
 end
@@ -237,6 +269,11 @@ def hold_moves(rule, s)
   )
 end
 
+@doc """
+max_of: The larger of two.
+
+    max_of(1, 2) #=> 2
+"""
 def max_of(a, b)
   if a > b
     a
@@ -245,6 +282,9 @@ def max_of(a, b)
   end
 end
 
+@doc """
+slips: The states in which a hold went backward under a rule.
+"""
 def slips(rule)
   filter((s) -> s[:back], every_state((s) -> hold_moves(rule, s), begin_hold))
 end
@@ -267,6 +307,9 @@ def begin_homes()
   {at: {a: :serving, b: :none}, knows: {a: 1, b: 0}, sent: []}
 end
 
+@doc """
+put_home: The state with one side at a place and knowing a number.
+"""
 def put_home(s, who, at, number)
   assoc(
     assoc(s, :at, assoc(s[:at], who, at)),
@@ -328,6 +371,9 @@ def home_events(rule, s)
   )
 end
 
+@doc """
+two_homes: The states in which both sides serve at once under a rule.
+"""
 def two_homes(rule)
   filter(
     (s) -> s[:at][:a] == :serving and s[:at][:b] == :serving,
@@ -382,6 +428,9 @@ def outage_moves(rule, s)
   )
 end
 
+@doc """
+lost_stores: The states in which an outage lost a write or opened a store that was not safe.
+"""
 def lost_stores(rule)
   filter(
     (s) -> not s[:kept] and s[:theirs] == :open or s[:unsafe] == true,
@@ -428,6 +477,9 @@ def tie_moves(counts, s)
   )
 end
 
+@doc """
+ghosts: The states in which a side that is gone could still be heard as if it were there.
+"""
 def ghosts(counts)
   left = filter(
     (s) -> not s[:there] and s[:at] == :apart and s[:heard] == s[:told],

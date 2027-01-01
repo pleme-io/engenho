@@ -12,6 +12,9 @@ use("shiyou/plan", %i[wave_of waves])
 use("shiyou/scale", [:owed])
 use("tsukiawase", [:ready])
 
+@doc """
+say: Prints one line.
+"""
 def say(line)
   write_stdout(unlines([line]))
 end
@@ -69,6 +72,9 @@ def in_order(debts)
   flat_map(waves, (w) -> filter((d) -> wave_of(d) == w[:name], debts))
 end
 
+@doc """
+next_of: Prints what can be built next on a rung, or on all.
+"""
 def next_of(rung)
   found = in_order(of_rung(ready(owed), rung))
   say(head_of(found))
@@ -76,6 +82,9 @@ def next_of(rung)
   0
 end
 
+@doc """
+lacks: Prints the promises a revision does not hold yet. It answers 0 for none, 1 for some, and 2 when that revision has no spec to read.
+"""
 def lacks(rev)
   there = exec_capture("git", "show", "#{rev}:spec/shiyou/shiyou.b")
   if status_of(there) == 0
@@ -95,6 +104,9 @@ def lacks(rev)
   end
 end
 
+@doc """
+main: Says what can be built next, or with `lacks` what a revision is missing.
+"""
 def main()
   if size(argv) == 2 and argv[0] == "lacks"
     exit_with(lacks(argv[1]))
