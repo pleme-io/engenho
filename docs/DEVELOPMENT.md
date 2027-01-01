@@ -6,9 +6,9 @@
 flowchart LR
   spec["1 spec<br/>name the promise"] --> code["2 code<br/>and a test of that name"]
   code --> push["3 push a branch<br/>commit, format, lock"]
-  push --> shape["shape"] --> compile["compile"] --> tests["tests"] --> store["store"]
-  store --> land["4 land<br/>main moves"] --> fleet["5 the fleet's pin<br/>one node first"]
-  shape & compile & tests & store -. "❌ fix, new commit" .-> code
+  push --> shape["shape"] --> compile["compile"] --> tests["tests"] & store["store"] & containers["containers"]
+  tests & store & containers --> cost["cost"] --> land["4 land<br/>main moves"] --> fleet["5 the fleet's pin<br/>one node first"]
+  shape & compile & tests & store & containers -. "❌ fix, new commit" .-> code
 ```
 
 | Stage | Run | It answers |
@@ -16,10 +16,13 @@ flowchart LR
 | shape | `./tools/gate.b shape` | do the options, the spec, the lock and the tools agree? |
 | compile | `./tools/gate.b compile` | does every program that ships build? Every error of every crate at once |
 | tests | `./tools/gate.b tests` | does every test pass? |
-| store | `./tools/gate.b store` | does the store hold under faults, and at what cost? |
+| store | `./tools/gate.b store` | does the store hold under faults? |
+| containers | `./tools/gate.b containers` | do whole engenhos do it, on the kernel of the builder? |
+| cost | `./tools/gate.b cost` | what does a write cost? Measured with no other stage beside it |
 | land | `./tools/gate.b land` | all of the above, then `main` moves |
+| nightly | `./tools/gate.b nightly` | does the store hold under faults for long and with many objects, and do whole machines? |
 
-`./tools/gate.b STAGE [REV] [BUILDER] [CORES]`, with the blue every node has. `nix run .#gate` is the same program where there is none. It builds a pushed commit on a builder and writes the whole log to the path it prints. A stage that passed for a commit answers at once the next time. A change to the kubelet or a runtime also runs `machines`. The last stage of `land` is `containers`: whole engenhos on the kernel of the builder, whose nix needs `auto-allocate-uids` and the system feature `uid-range`. BUILDER may be a list, `a,b`: a stage the first can not run goes to the next. A build runs on its own on the builder, so a line that drops is taken up again and the build goes on.
+`./tools/gate.b STAGE [REV] [BUILDERS] [CORES]`, with the blue every node has. `nix run .#gate` is the same program where there is none. It builds a pushed commit on a builder and writes the whole log to the path it prints. A stage that passed for a commit answers at once the next time. A change to the kubelet or a runtime also runs `machines`. The stage `containers` is whole engenhos on the kernel of the builder, whose nix needs `auto-allocate-uids` and the system feature `uid-range`. BUILDER is a list, `a,b`. Nothing says in advance who does what: each builder is asked for its idle threads, its free memory and how many already wait there, a stage goes where there is most room and takes what is idle there, and `tests`, `store` and `containers` run at the same time. A builder whose door counts memory (`sentinela hold`) is told what the stage needs and lets it in when that is free; after 15 minutes at the door the stage goes to another. A build runs on its own on the builder, so a line that drops is taken up again and the build goes on.
 
 | It says | It means | Do |
 |---|---|---|
