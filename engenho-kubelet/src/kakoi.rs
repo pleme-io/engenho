@@ -1271,6 +1271,15 @@ pub fn enter_on_exec(
                     c"hidepid=invisible",
                 )?;
                 if v.divides {
+                    // The kernel puts no filesystem twice on one place, and the
+                    // machine's own lies there: an empty one goes between.
+                    rustix::mount::mount(
+                        tmpfs,
+                        c"/sys/fs/cgroup",
+                        tmpfs,
+                        MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
+                        c"mode=755,size=4k",
+                    )?;
                     // Seen from its own namespace, this shows its cgroup as the top.
                     rustix::mount::mount(
                         c"cgroup2",
