@@ -310,7 +310,7 @@ impl ResourceCatalog {
         let before = self.resources.get(key).cloned();
         let outcome = self.decide(
             entry.command(),
-            Rules::under(entry.semantics()),
+            Rules::under(entry.semantics(), entry.named()),
             entry.deletion_generation(),
             rev,
         );
