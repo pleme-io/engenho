@@ -94,6 +94,7 @@ impl ObjectBody {
                 normalize_meta_slot(container, parent)?;
             }
         }
+        drop_line_breaks(group, kind, root);
         for path in pod_spec_paths(group, kind) {
             if let Some(spec) = object_at(root, path) {
                 drop_null_env_values(spec);
@@ -316,7 +317,7 @@ fn embedded_meta_parents(group: &str, kind: &str) -> &'static [&'static [&'stati
     }
 }
 
-fn pod_spec_paths(group: &str, kind: &str) -> &'static [&'static [&'static str]] {
+pub(crate) fn pod_spec_paths(group: &str, kind: &str) -> &'static [&'static [&'static str]] {
     match (group, kind) {
         ("", "Pod") => &[&["spec"]],
         ("apps", "Deployment" | "ReplicaSet" | "DaemonSet" | "StatefulSet")
@@ -328,7 +329,24 @@ fn pod_spec_paths(group: &str, kind: &str) -> &'static [&'static [&'static str]]
     }
 }
 
-const POD_CONTAINER_LISTS: [&str; 3] = ["containers", "initContainers", "ephemeralContainers"];
+/// Bytes as upstream stores them: its base64 passes over line breaks, which
+/// whoever wraps the text puts in, and no reader finds them again.
+fn drop_line_breaks(group: &str, kind: &str, root: &mut Map<String, Value>) {
+    let field = match (group, kind) {
+        ("", "Secret") => "data",
+        ("", "ConfigMap") => "binaryData",
+        _ => return,
+    };
+    let values = root.get_mut(field).and_then(Value::as_object_mut);
+    for value in values.into_iter().flat_map(Map::values_mut) {
+        if let Value::String(text) = value {
+            text.retain(|c| c != '\r' && c != '\n');
+        }
+    }
+}
+
+pub(crate) const POD_CONTAINER_LISTS: [&str; 3] =
+    ["containers", "initContainers", "ephemeralContainers"];
 
 fn drop_null_env_values(pod_spec: &mut Map<String, Value>) {
     for list in POD_CONTAINER_LISTS {
@@ -529,6 +547,18 @@ mod tests {
             out["spec"]["jobTemplate"]["spec"]["template"]["metadata"],
             json!({})
         );
+    }
+
+    #[test]
+    fn line_breaks_in_base64_are_passed_over() {
+        let wrapped = json!({"k": "aGVs\r\nbG8=\n", "n": null});
+        for (kind, field) in [("Secret", "data"), ("ConfigMap", "binaryData")] {
+            let mut body = json!({ "stringData": {"s": "a\nb"} });
+            body[field] = wrapped.clone();
+            let body = ObjectBody::normalize("", kind, body).unwrap().into_value();
+            assert_eq!(body[field]["k"], "aGVsbG8=", "{kind}");
+            assert_eq!(body["stringData"]["s"], "a\nb", "text stays as it is");
+        }
     }
 
     #[test]

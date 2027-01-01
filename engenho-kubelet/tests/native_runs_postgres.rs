@@ -76,6 +76,10 @@ async fn postgres_runs_natively_under_the_kubelet_from_a_nix_closure() {
 
     let spec = ContainerSpec {
         name: "postgres".to_string(),
+        paths: engenho_kubelet::pins::Paths {
+            unheld: engenho_config::UnheldMounts::ByPath,
+            ..Default::default()
+        },
         image,
         // The data directory is a VOLUME, declared at the path the workload
         // already expects — which is the only shape a native process can

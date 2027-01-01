@@ -53,6 +53,10 @@ fn closure(attr: &str) -> String {
 fn spec(image: &str, command: &[&str], env: &[(&str, &str)]) -> ContainerSpec {
     ContainerSpec {
         name: "probe".to_string(),
+        paths: engenho_kubelet::pins::Paths {
+            unheld: engenho_config::UnheldMounts::ByPath,
+            ..Default::default()
+        },
         image: image.to_string(),
         command: command.iter().map(|s| (*s).to_string()).collect(),
         env: env

@@ -480,6 +480,10 @@ impl AdmissionWebhook for RootGrantAdmission {
         Half::Judge
     }
 
+    fn judges_parts(&self) -> bool {
+        true
+    }
+
     async fn review(
         &self,
         request: &AdmissionRequest,
@@ -1841,6 +1845,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(plain, AdmissionDecision::Allow);
+    }
+
+    #[tokio::test]
+    async fn a_container_put_beside_a_granted_one_needs_a_holder_too() {
+        let rule = RootGrantAdmission::new(NativeSecurity::Enforce);
+        let pod = |containers: serde_json::Value| {
+            serde_json::json!({
+                "metadata": {"annotations": {GRANT_ANNOTATION: "why"}},
+                "spec": {"containers": [{"name": "a", "image": "i"}], "ephemeralContainers": containers}
+            })
+        };
+        let was = pod(serde_json::Value::Null);
+        let debugged = pod(serde_json::json!([{"name": "d", "image": "sh"}]));
+        for (groups, allowed) in [("system:authenticated", false), ("system:masters", true)] {
+            let answer = rule
+                .review(&write_as(&[groups], debugged.clone(), Some(was.clone())))
+                .await
+                .unwrap();
+            assert_eq!(
+                answer == AdmissionDecision::Allow,
+                allowed,
+                "{groups}: {answer:?}"
+            );
+        }
+        assert!(
+            rule.judges_parts(),
+            "an ephemeral container comes as a part of its pod"
+        );
     }
 
     #[tokio::test]

@@ -1739,26 +1739,60 @@ def dig(value, path)
 end
 
 @doc """
-grant_in: The root grant an object carries for itself or for the pods it makes. A controller's own writes pass no admission, so a grant in a template has to be caught where the template arrives.
+grant_places: Where an object may carry a root grant: on itself, or on the pods it makes. A controller's own writes pass no admission, so a grant in a template has to be caught where the template arrives.
 
-    grant_in({"metadata" => {"annotations" => {"kakoi.pleme.io/root" => "x"}}}) #=> "x"
-    grant_in({"spec" => {"jobTemplate" => {"spec" => {"template" => {"metadata" => {"annotations" => {"kakoi.pleme.io/root" => "y"}}}}}}}) #=> "y"
-    grant_in({}) #=> nil
+    length(grant_places) #=> 3
 """
-def grant_in(object)
-  found = filter(
-    (place) -> place != nil,
-    map(
-      fn(path)
-        dig(object, append(path, ["metadata", "annotations", grant_annotation]))
-      end,
-      [[], %w[spec template], %w[spec jobTemplate spec template]]
-    )
+def grant_places()
+  [[], %w[spec template], %w[spec jobTemplate spec template]]
+end
+
+@doc """
+under_the_grant: What of a pod decides what runs in it and as whom.
+
+    member?("containers", under_the_grant) #=> true
+    member?("nodeName", under_the_grant) #=> false
+"""
+def under_the_grant()
+  %w[
+    containers
+    initContainers
+    ephemeralContainers
+    volumes
+    securityContext
+    hostPID
+    hostIPC
+    hostNetwork
+    hostUsers
+    shareProcessNamespace
+    runtimeClassName
+    serviceAccountName
+    automountServiceAccountToken
+  ]
+end
+
+@doc """
+granted_at: The root grant at one place of an object and everything it covers, or nil where there is none. A grant is given to what its pod says at that moment, each container of it, so another container under the same words is another grant.
+
+    granted_at({}, []) #=> nil
+    granted_at({"metadata" => {"annotations" => {"kakoi.pleme.io/root" => "x"}}}, []) #=> ["x", nil]
+"""
+def granted_at(object, place)
+  grant = dig(
+    object,
+    append(place, ["metadata", "annotations", grant_annotation])
   )
-  if length(found) == 0
+  if grant.nil?
     nil
   else
-    retsu::first(found)
+    pod = dig(object, append(place, ["spec"]))
+    runs = map((key) -> field(pod, key, nil), under_the_grant)
+    [
+      grant,
+      if field(pod, "containers", nil) != nil
+        runs
+      end
+    ]
   end
 end
 
@@ -1772,22 +1806,27 @@ def grant_holders()
 end
 
 @doc """
-admit: Whether a write may carry the root grant it carries. Only a holder may add or change one; a write that leaves an existing grant as it was passes, so a status update from anyone stays possible.
+admit: Whether a write may carry the root grant it carries. Only a holder may add or change one, or change what one covers; a write that leaves both as they were passes, so a status update from anyone stays possible.
 
     json_read(admit(json_stringify({"object" => {}}))).refused #=> nil
 """
 def admit(facts_text)
   facts = json_read(facts_text)
   mode = field(facts, "mode", "enforce")
-  claimed = grant_in(field(facts, "object", {}))
+  object = field(facts, "object", {})
+  current = field(facts, "current", {})
   groups = field(facts, "groups", [])
-  allowed = claimed.nil? or
-    claimed == grant_in(field(facts, "current", {})) or
-    any?((group) -> member?(group, grant_holders), groups)
+  allowed = every?(
+    fn(place)
+      claimed = granted_at(object, place)
+      claimed.nil? or claimed == granted_at(current, place)
+    end,
+    grant_places
+  ) or any?((group) -> member?(group, grant_holders), groups)
   why = if allowed
     nil
   else
-    "only #{join(grant_holders, ", ")} may write the annotation #{grant_annotation}, since it runs a pod as root on the node"
+    "only #{join(grant_holders, ", ")} may write the annotation #{grant_annotation} or change what a pod under it runs, since it runs as root on the node"
   end
   json_stringify(
     {
@@ -2372,6 +2411,46 @@ test "only a holder may add or change a root grant, anywhere it would reach a po
       "groups" => []
     }
   ).refused.nil?
+end
+
+test "a grant covers what was granted and not what somebody else puts beside it"
+  pod = fn(containers, more)
+    {
+      "metadata" => {"annotations" => {grant_annotation => "x"}},
+      "spec" => {"containers" => containers, "nodeName" => more}
+    }
+  end
+  mine = [{"name" => "a", "image" => "i"}]
+  refused = fn(object, current)
+    asked = {"object" => object, "current" => current, "groups" => []}
+    json_read(admit(json_stringify(asked))).refused != nil
+  end
+  template = (of) -> {"spec" => {"template" => of}}
+  cron = (of) -> {"spec" => {"jobTemplate" => {"spec" => {"template" => of}}}}
+  judged = fn(made)
+    was = made(pod(mine, nil))
+    [
+      refused(was, was),
+      refused(made(pod(mine, "n")), was),
+      refused(made(pod([{"name" => "a", "image" => "j"}], nil)), was),
+      refused(made(pod(append(mine, [{"name" => "b"}]), nil)), was)
+    ]
+  end
+  assert every?(
+    (made) -> judged(made) == [false, false, true, true],
+    [(of) -> of, template, cron]
+  )
+  debugged = {
+    "metadata" => {"annotations" => {grant_annotation => "x"}},
+    "spec" => {"containers" => mine, "ephemeralContainers" => [{"name" => "d"}]}
+  }
+  assert refused(debugged, pod(mine, nil))
+  named = {"metadata" => {"annotations" => {grant_annotation => "x"}}}
+  both = {
+    "metadata" => named["metadata"],
+    "spec" => {"template" => pod(mine, nil)}
+  }
+  assert refused(both, named)
 end
 
 test "audit warns where enforce refuses, and off says nothing"

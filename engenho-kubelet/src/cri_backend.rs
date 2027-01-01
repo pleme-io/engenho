@@ -355,6 +355,15 @@ fn adoptable(containers: &[v1::Container]) -> Option<&v1::Container> {
         .find(|c| c.state == v1::ContainerState::ContainerRunning as i32)
 }
 
+/// The running one of `containers` that was started from `image`, as far as
+/// the runtime says which image that was.
+fn kept_for<'a>(containers: &'a [v1::Container], image: &str) -> Option<&'a v1::Container> {
+    adoptable(containers).filter(|c| {
+        let asked = c.image.as_ref().map(|i| i.user_specified_image.as_str());
+        asked.is_none_or(|asked| asked.is_empty() || asked == image)
+    })
+}
+
 /// What a pod's sandboxes in the runtime say to do next.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SandboxPlan {
@@ -644,6 +653,27 @@ impl CriBackend {
         let (key, _) = self.sandbox_for(spec).await?;
         self.track(&id, key, spec).await;
         self.status(&id).await
+    }
+
+    /// The RUNNING container labelled with the uid of `spec`'s pod and its own
+    /// name, from the same image. Nothing is changed.
+    async fn labelled_for(&self, spec: &ContainerSpec) -> Result<Option<String>, KubeletError> {
+        if spec.pod.uid.is_empty() || !spec.pod.is_present() {
+            return Ok(None);
+        }
+        let mut rt = self.runtime().await?;
+        let found = rt
+            .list_containers(v1::ListContainersRequest {
+                filter: Some(v1::ContainerFilter {
+                    label_selector: container_labels(spec),
+                    ..Default::default()
+                }),
+            })
+            .await
+            .map_err(|e| KubeletError::Backend(format!("ListContainers: {e}")))?
+            .into_inner()
+            .containers;
+        Ok(kept_for(&found, &spec.image).map(|c| c.id.clone()))
     }
 
     /// Record a started container against its pod.
@@ -1180,6 +1210,10 @@ pub fn linux_resources(r: &crate::backend::Resources) -> Option<v1::LinuxContain
 
 #[async_trait]
 impl ContainerRuntime for CriBackend {
+    async fn confinement_warnings(&self, spec: &ContainerSpec) -> Vec<String> {
+        crate::pins::unheld(spec)
+    }
+
     fn name(&self) -> &'static str {
         "cri"
     }
@@ -1315,6 +1349,28 @@ impl ContainerRuntime for CriBackend {
         crate::cri_stream::connect(&url, req).await
     }
 
+    async fn running_for(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<Option<ContainerStatus>, KubeletError> {
+        match self.labelled_for(spec).await? {
+            Some(id) => self.status(&id).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn take_over(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<Option<ContainerStatus>, KubeletError> {
+        let Some(id) = self.labelled_for(spec).await? else {
+            return Ok(None);
+        };
+        let (key, _) = self.sandbox_for(spec).await?;
+        self.track(&id, key, spec).await;
+        self.status(&id).await
+    }
+
     async fn start(&self, spec: &ContainerSpec) -> Result<ContainerStatus, KubeletError> {
         if let Some(adopted) = self.adopt(spec).await? {
             return Ok(adopted);
@@ -1322,7 +1378,12 @@ impl ContainerRuntime for CriBackend {
         let (key, sandbox) = self.sandbox_for(spec).await?;
         let (image_ref, image) = self.ensure_image(spec, &sandbox).await?;
         verify_non_root(&spec.confinement, image.as_ref())?;
-        let cfg = self.container_config(spec, image_ref)?;
+        let (mounts, _pinned) = crate::pins::pin(spec)?;
+        let pinned = ContainerSpec {
+            mounts,
+            ..spec.clone()
+        };
+        let cfg = self.container_config(&pinned, image_ref)?;
         ensure_log_dir(&sandbox.config, &cfg).map_err(|e| {
             KubeletError::Backend(format!(
                 "cannot create the log directory under {}: {e}",
@@ -1377,6 +1438,30 @@ impl ContainerRuntime for CriBackend {
             None => None,
         };
         Ok(Some(lower_status(st, pod_ip)))
+    }
+
+    async fn started_for(
+        &self,
+        container_id: &str,
+    ) -> Result<crate::backend::StartedFor, KubeletError> {
+        use crate::backend::StartedFor;
+        let asked = v1::ContainerStatusRequest {
+            container_id: container_id.to_string(),
+            verbose: false,
+        };
+        let held = match self.runtime().await?.container_status(asked).await {
+            Ok(answer) => answer.into_inner().status,
+            Err(s) if s.code() == tonic::Code::NotFound => None,
+            Err(e) => return Err(KubeletError::Backend(format!("ContainerStatus: {e}"))),
+        };
+        Ok(match held {
+            None => StartedFor::NoContainer,
+            Some(c) => c
+                .labels
+                .get(POD_UID_LABEL)
+                .cloned()
+                .map_or(StartedFor::Stranger, StartedFor::Uid),
+        })
     }
 
     async fn stop(&self, container_id: &str) -> Result<(), KubeletError> {
@@ -1980,6 +2065,31 @@ mod tests {
             .expect("endpoint")
             .with_runtime_handler("youki");
         assert_eq!(b.runtime_handler(), "youki");
+    }
+
+    #[test]
+    fn a_container_is_kept_for_the_image_it_was_started_from() {
+        let ran = |state: v1::ContainerState, asked: Option<&str>| v1::Container {
+            id: "c".into(),
+            state: state as i32,
+            image: asked.map(|asked| v1::ImageSpec {
+                image: "sha256:1".into(),
+                user_specified_image: asked.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let runs = v1::ContainerState::ContainerRunning;
+        let over = v1::ContainerState::ContainerExited;
+        for (one, kept) in [
+            (ran(runs, Some("img:1")), true),
+            (ran(runs, Some("img:2")), false),
+            (ran(over, Some("img:1")), false),
+            (ran(runs, Some("")), true),
+            (ran(runs, None), true),
+        ] {
+            assert_eq!(kept_for(&[one.clone()], "img:1").is_some(), kept, "{one:?}");
+        }
     }
 
     #[test]

@@ -462,6 +462,7 @@ async fn a_pod_that_asks_on_a_node_with_it_off_is_refused_by_name() {
     let mut sibling = spec(&tools, "sibling", "", vec![bind(own.path(), &at, false)]);
     sibling.command = vec!["true".to_string()];
     sibling.confinement.mounts = None;
+    sibling.paths.unheld = engenho_config::UnheldMounts::ByPath;
     let ran = run(&backend, &sibling).await.expect("the sibling runs");
     assert_eq!(ran.0, RunState::Exited(ExitDisposition::Code(0)), "{ran:?}");
 }

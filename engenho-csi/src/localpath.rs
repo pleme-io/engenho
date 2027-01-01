@@ -116,6 +116,10 @@ impl LocalPathDriver {
     /// Read a volume's record.
     #[must_use]
     pub fn record(&self, volume_id: &str) -> Option<VolumeRecord> {
+        let one_name = [std::path::Component::Normal(volume_id.as_ref())];
+        if !Path::new(volume_id).components().eq(one_name) || volume_id.contains('/') {
+            return None;
+        }
         let bytes = std::fs::read(self.record_path(volume_id)).ok()?;
         serde_json::from_slice(&bytes).ok()
     }
@@ -262,7 +266,17 @@ impl pb::controller_server::Controller for LocalPathDriver {
         // own teardown relies on it: a retry after a partial failure must
         // not wedge.
         if let Some(record) = self.record(&r.volume_id) {
-            let _ = std::fs::remove_dir_all(&record.data_path);
+            // A pod wrote it, so it is removed whatever its depth, beside
+            // whoever else asks. One that takes longer is asked for again.
+            const AT_ONCE: std::time::Duration = std::time::Duration::from_secs(60);
+            let data = record.data_path.clone();
+            tokio::task::spawn_blocking(move || {
+                use engenho_substrate::held::{Limits, remove_tree};
+                remove_tree(&data, &Limits::only_time(AT_ONCE))
+            })
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?
+            .map_err(|e| Status::aborted(format!("removing {}: {e}", r.volume_id)))?;
             let _ = std::fs::remove_file(self.record_path(&r.volume_id));
         }
         Ok(Response::new(pb::DeleteVolumeResponse {}))
@@ -543,6 +557,26 @@ impl pb::node_server::Node for LocalPathDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_volume_id_never_names_a_record_elsewhere() {
+        let at = tempfile::tempdir().unwrap();
+        let driver = LocalPathDriver::new(at.path().join("root"), "n");
+        std::fs::create_dir_all(driver.volumes_dir()).unwrap();
+        let record = VolumeRecord {
+            volume_id: "x".into(),
+            name: "x".into(),
+            capacity_bytes: 0,
+            data_path: "/etc".into(),
+        };
+        let bytes = serde_json::to_vec(&record).unwrap();
+        std::fs::write(at.path().join("root/planted.json"), &bytes).unwrap();
+        std::fs::write(driver.record_path("x"), &bytes).unwrap();
+        assert!(driver.record("x").is_some());
+        assert!(driver.record("../planted").is_none());
+        let planted = at.path().join("root/planted");
+        assert!(driver.record(planted.to_str().unwrap()).is_none());
+    }
 
     #[test]
     fn the_volume_id_is_derived_from_the_name_so_retries_are_idempotent() {

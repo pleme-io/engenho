@@ -266,6 +266,7 @@ pub fn make_container_runtime_on_node(
         crate::kakoi::UsersToGive::default(),
         crate::native_backend::SHARED_LOOPBACK,
         None,
+        engenho_substrate::held::VolumeLimits::default(),
         native_lifetime,
         None,
     )
@@ -302,6 +303,7 @@ pub fn make_container_runtime_with_classes(
     native_users: crate::kakoi::UsersToGive,
     native_pod_ip: std::net::IpAddr,
     native_network: Option<NativeNetwork>,
+    volume_limits: engenho_substrate::held::VolumeLimits,
     native_lifetime: crate::native_survival::WorkloadLifetime,
     data_dir: Option<&std::path::Path>,
 ) -> Result<Arc<dyn ContainerRuntime>, BackendRefused> {
@@ -323,6 +325,7 @@ pub fn make_container_runtime_with_classes(
             native_users,
             native_pod_ip,
             native_network.clone(),
+            volume_limits,
             lifetime,
             data_dir,
         )
@@ -358,6 +361,7 @@ fn make_one_runtime(
     native_users: crate::kakoi::UsersToGive,
     native_pod_ip: std::net::IpAddr,
     native_network: Option<NativeNetwork>,
+    volume_limits: engenho_substrate::held::VolumeLimits,
     native_lifetime: crate::native_survival::WorkloadLifetime,
     data_dir: Option<&std::path::Path>,
 ) -> Result<Arc<dyn ContainerRuntime>, BackendRefused> {
@@ -487,6 +491,7 @@ fn make_one_runtime(
             .with_accounts(native_accounts)
             .with_users(native_users)
             .with_pod_ip(native_pod_ip)
+            .with_volume_limits(volume_limits)
             .with_lifetime(native_lifetime)
             .map_err(|e| BackendRefused::NativeSurvival(e.to_string()))?;
             let own = match native_network {
@@ -619,6 +624,7 @@ mod tests {
             crate::kakoi::UsersToGive::default(),
             crate::native_backend::SHARED_LOOPBACK,
             None,
+            engenho_substrate::held::VolumeLimits::default(),
             crate::native_survival::WorkloadLifetime::Bound,
             None,
         )

@@ -84,6 +84,7 @@ pub mod node_info;
 pub use engenho_controllers::node_lease;
 pub mod enclosure_gate;
 pub mod kakoi;
+pub mod pins;
 pub mod pod_link;
 pub mod pod_names;
 pub mod pod_plugins;

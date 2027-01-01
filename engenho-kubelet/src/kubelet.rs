@@ -296,6 +296,9 @@ pub const IMAGE_UNAVAILABLE: &str = "ImageUnavailable";
 /// trust ([`crate::closure_trust`]).
 pub const CLOSURE_UNTRUSTED: &str = "ClosureUntrusted";
 
+/// The reason of a pod for another system than the node's, as upstream's.
+pub const POD_OS_NOT_SUPPORTED: &str = "PodOSNotSupported";
+
 /// Why a pod's image cannot exist on this node.
 struct ImageUnavailable<'a> {
     path: &'a std::path::Path,
@@ -405,6 +408,23 @@ fn log_old_not_cleared(pod: &ResourceKey, container: &str, cause: &KubeletError)
             error = %cause,
             "old container could not be cleared; replacement not started"
         );
+    }
+}
+
+/// The event text for a pod whose containers go on though it could not be
+/// started now.
+struct KeptRunning<'a> {
+    containers: &'a str,
+    why: &'a (dyn std::fmt::Display + Sync),
+}
+
+impl std::fmt::Display for KeptRunning<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} runs and goes on; it could not be started anew: {}",
+            self.containers, self.why
+        )
     }
 }
 
@@ -560,6 +580,9 @@ struct ContainerRecord {
     /// backing directories outlive the container, and re-projecting here
     /// would change that documented semantic.
     mounts: Vec<crate::pod_volume::ResolvedMount>,
+    /// It was kept while its pod's volumes could not be read, so `mounts` says
+    /// nothing: they are read before it is started anew.
+    mounts_unread: bool,
     /// What the kubelet has seen of this run being down. `None` while it
     /// is running. See [`SeenDown`].
     down: Option<SeenDown>,
@@ -855,6 +878,7 @@ pub struct Kubelet {
     /// Which host paths a pod may mount directly. Deny-all unless a node opts
     /// in, so the default stays exactly what it was.
     host_path_policy: crate::pod_volume::HostPathPolicy,
+    unheld_mounts: engenho_config::UnheldMounts,
     /// Supplies a pod's `ServiceAccount` credentials. Defaults to
     /// [`NoServiceAccountProjection`] so a kubelet with no signing key
     /// projects nothing rather than an empty token.
@@ -983,6 +1007,7 @@ impl Kubelet {
             net_prober: Arc::new(TokioNetProber::new()),
             volume_materializer: Arc::new(PodmanVolumeMaterializer::new()),
             host_path_policy: crate::pod_volume::HostPathPolicy::deny_all(),
+            unheld_mounts: engenho_config::UnheldMounts::default(),
             clock: Arc::new(Instant::now),
             start_ledger: Mutex::new(crate::backoff::StartLedger::default()),
             volume_pending: Mutex::new(crate::backoff::VolumePendingLedger::default()),
@@ -1020,6 +1045,13 @@ impl Kubelet {
     /// the policy existed. A node opts IN by naming prefixes; it never
     /// inherits the permission.
 
+    pub fn with_unheld_mounts(mut self, unheld: engenho_config::UnheldMounts) -> Self {
+        self.unheld_mounts = unheld;
+        self
+    }
+
+    /// What a node permits of the host's paths.
+    #[must_use]
     pub fn with_host_path_policy(mut self, policy: crate::pod_volume::HostPathPolicy) -> Self {
         self.host_path_policy = policy;
         self
@@ -1661,8 +1693,7 @@ impl Kubelet {
                         "env {key}: Secret {namespace}/{ref_name} has no key {ref_key}"
                     )));
                 };
-                use base64::Engine as _;
-                match base64::engine::general_purpose::STANDARD.decode(enc) {
+                match crate::pod_volume::from_base64(enc) {
                     Ok(bytes) => String::from_utf8(bytes).map_err(|e| {
                         invalid(format!(
                             "env {key}: Secret {namespace}/{ref_name}/{ref_key} not utf-8: {e}"
@@ -1869,6 +1900,12 @@ impl Kubelet {
             // fallback (matches the "main"/index shape so status names
             // round-trip).
             let cname = logical_container_name(i, c);
+            if !engenho_types::inside::is_one_name(&cname) {
+                return Err(KubeletError::InvalidPod {
+                    pod: format!("{namespace}/{name}"),
+                    reason: format!("spec.{spec_key}[{i}].name {cname:?} is no name of a file"),
+                });
+            }
             let image = c
                 .get("image")
                 .and_then(|im| im.as_str())
@@ -1950,6 +1987,8 @@ impl Kubelet {
                     entrypoint,
                     command,
                     pull_policy: Some(pull_policy),
+                    // The node's own, given at the start.
+                    paths: crate::pins::Paths::default(),
                     // Service-name DNS aliases are computed once per pod in
                     // `start_bound_pod` and assigned onto each spec there.
                     network_aliases: Vec::new(),
@@ -2460,6 +2499,11 @@ impl Kubelet {
                     container_id: id.to_string(),
                     cause,
                 };
+                match self.is_this_pods(key, value, id).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(cause) => return Err(unreaped(cause)),
+                }
                 let still_running = match self.backend.status(id).await {
                     Ok(None) => continue,
                     Ok(Some(held)) => held.is_running(),
@@ -3089,13 +3133,34 @@ impl Kubelet {
                     Readopted::Start => {}
                     Readopted::Settled | Readopted::Held => return Ok(()),
                 }
+                if let Some(why) = self.other_os(value) {
+                    return self
+                        .fail_pod_image(key, value, POD_OS_NOT_SUPPORTED, why, report)
+                        .await;
+                }
                 // ── ★ FETCH BEFORE SPAWN; A CLOSURE THAT CANNOT EXIST IS TERMINAL
                 if let Some((path, detail)) = self.ensure_pod_closures(key, value).await {
+                    let why = ImageUnavailable {
+                        path: &path,
+                        detail: &detail,
+                    };
+                    if self
+                        .keep_what_runs(key, value, &why, report, soonest_requeue)
+                        .await?
+                    {
+                        return Ok(());
+                    }
                     return self
                         .fail_image_unavailable(key, value, &path, &detail, report)
                         .await;
                 }
                 if let Some(why) = self.check_pod_closures(key, value).await {
+                    if self
+                        .keep_what_runs(key, value, &why, report, soonest_requeue)
+                        .await?
+                    {
+                        return Ok(());
+                    }
                     return self
                         .fail_pod_image(key, value, CLOSURE_UNTRUSTED, why, report)
                         .await;
@@ -3122,6 +3187,21 @@ impl Kubelet {
                     .await
             }
         }
+    }
+
+    /// Why this node does not run a pod that says it is for another system:
+    /// what a pod is excused from as one of Windows it would do on Linux. A
+    /// runtime of Linux containers on another host runs what is for Linux.
+    fn other_os(&self, pod: &Value) -> Option<String> {
+        let said = pod.pointer("/spec/os/name").and_then(Value::as_str)?;
+        let here = crate::node_info::kube_os();
+        let runs = said == here || (said == "linux" && self.backend.name() != "native");
+        (!runs).then(|| {
+            format!(
+                "Failed to admit pod as the OS field doesn't match node OS: \
+                 the pod is for {said:?} and this node runs {here:?}"
+            )
+        })
     }
 
     /// The GC root a pod's container is filed under.
@@ -3626,7 +3706,7 @@ impl Kubelet {
             {
                 continue;
             }
-            if let Err(why) = self.stop_what_it_names(pod).await {
+            if let Err(why) = self.stop_what_it_names(key, pod).await {
                 debug!(pod = %key.label(), %why, "a pod being deleted still stops");
                 Self::accumulate_requeue(soonest_requeue, MIN_PROBE_REQUEUE);
                 report.objects_skipped += 1;
@@ -3654,10 +3734,39 @@ impl Kubelet {
         }
     }
 
-    async fn stop_what_it_names(&self, pod: &Value) -> Result<(), KubeletError> {
+    /// Whether the runtime started `id` for this pod. A stored status names
+    /// ids, and whoever may write one could name the container of another
+    /// pod, so the runtime's own record decides and not the status.
+    async fn is_this_pods(
+        &self,
+        key: &ResourceKey,
+        pod: &Value,
+        id: &str,
+    ) -> Result<bool, KubeletError> {
+        use crate::backend::StartedFor;
+        let uid = pod
+            .pointer("/metadata/uid")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let namespace = key.namespace.as_deref().unwrap_or("default");
+        let started_for = self.backend.started_for(id).await?;
+        let its_own = started_for.is(namespace, &key.name, uid);
+        if !its_own && started_for != StartedFor::NoContainer {
+            warn!(
+                pod = %key.label(),
+                container_id = id,
+                "the pod's status names a container that was not started for it; it is left alone"
+            );
+        }
+        Ok(its_own)
+    }
+
+    async fn stop_what_it_names(&self, key: &ResourceKey, pod: &Value) -> Result<(), KubeletError> {
         for field in ["containerStatuses", "initContainerStatuses"] {
             for named in Self::stored_containers(pod, field) {
-                if let Some(id) = named.run().and_then(|run| run.container_id.as_deref()) {
+                if let Some(id) = named.run().and_then(|run| run.container_id.as_deref())
+                    && self.is_this_pods(key, pod, id).await?
+                {
                     self.cleanup_container(id).await?;
                 }
             }
@@ -4094,13 +4203,52 @@ impl Kubelet {
                 "pod volumes still cannot be set up; pod stays Pending"
             ),
         }
-        self.write_pod_volume_pending(key, value, container_names, reason, report)
-            .await?;
+        if !self
+            .keep_what_runs(key, value, &cause, report, soonest_requeue)
+            .await?
+        {
+            self.write_pod_volume_pending(key, value, container_names, reason, report)
+                .await?;
+        }
         // Come back when the pod's streak says, so a source that appears
         // without a write this kubelet sees is still found.
         Self::accumulate_requeue(soonest_requeue, retry.next_attempt_in());
         report.objects_skipped += 1;
         Ok(retry)
+    }
+
+    /// Whether the pod is given the credentials of its `ServiceAccount`: what
+    /// it says itself, else what the account says, else yes.
+    async fn mounts_a_token(&self, namespace: &str, value: &Value) -> bool {
+        let sa_name_for_automount = value
+            .pointer("/spec/serviceAccountName")
+            .and_then(Value::as_str)
+            .unwrap_or("default");
+        let automount = value
+            .pointer("/spec/automountServiceAccountToken")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if value
+            .pointer("/spec/automountServiceAccountToken")
+            .is_some()
+        {
+            automount
+        } else {
+            let sa_key = ResourceKey::namespaced(
+                "",
+                "v1",
+                "ServiceAccount",
+                namespace,
+                sa_name_for_automount,
+            );
+            self.store
+                .get(&sa_key)
+                .await
+                .as_ref()
+                .and_then(|sa| sa.pointer("/automountServiceAccountToken"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+        }
     }
 
     /// Mint `pod`'s `ServiceAccount` credentials and write them where its
@@ -4146,6 +4294,110 @@ impl Kubelet {
             read_only: true,
             sub_path: None,
         }))
+    }
+
+    /// Keep what runs of a pod that could not be started now. A daemon that
+    /// starts again has no record of its pods, and a source that has gone since,
+    /// or a rule that is newer than the pod, holds back a container that starts
+    /// and not one that runs.
+    ///
+    /// Only the runtime's own record says that a container is this pod's
+    /// ([`ContainerRuntime::running_for`]). What is kept is watched from here
+    /// on, its probes say whether it is ready, and it reads its volumes anew
+    /// before it is started again. `true` when the pod has been told of as it is.
+    async fn keep_what_runs(
+        &self,
+        key: &ResourceKey,
+        value: &Value,
+        why: &(dyn std::fmt::Display + Sync),
+        report: &mut ReconcileReport,
+        soonest_requeue: &mut Option<Duration>,
+    ) -> Result<bool, ControllerError> {
+        let namespace = key.namespace.as_deref().unwrap_or("default");
+        let sources = self.resolve_pod_env_sources(namespace, value).await;
+        let Ok(specs) = Self::pod_to_container_specs(namespace, &key.name, value, &sources) else {
+            return Ok(false);
+        };
+        let recorded: BTreeSet<String> = {
+            let local = self.local.lock().await;
+            let pod = local.get(key).into_iter();
+            pod.flat_map(|lp| lp.containers.keys().cloned()).collect()
+        };
+        let prior_runs = Self::stored_containers(value, "containerStatuses");
+        let mut kept = Vec::new();
+        for (cname, spec) in specs.iter().filter(|(cname, _)| !recorded.contains(cname)) {
+            match self.backend.take_over(spec).await {
+                Ok(Some(status)) if status.is_running() => {
+                    let prior = prior_runs.iter().find(|c| c.name() == cname);
+                    let class = spec.runtime_class.as_ref().map(|r| r.name.as_str());
+                    let started = StartedAs::of(
+                        prior.and_then(StoredContainer::run),
+                        &status.container_id,
+                        self.backend.readoption_of(class),
+                    );
+                    let probes = Self::container_json(value, cname).and_then(|c| {
+                        Self::parse_container_probes(c, &key.label(), self.now()).ok()
+                    });
+                    kept.push((
+                        cname.clone(),
+                        ContainerRecord {
+                            container_id: status.container_id,
+                            restart_count: started.restart_count(),
+                            probes: probes.unwrap_or_default(),
+                            crash_backoff: None,
+                            down: None,
+                            mounts: Vec::new(),
+                            mounts_unread: true,
+                        },
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    warn!(pod = %key.label(), container = %cname, %error, "not known whether it runs; the pod is told nothing new");
+                    report.objects_skipped += 1;
+                    Self::accumulate_requeue(soonest_requeue, MIN_PROBE_REQUEUE);
+                    return Ok(true);
+                }
+            }
+        }
+        if kept.is_empty() && recorded.is_empty() {
+            return Ok(false);
+        }
+        if !kept.is_empty() {
+            let names: Vec<&str> = kept.iter().map(|(cname, _)| cname.as_str()).collect();
+            let said = KeptRunning {
+                containers: &names.join(", "),
+                why,
+            }
+            .to_string();
+            warn!(pod = %key.label(), %said, "what runs goes on");
+            self.emit(
+                key,
+                engenho_controllers::event_recorder::Reason::Failed,
+                said,
+            )
+            .await;
+            let uid = value["metadata"]["uid"].as_str().unwrap_or_default();
+            let mut local = self.local.lock().await;
+            let pod = local
+                .entry(key.clone())
+                .or_insert_with(|| LocalPod::of(uid));
+            pod.init_complete = true;
+            pod.containers.extend(kept);
+        }
+        Box::pin(self.observe_pod(key, value, report, soonest_requeue)).await?;
+        Ok(true)
+    }
+
+    /// Whether a container of the pod runs here by the runtime's own record,
+    /// so that its init containers are over.
+    async fn runs_already(&self, specs: &[(String, ContainerSpec)]) -> bool {
+        for (_, spec) in specs {
+            if matches!(self.backend.running_for(spec).await, Ok(Some(ran)) if ran.is_running()) {
+                return true;
+            }
+        }
+        false
     }
 
     /// (B) Start a bound Pod's containers (one per `spec.containers[i]`) +
@@ -4200,7 +4452,20 @@ impl Kubelet {
                 .await
                 .get(key)
                 .is_some_and(|lp| lp.init_complete);
-            if !init_complete {
+            let app = Self::pod_to_container_specs(namespace, &key.name, value, &env_sources);
+            let over = !init_complete
+                && match &app {
+                    Ok(app) => self.runs_already(app).await,
+                    Err(_) => false,
+                };
+            if over {
+                let uid = value["metadata"]["uid"].as_str().unwrap_or_default();
+                let mut local = self.local.lock().await;
+                local
+                    .entry(key.clone())
+                    .or_insert_with(|| LocalPod::of(uid))
+                    .init_complete = true;
+            } else if !init_complete {
                 // Drive the init sequence (starts init[0] on the first pass).
                 return self
                     .reconcile_init(key, value, &init_specs, report, soonest_requeue)
@@ -4289,6 +4554,12 @@ impl Kubelet {
                         error = %e,
                         "skipping pod with invalid probe (never a fake pass)"
                     );
+                    if self
+                        .keep_what_runs(key, value, &e, report, soonest_requeue)
+                        .await?
+                    {
+                        return Ok(());
+                    }
                     report.objects_skipped += 1;
                     return Ok(());
                 }
@@ -4344,35 +4615,7 @@ impl Kubelet {
         // BOTH are unset does it default to true. engenho read the pod field
         // alone, so a chart that declines the token on the ServiceAccount --
         // which is where pleme-lib declares it -- was ignored.
-        let sa_name_for_automount = value
-            .pointer("/spec/serviceAccountName")
-            .and_then(Value::as_str)
-            .unwrap_or("default");
-        let automount = value
-            .pointer("/spec/automountServiceAccountToken")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let automount = if value
-            .pointer("/spec/automountServiceAccountToken")
-            .is_some()
-        {
-            automount
-        } else {
-            let sa_key = ResourceKey::namespaced(
-                "",
-                "v1",
-                "ServiceAccount",
-                namespace,
-                sa_name_for_automount,
-            );
-            self.store
-                .get(&sa_key)
-                .await
-                .as_ref()
-                .and_then(|sa| sa.pointer("/automountServiceAccountToken"))
-                .and_then(Value::as_bool)
-                .unwrap_or(true)
-        };
+        let automount = self.mounts_a_token(namespace, value).await;
 
         let sa_name = value
             .pointer("/spec/serviceAccountName")
@@ -4471,7 +4714,7 @@ impl Kubelet {
             // → identical argv to before this brick.
             if let Some(cjson) = Self::container_json(value, &cname) {
                 match container_mounts(cjson, &resolved)
-                    .and_then(|mounts| prepare_sub_paths(&mounts).map(|()| mounts))
+                    .and_then(|mounts| prepare_sub_paths(mounts))
                 {
                     Ok(mut mounts) => {
                         // Append the projected ServiceAccount credentials.
@@ -4492,6 +4735,12 @@ impl Kubelet {
                             error = %e,
                             "skipping pod: a container's volume mounts cannot be prepared"
                         );
+                        if self
+                            .keep_what_runs(key, value, &e, report, soonest_requeue)
+                            .await?
+                        {
+                            return Ok(());
+                        }
                         report.objects_skipped += 1;
                         return Ok(());
                     }
@@ -4552,6 +4801,7 @@ impl Kubelet {
                             // Remember what this container was started with,
                             // so a restart can be given the same mounts.
                             mounts: spec.mounts.clone(),
+                            mounts_unread: false,
                         },
                     );
                     started_any = true;
@@ -4843,7 +5093,13 @@ impl Kubelet {
         permit: crate::backoff::StartPermit,
         spec: &ContainerSpec,
     ) -> Result<crate::backend::ContainerStatus, LaunchFailed> {
-        let mut spec = spec.clone();
+        let mut spec = ContainerSpec {
+            paths: crate::pins::Paths {
+                host: self.host_path_policy.clone(),
+                unheld: self.unheld_mounts,
+            },
+            ..spec.clone()
+        };
         spec.confinement.airgap = self.airgap_of(&spec.pod.namespace).await;
         match self.backend.start(&spec).await {
             Ok(status) => {
@@ -4857,6 +5113,55 @@ impl Kubelet {
                 Err(LaunchFailed { cause, cost })
             }
         }
+    }
+
+    /// What the container `cname` mounts, read as a first start reads it, for
+    /// one that was kept while nobody could.
+    async fn read_mounts(
+        &self,
+        key: &ResourceKey,
+        value: &Value,
+        namespace: &str,
+        cname: &str,
+    ) -> Result<Vec<crate::pod_volume::ResolvedMount>, KubeletError> {
+        let refused = |why: &dyn std::fmt::Display| KubeletError::InvalidPod {
+            pod: key.label(),
+            reason: why.to_string(),
+        };
+        let resolved = self
+            .resolve_pod_volume_mounts(namespace, &key.name, value)
+            .await
+            .map_err(|e| refused(&e))?;
+        let container = Self::container_json(value, cname);
+        let mut mounts = container
+            .map(|cjson| container_mounts(cjson, &resolved))
+            .transpose()
+            .and_then(|mounts| prepare_sub_paths(mounts.unwrap_or_default()))
+            .map_err(|e| refused(&e))?;
+        let pod_uid = value["metadata"]["uid"].as_str().unwrap_or_default();
+        let mut owed = teardowns_of(pod_uid, &resolved);
+        if self.mounts_a_token(namespace, value).await {
+            let account = value["spec"]["serviceAccountName"].as_str();
+            let token = self
+                .project_service_account(
+                    namespace,
+                    account.unwrap_or("default"),
+                    &key.name,
+                    pod_uid,
+                )
+                .await
+                .map_err(|e| refused(&e))?;
+            owed.extend(
+                token
+                    .as_ref()
+                    .and_then(|m| teardown_obligation(pod_uid, SA_PROJECTION_VOLUME, &m.source)),
+            );
+            mounts.extend(token);
+        }
+        if let Some(pod) = self.local.lock().await.get_mut(key) {
+            pod.volume_teardowns.extend(owed);
+        }
+        Ok(mounts)
     }
 
     /// Restart ONE container (the existing stop→remove→start→record-update
@@ -4931,13 +5236,21 @@ impl Kubelet {
         // Same shape as the `kubernetes_service` note on `PodmanBackend`: an
         // input stamped at one of three `backend.start` call sites, missed by
         // the restart path.
-        restart_spec.mounts = {
+        let known = {
             let local = self.local.lock().await;
-            local
-                .get(key)
-                .and_then(|p| p.containers.get(cname))
-                .map(|rec| rec.mounts.clone())
-                .unwrap_or_default()
+            let rec = local.get(key).and_then(|p| p.containers.get(cname));
+            rec.is_none_or(|rec| !rec.mounts_unread)
+                .then(|| rec.map(|rec| rec.mounts.clone()).unwrap_or_default())
+        };
+        restart_spec.mounts = match known {
+            Some(mounts) => mounts,
+            None => match self.read_mounts(key, value, namespace, cname).await {
+                Ok(mounts) => mounts,
+                Err(cause) => {
+                    let cost = self.start_ledger.lock().await.failed(permit);
+                    return Relaunch::Failed(LaunchFailed { cause, cost });
+                }
+            },
         };
         // Free the deterministic name first: stop THEN remove the old
         // container. Both results are read — they were `let _` until T2.10,
@@ -4960,6 +5273,7 @@ impl Kubelet {
                 // The replacement was started with these; keep them so the
                 // NEXT restart is given them too.
                 rec.mounts.clone_from(&restart_spec.mounts);
+                rec.mounts_unread = false;
                 rec.container_id.clone_from(&new_status.container_id);
                 rec.restart_count = new_count;
                 rec.crash_backoff = crash_backoff;
@@ -5646,7 +5960,7 @@ impl Kubelet {
         spec.host_add = cluster_ip_hosts.to_vec();
         if let Some(cjson) = Self::container_json_in(value, "initContainers", cname) {
             spec.mounts = container_mounts(cjson, resolved)
-                .and_then(|mounts| prepare_sub_paths(&mounts).map(|()| mounts))
+                .and_then(|mounts| prepare_sub_paths(mounts))
                 .map_err(|e| KubeletError::InvalidPod {
                     pod: cname.to_string(),
                     reason: format!("init container volume: {e}"),
@@ -5700,6 +6014,7 @@ impl Kubelet {
                 crash_backoff: None,
                 down: None,
                 mounts: spec.mounts.clone(),
+                mounts_unread: false,
             },
         );
         Ok(status)

@@ -469,6 +469,18 @@ impl VolumeMaterializer for CsiVolumeMaterializer {
             None => HashMap::new(),
         };
 
+        crate::pod_volume::one_name("volume name", volume)?;
+        for (what, said) in [
+            ("CSI driver", &req.driver),
+            ("volume handle", &req.volume_handle),
+        ] {
+            if driver.stage_unstage && !engenho_types::inside::stays_inside(said) {
+                return Err(VolumeResolveError::LeadsOut {
+                    what,
+                    said: said.clone(),
+                });
+            }
+        }
         let target = target_path(&self.root, namespace, pod, pod_uid, volume);
         // Before the driver is asked: what it did in part is undone too.
         self.note(

@@ -130,7 +130,7 @@ let
     };
   });
 
-  address = "10.43.7.7";
+  address = "10.96.7.7";
 
   # Writes without a pause, through each member in turn, reads each write back
   # through the next one, and keeps what was promised to it and how long each

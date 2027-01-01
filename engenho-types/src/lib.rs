@@ -77,6 +77,7 @@ pub mod error;
 )]
 pub mod generated_v1_34;
 pub mod informer;
+pub mod inside;
 pub mod kind;
 pub mod meta;
 pub mod name;

@@ -46,6 +46,8 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use engenho_substrate::errands::Errands;
+use engenho_substrate::held::{Held, Limits, VolumeLimits};
 use engenho_types::generated_v1_34::core_v1::{ConfigMap, Secret};
 use engenho_types::generated_v1_34::{
     EmptyDirVolumeSource, KeyToPath, SecretVolumeSource, Volume, VolumeMount,
@@ -557,6 +559,15 @@ pub enum VolumeResolveError {
     /// volume create`) failed. Pending reason `"VolumeMaterializeError"`.
     #[error("materialize: {0}")]
     Materialize(String),
+    /// A string of the pod, or of an object it names, would lead out of the
+    /// directory it is joined to. Pending reason `"InvalidVolumePath"`.
+    #[error("{what} {said:?} leads out of its directory")]
+    LeadsOut {
+        /// What the string is.
+        what: &'static str,
+        /// The string.
+        said: String,
+    },
     /// Removing a directory a materializer wrote failed for a reason other
     /// than it already being gone. Raised only by teardown, which runs for a
     /// pod that is being deleted, never for one waiting to start.
@@ -588,6 +599,7 @@ impl VolumeResolveError {
             VolumeResolveError::CsiUnavailable { .. } => "CsiUnavailable",
             VolumeResolveError::NotAttached { .. } => "VolumeNotAttached",
             VolumeResolveError::Materialize(_) => "VolumeMaterializeError",
+            VolumeResolveError::LeadsOut { .. } => "InvalidVolumePath",
             VolumeResolveError::RemoveMaterialized { .. } => "VolumeTeardownError",
         }
     }
@@ -606,6 +618,7 @@ engenho_substrate::impl_error_kind! {
         { CsiUnavailable { .. } } => "csi_unavailable",
         { NotAttached { .. } } => "not_attached",
         (Materialize(_)) => "materialize",
+        { LeadsOut { .. } } => "leads_out",
         { RemoveMaterialized { .. } } => "remove_materialized",
     }
 }
@@ -852,8 +865,26 @@ pub fn pod_volumes(pod: &Value) -> Result<Vec<Volume>, VolumeResolveError> {
     if vols.is_null() {
         return Ok(Vec::new());
     }
-    serde_json::from_value::<Vec<Volume>>(vols.clone())
-        .map_err(|e| VolumeResolveError::Materialize(format!("parse spec.volumes: {e}")))
+    let volumes = serde_json::from_value::<Vec<Volume>>(vols.clone())
+        .map_err(|e| VolumeResolveError::Materialize(format!("parse spec.volumes: {e}")))?;
+    for volume in &volumes {
+        one_name("volume name", &volume.name)?;
+    }
+    Ok(volumes)
+}
+
+/// `said`, when it is one name in a directory.
+pub(crate) fn one_name<'a>(
+    what: &'static str,
+    said: &'a str,
+) -> Result<&'a str, VolumeResolveError> {
+    if engenho_types::inside::is_one_name(said) {
+        return Ok(said);
+    }
+    Err(VolumeResolveError::LeadsOut {
+        what,
+        said: said.to_owned(),
+    })
 }
 
 /// Read the typed `Vec<VolumeMount>` from a container's raw `volumeMounts`
@@ -929,6 +960,58 @@ mod host_path_policy_tests {
         let p = HostPathPolicy::allowing(["/"]);
         assert!(p.permits(Path::new("/etc/shadow")));
     }
+
+    #[test]
+    fn what_is_engenhos_own_is_permitted_to_nobody_whatever_is_allowed() {
+        let at = tempfile::tempdir().unwrap();
+        let at = at.path().canonicalize().unwrap();
+        for dir in [
+            "data/control",
+            "data/pods/a",
+            "data/local-path/v",
+            "manifests",
+            "free",
+        ] {
+            std::fs::create_dir_all(at.join(dir)).unwrap();
+        }
+        let led = [("by", "manifests"), ("free/key", "data/control")];
+        for (link, to) in led {
+            std::os::unix::fs::symlink(at.join(to), at.join(link)).unwrap();
+        }
+        for allowed in [Path::new("/"), &at] {
+            let p = HostPathPolicy::allowing([allowed])
+                .never([at.join("data"), at.join("by")])
+                .but([at.join("data/pods")])
+                .but_of_a_volume(at.join("data/local-path"));
+            for (path, may) in [
+                ("", false),
+                ("manifests", false),
+                ("manifests/x.yaml", false),
+                ("by", false),
+                ("data", false),
+                ("data/control", false),
+                ("data/not/yet", false),
+                ("data/pods", true),
+                ("data/pods/a", true),
+                ("data/local-path/v", false),
+                ("free", true),
+                ("free/key", false),
+                ("free/key/not/yet", false),
+                ("free/not/yet", true),
+            ] {
+                let path = at.join(path);
+                assert_eq!(p.permits(&path), may, "{}", path.display());
+                assert_eq!(p.settled(&path).is_ok(), may, "{}", path.display());
+            }
+            assert!(!at.join("data/not").exists(), "nothing is made to find out");
+            assert!(!p.permits(Path::new("/")));
+            assert!(!p.is_unconfined());
+            assert!(p.permits_a_volume(&at.join("data/local-path/v")));
+            for path in ["data/local-path", "data/control", "by", "free/key"] {
+                assert!(!p.permits_a_volume(&at.join(path)), "{path}");
+            }
+        }
+    }
 }
 
 /// Which host paths a pod may mount directly.
@@ -951,18 +1034,22 @@ mod host_path_policy_tests {
 ///     ends outside it;
 ///   * **a COMPONENT-WISE prefix match** — plain string prefixing would let
 ///     `/allowed-evil` pass for the prefix `/allowed`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostPathPolicy {
     allowed: Vec<PathBuf>,
+    #[serde(default)]
+    never: Vec<PathBuf>,
+    #[serde(default)]
+    but: Vec<PathBuf>,
+    #[serde(default)]
+    but_of_a_volume: Vec<PathBuf>,
 }
 
 impl HostPathPolicy {
     /// Permit nothing. The default, and today's behaviour.
     #[must_use]
     pub fn deny_all() -> Self {
-        Self {
-            allowed: Vec::new(),
-        }
+        Self::default()
     }
 
     /// Permit any path at or below one of `prefixes`.
@@ -974,7 +1061,117 @@ impl HostPathPolicy {
     {
         Self {
             allowed: prefixes.into_iter().map(Into::into).collect(),
+            ..Self::default()
         }
+    }
+
+    /// Permit nothing in one of `places`, nor what one of them is in, whatever
+    /// is allowed.
+    #[must_use]
+    pub fn never(mut self, places: impl IntoIterator<Item = PathBuf>) -> Self {
+        for place in places {
+            // Under its other name too.
+            self.never.extend([led_to(&place), place]);
+        }
+        self
+    }
+
+    /// Permit what is allowed in `places`, though they are in one that is not.
+    #[must_use]
+    pub fn but(mut self, places: impl IntoIterator<Item = PathBuf>) -> Self {
+        for place in places {
+            self.but.extend([led_to(&place), place]);
+        }
+        self
+    }
+
+    /// Permit `place` to a `PersistentVolume`: that is where engenho makes
+    /// them.
+    #[must_use]
+    pub fn but_of_a_volume(mut self, place: PathBuf) -> Self {
+        self.but_of_a_volume.extend([led_to(&place), place]);
+        self
+    }
+
+    /// Whether `path`, which has no link in it, holds what is engenho's own.
+    fn is_own(&self, path: &Path) -> bool {
+        !self.but.iter().any(|but| path.starts_with(but))
+            && self
+                .never
+                .iter()
+                .any(|own| path.starts_with(own) || own.starts_with(path))
+    }
+
+    /// Whether a `PersistentVolume` may be `path`.
+    #[must_use]
+    pub fn permits_a_volume(&self, path: &Path) -> bool {
+        let made_here = |path: &Path| {
+            self.but_of_a_volume
+                .iter()
+                .any(|but| path != but && path.starts_with(but))
+        };
+        [path.to_owned(), led_to(path)]
+            .iter()
+            .all(|path| made_here(path) || !self.is_own(path))
+    }
+
+    /// Whether `path` is a permitted place itself, and below no other: what is
+    /// below one, a pod that mounts it writes.
+    #[must_use]
+    pub fn names_no_less(&self, path: &Path) -> bool {
+        self.allowed.iter().any(|p| p == path)
+            && !self
+                .allowed
+                .iter()
+                .any(|p| p != path && path.starts_with(p))
+    }
+
+    /// Whether every path is permitted, so that a link leads to nothing that
+    /// is not.
+    #[must_use]
+    pub fn is_unconfined(&self) -> bool {
+        self.never.is_empty() && self.allowed.iter().any(|p| p == Path::new("/"))
+    }
+
+    /// Where a permitted `path` is now with no link in it, made when it is
+    /// missing.
+    ///
+    /// # Errors
+    ///
+    /// It is not permitted, or a link in it leads out of what is.
+    pub(crate) fn settled(&self, path: &Path) -> std::io::Result<PathBuf> {
+        let refused = || std::io::Error::other(format!("{} is not permitted", path.display()));
+        let climbs = |c| matches!(c, std::path::Component::ParentDir);
+        if !path.is_absolute() || path.components().any(climbs) {
+            return Err(refused());
+        }
+        let within = self
+            .allowed
+            .iter()
+            .filter(|p| path.starts_with(p))
+            .max_by_key(|p| p.components().count())
+            .ok_or_else(refused)?;
+        if std::fs::symlink_metadata(within).is_err() {
+            std::fs::create_dir_all(within)?;
+        }
+        let real = within.canonicalize()?;
+        let rel = path.strip_prefix(within).map_err(|_| refused())?;
+        // Looked at before anything is made there, and again where it led.
+        if self.is_own(&led_to(path)) {
+            return Err(refused());
+        }
+        let settled = if rel.as_os_str().is_empty() {
+            real
+        } else {
+            let settled = settle_sub_path(&real, &rel.to_string_lossy())
+                .map_err(|e| std::io::Error::other(e.to_string()))?
+                .ok_or_else(refused)?;
+            real.join(settled)
+        };
+        if self.is_own(&settled) {
+            return Err(refused());
+        }
+        Ok(settled)
     }
 
     /// Is `path` mountable under this policy?
@@ -991,8 +1188,35 @@ impl HostPathPolicy {
         }
         // `starts_with` on Path is COMPONENT-WISE, which is the point: the
         // string form would accept `/allowed-evil` for the prefix `/allowed`.
-        self.allowed.iter().any(|p| path.starts_with(p))
+        self.leads_nowhere_else(path) && !self.is_own(path) && !self.is_own(&led_to(path))
     }
+
+    /// Whether what is at `path` now, links followed, is permitted too. A pod
+    /// that may write below a permitted prefix may put a link there.
+    fn leads_nowhere_else(&self, path: &Path) -> bool {
+        self.allowed
+            .iter()
+            .filter(|allowed| path.starts_with(allowed))
+            .any(|allowed| {
+                let Ok(within) = allowed.canonicalize() else {
+                    return true;
+                };
+                path.ancestors()
+                    .take_while(|at| at.starts_with(allowed))
+                    .find(|at| std::fs::symlink_metadata(at).is_ok())
+                    .is_none_or(|at| at.canonicalize().is_ok_and(|to| to.starts_with(&within)))
+            })
+    }
+}
+
+/// Where `path` leads now, as far as it exists, the links followed.
+fn led_to(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|at| {
+            let rest = path.strip_prefix(at).ok()?;
+            Some(at.canonicalize().ok()?.join(rest))
+        })
+        .unwrap_or_else(|| path.to_owned())
 }
 
 /// The PURE resolver / interpreter — fetch the referenced ConfigMaps/Secrets
@@ -1239,6 +1463,14 @@ where
                 claim_name,
                 read_only,
             } => match resolve_pvc_volume(&vol.name, &claim_name, read_only, &fetch)? {
+                PvcBacking::HostDir(MountSource::PvcHostDir { path, .. })
+                    if !host_path_policy.permits_a_volume(&path) =>
+                {
+                    return Err(VolumeResolveError::Unsupported {
+                        vol: vol.name.clone(),
+                        reason: "HostPathIsEngenhos",
+                    });
+                }
                 PvcBacking::HostDir(source) => source,
                 // The side effect lives HERE, alongside the other
                 // materializations, not inside the pure resolver.
@@ -1268,6 +1500,17 @@ where
     Ok(out)
 }
 
+/// The bytes of a value of a `Secret` or of `binaryData`. Line breaks in it
+/// are passed over, as upstream passes over them.
+///
+/// # Errors
+///
+/// What else is no base64.
+pub(crate) fn from_base64(text: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    let one_line: String = text.chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
+    base64::engine::general_purpose::STANDARD.decode(one_line)
+}
+
 /// Select the `(filename → bytes)` set a configMap volume materializes:
 /// every key of `.data` (UTF-8) + `.binaryData` (base64-decoded), OR — when
 /// `items[]` is set — only those listed keys, each renamed to its
@@ -1286,13 +1529,11 @@ fn configmap_files(
             files.insert(k.clone(), v.clone().into_bytes());
         }
         for (k, v) in &cm.binary_data {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(v)
-                .map_err(|e| {
-                    VolumeResolveError::Materialize(format!(
-                        "decode binaryData[{k}] of ConfigMap {name}: {e}"
-                    ))
-                })?;
+            let bytes = from_base64(v).map_err(|e| {
+                VolumeResolveError::Materialize(format!(
+                    "decode binaryData[{k}] of ConfigMap {name}: {e}"
+                ))
+            })?;
             files.insert(k.clone(), bytes);
         }
     } else {
@@ -1305,14 +1546,12 @@ fn configmap_files(
             if let Some(v) = cm.data.get(&it.key) {
                 files.insert(path, v.clone().into_bytes());
             } else if let Some(v) = cm.binary_data.get(&it.key) {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(v)
-                    .map_err(|e| {
-                        VolumeResolveError::Materialize(format!(
-                            "decode binaryData[{}] of ConfigMap {name}: {e}",
-                            it.key
-                        ))
-                    })?;
+                let bytes = from_base64(v).map_err(|e| {
+                    VolumeResolveError::Materialize(format!(
+                        "decode binaryData[{}] of ConfigMap {name}: {e}",
+                        it.key
+                    ))
+                })?;
                 files.insert(path, bytes);
             } else {
                 return Err(VolumeResolveError::KeyNotFound {
@@ -1335,11 +1574,9 @@ fn secret_files(
     items: &[KeyToPath],
 ) -> Result<BTreeMap<String, Vec<u8>>, VolumeResolveError> {
     let decode = |key: &str, v: &str| -> Result<Vec<u8>, VolumeResolveError> {
-        base64::engine::general_purpose::STANDARD
-            .decode(v)
-            .map_err(|e| {
-                VolumeResolveError::Materialize(format!("decode data[{key}] of Secret {name}: {e}"))
-            })
+        from_base64(v).map_err(|e| {
+            VolumeResolveError::Materialize(format!("decode data[{key}] of Secret {name}: {e}"))
+        })
     };
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     if items.is_empty() {
@@ -1472,6 +1709,9 @@ where
     // 3. GET the bound PV (cluster-scoped) — absent ⇒ still Pending (the
     //    binder may not have written it yet; converges on a later tick).
     let pv = fetch("PersistentVolume", pv_name).ok_or_else(not_bound)?;
+    if engenho_controllers::pv_binder::is_anothers(&pv, &pvc) {
+        return Err(not_bound());
+    }
 
     // 4. Extract the node-local source path. Only hostPath + local are
     //    served; any other source class is a typed Pending (never faked).
@@ -1616,49 +1856,81 @@ pub fn container_mounts(
 ///
 /// [`VolumeResolveError::Materialize`] for a subPath that climbs out of its
 /// volume (`..`) or a directory that cannot be created.
-pub fn prepare_sub_paths(mounts: &[ResolvedMount]) -> Result<(), VolumeResolveError> {
-    for m in mounts {
-        let Some(sub) = m.sub_path.as_deref() else {
-            continue;
+pub fn prepare_sub_paths(
+    mounts: Vec<ResolvedMount>,
+) -> Result<Vec<ResolvedMount>, VolumeResolveError> {
+    mounts
+        .into_iter()
+        .map(|mount| {
+            let BindSource::Path(root) = mount.source.bind_source() else {
+                return Ok(mount);
+            };
+            let Some(sub) = mount
+                .sub_path
+                .as_deref()
+                .map(|sub| sub.trim_start_matches('/'))
+                .filter(|sub| !sub.is_empty())
+            else {
+                return Ok(mount);
+            };
+            let settled = settle_sub_path(root, sub)?;
+            Ok(ResolvedMount {
+                sub_path: settled.or(mount.sub_path),
+                ..mount
+            })
+        })
+        .collect()
+}
+
+/// `sub` below `root` with no link in it, made when it is missing. A link
+/// inside the volume is followed as upstream follows it, and refused when it
+/// leads out: the pod writes the volume, so it chooses where a link points.
+/// `None` when `root` is no directory on this host.
+fn settle_sub_path(root: &Path, sub: &str) -> Result<Option<String>, VolumeResolveError> {
+    use engenho_types::inside::stays_inside;
+    let leads_out = || VolumeResolveError::LeadsOut {
+        what: "subPath",
+        said: sub.to_owned(),
+    };
+    if !stays_inside(sub) {
+        return Err(leads_out());
+    }
+    let Some(meta) = std::fs::metadata(root)
+        .ok()
+        .filter(std::fs::Metadata::is_dir)
+    else {
+        return Ok(None);
+    };
+    let failed = |e: std::io::Error| {
+        VolumeResolveError::Materialize(format!("subPath {sub} in {}: {e}", root.display()))
+    };
+    let real = root.canonicalize().map_err(failed)?;
+    let mut at = real.clone();
+    for part in Path::new(sub).components() {
+        let next = at.join(part);
+        at = match std::fs::symlink_metadata(&next) {
+            Ok(is) if is.is_symlink() => next.canonicalize().map_err(failed)?,
+            _ => next,
         };
-        let BindSource::Path(root) = m.source.bind_source() else {
-            continue;
-        };
-        let rel = Path::new(sub.trim_start_matches('/'));
-        if rel
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
-            return Err(VolumeResolveError::Materialize(format!(
-                "subPath {sub:?} must be a relative path inside its volume"
-            )));
-        }
-        let Ok(root_meta) = std::fs::metadata(root) else {
-            continue;
-        };
-        if !root_meta.is_dir() {
-            continue;
-        }
-        let mut at = root.to_path_buf();
-        for part in rel.components() {
-            at.push(part);
-            if std::fs::symlink_metadata(&at).is_ok() {
-                continue;
-            }
-            std::fs::create_dir(&at).map_err(|e| {
-                VolumeResolveError::Materialize(format!("mkdir {}: {e}", at.display()))
-            })?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = root_meta.permissions().mode() & 0o7777;
-                std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).map_err(
-                    |e| VolumeResolveError::Materialize(format!("chmod {}: {e}", at.display())),
-                )?;
-            }
+        if !at.starts_with(&real) {
+            return Err(leads_out());
         }
     }
-    Ok(())
+    let settled: Vec<&str> = at
+        .strip_prefix(&real)
+        .into_iter()
+        .flat_map(Path::components)
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect();
+    if !at.exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o7777;
+        let mut held = Held::root(&real).map_err(failed)?;
+        for part in &settled {
+            held = held.below_with(part, mode).map_err(failed)?;
+        }
+    }
+    Ok(Some(settled.join("/")))
 }
 
 // =================================================================
@@ -1689,6 +1961,8 @@ pub struct PodmanVolumeMaterializer {
     /// What backs an `emptyDir`: a podman volume, or a host directory under
     /// [`data_root`](Self::data_root) for a node with no container runtime.
     empty_dirs: EmptyDirBacking,
+    limits: VolumeLimits,
+    removals: Errands<Result<(), VolumeResolveError>>,
 }
 
 /// What backs an `emptyDir` volume.
@@ -1709,6 +1983,8 @@ impl Default for PodmanVolumeMaterializer {
             data_root: default_data_root(),
             service_is_remote: tokio::sync::OnceCell::new(),
             empty_dirs: EmptyDirBacking::PodmanVolume,
+            limits: VolumeLimits::default(),
+            removals: Errands::default(),
         }
     }
 }
@@ -1866,6 +2142,13 @@ impl PodmanVolumeMaterializer {
         self
     }
 
+    /// This one, following what a pod wrote no further than `limits`.
+    #[must_use]
+    pub fn within(mut self, limits: VolumeLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
     /// Builder: back every `emptyDir` with a host directory instead of a
     /// podman volume.
     #[must_use]
@@ -1894,11 +2177,74 @@ impl PodmanVolumeMaterializer {
             .join(format!("empty-{volume}"))
     }
 
-    /// The per-pod-per-volume host dir: `<data_root>/<ns>_<pod>_<uid>/<volume>`.
-    fn volume_dir(&self, namespace: &str, pod: &str, pod_uid: &str, volume: &str) -> PathBuf {
-        self.data_root
-            .join(pod_dir_name(namespace, pod, pod_uid))
-            .join(volume)
+    /// The name of the pod's directory and of the volume's in it, when each
+    /// is one name.
+    fn names<'a>(
+        namespace: &str,
+        pod: &str,
+        pod_uid: &str,
+        volume: &'a str,
+    ) -> Result<(String, &'a str), VolumeResolveError> {
+        let pod_dir = pod_dir_name(namespace, pod, pod_uid);
+        one_name("pod", &pod_dir)?;
+        Ok((pod_dir, one_name("volume name", volume)?))
+    }
+
+    fn pod_dir(&self, name: &str) -> std::io::Result<Held> {
+        std::fs::create_dir_all(&self.data_root)?;
+        Held::root(&self.data_root)?.below(name)
+    }
+
+    /// Remove `<data_root>/<pod>/<volume>`, and the pod's directory with its
+    /// last volume. Any other path is not this materializer's and is refused;
+    /// what is gone already is success.
+    ///
+    /// The pod wrote it, so it is removed beside whoever asks, and whoever asks
+    /// while that is under way is told so.
+    async fn remove_dir_of_a_pod(&self, dir: &Path) -> Result<(), VolumeResolveError> {
+        let key = dir.to_string_lossy();
+        // `<namespace>_<pod>_<uid>`, and a namespace has no `_`.
+        let namespace = dir
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|pod| pod.to_str()?.split('_').next())
+            .unwrap_or_default();
+        let remove = {
+            let (root, dir, limits) = (self.data_root.clone(), dir.to_owned(), self.limits);
+            move || Self::remove_dir_of(&root, &dir, &limits.only_time())
+        };
+        let failed = |detail: String| VolumeResolveError::RemoveMaterialized {
+            path: dir.to_path_buf(),
+            detail,
+        };
+        match self.removals.run(namespace, &key, remove).await {
+            None => Err(failed("it is still being removed".to_owned())),
+            Some(done) => done.unwrap_or_else(|why| Err(failed(why))),
+        }
+    }
+
+    fn remove_dir_of(root: &Path, dir: &Path, limits: &Limits) -> Result<(), VolumeResolveError> {
+        let failed = |detail: String| VolumeResolveError::RemoveMaterialized {
+            path: dir.to_path_buf(),
+            detail,
+        };
+        let mut below = dir
+            .strip_prefix(root)
+            .into_iter()
+            .flat_map(Path::components)
+            .map(|c| c.as_os_str().to_str().unwrap_or_default());
+        let (Some(pod), Some(volume), None) = (below.next(), below.next(), below.next()) else {
+            return Err(failed("it is not a volume of a pod here".to_owned()));
+        };
+        one_name("pod", pod)?;
+        one_name("volume name", volume)?;
+        let removed = Held::root(root)
+            .and_then(|root| root.held(pod))
+            .and_then(|pod| pod.remove(volume, limits));
+        match removed {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(e.to_string())),
+            _ => remove_if_empty(&root.join(pod)),
+        }
     }
 
     /// `podman machine ssh sudo chmod 0777 <guest path>` argv (pure,
@@ -2093,19 +2439,28 @@ impl VolumeMaterializer for PodmanVolumeMaterializer {
         volume: &str,
         files: &BTreeMap<String, Vec<u8>>,
     ) -> Result<MountSource, VolumeResolveError> {
-        let dir = self.volume_dir(namespace, pod, pod_uid, volume);
-        // Each file is written atomically (reuses the substrate's
-        // write_atomic — the load-bearing fix, not a hand-rolled write).
-        // write_atomic mkdir's the parent, so the dir is created implicitly;
-        // we also create the root dir explicitly so an EMPTY volume (optional
-        // source missing) still produces a bind-mountable directory.
-        std::fs::create_dir_all(&dir).map_err(|e| {
-            VolumeResolveError::Materialize(format!("mkdir {}: {e}", dir.display()))
-        })?;
-        for (filename, bytes) in files {
-            let path = dir.join(filename);
-            engenho_substrate::write_atomic(&path, bytes).map_err(|e| {
-                VolumeResolveError::Materialize(format!("write {}: {e}", path.display()))
+        let (pod_dir, volume) = Self::names(namespace, pod, pod_uid, volume)?;
+        if let Some(said) = files
+            .keys()
+            .find(|path| !engenho_types::inside::stays_inside(path))
+        {
+            return Err(VolumeResolveError::LeadsOut {
+                what: "file path",
+                said: said.clone(),
+            });
+        }
+        let dir = self.data_root.join(&pod_dir).join(volume);
+        // An EMPTY volume (optional source missing) is still a directory to
+        // bind. Each file is written aside and renamed.
+        let held = self
+            .pod_dir(&pod_dir)
+            .and_then(|pod_dir| pod_dir.below(volume))
+            .map_err(|e| {
+                VolumeResolveError::Materialize(format!("mkdir {}: {e}", dir.display()))
+            })?;
+        for (path, bytes) in files {
+            held.write(path, bytes).map_err(|e| {
+                VolumeResolveError::Materialize(format!("write {}/{path}: {e}", dir.display()))
             })?;
         }
         Ok(MountSource::Materialized(MaterializedDir::written_at(dir)))
@@ -2119,15 +2474,18 @@ impl VolumeMaterializer for PodmanVolumeMaterializer {
         volume: &str,
     ) -> Result<MountSource, VolumeResolveError> {
         if self.empty_dirs == EmptyDirBacking::HostDir {
+            let (pod_dir, _) = Self::names(namespace, pod, pod_uid, volume)?;
             let dir = self.empty_dir_host_dir(namespace, pod, pod_uid, volume);
             adopt_legacy_dir(
                 &self.legacy_empty_dir_host_dir(namespace, pod, volume),
                 &dir,
             )?;
-            std::fs::create_dir_all(&dir).map_err(|e| {
-                VolumeResolveError::Materialize(format!("mkdir {}: {e}", dir.display()))
-            })?;
-            Self::open_empty_dir_to_every_uid(&HostPath::new(dir.clone()))?;
+            self.pod_dir(&pod_dir)
+                .and_then(|pod_dir| pod_dir.below(&format!("empty-{volume}")))
+                .and_then(|held| held.open_to(Self::EMPTY_DIR_MODE))
+                .map_err(|e| {
+                    VolumeResolveError::Materialize(format!("mkdir {}: {e}", dir.display()))
+                })?;
             return Ok(MountSource::EmptyDirHostDir(dir));
         }
         let mut vol_name = Self::empty_dir_volume_name(namespace, pod, pod_uid, volume);
@@ -2210,11 +2568,7 @@ impl VolumeMaterializer for PodmanVolumeMaterializer {
     ) -> Result<(), VolumeResolveError> {
         if self.empty_dirs == EmptyDirBacking::HostDir {
             let dir = self.empty_dir_host_dir(namespace, pod, pod_uid, volume);
-            remove_materialized_dir(&dir)?;
-            if let Some(pod_dir) = dir.parent() {
-                remove_if_empty(pod_dir)?;
-            }
-            return Ok(());
+            return self.remove_dir_of_a_pod(&dir).await;
         }
         if self
             .volume_rm(&Self::empty_dir_volume_name(
@@ -2230,18 +2584,7 @@ impl VolumeMaterializer for PodmanVolumeMaterializer {
     }
 
     async fn remove_materialized(&self, dir: &MaterializedDir) -> Result<(), VolumeResolveError> {
-        remove_materialized_dir(dir.path())?;
-        // `<data_root>/<ns>_<pod>_<uid>/<volume>`: once the pod's last volume is
-        // gone its `<ns>_<pod>_<uid>` directory is empty, and leaving it would
-        // leave one empty directory per pod this node ever ran. Removed only
-        // when empty and only inside the data root — never a directory this
-        // materializer did not lay out.
-        if let Some(pod_dir) = dir.path().parent()
-            && pod_dir.parent() == Some(self.data_root.as_path())
-        {
-            remove_if_empty(pod_dir)?;
-        }
-        Ok(())
+        self.remove_dir_of_a_pod(dir.path()).await
     }
 }
 
@@ -2273,18 +2616,6 @@ fn adopt_legacy_dir(legacy: &Path, dir: &Path) -> Result<(), VolumeResolveError>
         remove_if_empty(legacy_pod_dir)?;
     }
     Ok(())
-}
-
-/// Remove a materialized directory; already gone is success.
-fn remove_materialized_dir(dir: &Path) -> Result<(), VolumeResolveError> {
-    match std::fs::remove_dir_all(dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(VolumeResolveError::RemoveMaterialized {
-            path: dir.to_path_buf(),
-            detail: e.to_string(),
-        }),
-    }
 }
 
 /// Remove `dir` if it is empty. Not empty (another volume of the pod is still
@@ -2434,6 +2765,12 @@ mod tests {
 
     fn b64(s: &str) -> String {
         base64::engine::general_purpose::STANDARD.encode(s.as_bytes())
+    }
+
+    #[test]
+    fn a_wrapped_base64_is_read() {
+        assert_eq!(from_base64("aGVs\r\nbG8=\n").unwrap(), b"hello");
+        assert!(from_base64("not base64").is_err());
     }
 
     #[test]
@@ -2792,6 +3129,63 @@ mod tests {
             objs.iter()
                 .find(|(k, n, _)| *k == kind && *n == name)
                 .map(|(_, _, v)| v.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_names_the_volume_of_another_is_given_nothing() {
+        let pod = json!({ "spec": { "volumes": [
+            { "name": "data", "persistentVolumeClaim": { "claimName": "mine" } }
+        ] } });
+        let fetch = pvc_fetch(vec![
+            (
+                "PersistentVolumeClaim",
+                "mine",
+                json!({
+                    "metadata": { "name": "mine", "namespace": "ns", "uid": "u" },
+                    "spec": { "volumeName": "pv" }, "status": { "phase": "Bound" }
+                }),
+            ),
+            (
+                "PersistentVolume",
+                "pv",
+                json!({ "spec": {
+                    "hostPath": { "path": "/theirs" },
+                    "claimRef": { "namespace": "other", "name": "mine", "uid": "v" }
+                } }),
+            ),
+        ]);
+        let refused = resolve_pod_volumes(&pod, "ns", "p", fetch, &FakeVolumeMaterializer::new())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.pending_reason(), "PvcNotBound");
+    }
+
+    #[tokio::test]
+    async fn a_claim_is_not_given_what_is_engenhos_own() {
+        let pod = json!({ "spec": { "volumes": [
+            { "name": "data", "persistentVolumeClaim": { "claimName": "mine" } }
+        ] } });
+        let policy = HostPathPolicy::deny_all()
+            .never(["/data".into()])
+            .but_of_a_volume("/data/local-path".into());
+        for (path, why) in [
+            ("/data/local-path/mine", None),
+            ("/srv/mine", None),
+            ("/data/pki", Some("HostPathIsEngenhos")),
+            ("/", Some("HostPathIsEngenhos")),
+        ] {
+            let claim = json!({ "metadata": { "name": "mine", "namespace": "ns" },
+                "spec": { "volumeName": "pv" }, "status": { "phase": "Bound" } });
+            let volume = json!({ "spec": { "hostPath": { "path": path } } });
+            let fetch = pvc_fetch(vec![
+                ("PersistentVolumeClaim", "mine", claim),
+                ("PersistentVolume", "pv", volume),
+            ]);
+            let mat = FakeVolumeMaterializer::new();
+            let given =
+                resolve_pod_volumes_with_policy(&pod, "ns", "p", fetch, &mat, &policy).await;
+            assert_eq!(given.err().map(|e| e.pending_reason()), why, "{path}");
         }
     }
 
@@ -3184,7 +3578,7 @@ mod tests {
             sub_path: Some(sub.into()),
         };
 
-        prepare_sub_paths(&[
+        prepare_sub_paths(vec![
             mount("alertmanager-db"),
             mount("nested/deeper"),
             mount("config.yaml"),
@@ -3202,16 +3596,139 @@ mod tests {
                 .is_file()
         );
 
-        assert!(prepare_sub_paths(&[mount("../escape")]).is_err());
+        assert!(prepare_sub_paths(vec![mount("../escape")]).is_err());
         assert!(!root.parent().unwrap().join("escape").exists());
 
         let elsewhere = ResolvedMount {
             source: MountSource::EmptyDirHostDir(root.join("not-on-this-host")),
             ..mount("x")
         };
-        prepare_sub_paths(&[elsewhere]).unwrap();
+        prepare_sub_paths(vec![elsewhere]).unwrap();
         assert!(!root.join("not-on-this-host").exists());
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_link_in_a_volume_is_followed_inside_it_and_refused_when_it_leads_out() {
+        let at = tempfile::tempdir().unwrap();
+        let (host, root) = (at.path().join("host"), at.path().join("volume"));
+        std::fs::create_dir_all(host.join("etc")).unwrap();
+        std::fs::create_dir_all(root.join("real/deep")).unwrap();
+        std::os::unix::fs::symlink(&host, root.join("out")).unwrap();
+        std::os::unix::fs::symlink("real", root.join("in")).unwrap();
+        std::os::unix::fs::symlink("nowhere", root.join("dangling")).unwrap();
+        let settled = |sub: &str| {
+            prepare_sub_paths(vec![ResolvedMount {
+                source: MountSource::EmptyDirHostDir(root.clone()),
+                mount_path: "/data".into(),
+                read_only: false,
+                sub_path: Some(sub.into()),
+            }])
+            .map(|mounts| mounts[0].sub_path.clone().unwrap())
+        };
+        assert_eq!(settled("in/deep").unwrap(), "real/deep");
+        assert_eq!(settled("in/new").unwrap(), "real/new");
+        assert!(root.join("real/new").is_dir());
+        for sub in ["out", "out/etc", "out/new", "dangling", "dangling/x"] {
+            assert!(settled(sub).is_err(), "{sub}");
+        }
+        assert!(!host.join("new").exists());
+    }
+
+    #[test]
+    fn a_link_below_a_permitted_host_path_does_not_widen_it() {
+        let at = tempfile::tempdir().unwrap();
+        let (open, closed) = (at.path().join("open"), at.path().join("closed"));
+        std::fs::create_dir_all(open.join("a")).unwrap();
+        std::fs::create_dir_all(&closed).unwrap();
+        std::os::unix::fs::symlink(&closed, open.join("link")).unwrap();
+        let policy = HostPathPolicy::allowing([open.clone(), at.path().join("not/yet")]);
+        assert!(policy.permits(&open.join("a")));
+        assert!(policy.permits(&open.join("new/deeper")));
+        assert!(policy.permits(&at.path().join("not/yet/x")));
+        assert!(!policy.permits(&open.join("link")));
+        assert!(!policy.permits(&open.join("link/x")));
+        assert!(!policy.permits(&closed));
+        let real = open.canonicalize().unwrap();
+        assert_eq!(policy.settled(&open.join("a")).unwrap(), real.join("a"));
+        assert_eq!(
+            policy.settled(&open.join("new/x")).unwrap(),
+            real.join("new/x")
+        );
+        assert!(real.join("new/x").is_dir());
+        assert_eq!(policy.settled(&open).unwrap(), real);
+        for out in [
+            open.join("link"),
+            open.join("link/x"),
+            closed.clone(),
+            open.join("../closed"),
+        ] {
+            assert!(policy.settled(&out).is_err(), "{}", out.display());
+        }
+        assert_eq!(std::fs::read_dir(&closed).unwrap().count(), 0);
+    }
+
+    /// Upstream refuses all of these at the API. A node refuses them too: an
+    /// object stored before that rule existed still reaches it.
+    #[tokio::test]
+    async fn no_string_of_an_object_writes_or_removes_outside_the_volumes() {
+        let at = tempfile::tempdir().unwrap();
+        let (host, root) = (at.path().join("host"), at.path().join("volumes"));
+        std::fs::create_dir_all(&host).unwrap();
+        std::fs::write(host.join("keep"), b"mine").unwrap();
+        let m = PodmanVolumeMaterializer::new()
+            .with_data_root(&root)
+            .with_empty_dirs(EmptyDirBacking::HostDir);
+        let outside = host.to_str().unwrap();
+        let file = |path: &str| BTreeMap::from([(path.to_owned(), b"no".to_vec())]);
+
+        for volume in [outside, "../../host", "..", ""] {
+            let written = m
+                .materialize_files("ns", "p", "u", volume, &file("cron"))
+                .await;
+            assert!(written.is_err(), "{volume:?}");
+            assert!(m.ensure_empty_dir("ns", "p", "u", volume).await.is_err());
+            let pod = json!({ "spec": { "volumes": [{ "name": volume, "emptyDir": {} }] } });
+            let refused = pod_volumes(&pod).unwrap_err();
+            assert_eq!(refused.pending_reason(), "InvalidVolumePath");
+        }
+        for path in ["/cron", "../../../host/cron", "a/../../../../host/cron"] {
+            let path = path.replacen(
+                "/cron",
+                &format!("{outside}/cron"),
+                usize::from(path == "/cron"),
+            );
+            let written = m.materialize_files("ns", "p", "u", "v", &file(&path)).await;
+            assert!(written.is_err(), "{path:?}");
+        }
+        for dir in [
+            host.clone(),
+            root.join("../host"),
+            root.join("ns_p_u/../../host"),
+        ] {
+            let gone = m
+                .remove_materialized(&MaterializedDir::written_at(dir.clone()))
+                .await;
+            assert!(gone.is_err(), "{}", dir.display());
+        }
+        assert_eq!(std::fs::read_dir(&host).unwrap().count(), 1);
+        assert_eq!(std::fs::read(host.join("keep")).unwrap(), b"mine");
+        for beside in std::fs::read_dir(at.path()).unwrap() {
+            let name = beside.unwrap().file_name();
+            assert!(name == "host" || name == "volumes", "{name:?}");
+        }
+
+        let MountSource::Materialized(dir) = m
+            .materialize_files("ns", "p", "u", "v", &file("a/b"))
+            .await
+            .unwrap()
+        else {
+            panic!("a directory of files")
+        };
+        assert_eq!(std::fs::read(dir.path().join("a/b")).unwrap(), b"no");
+        m.remove_materialized(&dir).await.unwrap();
+        m.remove_materialized(&dir).await.unwrap();
+        assert!(!root.join("ns_p_u").exists());
     }
 
     /// The whole defect in one assertion: a mountpoint reported by a REMOTE

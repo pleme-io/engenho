@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 132 | 112 | 5 | 2 |
+| 133 | 112 | 5 | 2 |
 
 ```mermaid
 flowchart LR
@@ -1097,6 +1097,7 @@ Each is held by a test of the same name.
 | judgement | One copy of each cluster loop acts at a time. |
 | judgement | A pod no node can take says so, in the condition a scaler reads. |
 | judgement | A cordoned node takes no new pod, and the reason is the true one. |
+| hands | A daemon that starts again takes over what the runtime recorded for the pod, and then judges what the pod names. A ConfigMap that is gone holds back a container that starts, not one that runs. |
 | judgement | A node that holds no network policy says so and runs the pod. One that carries `kakoi.pleme.io/network` starts only where its network is enforced, whatever the node enforces otherwise. |
 | hands | Where `networking.native_pods` is `own`, a native pod has an interface, ports and an address of its own, out of its node's range, and keeps them while engenho starts again. The setting starts as `host`. |
 | hands | Where `networking.policy` is `enforce`, the rules of a pod with a network of its own are in the kernel before its first program runs, and follow the policies, pods and namespaces afterwards. The setting starts as `computed`, and then the policy says that nothing holds it. |

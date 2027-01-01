@@ -20,6 +20,21 @@ let
       ];
     };
   };
+
+  # It names a ConfigMap that goes away while it runs.
+  reader = pkgs.writeText "reader.json" (builtins.toJSON {
+    apiVersion = "v1";
+    kind = "Pod";
+    metadata = { name = "reader"; namespace = "default"; };
+    spec = {
+      nodeName = "outlive";
+      automountServiceAccountToken = false;
+      volumes = [ { name = "settings"; configMap.name = "settings"; } ];
+      containers = [
+        { name = "reader"; image = "nix:${pkgs.coreutils}"; command = [ "sleep" "4242" ]; }
+      ];
+    };
+  });
 in
 pkgs.testers.runNixOSTest {
   name = "engenho-native-outlive";
@@ -28,7 +43,7 @@ pkgs.testers.runNixOSTest {
     imports = [ module ];
     networking.hostName = "outlive";
     virtualisation = { memorySize = 2048; cores = 2; };
-    environment.systemPackages = [ pkgs.procps ];
+    environment.systemPackages = [ pkgs.procps pkgs.kubectl ];
     environment.etc."engenho/manifests.d/pods.yaml".text = pods;
     services.engenho = {
       enable = true;
@@ -111,5 +126,31 @@ pkgs.testers.runNixOSTest {
     outlive.wait_until_succeeds(f"test $(journalctl -u engenho-daemon.service --no-pager | grep -cF 'claimed by its pod') -gt {before + 1}", timeout=300)
     assert keeper() == pid, "the workload kept its pid across a stop and a start"
     assert enclosed(pid) == namespace, "the same enclosure"
+
+    K = "KUBECONFIG=/var/lib/engenho/kubeconfig timeout 60 kubectl "
+    READS = "pgrep -f '^/nix/store/[^ ]*/bin/sleep 4242$'"
+
+    def reader():
+        return json.loads(outlive.succeed(K + "get pod reader -o json"))["status"]
+
+    outlive.succeed(K + "create configmap settings --from-literal=a=b")
+    outlive.succeed(K + "apply -f ${reader}")
+    outlive.wait_until_succeeds(K + "wait --for=condition=Ready pod/reader --timeout=20s", timeout=300)
+    reads = outlive.succeed(READS).strip()
+    began = born(reads)
+    before = reader()
+    outlive.succeed(K + "delete configmap settings")
+    outlive.succeed("systemctl restart engenho-daemon.service")
+    outlive.wait_for_unit("engenho-daemon.service")
+    outlive.wait_until_succeeds("journalctl -u engenho-daemon.service --no-pager | grep -F 'reader runs and goes on'", timeout=300)
+    for _ in range(10):
+        now = reader()
+        assert now["phase"] == "Running", now
+        assert now["containerStatuses"][0]["ready"], now
+        assert now["containerStatuses"][0]["containerID"] == before["containerStatuses"][0]["containerID"], now
+        outlive.succeed("sleep 1")
+    assert outlive.succeed(READS).strip() == reads and born(reads) == began, "the same process"
+    outlive.succeed(K + "delete pod reader --wait=false")
+    outlive.wait_until_fails(READS, timeout=120)
   '';
 }

@@ -43,6 +43,68 @@ pub trait Source: Send + Sync {
     fn label(&self) -> String;
 }
 
+// ── a directory of declared files ────────────────────────────────────────
+
+/// The files a node declares its objects in, judged by the kinds another
+/// source holds. A CRD that is declared beside its objects is the one asked.
+pub struct DeclaredSource<S> {
+    of: S,
+    objects: BTreeMap<Gvk, Vec<Value>>,
+    label: String,
+}
+
+impl<S: Source> DeclaredSource<S> {
+    /// The declared objects of `dir`, and the kinds of `of`.
+    ///
+    /// # Errors
+    ///
+    /// The directory cannot be read, or a file of it is no manifest: a census
+    /// that passed one over would answer for more than it read.
+    pub fn open(of: S, dir: &Path) -> Result<Self, String> {
+        let mut objects: BTreeMap<Gvk, Vec<Value>> = BTreeMap::new();
+        for file in crate::node_manifests::scan_dir(dir)
+            .map_err(|e| e.to_string())?
+            .files
+        {
+            for object in file.outcome.map_err(|e| e.to_string())? {
+                let (group, version) = crate::apply_router::split_api_version(&object.api_version);
+                let gvk = Gvk::new(group, version, &object.kind);
+                objects.entry(gvk).or_default().push(object.body);
+            }
+        }
+        let label = format!("{} by {}", dir.display(), of.label());
+        Ok(Self { of, objects, label })
+    }
+}
+
+#[async_trait]
+impl<S: Source> Source for DeclaredSource<S> {
+    async fn list(&self, gvk: &Gvk) -> Result<Vec<Value>, CensusError> {
+        let declared = self.objects.get(gvk).cloned().unwrap_or_default();
+        if gvk.kind != "CustomResourceDefinition" {
+            return Ok(declared);
+        }
+        let name = |crd: &Value| text_at(crd, "/metadata/name").map(str::to_owned);
+        let mine: std::collections::BTreeSet<_> = declared.iter().filter_map(name).collect();
+        let mut all = self.of.list(gvk).await?;
+        all.retain(|crd| name(crd).is_none_or(|n| !mine.contains(&n)));
+        all.extend(declared);
+        Ok(all)
+    }
+
+    async fn kinds(&self) -> Result<Vec<Gvk>, CensusError> {
+        Ok(self.objects.keys().cloned().collect())
+    }
+
+    async fn image(&self) -> Option<ImageTripwire> {
+        None
+    }
+
+    fn label(&self) -> String {
+        self.label.clone()
+    }
+}
+
 // ── the apiserver ────────────────────────────────────────────────────────
 
 /// A running apiserver, read by LIST. Kinds are resolved to their resource

@@ -96,6 +96,11 @@ pub fn plan(
         .collect()
 }
 
+/// What a unit left may be of any size and depth.
+fn any() -> engenho_substrate_core::held::Limits {
+    engenho_substrate_core::held::VolumeLimits::default().only_time()
+}
+
 /// Create every planned directory.
 ///
 /// # Errors
@@ -109,7 +114,7 @@ pub fn create(planned: &[PlannedDirectory]) -> Result<(), DirectoryError> {
             detail,
         };
         if directory.recreate && directory.path.exists() {
-            std::fs::remove_dir_all(&directory.path)
+            engenho_substrate_core::held::remove_tree(&directory.path, &any())
                 .map_err(|e| fail(DirectoryFailure::Clear, e.to_string()))?;
         }
         let existed = directory.path.exists();
@@ -165,22 +170,23 @@ fn owned_by(path: &Path, uid: u32, gid: u32) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.uid() == uid && m.gid() == gid)
 }
 
-/// Chown every entry below `root`, following no symlink.
+/// Chown every entry below `root`, following no symlink. The service may
+/// write it meanwhile, so it is walked held.
 fn chown_tree(root: &Path, uid: u32, gid: u32) -> Result<(), (PathBuf, String)> {
-    let entries = std::fs::read_dir(root).map_err(|e| (root.to_path_buf(), e.to_string()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| (root.to_path_buf(), e.to_string()))?;
-        let path = entry.path();
-        std::os::unix::fs::lchown(&path, Some(uid), Some(gid))
-            .map_err(|e| (path.clone(), e.to_string()))?;
-        let kind = entry
-            .file_type()
-            .map_err(|e| (path.clone(), e.to_string()))?;
-        if kind.is_dir() {
-            chown_tree(&path, uid, gid)?;
-        }
-    }
-    Ok(())
+    use engenho_substrate_core::held::Held;
+    Held::root(root)
+        .and_then(|held| held.give(Some(uid), Some(gid), &any(), &|_| None))
+        .map(|left| {
+            if left.entries > 0 {
+                tracing::warn!(
+                    root = %root.display(),
+                    entries = left.entries,
+                    first = ?left.first,
+                    "what has another name elsewhere or is mounted keeps its owner"
+                );
+            }
+        })
+        .map_err(|e| (root.to_path_buf(), e.to_string()))
 }
 
 #[cfg(test)]

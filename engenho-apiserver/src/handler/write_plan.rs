@@ -806,8 +806,12 @@ impl StoreBackedHandler {
         prior: Option<&Value>,
     ) -> Result<(), ApiError> {
         crate::defaulting::apply(&self.group, &self.version, &self.kind, candidate);
-        let violations =
+        let mut violations =
             crate::validation::validate(&self.group, &self.version, &self.kind, candidate);
+        if let Some(prior) = prior.filter(|_| !violations.is_empty()) {
+            let held = crate::validation::brought(&self.group, &self.kind, prior);
+            violations.retain(|violation| !held.contains(violation));
+        }
         if !violations.is_empty() {
             return Err(self
                 .invalid(name, violations.into_iter().map(InvalidCause::Field))
@@ -898,9 +902,12 @@ impl StoreBackedHandler {
         }
         match lifecycle {
             Lifecycle::Create => {
-                if let Some(meta) = candidate.get_mut("metadata").and_then(Value::as_object_mut) {
-                    meta.remove("uid");
-                }
+                engenho_types::birth::forget_what_the_server_says(
+                    &self.group,
+                    &self.kind,
+                    self.subresources.contains(&Subresource::Status),
+                    candidate,
+                );
                 engenho_types::birth::stamp_born(
                     &self.group,
                     &self.kind,
@@ -916,6 +923,9 @@ impl StoreBackedHandler {
                     preserve_status(candidate, prior);
                 }
                 self.carry_allocated_values(candidate, prior);
+                if self.group.is_empty() && self.kind == "Namespace" {
+                    engenho_types::birth::stamp_namespace_name(candidate);
+                }
             }
         }
     }
