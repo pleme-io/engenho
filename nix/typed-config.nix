@@ -461,6 +461,16 @@ in
         default): refused, as upstream does. `audit`: let through and logged
         once for each case. `off`: not looked at.
       '';
+      unheldMounts = optional (types.enum [ "auto" "refuse" "by_path" ]) ''
+        What an engenho that cannot hold a path still does with a mount of one
+        that a pod may change before it is mounted: a `subPath` of a volume pods
+        write, and a permitted `hostPath`. Only a root engenho on Linux can hold
+        one. `auto` (engenho's default): a node whose data directory began with
+        an engenho that has this rule refuses, an older one mounts by path and
+        says so in its log and in an event. `refuse`: the container is not
+        started.
+        `by_path`: what is there by then is mounted, a link of the pod's too.
+      '';
       nativeMounts = optional (types.enum [ "off" "per_pod" "every_pod" ]) ''
         Whether a native pod gets a mount namespace of its own, where each
         `volumeMount` is bind-mounted at its `mountPath` and seen by that pod
@@ -726,6 +736,12 @@ in
         "How long a machine that leaves waits for a pod's replacement to be ready.";
       tokenKeysOverlapSeconds = optional types.ints.unsigned
         "How long the key tokens were signed with stays good beside a new one.";
+      volumeWalkDepth = optional types.ints.positive
+        "How many directories in each other a volume may have to be given to an account or copied. Unset: engenho's default (2048).";
+      volumeWalkEntries = optional types.ints.positive
+        "How many entries such a volume may have. Unset: engenho's default (10000000).";
+      volumeWalkSeconds = optional types.ints.positive
+        "How long one walk of a volume may take. Unset: engenho's default (1800).";
       gossipSeconds = optional types.ints.unsigned
         "How often a member asks another what members last said of themselves. Unset: engenho's default (1). 0: never.";
       dutiesQuietSeconds = optional types.ints.unsigned
@@ -1097,6 +1113,7 @@ in
         workload_stop_seconds = cfg.runtime.workloadStopSeconds;
         health_reasons = cfg.runtime.healthReasons;
         token_holders = cfg.runtime.tokenHolders;
+        unheld_mounts = cfg.runtime.unheldMounts;
         owner_collection = cfg.runtime.ownerCollection;
         custom_versions = cfg.runtime.customVersions;
         aggregation = cfg.runtime.aggregation;
@@ -1145,6 +1162,9 @@ in
         pods_serve_on_seconds = cfg.runtime.podsServeOnSeconds;
         pods_replaced_within_seconds = cfg.runtime.podsReplacedWithinSeconds;
         token_keys_overlap_seconds = cfg.runtime.tokenKeysOverlapSeconds;
+        volume_walk_depth = cfg.runtime.volumeWalkDepth;
+        volume_walk_entries = cfg.runtime.volumeWalkEntries;
+        volume_walk_seconds = cfg.runtime.volumeWalkSeconds;
         gossip_seconds = cfg.runtime.gossipSeconds;
         duties_quiet_seconds = cfg.runtime.dutiesQuietSeconds;
         tls = {

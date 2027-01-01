@@ -611,6 +611,37 @@ pub enum HealthReasons {
     Withheld,
 }
 
+/// What an engenho that cannot hold a path still does with a mount of one that
+/// a pod may change before it is mounted: a `subPath` of a volume pods write,
+/// and a permitted `hostPath`. Only a root engenho on Linux can hold one.
+///
+/// `Auto` is the default: a node whose data directory began with an engenho
+/// that has this rule refuses, and one that ran before it mounts by path, says
+/// so in its log and in an event of each pod. `Refuse`: the container is not
+/// started, and its pod says why. `ByPath` mounts what is there by then, a
+/// link the pod put there too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum UnheldMounts {
+    #[default]
+    Auto,
+    Refuse,
+    ByPath,
+}
+
+impl UnheldMounts {
+    /// What it means on a node that had this rule from the beginning, or not.
+    #[must_use]
+    pub const fn on(self, from_the_beginning: bool) -> Self {
+        match self {
+            Self::Auto if from_the_beginning => Self::Refuse,
+            Self::Auto => Self::ByPath,
+            said => said,
+        }
+    }
+}
+
 /// What happens to a request whose `ServiceAccount` token was made for an
 /// account or a pod that is no longer there.
 ///
@@ -989,6 +1020,9 @@ pub struct RuntimeConfig {
     pub token_holders: TokenHolders,
     #[allow(missing_docs)]
     #[serde(default)]
+    pub unheld_mounts: UnheldMounts,
+    #[allow(missing_docs)]
+    #[serde(default)]
     pub owner_collection: OwnerCollection,
     #[allow(missing_docs)]
     #[serde(default)]
@@ -1107,6 +1141,18 @@ pub struct RuntimeConfig {
     /// once, and most clients read theirs again within a minute.
     #[serde(default = "token_keys_overlap_seconds")]
     pub token_keys_overlap_seconds: u32,
+    /// How many directories in each other a volume may have for engenho to
+    /// give it to an account or copy it. A deeper one is refused to its pod
+    /// or its snapshot. It is removed whatever its depth.
+    #[serde(default = "volume_walk_depth")]
+    pub volume_walk_depth: u32,
+    /// How many entries such a volume may have.
+    #[serde(default = "volume_walk_entries")]
+    pub volume_walk_entries: u64,
+    /// How long one such walk may take, a removal too: that goes on where it
+    /// ended with the next try.
+    #[serde(default = "volume_walk_seconds")]
+    pub volume_walk_seconds: u32,
     /// How often a member asks another what members last said of themselves:
     /// their engenho, their free memory. Nothing is decided by it. 0: never.
     #[serde(default = "gossip_seconds")]
@@ -1173,6 +1219,18 @@ const fn token_keys_overlap_seconds() -> u32 {
     120
 }
 
+const fn volume_walk_depth() -> u32 {
+    2048
+}
+
+const fn volume_walk_entries() -> u64 {
+    10_000_000
+}
+
+const fn volume_walk_seconds() -> u32 {
+    1800
+}
+
 const fn gossip_seconds() -> u32 {
     1
 }
@@ -1230,6 +1288,7 @@ impl TieredConfig for RuntimeConfig {
             workload_stop_seconds: workload_stop_seconds(),
             health_reasons: HealthReasons::Withheld,
             token_holders: TokenHolders::Enforce,
+            unheld_mounts: UnheldMounts::Auto,
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
@@ -1255,6 +1314,9 @@ impl TieredConfig for RuntimeConfig {
             pods_serve_on_seconds: pods_serve_on_seconds(),
             pods_replaced_within_seconds: pods_replaced_within_seconds(),
             token_keys_overlap_seconds: token_keys_overlap_seconds(),
+            volume_walk_depth: volume_walk_depth(),
+            volume_walk_entries: volume_walk_entries(),
+            volume_walk_seconds: volume_walk_seconds(),
             gossip_seconds: gossip_seconds(),
             duties_quiet_seconds: duties_quiet_seconds(),
             tls: TlsConfig::bare(),
@@ -1344,6 +1406,7 @@ impl TieredConfig for RuntimeConfig {
             workload_stop_seconds: workload_stop_seconds(),
             health_reasons: HealthReasons::Named,
             token_holders: TokenHolders::Enforce,
+            unheld_mounts: UnheldMounts::Auto,
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
@@ -1369,6 +1432,9 @@ impl TieredConfig for RuntimeConfig {
             pods_serve_on_seconds: pods_serve_on_seconds(),
             pods_replaced_within_seconds: pods_replaced_within_seconds(),
             token_keys_overlap_seconds: token_keys_overlap_seconds(),
+            volume_walk_depth: volume_walk_depth(),
+            volume_walk_entries: volume_walk_entries(),
+            volume_walk_seconds: volume_walk_seconds(),
             gossip_seconds: gossip_seconds(),
             duties_quiet_seconds: duties_quiet_seconds(),
             tls: TlsConfig::prescribed_default(),
@@ -1458,6 +1524,7 @@ impl TieredConfig for RuntimeConfig {
             workload_stop_seconds: self.workload_stop_seconds,
             health_reasons: self.health_reasons,
             token_holders: self.token_holders,
+            unheld_mounts: self.unheld_mounts,
             owner_collection: self.owner_collection,
             custom_versions: self.custom_versions,
             aggregation: self.aggregation,
@@ -1501,6 +1568,9 @@ impl TieredConfig for RuntimeConfig {
             pods_serve_on_seconds: self.pods_serve_on_seconds,
             pods_replaced_within_seconds: self.pods_replaced_within_seconds,
             token_keys_overlap_seconds: self.token_keys_overlap_seconds,
+            volume_walk_depth: self.volume_walk_depth,
+            volume_walk_entries: self.volume_walk_entries,
+            volume_walk_seconds: self.volume_walk_seconds,
             gossip_seconds: self.gossip_seconds,
             duties_quiet_seconds: self.duties_quiet_seconds,
             tls: self.tls.extend(&base.tls),
@@ -1844,6 +1914,7 @@ mod tests {
             workload_stop_seconds: workload_stop_seconds(),
             health_reasons: HealthReasons::Withheld,
             token_holders: TokenHolders::Enforce,
+            unheld_mounts: UnheldMounts::Auto,
             owner_collection: OwnerCollection::Every,
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
@@ -1869,6 +1940,9 @@ mod tests {
             pods_serve_on_seconds: pods_serve_on_seconds(),
             pods_replaced_within_seconds: pods_replaced_within_seconds(),
             token_keys_overlap_seconds: token_keys_overlap_seconds(),
+            volume_walk_depth: volume_walk_depth(),
+            volume_walk_entries: volume_walk_entries(),
+            volume_walk_seconds: volume_walk_seconds(),
             gossip_seconds: gossip_seconds(),
             duties_quiet_seconds: duties_quiet_seconds(),
             tls: TlsConfig::bare(),
@@ -2459,6 +2533,26 @@ mod owner_collection_tests {
         assert!(
             EngenhoConfig::from_yaml_with_defaults("runtime:\n  owner_collection: some\n").is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod unheld_mounts_tests {
+    use super::UnheldMounts;
+    use crate::EngenhoConfig;
+
+    #[test]
+    fn a_mount_that_cannot_be_held_is_refused_unless_the_node_says_otherwise() {
+        let read = |yaml: &str| EngenhoConfig::from_yaml_with_defaults(yaml);
+        assert_eq!(read("").unwrap().runtime.unheld_mounts, UnheldMounts::Auto);
+        assert_eq!(UnheldMounts::Auto.on(true), UnheldMounts::Refuse);
+        assert_eq!(UnheldMounts::Auto.on(false), UnheldMounts::ByPath);
+        for said in [UnheldMounts::Refuse, UnheldMounts::ByPath] {
+            assert_eq!((said.on(true), said.on(false)), (said, said));
+        }
+        let by_path = read("runtime:\n  unheld_mounts: by_path\n").unwrap();
+        assert_eq!(by_path.runtime.unheld_mounts, UnheldMounts::ByPath);
+        assert!(read("runtime:\n  unheld_mounts: maybe\n").is_err());
     }
 }
 

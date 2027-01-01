@@ -168,6 +168,7 @@ impl Machine {
         engenho_controllers::volume_snapshot::copy_dir_recursive(
             &self.store,
             &attic.join(STORE_DIR),
+            &engenho_substrate::held::Limits::DEFAULT,
         )?;
         if self.peers.exists() {
             std::fs::copy(&self.peers, attic.join(PeerTable::FILE))?;

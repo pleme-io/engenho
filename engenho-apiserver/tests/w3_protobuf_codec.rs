@@ -2173,3 +2173,15 @@ fn the_writer_frames_like_kubectl() {
         "the oracle writer must reproduce kubectl's bytes"
     );
 }
+
+#[test]
+fn a_string_that_is_no_text_is_refused_on_the_wire() {
+    let pod = json!({"metadata": {"name": "p"}, "spec": {"containers": [{"name": "c",
+        "volumeMounts": [{"name": "v", "mountPath": "/m", "subPath": "zzzz"}]}]}});
+    let encoded = proto_transcode::encode(&Gvk::new("v1", "Pod"), &pod).expect("encodes");
+    assert!(proto_transcode::decode(&encoded.bytes).is_ok());
+    let at = encoded.bytes.windows(4).position(|w| w == b"zzzz").unwrap();
+    let mut other = encoded.bytes.to_vec();
+    other[at + 1] = 0xff;
+    assert!(proto_transcode::decode(&other).is_err());
+}

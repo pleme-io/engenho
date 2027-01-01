@@ -55,6 +55,14 @@ impl RuntimeClassRouter {
         self.classes.keys().cloned().collect()
     }
 
+    /// The runtime of the class `spec` names; none for one nobody serves.
+    fn of_class(&self, spec: &ContainerSpec) -> Option<&Arc<dyn ContainerRuntime>> {
+        match &spec.runtime_class {
+            None => Some(&self.default),
+            Some(class) => self.classes.get(&class.name),
+        }
+    }
+
     fn route(&self, container_id: &str) -> Arc<dyn ContainerRuntime> {
         self.owners
             .lock()
@@ -83,6 +91,32 @@ impl ContainerRuntime for RuntimeClassRouter {
         runtime_class
             .and_then(|class| self.classes.get(class))
             .map_or_else(|| self.default.readoption(), |runtime| runtime.readoption())
+    }
+
+    async fn running_for(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<Option<ContainerStatus>, KubeletError> {
+        match self.of_class(spec) {
+            Some(runtime) => runtime.running_for(spec).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn take_over(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<Option<ContainerStatus>, KubeletError> {
+        let Some(runtime) = self.of_class(spec) else {
+            return Ok(None);
+        };
+        let taken = runtime.take_over(spec).await?;
+        if let (Some(taken), Some(class)) = (&taken, &spec.runtime_class)
+            && let Ok(mut owners) = self.owners.lock()
+        {
+            owners.insert(taken.container_id.clone(), class.name.clone());
+        }
+        Ok(taken)
     }
 
     async fn confinement_warnings(&self, spec: &ContainerSpec) -> Vec<String> {
@@ -164,6 +198,13 @@ impl ContainerRuntime for RuntimeClassRouter {
             owners.insert(started.container_id.clone(), request.name.clone());
         }
         Ok(started)
+    }
+
+    async fn started_for(
+        &self,
+        container_id: &str,
+    ) -> Result<crate::backend::StartedFor, KubeletError> {
+        self.route(container_id).started_for(container_id).await
     }
 
     async fn status(&self, container_id: &str) -> Result<Option<ContainerStatus>, KubeletError> {

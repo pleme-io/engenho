@@ -97,6 +97,9 @@ const VOLUME_MOVED: &str = "PV changed since it was listed; its reclaim waits fo
 const EXTERNAL_DELETER: &str = "PV was provisioned by a provisioner this node does not run; it \
      stays Released for that provisioner to delete";
 
+/// What a volume waits for while its data is removed beside the binder.
+const BEING_REMOVED: &str = "its directory is still being removed";
+
 /// A PV's `spec.persistentVolumeReclaimPolicy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReclaimPolicy {
@@ -254,6 +257,8 @@ fn listed_alive(claims: &[(ResourceKey, Value)], claim: &RecordedClaim<'_>) -> b
 
 /// What removing a volume's backing storage came to.
 enum Removal {
+    /// Its directory is still being removed.
+    UnderWay,
     /// Removed (or already absent): the PV can go.
     Removed,
     /// Another provisioner's: left for it.
@@ -356,6 +361,7 @@ impl PvBinderController {
         }
         self.store.still_held().await?;
         match self.remove_backing(pv_key, pv, claim).await? {
+            Removal::UnderWay => Ok(ObjectOutcome::skipped_because(BEING_REMOVED)),
             Removal::External => Ok(ObjectOutcome::skipped_because(EXTERNAL_DELETER)),
             Removal::Unreclaimable(why) => self.fail(pv_key, pv, why).await,
             Removal::Removed => {
@@ -407,8 +413,28 @@ impl PvBinderController {
                 if !volume.names(&pv_key.name) || host_path != Some(dir.to_string().as_str()) {
                     return Ok(Removal::Unreclaimable(Unreclaimable::ForeignDirectory));
                 }
-                self.env.remove_dir(&dir).map_err(ReclaimError::RemoveDir)?;
-                Ok(Removal::Removed)
+                let remove = {
+                    let (env, root) = (self.env.clone(), self.local_path_root.clone());
+                    let volume = volume.clone();
+                    let (namespace, name) = (claim.namespace.to_owned(), claim.name.to_owned());
+                    move || {
+                        let dir = volume
+                            .local_path_dir(&root, &namespace, &name)
+                            .map_err(|gap| std::io::Error::other(gap.note()))?;
+                        env.remove_dir(&dir)
+                    }
+                };
+                match self
+                    .removals
+                    .run(claim.namespace, &dir.to_string(), remove)
+                    .await
+                {
+                    None => Ok(Removal::UnderWay),
+                    Some(Ok(done)) => done
+                        .map(|()| Removal::Removed)
+                        .map_err(ReclaimError::RemoveDir),
+                    Some(Err(why)) => Err(ReclaimError::RemoveDir(std::io::Error::other(why))),
+                }
             }
             Some(provisioner) => {
                 let csi = spec.and_then(|s| s.get("csi"));

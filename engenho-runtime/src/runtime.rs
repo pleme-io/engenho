@@ -2566,6 +2566,7 @@ fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, Runtime
             boot.native_accounts,
             boot.native_pod_ip(),
             Some(native_network(boot)),
+            boot.volume_limits,
             match boot.native_workloads {
                 engenho_config::NativeWorkloads::Bound => {
                     engenho_kubelet::native_survival::WorkloadLifetime::Bound
@@ -2591,6 +2592,7 @@ pub(crate) async fn boot_store(
     boot: &BootConfig,
 ) -> Result<(Arc<StoreMesh>, BootKind, Arc<Gossip>), RuntimeError> {
     crate::belongs::leave_the_old_one(boot)?;
+    crate::own_places::begins(&boot.data_dir)?;
     let identity = crate::membership::identity(boot)?;
     let node_id = identity.as_ref().map_or(
         crate::membership::SINGLETON,
@@ -4187,6 +4189,7 @@ struct Parts {
     /// The keys `ServiceAccount` tokens are signed with and good under.
     token_keys: Option<Arc<TokenKeys>>,
     /// Keeps them the newest, in a system of several machines.
+    _tells_of_held_values: engenho_store::OwnedTask,
     _following: Option<engenho_store::OwnedTask>,
 }
 
@@ -4296,6 +4299,9 @@ impl Parts {
             ended: Arc::default(),
             door_tls,
             token_keys,
+            _tells_of_held_values: engenho_store::OwnedTask::spawn(
+                crate::held_values::tell_when_settled(Arc::downgrade(&store)),
+            ),
             _following: following,
         }
     }
@@ -4562,6 +4568,7 @@ impl Parts {
                 self.watch(
                     driver,
                     PvBinderController::new(store.clone(), ns(), local_path_root)
+                        .within(self.boot.volume_limits)
                         .with_csi(Arc::new(
                             engenho_kubelet::DriverCsiProvisioner::new(self.csi_drivers.clone())
                                 .held_in(store.clone()),
@@ -4593,7 +4600,9 @@ impl Parts {
                     engenho_controllers::volume_snapshot::VolumeSnapshotController::new(
                         store.clone(),
                         snapshot_root,
-                        Arc::new(engenho_controllers::volume_snapshot::HostSnapshotEnv),
+                        Arc::new(engenho_controllers::volume_snapshot::HostSnapshotEnv {
+                            limits: self.boot.volume_limits,
+                        }),
                     ),
                 )
             }
@@ -5005,7 +5014,8 @@ fn build_kubelet(
             Arc::new(
                 engenho_kubelet::PodmanVolumeMaterializer::new()
                     .with_data_root(Area::Volumes.path(&boot.data_dir))
-                    .with_empty_dirs(empty_dir_backing(boot.kubelet_backend)),
+                    .with_empty_dirs(empty_dir_backing(boot.kubelet_backend))
+                    .within(boot.volume_limits),
             ),
             csi_drivers.clone(),
             boot.data_dir.clone(),
@@ -5094,9 +5104,8 @@ fn build_kubelet(
             // Deny-all unless this node named prefixes. Load-bearing for the
             // native backend, whose only honourable volume shape is a hostPath
             // mounted at its own path.
-            .with_host_path_policy(engenho_kubelet::pod_volume::HostPathPolicy::allowing(
-                boot.host_path_allowlist.clone(),
-            )),
+            .with_unheld_mounts(crate::own_places::unheld_mounts(boot))
+            .with_host_path_policy(crate::own_places::host_paths(boot)),
     )
 }
 

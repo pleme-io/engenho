@@ -43,6 +43,8 @@ pub mod closed_enum;
 pub mod error_kind;
 pub mod fingerprint;
 pub mod hash_newtype;
+#[cfg(unix)]
+pub mod held;
 pub mod hex;
 pub mod host_root;
 pub mod magic_blob;

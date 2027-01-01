@@ -323,7 +323,7 @@ pub fn pull_auth_for(image: &str, secrets: &[&Value]) -> Option<RegistryAuth> {
             let Some(raw) = data.and_then(|d| d.get(key)).and_then(Value::as_str) else {
                 continue;
             };
-            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(raw) else {
+            let Ok(bytes) = crate::pod_volume::from_base64(raw) else {
                 continue;
             };
             let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else {

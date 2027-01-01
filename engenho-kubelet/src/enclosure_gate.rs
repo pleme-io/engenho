@@ -116,6 +116,20 @@ impl ContainerRuntime for EnclosureGate {
         self.inner.readoption_of(runtime_class)
     }
 
+    async fn running_for(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<Option<ContainerStatus>, KubeletError> {
+        self.inner.running_for(spec).await
+    }
+
+    async fn take_over(
+        &self,
+        spec: &ContainerSpec,
+    ) -> Result<Option<ContainerStatus>, KubeletError> {
+        self.inner.take_over(spec).await
+    }
+
     async fn confinement_warnings(&self, spec: &ContainerSpec) -> Vec<String> {
         let mut out = warnings(self.mode, self.verdict(spec).await);
         out.extend(self.inner.confinement_warnings(spec).await);
@@ -180,6 +194,13 @@ impl ContainerRuntime for EnclosureGate {
             )));
         }
         self.inner.start(spec).await
+    }
+
+    async fn started_for(
+        &self,
+        container_id: &str,
+    ) -> Result<crate::backend::StartedFor, KubeletError> {
+        self.inner.started_for(container_id).await
     }
 
     async fn status(&self, container_id: &str) -> Result<Option<ContainerStatus>, KubeletError> {

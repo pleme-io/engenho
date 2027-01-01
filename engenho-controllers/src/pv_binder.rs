@@ -150,6 +150,9 @@ const CLAIM_NO_REVISION: &str = "PVC carries no resourceVersion, so a bind canno
 const PV_NAME_TAKEN: &str = "a PersistentVolume already holds the name derived from this \
      claim's uid and is not bound to it; nothing was overwritten and the claim stays Pending";
 
+/// What a claim waits for while its data is copied beside the binder.
+const BEING_RESTORED: &str = "its volume is still being filled from the snapshot";
+
 /// One claim, as a PV's `claimRef` names it.
 #[derive(Debug, Clone, Copy)]
 struct ClaimId<'a> {
@@ -171,6 +174,21 @@ enum ClaimRefTo {
     /// Some other claim — including an earlier claim of the same namespace
     /// and name, told apart by its uid.
     Other,
+}
+
+/// Whether `pv` is held by another claim than `pvc`. A claim names its volume
+/// in a field its author writes, so what the volume says decides.
+#[must_use]
+pub fn is_anothers(pv: &Value, pvc: &Value) -> bool {
+    let Some(held_by) = pv.pointer("/spec/claimRef").filter(|r| !r.is_null()) else {
+        return false;
+    };
+    let says = |of: &Value, field: &str| of[field].as_str().unwrap_or_default().to_owned();
+    let claim = &pvc["metadata"];
+    let (held, uid) = (says(held_by, "uid"), says(claim, "uid"));
+    says(held_by, "namespace") != says(claim, "namespace")
+        || says(held_by, "name") != says(claim, "name")
+        || !(held.is_empty() || uid.is_empty() || held == uid)
 }
 
 /// Everything a sweep reads once and matches each claim against.
@@ -227,7 +245,11 @@ pub trait ProvisionerEnv: Send + Sync {
 
 /// Production [`ProvisionerEnv`] — `std::fs::create_dir_all` rooted under the
 /// configured `data_dir/local-path`.
-pub struct HostProvisionerEnv;
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HostProvisionerEnv {
+    /// How far it follows what a pod wrote.
+    pub snapshots: crate::volume_snapshot::HostSnapshotEnv,
+}
 
 impl ProvisionerEnv for HostProvisionerEnv {
     fn ensure_dir(&self, path: &str) -> Result<(), String> {
@@ -239,20 +261,16 @@ impl ProvisionerEnv for HostProvisionerEnv {
     /// recursive directory copy would be free to disagree about symlinks,
     /// permissions or partial failure — and only one of them would be tested.
     fn restore_tree(&self, src: &str, dst: &str) -> Result<(), String> {
-        crate::volume_snapshot::SnapshotEnv::copy_tree(
-            &crate::volume_snapshot::HostSnapshotEnv,
-            src,
-            dst,
-        )
+        crate::volume_snapshot::SnapshotEnv::copy_tree(&self.snapshots, src, dst).map(|_| ())
     }
 
-    /// `remove_dir_all` does not follow a symlink it meets, the directory
-    /// itself included: a link is removed, never its target.
+    /// A link is removed, never its target, and a tree of any depth goes: a
+    /// try whose time is over took some of it away.
     fn remove_dir(&self, dir: &LocalPathDir<'_>) -> std::io::Result<()> {
-        match std::fs::remove_dir_all(dir.to_string()) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            done => done,
-        }
+        engenho_substrate::held::remove_tree(
+            std::path::Path::new(&dir.to_string()),
+            &self.snapshots.limits.only_time(),
+        )
     }
 }
 
@@ -278,6 +296,8 @@ pub struct PvBinderController {
     /// sweep over both kinds would forget the claims' each time it walked
     /// the volumes.
     volume_sweep: Sweep,
+    restores: engenho_substrate::errands::Errands<Result<(), String>>,
+    removals: engenho_substrate::errands::Errands<std::io::Result<()>>,
 }
 
 impl_sweep_event_sink!(PvBinderController: sweep, volume_sweep);
@@ -295,10 +315,12 @@ impl PvBinderController {
             store,
             namespace,
             local_path_root: local_path_root.into(),
-            env: Arc::new(HostProvisionerEnv),
+            env: Arc::new(HostProvisionerEnv::default()),
             csi: Arc::new(NoCsiProvisioner),
             sweep: Sweep::new(COMPONENT, EventReason::ProvisioningFailed),
             volume_sweep: Sweep::new(COMPONENT, EventReason::VolumeFailedDelete),
+            restores: engenho_substrate::errands::Errands::default(),
+            removals: engenho_substrate::errands::Errands::default(),
         }
     }
 
@@ -319,7 +341,17 @@ impl PvBinderController {
             csi: Arc::new(NoCsiProvisioner),
             sweep: Sweep::new(COMPONENT, EventReason::ProvisioningFailed),
             volume_sweep: Sweep::new(COMPONENT, EventReason::VolumeFailedDelete),
+            restores: engenho_substrate::errands::Errands::default(),
+            removals: engenho_substrate::errands::Errands::default(),
         }
+    }
+
+    /// This binder, following what a pod wrote no further than `limits`.
+    #[must_use]
+    pub fn within(mut self, limits: engenho_substrate::held::VolumeLimits) -> Self {
+        let snapshots = crate::volume_snapshot::HostSnapshotEnv { limits };
+        self.env = Arc::new(HostProvisionerEnv { snapshots });
+        self
     }
 
     /// Builder: wire the CSI provisioning seam.
@@ -641,7 +673,6 @@ impl PvBinderController {
     /// volume would pass every liveness check while losing all the data,
     /// which is the failure mode a drill is supposed to detect, not cause.
     fn resolve_snapshot_path(
-        &self,
         namespace: &str,
         snapshot_name: &str,
         snapshots: &[(ResourceKey, Value)],
@@ -662,6 +693,12 @@ impl PvBinderController {
             .get("boundVolumeSnapshotContentName")
             .and_then(Value::as_str)?;
         let (_, content) = contents.iter().find(|(k, _)| k.name == content_name)?;
+        // Which content a snapshot has is written where its author may write
+        // too; whose a content is, only on the content.
+        let of = &content["spec"]["volumeSnapshotRef"];
+        if of["namespace"] != namespace || of["name"] != snapshot_name {
+            return None;
+        }
         content
             .get("status")
             .and_then(|s| s.get("snapshotHandle"))
@@ -1108,7 +1145,7 @@ impl PvBinderController {
         // restore as a successful one is exactly the "clean receipt, no
         // data underneath" failure a drill exists to catch.
         if let Some(snap_name) = Self::snapshot_data_source(pvc) {
-            let Some(src) = self.resolve_snapshot_path(
+            let Some(src) = Self::resolve_snapshot_path(
                 pvc_ns,
                 &snap_name,
                 &view.snapshots,
@@ -1116,9 +1153,19 @@ impl PvBinderController {
             ) else {
                 return Ok(ObjectOutcome::skipped_because(SNAPSHOT_NOT_READY));
             };
-            self.env
-                .restore_tree(&src, &host_path)
-                .map_err(|e| ControllerError::Internal(["restore from snapshot: ", &e].concat()))?;
+            let restore = {
+                let (env, dst) = (self.env.clone(), host_path.clone());
+                move || env.restore_tree(&src, &dst)
+            };
+            match self.restores.run(pvc_ns, &host_path, restore).await {
+                None => return Ok(ObjectOutcome::skipped_because(BEING_RESTORED)),
+                Some(Ok(Ok(()))) => {}
+                Some(Ok(Err(e)) | Err(e)) => {
+                    return Err(ControllerError::Internal(
+                        ["restore from snapshot: ", &e].concat(),
+                    ));
+                }
+            }
             debug!(pvc = %pvc_key.label(), snapshot = %snap_name, "restored PV data from snapshot");
         }
         let dyn_pv = Self::build_dynamic_pv(pvc, &claim, &volume_name, &host_path, sc);
@@ -1397,6 +1444,49 @@ mod tests {
             assert!(!PvBinderController::pv_matches_pvc(&pv, &pvc, c));
             assert!(PvBinderController::pv_matches_pvc(&pv2, &pvc, c));
         });
+    }
+
+    #[test]
+    fn a_snapshot_reads_no_data_but_its_own_whatever_its_status_says() {
+        let named = |ns: &str, name: &str| {
+            let (group, version) = ("snapshot.storage.k8s.io", "v1");
+            ResourceKey::namespaced(group, version, "VolumeSnapshot", ns, name)
+        };
+        let content = json!({
+            "spec": {"volumeSnapshotRef": {"namespace": "theirs", "name": "s"}},
+            "status": {"snapshotHandle": "/data"}
+        });
+        let contents = [(named("", "content"), content)];
+        let status = json!({"status": {
+            "readyToUse": true, "boundVolumeSnapshotContentName": "content"
+        }});
+        let snapshots = [
+            (named("theirs", "s"), status.clone()),
+            (named("mine", "s"), status),
+        ];
+        let read =
+            |ns: &str| PvBinderController::resolve_snapshot_path(ns, "s", &snapshots, &contents);
+        assert_eq!(read("theirs").as_deref(), Some("/data"));
+        assert_eq!(read("mine"), None);
+    }
+
+    #[test]
+    fn a_volume_is_anothers_by_what_it_says_and_not_by_what_a_claim_says() {
+        let pvc = json!({"metadata": {"namespace": "ns", "name": "c", "uid": "u"}});
+        let held = |by: Value| json!({"spec": {"claimRef": by}});
+        for (by, anothers) in [
+            (Value::Null, false),
+            (json!({"namespace": "ns", "name": "c"}), false),
+            (json!({"namespace": "ns", "name": "c", "uid": "u"}), false),
+            (
+                json!({"namespace": "ns", "name": "c", "uid": "earlier"}),
+                true,
+            ),
+            (json!({"namespace": "other", "name": "c", "uid": "u"}), true),
+            (json!({"namespace": "ns", "name": "d"}), true),
+        ] {
+            assert_eq!(is_anothers(&held(by.clone()), &pvc), anothers, "{by}");
+        }
     }
 
     /// A claimRef naming this namespace and name but ANOTHER uid is an

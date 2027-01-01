@@ -234,7 +234,7 @@ async fn boot_with(dir: &Path, edit: impl FnOnce(&mut EngenhoConfig)) -> (Runtim
 }
 
 /// A Service of `name` whose one endpoint is the guard.
-async fn publish(api: &Api, name: &str, at: SocketAddr) {
+async fn publish(rt: &Runtime, api: &Api, name: &str, at: SocketAddr) {
     api.make(
         "/api/v1/namespaces/default/services",
         &json!({
@@ -244,18 +244,7 @@ async fn publish(api: &Api, name: &str, at: SocketAddr) {
         }),
     )
     .await;
-    api.make(
-        "/api/v1/namespaces/default/endpoints",
-        &json!({
-            "apiVersion": "v1", "kind": "Endpoints",
-            "metadata": { "name": name },
-            "subsets": [{
-                "addresses": [{ "ip": at.ip().to_string() }],
-                "ports": [{ "name": "https", "port": at.port() }]
-            }]
-        }),
-    )
-    .await;
+    support::answers_here(rt, name, at.port()).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -263,8 +252,8 @@ async fn an_admission_webhook_is_called_and_its_authority_is_checked() {
     let dir = tempfile::tempdir().unwrap();
     let guard = Guard::stand().await;
     let (rt, api) = boot(dir.path(), AdmissionWebhooks::Enforce).await;
-    publish(&api, "guard", guard.server.local_addr()).await;
-    publish(&api, "stranger", guard.server.local_addr()).await;
+    publish(&rt, &api, "guard", guard.server.local_addr()).await;
+    publish(&rt, &api, "stranger", guard.server.local_addr()).await;
     let validating = "ValidatingWebhookConfiguration";
     let validatings = [HOOKS, "/validatingwebhookconfigurations"].concat();
     api.make(
@@ -374,7 +363,7 @@ async fn a_webhook_is_asked_about_a_status_and_an_exec() {
     let dir = tempfile::tempdir().unwrap();
     let guard = Guard::stand().await;
     let (rt, api) = boot(dir.path(), AdmissionWebhooks::Enforce).await;
-    publish(&api, "guard", guard.server.local_addr()).await;
+    publish(&rt, &api, "guard", guard.server.local_addr()).await;
     let mut parts = guard.configuration("ValidatingWebhookConfiguration", "/parts", "guard", true);
     parts["webhooks"][0]["rules"] = json!([{
         "operations": ["*"], "apiGroups": ["", "apps"], "apiVersions": ["v1"],
@@ -543,7 +532,7 @@ async fn an_audited_webhook_is_asked_and_holds_nothing_back() {
     let dir = tempfile::tempdir().unwrap();
     let guard = Guard::stand().await;
     let (rt, api) = boot(dir.path(), AdmissionWebhooks::Audit).await;
-    publish(&api, "guard", guard.server.local_addr()).await;
+    publish(&rt, &api, "guard", guard.server.local_addr()).await;
     api.make(
         &[HOOKS, "/validatingwebhookconfigurations"].concat(),
         &guard.configuration("ValidatingWebhookConfiguration", "/judge", "guard", true),
@@ -837,7 +826,7 @@ async fn one_busy_caller_cannot_starve_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     let guard = Guard::stand().await;
     let (rt, api) = boot_with(dir.path(), |cfg| cfg.runtime.requests_at_once = 8).await;
-    publish(&api, "guard", guard.server.local_addr()).await;
+    publish(&rt, &api, "guard", guard.server.local_addr()).await;
     api.make(
         "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings",
         &json!({
@@ -934,7 +923,7 @@ async fn a_webhook_may_mend_an_object_before_it_is_judged() {
     let dir = tempfile::tempdir().unwrap();
     let guard = Guard::stand().await;
     let (rt, api) = boot_with(dir.path(), |cfg| cfg.controllers.enable.crd = true).await;
-    publish(&api, "guard", guard.server.local_addr()).await;
+    publish(&rt, &api, "guard", guard.server.local_addr()).await;
     api.make(
         "/apis/apiextensions.k8s.io/v1/customresourcedefinitions",
         &json!({
@@ -1100,7 +1089,7 @@ async fn a_webhook_is_asked_about_a_status_engenho_writes_itself() {
     let dir = tempfile::tempdir().unwrap();
     let guard = Guard::stand().await;
     let (rt, api) = boot(dir.path(), AdmissionWebhooks::Enforce).await;
-    publish(&api, "guard", guard.server.local_addr()).await;
+    publish(&rt, &api, "guard", guard.server.local_addr()).await;
     let mut parts = guard.configuration("ValidatingWebhookConfiguration", "/parts", "guard", true);
     parts["webhooks"][0]["rules"] = json!([{
         "operations": ["UPDATE"], "apiGroups": [""], "apiVersions": ["v1"],

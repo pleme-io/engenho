@@ -105,6 +105,7 @@ pub(crate) struct BootConfig {
     pub(crate) workload_stop: std::time::Duration,
     pub(crate) health_reasons: HealthReasons,
     pub(crate) token_holders: engenho_config::TokenHolders,
+    pub(crate) unheld_mounts: engenho_config::UnheldMounts,
     pub(crate) owner_collection: engenho_config::OwnerCollection,
     pub(crate) custom_versions: engenho_config::CustomVersions,
     pub(crate) aggregation: engenho_config::Aggregation,
@@ -138,6 +139,8 @@ pub(crate) struct BootConfig {
     pub(crate) pods_replaced_within: std::time::Duration,
     /// `runtime.token_keys_overlap_seconds`.
     pub(crate) token_keys_overlap: std::time::Duration,
+    /// `runtime.volume_walk_depth`, `_entries` and `_seconds`.
+    pub(crate) volume_limits: engenho_substrate::held::VolumeLimits,
     /// `runtime.gossip_seconds`.
     pub(crate) gossip_every: std::time::Duration,
     /// `runtime.duties_quiet_seconds`.
@@ -354,6 +357,7 @@ impl BootConfig {
             workload_stop_seconds,
             health_reasons,
             token_holders,
+            unheld_mounts,
             owner_collection,
             custom_versions,
             aggregation,
@@ -379,6 +383,9 @@ impl BootConfig {
             pods_serve_on_seconds,
             pods_replaced_within_seconds,
             token_keys_overlap_seconds,
+            volume_walk_depth,
+            volume_walk_entries,
+            volume_walk_seconds,
             gossip_seconds,
             duties_quiet_seconds,
             tls,
@@ -433,6 +440,7 @@ impl BootConfig {
             workload_stop: std::time::Duration::from_secs(u64::from(*workload_stop_seconds)),
             health_reasons: *health_reasons,
             token_holders: *token_holders,
+            unheld_mounts: *unheld_mounts,
             owner_collection: *owner_collection,
             custom_versions: *custom_versions,
             aggregation: *aggregation,
@@ -462,6 +470,14 @@ impl BootConfig {
             token_keys_overlap: std::time::Duration::from_secs(u64::from(
                 *token_keys_overlap_seconds,
             )),
+            volume_limits: engenho_substrate::held::VolumeLimits {
+                tree: engenho_substrate::held::Limits {
+                    depth: usize::try_from(*volume_walk_depth).unwrap_or(usize::MAX),
+                    entries: *volume_walk_entries,
+                    until: None,
+                },
+                time: std::time::Duration::from_secs(u64::from(*volume_walk_seconds)),
+            },
             gossip_every: std::time::Duration::from_secs(u64::from(*gossip_seconds)),
             duties_quiet: std::time::Duration::from_secs(u64::from(*duties_quiet_seconds)),
             tls: ApiserverTls::read(tls)?,

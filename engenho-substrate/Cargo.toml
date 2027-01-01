@@ -22,7 +22,7 @@ futures            = { workspace = true }
 thiserror          = { workspace = true }
 serde              = { workspace = true }
 serde_json         = { workspace = true }
-tokio              = { workspace = true, features = ["sync", "macros", "rt"] }
+tokio              = { workspace = true, features = ["sync", "macros", "rt", "time"] }
 blake3             = "1"
 
 [dev-dependencies]

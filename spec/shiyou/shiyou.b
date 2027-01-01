@@ -297,6 +297,11 @@ def promises()
         "A cordoned node takes no new pod, and the reason is the true one."
       ],
       [
+        :hands,
+        "a pod that runs goes on whatever its spec lacks by then",
+        "A daemon that starts again takes over what the runtime recorded for the pod, and then judges what the pod names. A ConfigMap that is gone holds back a container that starts, not one that runs."
+      ],
+      [
         :judgement,
         "a pod that asks for its network to be enforced does not start where it is not",
         "A node that holds no network policy says so and runs the pod. One that carries `kakoi.pleme.io/network` starts only where its network is enforced, whatever the node enforces otherwise."

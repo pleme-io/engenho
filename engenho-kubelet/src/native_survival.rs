@@ -93,6 +93,9 @@ pub(crate) struct Record {
     pub(crate) id: String,
     pub(crate) pod_uid: String,
     pub(crate) spec: String,
+    /// The image it was started from; empty in a record older than this field.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) image: String,
     pub(crate) verdict: Verdict,
     pub(crate) pid: u32,
     pub(crate) start_ticks: u64,
@@ -113,6 +116,19 @@ impl Record {
             && Projection::of(spec)
                 .digest()
                 .is_ok_and(|digest| digest == self.spec)
+    }
+
+    /// Whether it runs the image of `spec`. A record that does not name one is
+    /// asked where its program is: a closure holds its own.
+    pub(crate) fn ran_image_of(&self, spec: &ContainerSpec) -> bool {
+        if !self.image.is_empty() {
+            return self.image == spec.image;
+        }
+        crate::image_source::ImageSource::parse(&spec.image).is_ok_and(|image| {
+            image
+                .closure()
+                .is_some_and(|closure| self.program.starts_with(closure))
+        })
     }
 
     pub(crate) fn grace(&self) -> Duration {
@@ -447,6 +463,7 @@ mod tests {
             id: "ns_pod_c".into(),
             pod_uid: "u-1".into(),
             spec: Projection::of(&spec).digest().unwrap(),
+            image: String::new(),
             verdict: Verdict::default(),
             pid: 1,
             start_ticks: 1,
@@ -493,6 +510,7 @@ mod tests {
             id: "ns_pod_c".into(),
             pod_uid: "u-1".into(),
             spec: Projection::of(&spec).digest().unwrap(),
+            image: String::new(),
             verdict: Verdict {
                 uid: Some(65532),
                 ..Verdict::default()
@@ -547,6 +565,7 @@ mod tests {
             id: "self".into(),
             pod_uid: String::new(),
             spec: String::new(),
+            image: String::new(),
             verdict: Verdict::default(),
             pid,
             start_ticks: seen.start_ticks,

@@ -368,6 +368,19 @@ struct Ready {
 pub struct Prepared {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     binds: Vec<Ready>,
+    /// Given up with this value, which is once the child runs.
+    held: Option<std::sync::Arc<crate::pins::Pinned>>,
+}
+
+impl Prepared {
+    /// These binds, and the places some of them are bound from.
+    #[must_use]
+    pub(crate) fn holding(self, held: crate::pins::Pinned) -> Self {
+        Self {
+            held: Some(std::sync::Arc::new(held)),
+            ..self
+        }
+    }
 }
 
 fn c_path(path: &Path) -> Result<CString, Refusal> {
@@ -424,7 +437,10 @@ pub fn prepare(binds: &[Bind]) -> Result<Prepared, Refusal> {
             read_only: b.read_only,
         });
     }
-    Ok(Prepared { binds: ready })
+    Ok(Prepared {
+        binds: ready,
+        held: None,
+    })
 }
 
 #[cfg(target_os = "linux")]

@@ -632,6 +632,21 @@
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
           };
+          a-sub-path-stays-in-its-volume = import ./nix/tests/a-sub-path-stays-in-its-volume.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
+          a-tree-of-any-depth-ends-no-engenho = import ./nix/tests/a-tree-of-any-depth-ends-no-engenho.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
+          a-volume-is-given-and-not-what-a-link-names = import ./nix/tests/a-volume-is-given-and-not-what-a-link-names.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
           native-cgroups-vm = import ./nix/tests/native-cgroups-vm.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;

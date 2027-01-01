@@ -404,6 +404,10 @@ struct Memory {
     at: Instant,
 }
 
+/// The event of a declared object the API refused. What stood before it
+/// stays, and the objects beside it go on.
+const DECLARED_REFUSED: &str = "DeclaredObjectRefused";
+
 /// The `node-manifests` controller.
 pub struct NodeManifestsController {
     dir: PathBuf,
@@ -569,11 +573,25 @@ impl NodeManifestsController {
             if status.is_success() {
                 report.applied.push(key);
             } else {
-                report.errors.push(NodeManifestError::Apply {
+                let error = NodeManifestError::Apply {
                     key: Box::new(key),
                     status: status.as_u16(),
                     message: message_of(&answer),
-                });
+                };
+                // The object may not exist, so the event is about what the
+                // file declares.
+                self.applier
+                    .event(
+                        &token,
+                        &body,
+                        true,
+                        DECLARED_REFUSED,
+                        &format!("{file}: {error}"),
+                        "node-manifests",
+                        &crate::apply_router::now(),
+                    )
+                    .await;
+                report.errors.push(error);
             }
         }
 
@@ -864,6 +882,103 @@ mod tests {
                 None,
             )
             .await
+    }
+
+    fn login(name: &str, spec: &str) -> String {
+        [
+            "apiVersion: example.com/v1\nkind: Login\nmetadata:\n  name: ",
+            name,
+            "\nspec: ",
+            spec,
+            "\n---\n",
+        ]
+        .concat()
+    }
+
+    /// What a CRD says of its kind holds for a declared file as for anybody:
+    /// its rules, its types and its defaults. One that breaks them is refused
+    /// alone and named, the last good one stays, and the ones beside it go on.
+    #[tokio::test]
+    async fn a_declared_object_is_judged_by_its_kinds_rules_and_refused_alone() {
+        use engenho_controllers::admission::{AdmissionChain, AdmissionMode};
+        use engenho_controllers::{CrdController, CrdHandlerSpec, DynamicHandlerSink as _};
+        let (store, state, data_dir) = harness().await;
+        let crd = serde_json::json!({
+            "metadata": {"name": "logins.example.com"},
+            "spec": {
+                "group": "example.com", "scope": "Namespaced",
+                "names": {"kind": "Login", "plural": "logins", "singular": "login"},
+                "versions": [{"name": "v1", "served": true, "storage": true, "schema": {
+                    "openAPIV3Schema": {"type": "object", "properties": {"spec": {
+                        "type": "object",
+                        "properties": {
+                            "key": {"type": "string"}, "web": {"type": "string"},
+                            "tries": {"type": "integer", "default": 3}
+                        },
+                        "x-kubernetes-validations": [{
+                            "rule": "has(self.key) != has(self.web)",
+                            "message": "exactly one of key or web must be set"
+                        }]
+                    }}}
+                }}]
+            }
+        });
+        let sink = engenho_apiserver::RouterHandlerSink::new(
+            store.clone(),
+            Arc::new(AdmissionChain::new(Vec::new(), AdmissionMode::FailClosed)),
+            state.clone(),
+        );
+        for entry in CrdController::extract_entries(&crd) {
+            sink.register_crd(CrdHandlerSpec::from(&entry));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let c = NodeManifestsController::new(dir.path().to_owned(), data_dir.path(), state);
+        let read = async |name: &str| {
+            let path = ["/apis/example.com/v1/namespaces/default/logins/", name].concat();
+            c.applier.send(TOKEN, Method::GET, path, None).await
+        };
+        let write = |text: String| std::fs::write(dir.path().join("logins.yaml"), text).unwrap();
+
+        let namespace = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: default\n";
+        std::fs::write(dir.path().join("a.yaml"), namespace).unwrap();
+        write([login("a", "{key: k}"), login("b", "{web: w}")].concat());
+        let pass = c.pass(&scan_dir(dir.path()).unwrap()).await;
+        assert!(pass.clean(), "{:?}", pass.errors);
+        assert_eq!(read("a").await.1["spec"]["tries"], 3, "a default is filled");
+
+        write(
+            [
+                login("a", "{key: k, web: w}"),
+                login("both", "{key: k, web: w}"),
+                login("typed", "{key: 7}"),
+                login("b", "{web: other}"),
+            ]
+            .concat(),
+        );
+        let pass = c.pass(&scan_dir(dir.path()).unwrap()).await;
+        let said: Vec<String> = pass.errors.iter().map(ToString::to_string).collect();
+        assert_eq!(said.len(), 3, "{said:?}");
+        for (one, name) in said.iter().zip(["a", "both", "typed"]) {
+            assert!(one.contains(name), "{one}");
+        }
+        assert!(said[0].contains("exactly one of key or web"), "{}", said[0]);
+        let kept = read("a").await.1;
+        assert_eq!(kept["spec"]["key"], "k");
+        assert!(kept["spec"]["web"].is_null(), "the last good one stays");
+        assert_eq!(read("both").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            read("b").await.1["spec"]["web"],
+            "other",
+            "the others go on"
+        );
+
+        let events = store.list("", "v1", "Event", None).await;
+        let named: BTreeSet<&str> = events
+            .iter()
+            .filter(|(_, e)| e["reason"] == DECLARED_REFUSED)
+            .filter_map(|(_, e)| e["involvedObject"]["name"].as_str())
+            .collect();
+        assert_eq!(named, BTreeSet::from(["a", "both", "typed"]));
     }
 
     /// Apply, change, prune — and a broken file holds its objects.

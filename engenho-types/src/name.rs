@@ -233,9 +233,40 @@ impl fmt::Display for ResourceName {
     }
 }
 
+const ENDS_IN: &[u8; 27] = b"bcdfghjklmnpqrstvwxz2456789";
+const LONGEST_PREFIX: usize = 58;
+
+/// A name for an object that only says how its name begins
+/// (`metadata.generateName`): the prefix and five letters by chance.
+#[must_use]
+pub fn generated(prefix: &str) -> String {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let mut end = prefix.len().min(LONGEST_PREFIX);
+    while !prefix.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut chance = RandomState::new().build_hasher().finish();
+    let mut name = prefix[..end].to_string();
+    for _ in 0..5 {
+        let at = usize::try_from(chance % ENDS_IN.len() as u64).unwrap_or(0);
+        name.push(char::from(ENDS_IN[at]));
+        chance /= ENDS_IN.len() as u64;
+    }
+    name
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_generated_name_begins_as_asked_and_is_new_each_time() {
+        let names: std::collections::BTreeSet<String> =
+            (0..64).map(|_| generated("web-")).collect();
+        assert!(names.len() > 60);
+        assert!(names.iter().all(|n| n.starts_with("web-") && n.len() == 9));
+        assert_eq!(generated(&"a".repeat(80)).len(), 63);
+    }
 
     /// Every name the live daemon wrongly accepted on 2026-08-28.
     #[test]

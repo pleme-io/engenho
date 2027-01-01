@@ -229,17 +229,7 @@ impl Scene {
             }),
         )
         .await;
-        api.make(
-            "/api/v1/namespaces/default/endpoints",
-            &json!({
-                "apiVersion": "v1", "kind": "Endpoints", "metadata": { "name": "convert" },
-                "subsets": [{
-                    "addresses": [{ "ip": "127.0.0.1" }],
-                    "ports": [{ "name": "https", "port": hook.local_addr().port() }]
-                }]
-            }),
-        )
-        .await;
+        support::answers_here(&rt, "convert", hook.local_addr().port()).await;
         Self {
             rt,
             api,

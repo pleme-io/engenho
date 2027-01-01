@@ -165,6 +165,7 @@ mod fault_matrix;
 mod flux;
 pub mod gossip;
 mod health;
+mod held_values;
 #[cfg(test)]
 mod impl_census;
 mod leader_only;
@@ -174,6 +175,7 @@ mod node_lease;
 mod node_manifests;
 mod node_registration;
 mod on_duty;
+mod own_places;
 mod panics;
 pub mod publish;
 mod reach;
