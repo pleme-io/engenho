@@ -64,6 +64,7 @@ pub mod printer;
 pub mod proto_transcode;
 pub mod removal;
 pub mod resource_metrics;
+pub mod room;
 pub mod router;
 pub mod sa_token;
 pub mod scale;

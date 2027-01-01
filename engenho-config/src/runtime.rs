@@ -1037,6 +1037,26 @@ pub struct RuntimeConfig {
     /// default is upstream's 600.
     #[serde(default = "requests_at_once")]
     pub requests_at_once: u32,
+    /// How many large lists this member makes at once, whoever asks: an
+    /// administrator too. Absent: half of the cores, and never fewer than
+    /// two. Zero: as many as are asked for, where their connection is served.
+    #[serde(default)]
+    pub lists_made_at_once: Option<u32>,
+    /// How much memory finished lists may take until their readers have them,
+    /// in MiB. One user holds no more than half of it, and a quarter is kept
+    /// for administrators.
+    #[serde(default = "lists_held_mib")]
+    pub lists_held_mib: u32,
+    /// How long a list waits for its turn before its sender gets a 429.
+    #[serde(default = "list_waits_seconds")]
+    pub list_waits_seconds: u32,
+    /// A reader that took nothing of its list for so long gives way to who
+    /// waits for the room.
+    #[serde(default = "list_idle_seconds")]
+    pub list_idle_seconds: u32,
+    /// So does one that is not done after so long.
+    #[serde(default = "list_reads_seconds")]
+    pub list_reads_seconds: u32,
     #[allow(missing_docs)]
     #[serde(default)]
     pub admission_webhooks: AdmissionWebhooks,
@@ -1247,6 +1267,22 @@ const fn requests_at_once() -> u32 {
     600
 }
 
+const fn lists_held_mib() -> u32 {
+    512
+}
+
+const fn list_waits_seconds() -> u32 {
+    15
+}
+
+const fn list_idle_seconds() -> u32 {
+    10
+}
+
+const fn list_reads_seconds() -> u32 {
+    60
+}
+
 impl TieredConfig for RuntimeConfig {
     fn bare() -> Self {
         Self {
@@ -1297,6 +1333,11 @@ impl TieredConfig for RuntimeConfig {
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
             requests_at_once: requests_at_once(),
+            lists_made_at_once: None,
+            lists_held_mib: lists_held_mib(),
+            list_waits_seconds: list_waits_seconds(),
+            list_idle_seconds: list_idle_seconds(),
+            list_reads_seconds: list_reads_seconds(),
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
@@ -1416,6 +1457,11 @@ impl TieredConfig for RuntimeConfig {
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
             requests_at_once: requests_at_once(),
+            lists_made_at_once: None,
+            lists_held_mib: lists_held_mib(),
+            list_waits_seconds: list_waits_seconds(),
+            list_idle_seconds: list_idle_seconds(),
+            list_reads_seconds: list_reads_seconds(),
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
@@ -1535,6 +1581,11 @@ impl TieredConfig for RuntimeConfig {
             custom_versions: self.custom_versions,
             aggregation: self.aggregation,
             requests_at_once: self.requests_at_once,
+            lists_made_at_once: self.lists_made_at_once,
+            lists_held_mib: self.lists_held_mib,
+            list_waits_seconds: self.list_waits_seconds,
+            list_idle_seconds: self.list_idle_seconds,
+            list_reads_seconds: self.list_reads_seconds,
             admission_webhooks: self.admission_webhooks,
             admission_policies: self.admission_policies,
             namespace_limits: self.namespace_limits,
@@ -1926,6 +1977,11 @@ mod tests {
             custom_versions: CustomVersions::One,
             aggregation: Aggregation::Served,
             requests_at_once: requests_at_once(),
+            lists_made_at_once: None,
+            lists_held_mib: lists_held_mib(),
+            list_waits_seconds: list_waits_seconds(),
+            list_idle_seconds: list_idle_seconds(),
+            list_reads_seconds: list_reads_seconds(),
             admission_webhooks: AdmissionWebhooks::Enforce,
             admission_policies: AdmissionWebhooks::Enforce,
             namespace_limits: AdmissionWebhooks::Enforce,
