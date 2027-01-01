@@ -12,7 +12,7 @@ use crate::coords::{RequestInfo, RequestTarget};
 
 /// One level, as its `PriorityLevelConfiguration` says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Level {
+pub(crate) struct Level {
     pub name: String,
     pub uid: String,
     pub exempt: bool,
@@ -27,7 +27,7 @@ pub(super) struct Level {
 
 /// What becomes of a request its level has no seat for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Full {
+pub(crate) enum Full {
     Refuse,
     Wait {
         lines: usize,
