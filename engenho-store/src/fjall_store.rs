@@ -2340,31 +2340,39 @@ mod tests {
     async fn a_purge_costs_its_own_span_not_the_history_purged_before_it() {
         const HISTORY: u64 = 400_000;
         const SPAN: u64 = 1_000;
+        const TURNS: u64 = 5;
         let shallow_dir = temp_dir("purge-shallow");
         let deep_dir = temp_dir("purge-deep");
         let _ = std::fs::remove_dir_all(&shallow_dir);
         let _ = std::fs::remove_dir_all(&deep_dir);
 
         let mut shallow = FjallStore::open(&shallow_dir).unwrap();
-        append_span(&shallow, 1..=4 * SPAN);
+        append_span(&shallow, 1..=(TURNS + 2) * SPAN);
         timed_purge(&mut shallow, SPAN).await;
-        let shallow_cost = timed_purge(&mut shallow, 2 * SPAN).await;
 
         let mut deep = FjallStore::open(&deep_dir).unwrap();
-        append_span(&deep, 1..=HISTORY + 2 * SPAN);
+        append_span(&deep, 1..=HISTORY + (TURNS + 1) * SPAN);
         timed_purge(&mut deep, HISTORY).await;
-        let deep_cost = timed_purge(&mut deep, HISTORY + SPAN).await;
+
+        // In turns, and the least of each: a busy machine slows one turn of
+        // either, a cost that is there slows every turn of one.
+        let mut shallow_cost = std::time::Duration::MAX;
+        let mut deep_cost = std::time::Duration::MAX;
+        for turn in 1..=TURNS {
+            shallow_cost = shallow_cost.min(timed_purge(&mut shallow, (turn + 1) * SPAN).await);
+            deep_cost = deep_cost.min(timed_purge(&mut deep, HISTORY + turn * SPAN).await);
+        }
 
         let read = deep.try_get_log_entries(..).await.unwrap();
         assert_eq!(
             read.first().map(|e| e.log_id.index),
-            Some(HISTORY + SPAN + 1)
+            Some(HISTORY + TURNS * SPAN + 1)
         );
         assert_eq!(read.len() as u64, SPAN);
         let state = deep.get_log_state().await.unwrap();
         assert_eq!(
             state.last_purged_log_id.map(|l| l.index),
-            Some(HISTORY + SPAN)
+            Some(HISTORY + TURNS * SPAN)
         );
 
         assert!(
