@@ -100,6 +100,11 @@ def table(head, rows)
   )
 end
 
+@doc """
+section: A heading with one line under it.
+
+    section("A", "b") #=> ["## A", "", "b", ""]
+"""
 def section(title, says)
   ["## #{title}", "", says, ""]
 end
@@ -117,18 +122,36 @@ def mark(when_true, yes, no)
   end
 end
 
+@doc """
+drawn: Lines as a Mermaid picture.
+
+    drawn(["a"]) #=> ["```mermaid", "a", "```", ""]
+"""
 def drawn(lines)
   append(["```mermaid"], lines, ["```", ""])
 end
 
+@doc """
+in_words: A list as a person reads it.
+
+    in_words([:a, :b]) #=> "a, b"
+"""
 def in_words(xs)
   join(map((x) -> to_s(x), xs), ", ")
 end
 
+@doc """
+bullets: A list as bullets.
+
+    bullets(["a"]) #=> ["- a", ""]
+"""
 def bullets(xs)
   append(map((x) -> "- #{x}", xs), [""])
 end
 
+@doc """
+rings_drawn: The rings, from the innermost out.
+"""
 def rings_drawn()
   drawn(
     append(
@@ -142,6 +165,9 @@ def rings_drawn()
   )
 end
 
+@doc """
+systems_drawn: Systems that are tied and one that is not.
+"""
 def systems_drawn()
   drawn(
     [
@@ -164,6 +190,9 @@ def systems_drawn()
   )
 end
 
+@doc """
+road_drawn: The rungs still owed, with an arrow where one waits for another.
+"""
 def road_drawn()
   rung_of = (n) -> first(filter((o) -> o[:name] == n, owed))[:rung]
   steps = distinct(
@@ -192,6 +221,9 @@ def road_drawn()
   )
 end
 
+@doc """
+machine_drawn: The life of a machine.
+"""
 def machine_drawn()
   drawn(
     append(
@@ -205,6 +237,9 @@ def machine_drawn()
   )
 end
 
+@doc """
+begun: The chapter on how two systems begin.
+"""
 def begun()
   append(
     section(
@@ -224,6 +259,9 @@ def begun()
   )
 end
 
+@doc """
+top: The head of the map: its counts, its rings and its laws.
+"""
 def top()
   append(
     [
@@ -260,6 +298,9 @@ def asked(open)
   end
 end
 
+@doc """
+life_drawn: The life of a thing as its states and the ways between them.
+"""
 def life_drawn(states, start)
   drawn(
     append(
@@ -272,6 +313,9 @@ def life_drawn(states, start)
   )
 end
 
+@doc """
+meeting_drawn: How two systems meet, message by message.
+"""
 def meeting_drawn()
   drawn(
     [
@@ -293,6 +337,9 @@ def meeting_drawn()
   )
 end
 
+@doc """
+system_told: The chapter on systems: their words, what they hold, and how they are tied.
+"""
 def system_told()
   append(
     section(
@@ -527,6 +574,9 @@ def system_told()
   )
 end
 
+@doc """
+reach_drawn: What is in a system's history and what is only gossip.
+"""
 def reach_drawn()
   drawn(
     [
@@ -547,6 +597,11 @@ def reach_drawn()
   )
 end
 
+@doc """
+counted_as: How many engenhos do a duty, in words.
+
+    counted_as(:one) #=> "one"
+"""
 def counted_as(by)
   get(
     {
@@ -560,6 +615,9 @@ def counted_as(by)
   )
 end
 
+@doc """
+planned: The chapter on the plan, wave by wave.
+"""
 def planned()
   append(
     section(
@@ -592,6 +650,9 @@ def planned()
   )
 end
 
+@doc """
+environments: The chapter on environments.
+"""
 def environments()
   append(
     section(
@@ -683,6 +744,9 @@ def environments()
   )
 end
 
+@doc """
+scaling: The chapter on growing: rings, machines and where room comes from.
+"""
 def scaling()
   append(
     section(
@@ -811,6 +875,9 @@ def scaling()
   )
 end
 
+@doc """
+work: The chapter on what is owed and what is in the way.
+"""
 def work()
   append(
     begun,
@@ -846,6 +913,9 @@ def work()
   )
 end
 
+@doc """
+whole: The chapter on what is kept, the layers and the documents.
+"""
 def whole()
   append(
     section("Kept", "Each is held by a test of the same name."),
@@ -886,10 +956,16 @@ def page()
   "#{join(append(top, planned, system_told, environments, work, scaling, whole), line_break)}"
 end
 
+@doc """
+map_file: Where the map is written.
+"""
 def map_file()
   path_join(getenv("SPEC_ROOT", "."), "spec/MAP.md")
 end
 
+@doc """
+main: Writes the map from the spec.
+"""
 def main()
   write_file(map_file, page)
 end

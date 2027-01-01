@@ -154,6 +154,11 @@ def stages()
   ]
 end
 
+@doc """
+checks: The checks of the flake with these names.
+
+    checks(["a"]) #=> ["checks.x86_64-linux.a"]
+"""
 def checks(names)
   map((n) -> "checks.x86_64-linux.#{n}", names)
 end
@@ -263,10 +268,16 @@ def held(line, stage, rev, room)
   end
 end
 
+@doc """
+door_config: The settings of the door that hands out build slots.
+"""
 def door_config()
   getenv("GATE_DOOR_CONFIG", "/etc/pleme-gitops/config.yaml")
 end
 
+@doc """
+door_line: The directory where builds wait for a slot.
+"""
 def door_line()
   getenv("GATE_DOOR_LINE", "/run/pleme-host-build.lock.line")
 end
@@ -311,10 +322,16 @@ def died?(status)
   status == 255 or status < 0
 end
 
+@doc """
+ask: A builder's answer, asked again when the connection breaks.
+"""
 def ask(builder, words, tries)
   unbroken(() -> asked_once(builder, words), tries, () -> sleep(20))
 end
 
+@doc """
+asked_once: A builder's answer to one call.
+"""
 def asked_once(builder, words)
   cap = exec_capture(*reach_argv(builder, words))
   {status: status_of(cap), out: stdout_of(cap), err: stderr_of(cap)}
@@ -431,10 +448,19 @@ def held_up?(log)
   contains?(log, held_up_words)
 end
 
+@doc """
+held_up_words: What a test prints when the machine was too busy for its times to count.
+"""
 def held_up_words()
   "the machine was held up and its times say nothing"
 end
 
+@doc """
+killed?: Whether a log shows that the run was stopped from outside, which says nothing of the code.
+
+    killed?("signal: 9") #=> true
+    killed?("assertion failed") #=> false
+"""
 def killed?(log)
   any(
     (sign) -> contains?(log, sign),
@@ -463,6 +489,9 @@ def told(log)
   found[:kept]
 end
 
+@doc """
+tell: The kept lines with one more read: the ones that name a fault, and a few under each.
+"""
 def tell(acc, line)
   if breaks?(line)
     {kept: append(acc[:kept], [line]), below: below(line)}
@@ -473,6 +502,11 @@ def tell(acc, line)
   end
 end
 
+@doc """
+below: How many lines are worth keeping under one that names a fault.
+
+    below("thread panicked at a") #=> 4
+"""
 def below(line)
   if contains?(line, "FAILED")
     0
@@ -483,6 +517,12 @@ def below(line)
   end
 end
 
+@doc """
+breaks?: Whether a line names a fault.
+
+    breaks?("error: no") #=> true
+    breaks?("ok") #=> false
+"""
 def breaks?(line)
   text = trim(last(split(line, "> ")))
   starts_with?(text, "error") or
@@ -491,10 +531,18 @@ def breaks?(line)
     starts_with?(text, "test ") and contains?(text, "FAILED")
 end
 
+@doc """
+say: Prints one line.
+"""
 def say(line)
   write_stdout(unlines([line]))
 end
 
+@doc """
+log_path: Where a stage's log is written.
+
+    log_path("/l", "0123456789ab", {name: "fast"}) #=> "/l/engenho-gate-012345678-fast.log"
+"""
 def log_path(dir, rev, stage)
   path_join(dir, "engenho-gate-#{substring(rev, 0, 9)}-#{stage[:name]}.log")
 end
@@ -528,6 +576,9 @@ def room_of(builder, said)
   end
 end
 
+@doc """
+rooms_of: What each builder has free, without the ones that do not answer.
+"""
 def rooms_of(builders)
   filter(
     (r) -> r != nil,
@@ -550,10 +601,20 @@ def roomiest(rooms, needs)
   end
 end
 
+@doc """
+shortest: The shortest waiting line of the rooms.
+
+    shortest([{line: 3}, {line: 1}]) #=> 1
+"""
 def shortest(rooms)
   reduce((least, r) -> min(least, r[:line]), first(rooms)[:line], rooms)
 end
 
+@doc """
+most: The room with the most of something free.
+
+    most((r) -> r, [1, 3, 2]) #=> 3
+"""
 def most(free, rooms)
   reduce(
     fn(best, r)
@@ -575,6 +636,9 @@ def placed(stages_in, rooms)
   reduce(place_next, {places: [], rooms:}, stages_in)[:places]
 end
 
+@doc """
+place_next: The places so far with one more stage put where there is most room.
+"""
 def place_next(acc, stage)
   room = roomiest(acc[:rooms], stage[:needs])
   given = fitted(stage, room)
@@ -730,6 +794,11 @@ def until_one_stops(judge, list)
   end
 end
 
+@doc """
+next_verdict: A stage's verdict, or the earlier one when that was not a pass.
+
+    next_verdict(:fail, (_s) -> :pass, 1) #=> :fail
+"""
 def next_verdict(so_far, judge, stage)
   if so_far == :pass
     judge(stage)
@@ -753,6 +822,9 @@ def git_call(args)
   )
 end
 
+@doc """
+git: A git command's whole result.
+"""
 def git(*args)
   exec_capture("git", *git_call(args))
 end
@@ -811,6 +883,11 @@ def land(rev)
   end
 end
 
+@doc """
+exit_of: The exit code of a verdict: 0 pass, 1 fail, 2 anything that says nothing of the code.
+
+    exit_of(:blind) #=> 2
+"""
 def exit_of(verdict)
   case verdict
   when :pass
@@ -887,6 +964,9 @@ def ask_the_spec(program)
   end
 end
 
+@doc """
+usage: Prints how the gate is called, and exits 2.
+"""
 def usage()
   say("gate STAGE [REV] [BUILDER] [CORES]    REV is HEAD, BUILDER is rio,plo or others with commas between them, chosen by what each has free; CORES the most a build takes")
   map((s) -> say("  #{s[:name]}: #{s[:says]}"), stages)
@@ -911,6 +991,9 @@ def held_to(stage, cores)
   end
 end
 
+@doc """
+given: An argument by its place, or a default.
+"""
 def given(at, otherwise)
   if length(argv) > at
     argv[at]
@@ -919,6 +1002,9 @@ def given(at, otherwise)
   end
 end
 
+@doc """
+main: Runs the stages asked for, each where there is room. With `land`, main moves only when all of them pass.
+"""
 def main()
   command = given(0, "")
   asked = spec_argv(command, rest(argv))
