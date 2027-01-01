@@ -661,6 +661,11 @@
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
           };
+          a-machine-under-test-is-a-pod-of-engenho = import ./nix/tests/a-machine-under-test-is-a-pod-of-engenho.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
           cri-vm = import ./nix/tests/cri-vm.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
