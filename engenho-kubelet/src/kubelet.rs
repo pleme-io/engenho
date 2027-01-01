@@ -1263,6 +1263,11 @@ impl Kubelet {
             let Some(namespace) = key.namespace.as_deref() else {
                 continue;
             };
+            // One that is given none has nothing to renew, and nobody would
+            // remove what is written for it; one that is over reads no more.
+            if Self::has_ended(pod) || !self.mounts_a_token(namespace, pod).await {
+                continue;
+            }
             report.examined += 1;
 
             let sa_name = pod
@@ -2915,6 +2920,17 @@ impl Controller for Kubelet {
                 Ok(()) => {
                     self.let_stopped_pods_go(&bound, &mut report, &mut soonest_requeue)
                         .await;
+                    if caught_up {
+                        let local = self.local.lock().await;
+                        let here = bound
+                            .values()
+                            .map(pod_uid)
+                            .chain(local.values().map(|pod| pod.uid.as_str()))
+                            .map(str::to_owned)
+                            .collect();
+                        drop(local);
+                        self.volume_materializer.remove_all_but(&here).await;
+                    }
                 }
                 Err(e) => {
                     warn!(error = %e, "adopted containers no pod claims were not released");

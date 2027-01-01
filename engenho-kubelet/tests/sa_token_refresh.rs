@@ -24,6 +24,8 @@
 //!       erroring — the honest no-op.
 //!   (e) a pod we never STARTED is not refreshed; its start path projects
 //!       afresh, so writing for it would write files nothing has mounted.
+//!   (g) a pod that is given no token, or that is over, is not written one
+//!       later: nobody would remove it.
 //!   (f) a minting failure is survivable: the tick still succeeds and the pod
 //!       keeps running on the token it already has.
 
@@ -195,6 +197,71 @@ async fn refresh_rewrites_the_token_with_new_bytes() {
          identical bytes would expire on the original schedule"
     );
 
+    teardown(store, kubelet).await;
+}
+
+#[tokio::test]
+async fn a_pod_that_is_given_no_token_gets_none_later_either() {
+    let mut none = pod("p1", "node-A");
+    none["spec"]["automountServiceAccountToken"] = json!(false);
+    let account = json!({
+        "kind": "ServiceAccount", "apiVersion": "v1",
+        "metadata": { "name": "sa-1" }, "automountServiceAccountToken": false
+    });
+    for (what, pod, account) in [
+        ("it says so", none, None),
+        ("its account says so", pod("p1", "node-A"), Some(account)),
+    ] {
+        let store = boot_store("sa-refresh-none").await;
+        let mat = Arc::new(FakeVolumeMaterializer::new());
+        let proj = Arc::new(CountingProjector::new(Some(LIFETIME)));
+        let clock = TestClock::new();
+        let kubelet = Kubelet::new(store.clone(), Arc::new(FakeBackend::new()), "node-A")
+            .with_volume_materializer(mat.clone() as Arc<dyn VolumeMaterializer>)
+            .with_sa_projector(proj.clone() as Arc<dyn ServiceAccountProjector>)
+            .with_clock(clock.as_clock());
+        if let Some(account) = account {
+            let key = ResourceKey::namespaced("", "v1", "ServiceAccount", "default", "sa-1");
+            put(&store, key, account).await;
+        }
+        put(&store, pod_key("p1"), pod).await;
+        kubelet.tick().await.unwrap();
+        clock.advance(LIFETIME / 2);
+        kubelet.tick().await.unwrap();
+        assert_eq!(projected_token(&mat).await, None, "{what}");
+        assert_eq!(proj.calls(), 0, "{what}");
+        assert_eq!(
+            mat.told_here().await,
+            ["uid-1".to_owned()].into(),
+            "what is here is said, so that the rest is removed"
+        );
+        teardown(store, kubelet).await;
+    }
+}
+
+#[tokio::test]
+async fn a_pod_that_is_over_is_written_no_new_token() {
+    let store = boot_store("sa-refresh-over").await;
+    let mat = Arc::new(FakeVolumeMaterializer::new());
+    let proj = Arc::new(CountingProjector::new(Some(LIFETIME)));
+    let clock = TestClock::new();
+    let kubelet = Kubelet::new(store.clone(), Arc::new(FakeBackend::new()), "node-A")
+        .with_volume_materializer(mat.clone() as Arc<dyn VolumeMaterializer>)
+        .with_sa_projector(proj.clone() as Arc<dyn ServiceAccountProjector>)
+        .with_clock(clock.as_clock());
+    put(&store, pod_key("p1"), pod("p1", "node-A")).await;
+    kubelet.tick().await.unwrap();
+    let given = proj.calls();
+    assert_eq!(given, 1, "control: it was given one");
+    let mut over = store.get(&pod_key("p1")).await.expect("the pod");
+    over["status"] = json!({
+        "phase": "Succeeded",
+        "containerStatuses": [{ "name": "main", "state": { "terminated": { "exitCode": 0 } } }]
+    });
+    put(&store, pod_key("p1"), over).await;
+    clock.advance(LIFETIME / 2);
+    kubelet.tick().await.unwrap();
+    assert_eq!(proj.calls(), given);
     teardown(store, kubelet).await;
 }
 

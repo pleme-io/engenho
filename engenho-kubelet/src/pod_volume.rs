@@ -812,6 +812,11 @@ pub trait VolumeMaterializer: Send + Sync {
     /// went before a container of it started has nobody else to say so.
     async fn unpublish_all_but(&self, _here: &std::collections::BTreeSet<String>) {}
 
+    /// Remove what was written for a pod whose uid is not in `here`: nobody is
+    /// left who owes its removal. Required, for what `remove_materialized` is
+    /// required for.
+    async fn remove_all_but(&self, here: &std::collections::BTreeSet<String>);
+
     /// Idempotently remove the named volume backing the emptyDir `volume` of
     /// pod `<namespace>/<pod>` — the pod-delete counterpart of
     /// [`ensure_empty_dir`](VolumeMaterializer::ensure_empty_dir). emptyDir is
@@ -2192,7 +2197,11 @@ impl PodmanVolumeMaterializer {
 
     fn pod_dir(&self, name: &str) -> std::io::Result<Held> {
         std::fs::create_dir_all(&self.data_root)?;
-        Held::root(&self.data_root)?.below(name)
+        let root = Held::root(&self.data_root)?;
+        // Its names are of pods, and what is below is their credentials:
+        // whoever is not told the name does not find it.
+        root.open_to(0o711)?;
+        root.below(name)
     }
 
     /// Remove `<data_root>/<pod>/<volume>`, and the pod's directory with its
@@ -2586,6 +2595,40 @@ impl VolumeMaterializer for PodmanVolumeMaterializer {
     async fn remove_materialized(&self, dir: &MaterializedDir) -> Result<(), VolumeResolveError> {
         self.remove_dir_of_a_pod(dir.path()).await
     }
+
+    async fn remove_all_but(&self, here: &std::collections::BTreeSet<String>) {
+        // Listed before anything else is written here, so that what is removed
+        // beside the next pass is never a pod that came since.
+        let left: Vec<String> = std::fs::read_dir(&self.data_root)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|dir| uid_of_pod_dir(dir).is_some_and(|uid| !here.contains(uid)))
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+        let (root, limits, many) = (self.data_root.clone(), self.limits, left.len());
+        let remove = move || {
+            let mut kept = None;
+            for dir in &left {
+                let removed =
+                    Held::root(&root).and_then(|root| root.remove(dir, &limits.only_time()));
+                if let Err(why) = removed {
+                    kept.get_or_insert(format!("{dir}: {why}"));
+                }
+            }
+            kept.map_or(Ok(()), |why| Err(VolumeResolveError::Materialize(why)))
+        };
+        match self.removals.run("", "all-but", remove).await {
+            None => {}
+            Some(Ok(Ok(()))) => tracing::info!(many, "removed what was left of pods that are gone"),
+            Some(Ok(Err(why))) => {
+                tracing::debug!(%why, "what is left of a pod that is gone stays for now");
+            }
+            Some(Err(why)) => tracing::debug!(%why, "what is left of pods that are gone stays"),
+        }
+    }
 }
 
 /// The per-pod-incarnation directory name every materializer lays a pod's
@@ -2594,6 +2637,17 @@ impl VolumeMaterializer for PodmanVolumeMaterializer {
 #[must_use]
 pub fn pod_dir_name(namespace: &str, pod: &str, pod_uid: &str) -> String {
     format!("{namespace}_{pod}_{pod_uid}")
+}
+
+/// The uid in a name [`pod_dir_name`] gave. No namespace and no pod has a `_`
+/// in its name, so a directory of any other name is not one.
+fn uid_of_pod_dir(dir: &str) -> Option<&str> {
+    let mut parts = dir.splitn(3, '_');
+    let named = |part: Option<&str>| part.is_some_and(|part| !part.is_empty());
+    (named(parts.next()) && named(parts.next()))
+        .then(|| parts.next())
+        .flatten()
+        .filter(|uid| !uid.is_empty())
 }
 
 fn adopt_legacy_dir(legacy: &Path, dir: &Path) -> Result<(), VolumeResolveError> {
@@ -2664,6 +2718,8 @@ struct FakeMatState {
     /// Materialized directories the materializer was asked to remove
     /// (delete path).
     removed_materialized: Vec<PathBuf>,
+    /// The uids it was last told are here.
+    here: std::collections::BTreeSet<String>,
 }
 
 impl FakeVolumeMaterializer {
@@ -2695,6 +2751,11 @@ impl FakeVolumeMaterializer {
     /// projected / `ServiceAccount` files.
     pub async fn removed_materialized(&self) -> Vec<PathBuf> {
         self.inner.lock().await.removed_materialized.clone()
+    }
+
+    /// The uids of the pods that were last said to be here.
+    pub async fn told_here(&self) -> std::collections::BTreeSet<String> {
+        self.inner.lock().await.here.clone()
     }
 }
 
@@ -2755,6 +2816,10 @@ impl VolumeMaterializer for FakeVolumeMaterializer {
             .removed_materialized
             .push(dir.path().to_path_buf());
         Ok(())
+    }
+
+    async fn remove_all_but(&self, here: &std::collections::BTreeSet<String>) {
+        self.inner.lock().await.here.clone_from(here);
     }
 }
 
@@ -4089,6 +4154,41 @@ mod teardown_tests {
         m.remove_materialized(&cfg)
             .await
             .expect("removing what is already gone is success");
+    }
+
+    #[tokio::test]
+    async fn what_is_left_of_pods_that_are_gone_is_removed_and_nothing_else() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("tempdir");
+        let m = PodmanVolumeMaterializer::new().with_data_root(root.path());
+        let files: BTreeMap<String, Vec<u8>> = [("token".to_string(), b"s3cret".to_vec())].into();
+        for (pod, uid) in [("gone", "u1"), ("here", "u2"), ("gone", "u3")] {
+            m.materialize_files("ns", pod, uid, "kube-api-access", &files)
+                .await
+                .expect("written");
+        }
+        for of_no_pod in ["ns_before-uids", "ns_p_", "lost+found"] {
+            std::fs::create_dir(root.path().join(of_no_pod)).expect("made");
+        }
+        m.remove_all_but(&["u2".to_owned()].into()).await;
+        let mut left: Vec<_> = std::fs::read_dir(root.path())
+            .expect("listed")
+            .map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .into_string()
+                    .expect("text")
+            })
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["lost+found", "ns_before-uids", "ns_here_u2", "ns_p_"]
+        );
+        let token = root.path().join("ns_here_u2/kube-api-access/token");
+        assert_eq!(std::fs::read(token).expect("kept"), b"s3cret");
+        let mode = std::fs::metadata(root.path()).expect("there").permissions();
+        assert_eq!(mode.mode() & 0o777, 0o711, "nobody else lists the pods");
     }
 
     #[tokio::test]
