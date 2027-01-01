@@ -35,8 +35,7 @@ const SMALL: &str = "/api/v1/namespaces/default/configmaps/small";
 
 const ADMIN: &str = "engenho-admin|system:masters,system:authenticated";
 const NODE: &str = "system:node:n|system:nodes,system:authenticated";
-const ELECTED: &str =
-    "system:serviceaccount:shop:web|system:serviceaccounts,system:authenticated";
+const ELECTED: &str = "system:serviceaccount:shop:web|system:serviceaccounts,system:authenticated";
 const OTHER: &str = "somebody|system:authenticated";
 
 struct Named;
@@ -98,9 +97,9 @@ fn serves_for_the_test_beside_it() {
             ));
         }
         let state = RouterState::new(kinds)
-            .with_authenticator(Arc::new(ChainAuthenticator::from_stages(vec![
-                Box::new(Named),
-            ])))
+            .with_authenticator(Arc::new(ChainAuthenticator::from_stages(vec![Box::new(
+                Named,
+            )])))
             .with_fairness(Arc::new(Fairness::new(store.clone(), 600)))
             .with_list_limits(ListLimits {
                 made_at_once: setting("ROOM_MADE_AT_ONCE", 2) as u32,
@@ -153,7 +152,10 @@ impl Served {
             .find_map(|line| line.ok()?.strip_prefix("SERVES ").map(str::to_owned))
             .expect("the server says where it is");
         std::thread::spawn(move || said.for_each(drop));
-        let pem = load_or_generate_ca(dir.path()).unwrap().cert_pem().to_string();
+        let pem = load_or_generate_ca(dir.path())
+            .unwrap()
+            .cert_pem()
+            .to_string();
         Self {
             child,
             base: ["https://127.0.0.1:", &port].concat(),
@@ -218,7 +220,11 @@ async fn fill(served: &Served, objects: usize) {
     post([base, "/api/v1/nodes"].concat(), node).await;
     let small = json!({"apiVersion": "v1", "kind": "ConfigMap",
         "metadata": {"name": "small", "namespace": "default"}, "data": {"k": "v"}});
-    post([base, "/api/v1/namespaces/default/configmaps"].concat(), small).await;
+    post(
+        [base, "/api/v1/namespaces/default/configmaps"].concat(),
+        small,
+    )
+    .await;
 }
 
 #[derive(Default, Clone, Debug)]
@@ -231,7 +237,11 @@ impl Seen {
     fn say(&mut self, what: &str) -> Duration {
         self.took.sort_unstable();
         let worst = self.took.last().copied().unwrap_or_default();
-        let median = self.took.get(self.took.len() / 2).copied().unwrap_or_default();
+        let median = self
+            .took
+            .get(self.took.len() / 2)
+            .copied()
+            .unwrap_or_default();
         println!(
             "{what:<20} {:>6} asked {:>5} failed  median {median:>10.1?}  worst {worst:>10.1?}",
             self.took.len(),
@@ -252,12 +262,42 @@ struct Probe {
 const RENEWED: &str = r#"{"spec":{"leaseDurationSeconds":40}}"#;
 const READY: &str = r#"{"status":{"conditions":[{"type":"Ready","status":"True"}]}}"#;
 const PROBES: [Probe; 6] = [
-    Probe { what: "readyz", who: NODE, path: "/readyz", merge: None },
-    Probe { what: "livez", who: NODE, path: "/livez", merge: None },
-    Probe { what: "node lease", who: NODE, path: NODE_LEASE, merge: Some(RENEWED) },
-    Probe { what: "node status", who: NODE, path: STATUS, merge: Some(READY) },
-    Probe { what: "leader lease", who: ELECTED, path: LEADER, merge: Some(RENEWED) },
-    Probe { what: "small get", who: OTHER, path: SMALL, merge: None },
+    Probe {
+        what: "readyz",
+        who: NODE,
+        path: "/readyz",
+        merge: None,
+    },
+    Probe {
+        what: "livez",
+        who: NODE,
+        path: "/livez",
+        merge: None,
+    },
+    Probe {
+        what: "node lease",
+        who: NODE,
+        path: NODE_LEASE,
+        merge: Some(RENEWED),
+    },
+    Probe {
+        what: "node status",
+        who: NODE,
+        path: STATUS,
+        merge: Some(READY),
+    },
+    Probe {
+        what: "leader lease",
+        who: ELECTED,
+        path: LEADER,
+        merge: Some(RENEWED),
+    },
+    Probe {
+        what: "small get",
+        who: OTHER,
+        path: SMALL,
+        merge: None,
+    },
 ];
 
 /// Ask every fifty milliseconds until told to stop, whether or not the last
@@ -330,7 +370,11 @@ fn a_node_keeps_its_room_while_an_administrator_asks_for_everything() {
         assert_eq!(seen.failed, 0, "{}", probe.what);
     }
 
-    let query = if metadata { "?labelSelector=workspace%3Drepos" } else { "" };
+    let query = if metadata {
+        "?labelSelector=workspace%3Drepos"
+    } else {
+        ""
+    };
     let url = [&served.base, TEMPLATES, query].concat();
     let (bytes, turned_away, wrong) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let peak = AtomicU64::new(quiet);

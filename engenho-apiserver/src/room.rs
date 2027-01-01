@@ -78,7 +78,8 @@ pub struct ListLimits {
     pub waits: Duration,
     /// A reader that has taken nothing for so long gives way to who waits.
     pub idle: Duration,
-    /// A reader that is not done after so long does too.
+    /// A reader that is not done after so long does too. One that has not
+    /// taken a single piece in so long is let go in any case.
     pub reads: Duration,
 }
 
@@ -331,7 +332,8 @@ struct Reading {
 }
 
 /// A piece of an answer on its way to one reader. The next is cut when it has
-/// gone.
+/// been let go of, so an answer longer than [`SHORT`] is read frame by frame and
+/// cannot be collected.
 struct Piece {
     bytes: Vec<u8>,
     _under_way: Option<OwnedSemaphorePermit>,
@@ -396,7 +398,11 @@ impl ListRoom {
     /// administrators. Who holds nothing may have one that is larger.
     fn take(self: &Arc<Self>, payer: &Payer, bytes: u64) -> Option<Held> {
         let all = u64::from(self.limits.held_mib) * 1024 * 1024;
-        let most = if payer.administrator { all } else { all / 4 * 3 };
+        let most = if payer.administrator {
+            all
+        } else {
+            all / 4 * 3
+        };
         let mut books = open(&self.books);
         let own = books.by.get(&payer.user).copied().unwrap_or(0);
         let fits = books.held + bytes <= most && own + bytes <= all / 2;
@@ -533,8 +539,16 @@ impl ListRoom {
         let mut flow = DefaultHasher::new();
         payer.user.hash(&mut flow);
         let (lines, level) = (
-            if elsewhere { &self.lines_elsewhere } else { &self.lines },
-            if payer.administrator { ADMINISTRATORS } else { EVERYONE },
+            if elsewhere {
+                &self.lines_elsewhere
+            } else {
+                &self.lines
+            },
+            if payer.administrator {
+                ADMINISTRATORS
+            } else {
+                EVERYONE
+            },
         );
         let Ok(seat) = lines.seat(level, flow.finish(), self.limits.waits).await else {
             return Err(turned_away(&payer, &scope, "turns"));
@@ -573,7 +587,12 @@ impl ListRoom {
     /// Say `answer` to one who asked.
     pub(crate) fn tell(self: &Arc<Self>, answer: &Arc<Answer>) -> Response {
         let length = HeaderValue::from(answer.made.body.len());
-        let mut response = Response::new(Body::from_stream(self.read(answer)));
+        let body = &answer.made.body;
+        let mut response = Response::new(if body.len() as u64 <= SHORT {
+            Body::from(body.clone())
+        } else {
+            Body::from_stream(self.read(answer))
+        });
         *response.status_mut() = answer.made.status;
         *response.headers_mut() = answer.made.headers.clone();
         response.headers_mut().insert(CONTENT_LENGTH, length);
@@ -603,22 +622,31 @@ impl ListRoom {
             under_way: Arc::new(Semaphore::new(1)),
             at: 0,
         };
-        futures::stream::try_unfold(reading, |mut reading| async move {
+        let length = answer.made.body.len();
+        let most = if length as u64 <= SHORT {
+            length
+        } else {
+            PIECE
+        };
+        futures::stream::try_unfold(reading, move |mut reading| async move {
+            if reading.at == length {
+                return Ok(None);
+            }
             if reading.at > 0 {
                 tokio::task::yield_now().await;
             }
             // A connection takes what it is given long before it can send it.
-            let under_way = reading.under_way.clone().acquire_owned().await;
+            let gone = reading.under_way.clone().acquire_owned();
+            let Ok(under_way) = tokio::time::timeout(reading.room.limits.reads, gone).await else {
+                return Err(TooSlow);
+            };
             let piece = match open(&reading.reader.answer).as_ref() {
                 None => return Err(TooSlow),
                 Some(answer) => {
                     let left = &answer.made.body[reading.at..];
-                    left[..left.len().min(PIECE)].to_vec()
+                    left[..left.len().min(most)].to_vec()
                 }
             };
-            if piece.is_empty() {
-                return Ok(None);
-            }
             *open(&reading.reader.took) = Instant::now();
             reading.at += piece.len();
             let piece = Bytes::from_owner(Piece {
