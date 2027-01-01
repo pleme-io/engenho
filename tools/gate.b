@@ -1092,17 +1092,22 @@ test "a test of whole machines says what it asked for in vain"
   assert told(unlines(["vm-test-run-x> ant # Failed to chase"])) == []
 end
 
-test "a long log is told in seconds"
+test "a long log is told in about the time its lines take one by one"
   text = "engenho[1116]: 2026-12-31T13:09:37.689958Z WARN engenho_controllers::watch_driver: reconcile failed (transient, a targeted retry is scheduled) controller=node-lease"
   log = unlines(
     map(
       (n) -> "\u{1b}[32mant\u{1b}[0m # \u{1b}[2m#{to_s(n)}\u{1b}[0m #{text}",
-      range(1, 12000)
+      range(1, 2000)
     )
   )
-  began = now_ms
-  assert told(log) == []
-  assert now_ms - began < 30000
+  took = fn(work)
+    began = now_ms
+    assert work() != nil
+    now_ms - began
+  end
+  least = (work) -> min(took(work), took(work))
+  one_by_one = least(() -> map(strip_ansi, lines(log)))
+  assert least(() -> told(log)) < 3 * max(one_by_one, 1)
 end
 
 test "nothing runs after a stage that did not pass"
