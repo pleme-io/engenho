@@ -22,6 +22,8 @@
 //!   B6 restartPolicy:Never never restarts and never backs off
 //!   B7 the reset RE-INITIALISES the penalty: a forgiven container's next
 //!      short crash owes 10s again, not the cap its restart count would say
+//!   B9 an init container that keeps failing is paced by the same curve, and
+//!      the pod says so while it is Pending
 //!   B8 a pod being deleted is neither restarted nor held in backoff, and a
 //!      pod that is already being deleted is never started
 
@@ -64,6 +66,29 @@ async fn put_pod(store: &StoreMesh, name: &str, restart_policy: &str) {
         "spec": {
             "nodeName": "node-A",
             "restartPolicy": restart_policy,
+            "containers": [ { "name": "app", "image": "busybox" } ]
+        }
+    });
+    store
+        .propose(ResourceCommand::Put {
+            key: pod_key(name),
+            value,
+            expected: None,
+            reason: Reason::Operator,
+        })
+        .await
+        .unwrap();
+}
+
+async fn put_pod_that_starts_with(store: &StoreMesh, name: &str, init: Value) {
+    let value = json!({
+        "kind": "Pod",
+        "apiVersion": "v1",
+        "metadata": { "name": name },
+        "spec": {
+            "nodeName": "node-A",
+            "restartPolicy": "Always",
+            "initContainers": [ init ],
             "containers": [ { "name": "app", "image": "busybox" } ]
         }
     });
@@ -169,6 +194,77 @@ async fn b1_b2_b3_the_first_restart_is_immediate_and_the_second_is_held() {
         3,
         "restarted once the 10s delay elapsed"
     );
+
+    drop(kubelet);
+    Arc::try_unwrap(store)
+        .ok()
+        .unwrap()
+        .terminate()
+        .await
+        .unwrap();
+}
+
+/// Measured in a machine under test: an init container whose program fails at
+/// once was started 2138 times in 18 minutes.
+#[tokio::test]
+async fn b9_an_init_container_that_keeps_failing_is_paced_like_any_other() {
+    let store = boot_store("backoff-init").await;
+    let backend = Arc::new(FakeBackend::new());
+    let clock = TestClock::new();
+    let kubelet =
+        Kubelet::new(store.clone(), backend.clone(), "node-A").with_clock(clock.as_clock());
+    put_pod_that_starts_with(
+        &store,
+        "crasher",
+        json!({ "name": "setup", "image": "busybox" }),
+    )
+    .await;
+
+    kubelet.tick().await.unwrap();
+    crash_and_tick(&backend, &kubelet).await;
+    assert_eq!(
+        starts(&backend.events().await),
+        2,
+        "the first restart is immediate"
+    );
+
+    for (owed, begun) in [(10, 2), (20, 3), (40, 4)] {
+        crash_and_tick(&backend, &kubelet).await;
+        let held = pod(&store, "crasher").await;
+        let setup = &held["status"]["initContainerStatuses"][0];
+        assert_eq!(phase(&held).as_deref(), Some("Pending"), "{held}");
+        assert_eq!(
+            setup["state"]["waiting"]["reason"], "CrashLoopBackOff",
+            "{held}"
+        );
+        assert_eq!(setup["restartCount"], begun - 1, "{held}");
+
+        clock.advance(Duration::from_secs(owed - 1));
+        kubelet.tick().await.unwrap();
+        assert_eq!(
+            starts(&backend.events().await),
+            begun,
+            "held for {owed}s and not less"
+        );
+        assert_eq!(
+            pod(&store, "crasher").await["status"],
+            held["status"],
+            "a hold writes nothing while it lasts"
+        );
+        clock.advance(Duration::from_secs(1));
+        kubelet.tick().await.unwrap();
+        assert_eq!(
+            starts(&backend.events().await),
+            begun + 1,
+            "started again once {owed}s are over"
+        );
+    }
+
+    let id = live_id(&backend).await;
+    backend.set_exit(&id, 0).await;
+    kubelet.tick().await.unwrap();
+    let done = pod(&store, "crasher").await;
+    assert_eq!(phase(&done).as_deref(), Some("Running"), "{done}");
 
     drop(kubelet);
     Arc::try_unwrap(store)

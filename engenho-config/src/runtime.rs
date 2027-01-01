@@ -1077,6 +1077,15 @@ pub struct RuntimeConfig {
     #[allow(missing_docs)]
     #[serde(default)]
     pub native_accounts: NativeAccounts,
+    /// The ids of this machine that stand for those of the pods with
+    /// `hostUsers: false`, as `first-last` and none of
+    /// [`native_accounts`](Self::native_accounts). Unset, the default: such a
+    /// pod runs with the machine's users, and an event says so.
+    #[serde(default)]
+    pub native_users: Option<NativeAccounts>,
+    /// How many of them each namespace gets.
+    #[serde(default = "native_users_each")]
+    pub native_users_each: u32,
     /// How often a machine looks whether its `Node` still says where it is
     /// reached, and says it again where it does not. Zero: only until it was
     /// said once.
@@ -1305,6 +1314,8 @@ impl TieredConfig for RuntimeConfig {
             native_pod_address: NativePodAddress::Auto,
             native_seatbelt: NativeSeatbelt::Off,
             native_accounts: NativeAccounts::default(),
+            native_users: None,
+            native_users_each: native_users_each(),
             node_said_again_seconds: node_said_again_seconds(),
             podman_binary: None,
             host_path_allowlist: Vec::new(),
@@ -1423,6 +1434,8 @@ impl TieredConfig for RuntimeConfig {
             native_pod_address: NativePodAddress::Auto,
             native_seatbelt: NativeSeatbelt::Off,
             native_accounts: NativeAccounts::default(),
+            native_users: None,
+            native_users_each: native_users_each(),
             node_said_again_seconds: node_said_again_seconds(),
             podman_binary: None,
             host_path_allowlist: Vec::new(),
@@ -1541,6 +1554,8 @@ impl TieredConfig for RuntimeConfig {
             native_pod_address: self.native_pod_address,
             native_seatbelt: self.native_seatbelt,
             native_accounts: self.native_accounts,
+            native_users: self.native_users.or(base.native_users),
+            native_users_each: self.native_users_each,
             node_said_again_seconds: self.node_said_again_seconds,
             // No "unset" sentinel on an enum whose safe arm is also a
             // meaningful value, so the overlay's value wins — same rule as
@@ -1931,6 +1946,8 @@ mod tests {
             native_pod_address: NativePodAddress::Auto,
             native_seatbelt: NativeSeatbelt::Off,
             native_accounts: NativeAccounts::default(),
+            native_users: None,
+            native_users_each: native_users_each(),
             node_said_again_seconds: node_said_again_seconds(),
             podman_binary: None,
             host_path_allowlist: Vec::new(),
@@ -2947,10 +2964,31 @@ mod native_seatbelt_tests {
     }
 }
 
+const fn native_users_each() -> u32 {
+    65_536
+}
+
 #[cfg(test)]
 mod native_accounts_tests {
     use super::{NativeAccounts, NotAccounts};
     use crate::EngenhoConfig;
+
+    #[test]
+    fn no_pod_gets_users_of_its_own_until_a_machine_names_some() {
+        let usual = EngenhoConfig::from_yaml_with_defaults("{}\n").unwrap();
+        assert_eq!(usual.runtime.native_users, None);
+        assert_eq!(usual.runtime.native_users_each, 65_536);
+        let given = EngenhoConfig::from_yaml_with_defaults(
+            "runtime:\n  native_users: 1000000-1655359\n  native_users_each: 1000\n",
+        )
+        .unwrap()
+        .runtime;
+        assert_eq!(
+            given.native_users.map(NativeAccounts::first),
+            Some(1_000_000)
+        );
+        assert_eq!(given.native_users_each, 1000);
+    }
 
     #[test]
     fn a_range_of_accounts_is_read_and_one_that_no_machine_can_give_is_refused() {

@@ -276,15 +276,19 @@ pub fn conflist(range: Cidr) -> String {
     .to_string()
 }
 
-/// Where another node is, when it is a node whose pods can be routed to.
-fn way_to(node: &Value) -> Option<(Cidr, Ipv4Addr)> {
-    let at = node
-        .pointer("/status/addresses")?
+/// The address a node says it is at.
+#[must_use]
+pub fn address_of(node: &Value) -> Option<Ipv4Addr> {
+    node.pointer("/status/addresses")?
         .as_array()?
         .iter()
         .filter(|address| address["type"] == "InternalIP")
-        .find_map(|address| address["address"].as_str()?.parse::<Ipv4Addr>().ok())
-        .filter(|at| !at.is_loopback())?;
+        .find_map(|address| address["address"].as_str()?.parse().ok())
+}
+
+/// Where another node is, when it is a node whose pods can be routed to.
+fn way_to(node: &Value) -> Option<(Cidr, Ipv4Addr)> {
+    let at = address_of(node).filter(|at| !at.is_loopback())?;
     Some((range_of(node)?, at))
 }
 

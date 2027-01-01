@@ -363,6 +363,19 @@ in
         `10000-59999` holds. Set it before the first pod: a pod that starts
         after a change has another account than the one that owns its files.
       '';
+      nativeUsers = optional (types.strMatching "[0-9]+-[0-9]+") ''
+        The ids of this machine that stand for those of the pods with
+        `hostUsers: false`, as `first-last`: such a pod may be root without a
+        grant, and its root is nobody outside. Unset (engenho's default): it
+        runs with the machine's users, and an event says so. None of them may
+        be one of `nativeAccounts`. `1000000-1655359` has room for ten
+        namespaces. Two of them may share a place, and the more room the less
+        likely it is. Set it before the first such pod: files keep their owner.
+      '';
+      nativeUsersEach = optional (types.ints.between 1000 16777216) ''
+        How many of `nativeUsers` each namespace gets. engenho's default is
+        `65536`.
+      '';
       nodeSaidAgainSeconds = optional types.ints.unsigned ''
         How often a machine looks whether its `Node` still says where it is
         reached, and says it again where it does not. engenho's default is
@@ -1130,6 +1143,8 @@ in
         native_pod_address = cfg.runtime.nativePodAddress;
         native_seatbelt = cfg.runtime.nativeSeatbelt;
         native_accounts = cfg.runtime.nativeAccounts;
+        native_users = cfg.runtime.nativeUsers;
+        native_users_each = cfg.runtime.nativeUsersEach;
         node_said_again_seconds = cfg.runtime.nodeSaidAgainSeconds;
         host_path_allowlist = cfg.runtime.hostPathAllowlist;
         node_manifests_dir = cfg.runtime.nodeManifestsDir;

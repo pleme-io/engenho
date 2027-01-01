@@ -64,7 +64,9 @@ A `runAsUser` at pod level now reaches its containers, as Kubernetes specifies. 
 | `runAsUser` from 1000 up | **kept as declared.** A pod's own declaration is honoured, since a volume's owner may rest on it. Two pods that name one uid share that identity: each can read the other's files and see its processes. Landlock stops signals between them, and the filter stops `ptrace` | kept |
 | `runAsUser` from 1 to 999 | kept, with a warning that it shares that account with any host service running as it | kept |
 | `runAsUser` or `runAsGroup` in `runtime.native_accounts` (100000 to 165535) | refused, unless it is its own namespace's account, since the range belongs to the namespaces that hash to it | kept |
-| `fsGroup`, `supplementalGroups`, `procMount` other than `Default`, `appArmorProfile`, `seLinuxOptions`, `shareProcessNamespace`, `hostUsers: false` | runs, and a `ConfinementNotEnforced` event names each, since this node does not apply it | the same |
+| `hostUsers: false`, where `runtime.native_users` names ids for it | runs with users of its own: `runAsUser: 0` needs no grant, and that root is an unprivileged id outside, the same for every pod of the namespace. It stays enclosed, with no capability. `fsGroup` and what the pod is given are its own; a volume that is kept needs `fsGroup` | the grant wins: it has the machine's users |
+| `hostUsers: false` on any other machine | runs with the machine's users, and a `ConfinementNotEnforced` event says so. This is the default | the same |
+| `fsGroup`, `supplementalGroups`, `procMount` other than `Default`, `appArmorProfile`, `seLinuxOptions`, `shareProcessNamespace` | runs, and a `ConfinementNotEnforced` event names each, since this node does not apply it | the same |
 
 `readOnlyRootFilesystem` and `capabilities.drop` hold for every enclosed pod by what the enclosure is. On a grant, a warning says they are not applied.
 

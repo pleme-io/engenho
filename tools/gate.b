@@ -24,6 +24,7 @@ def stages()
       builds: checks(
         %w[
           typed-config
+          a-spec-edit-rebuilds-no-daemon
           spec
           gen-confirm
           flake-surface
@@ -39,8 +40,16 @@ def stages()
       lands: true,
       jobs: 6,
       cores: 8,
-      builds: ["packages.x86_64-linux.default"],
-      says: "the daemon, crate by crate; every error of every crate in one run"
+      builds: map(
+        (n) -> "packages.x86_64-linux.#{n}",
+        %w[
+          default
+          engenho-environment
+          engenho-mcp
+          engenho-cluster-config-render
+        ]
+      ),
+      says: "every program that ships, crate by crate; every error of every crate in one run"
     },
     {
       name: "tests",
@@ -66,10 +75,12 @@ def stages()
       builds: checks(
         %w[
           a-pod-has-a-network-of-its-own-beside-others
+          a-pod-with-users-of-its-own-is-root-inside-and-nobody-outside
           a-plugin-of-the-machine-links-a-pod-beside-others
           what-a-network-policy-forbids-does-not-pass-beside-others
           a-second-environment-on-one-host-meets-nothing-of-the-first
           an-airgap-is-off-until-it-is-asked-for-and-then-closed-before-anything-starts
+          nothing-starts-behind-an-airgap-until-the-closing-is-proven
         ]
       ),
       says: "whole systems on the kernel of the builder"
@@ -84,6 +95,9 @@ def stages()
           native-delegation
           a-disk-the-host-unmounts-is-free
           native-cgroups-vm
+          a-sub-path-stays-in-its-volume
+          a-tree-of-any-depth-ends-no-engenho
+          a-volume-is-given-and-not-what-a-link-names
           a-service-finishes-before-engenho-ends
           native-outlive-vm
           two-versions-of-engenho-share-one-system-while-it-is-upgraded

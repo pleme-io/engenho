@@ -122,6 +122,7 @@ pub(crate) struct BootConfig {
     pub(crate) native_pod_address: engenho_config::NativePodAddress,
     pub(crate) native_seatbelt: engenho_config::NativeSeatbelt,
     pub(crate) native_accounts: engenho_config::NativeAccounts,
+    pub(crate) native_users: engenho_kubelet::kakoi::UsersToGive,
     pub(crate) node_said_again: std::time::Duration,
     /// `runtime.podman_binary`, read with `kubelet_backend`.
     pub(crate) podman_binary: Option<String>,
@@ -220,6 +221,17 @@ impl BootConfig {
         };
         self.membership.shared()?;
         crate::membership::advertised(bind, &self.advertise_address).map(|at| at.ip())
+    }
+
+    /// Where this machine is when its Node says only the loopback.
+    pub(crate) fn machine_at(&self) -> engenho_kubelet::kubelet::MachineAt {
+        let own = self.pods.native == engenho_config::NativePods::Own && !self.pods.by_plugins;
+        engenho_kubelet::kubelet::MachineAt {
+            told: self
+                .member_ip()
+                .or_else(|| crate::runtime::advertised_ip(&self.advertise_address)),
+            from_pods: own.then_some(engenho_kubelet::pod_link::HOST_END.into()),
+        }
     }
 
     /// What a native pod says its address is. It shares the network of its
@@ -374,6 +386,8 @@ impl BootConfig {
             native_pod_address,
             native_seatbelt,
             native_accounts,
+            native_users,
+            native_users_each,
             node_said_again_seconds,
             podman_binary,
             host_path_allowlist,
@@ -457,6 +471,10 @@ impl BootConfig {
             native_pod_address: *native_pod_address,
             native_seatbelt: *native_seatbelt,
             native_accounts: *native_accounts,
+            native_users: engenho_kubelet::kakoi::UsersToGive {
+                of: *native_users,
+                each: *native_users_each,
+            },
             node_said_again: std::time::Duration::from_secs(u64::from(*node_said_again_seconds)),
             podman_binary: podman_binary.clone(),
             host_path_allowlist: host_path_allowlist.clone(),

@@ -6,6 +6,7 @@ engenho's spec held against engenho's code, both ways. `blue run spec/check.b` s
 
 use("jisho", [:keys])
 use("junjo", [:sort])
+use("moji", [:trim])
 use("retsu", %i[first flat_map index_of is_empty last size])
 use("ronri", [:any])
 
@@ -133,6 +134,31 @@ nix_test: the test a file of `nix/tests` holds, which is its own name as a sente
 """
 def nix_test(path)
   replace(replace(last(split(path, "/")), ".nix", ""), "-", " ")
+end
+
+@doc """
+unrun: the tests of `nix/tests` that no stage of the gate runs, which are green because nobody asked them.
+
+    unrun(["a/shuts.nix"], "shuts = import ./nix/tests/shuts.nix {", "other") #=> ["test shuts.nix is run by no stage of the gate"]
+"""
+def unrun(paths, flake, gate)
+  runs = map(trim, split(gate, line_break))
+  called = fn(file)
+    map(
+      (line) -> first(split(trim(line), " ")),
+      filter(
+        (line) -> contains?(line, "import ./nix/tests/#{file} "),
+        split(flake, line_break)
+      )
+    )
+  end
+  map(
+    (file) -> "test #{file} is run by no stage of the gate",
+    filter(
+      (file) -> not any((name) -> member?(name, runs), called(file)),
+      map((path) -> last(split(path, "/")), paths)
+    )
+  )
 end
 
 def tests_of(names)
@@ -626,6 +652,11 @@ def drift()
     misshapen(layers),
     crossed(layers, uses, []),
     unheld(promises, tests),
+    unrun(
+      walk_dir(at("nix/tests")),
+      read_file(at("flake.nix")),
+      read_file(at("tools/gate.b"))
+    ),
     paid(owed, tests),
     disordered(owed),
     moved(claims, texts_for(claims)),
@@ -647,6 +678,19 @@ test "members are read from the root manifest"
   assert members_in(
     join_lines(["members = [", "  \"a\",", "  \"b\",", "]", "x = \"c\""])
   ) == %w[a b]
+end
+
+test "a test that no stage runs is found, by whatever name the flake gives it"
+  flake = join_lines(
+    [
+      "  one-beside = import ./nix/tests/one.nix {",
+      "  two = import ./nix/tests/two.nix {"
+    ]
+  )
+  paths = %w[x/nix/tests/one.nix x/nix/tests/two.nix x/nix/tests/three.nix]
+  assert unrun(paths, flake, join_lines(["  one-beside", "  two"])) ==
+    ["test three.nix is run by no stage of the gate"]
+  assert size(unrun(paths, flake, "  two-more")) == 3
 end
 
 test "a dependency for tests is no use of a crate"

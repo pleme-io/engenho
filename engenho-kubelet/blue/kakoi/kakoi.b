@@ -63,14 +63,106 @@ account_of: The account of a pod's namespace in the range of its machine. Fewer 
     account_of({"namespace" => "a", "accounts" => {"first" => 10000, "count" => 1}}) #=> 10000
 """
 def account_of(facts)
-  digits = chars(blake3_hex(facts["namespace"]))
-  value = reduce(
+  range = account_range(facts)
+  range["first"] + number_of(facts["namespace"]) % range["count"]
+end
+
+@doc """
+number_of: A number from 0 to 65535 that a name always has.
+
+    number_of("a") == number_of("a") #=> true
+    number_of("a") < 65536 #=> true
+"""
+def number_of(name)
+  reduce(
     (acc, c) -> acc * 16 + text_index("0123456789abcdef", c, 0),
     0,
-    take(4, digits)
+    take(4, chars(blake3_hex(name)))
   )
-  range = account_range(facts)
-  range["first"] + value % range["count"]
+end
+
+@doc """
+asks_own_users?: Whether the pod says `hostUsers: false`.
+
+    asks_own_users?({"declared" => {"not_applied" => ["hostUsers"]}}) #=> true
+    asks_own_users?({"declared" => {}}) #=> false
+"""
+def asks_own_users?(facts)
+  member?("hostUsers", field(field(facts, "declared", {}), "not_applied", []))
+end
+
+@doc """
+own_users: The ids of the machine that the pod's ids stand for, or nil where it does not ask or this machine gives none. A namespace always gets the same ones, so a volume that is kept keeps its owner. A pod with a root grant is the machine's root, so it has none.
+
+    own_users({"namespace" => "a", "declared" => {}}) #=> nil
+    own_users({"namespace" => "a", "can_enforce" => true, "declared" => {"not_applied" => ["hostUsers"]}}) #=> nil
+    own_users({"namespace" => "a", "can_enforce" => true, "users" => {"first" => 200000, "count" => 65536}, "users_each" => 65536, "declared" => {"not_applied" => ["hostUsers"]}}) == {"first" => 200000, "count" => 65536} #=> true
+"""
+def own_users(facts)
+  range = field(facts, "users", nil)
+  each = field(facts, "users_each", 0)
+  if asks_own_users?(facts) and
+      range != nil and
+      field(facts, "can_enforce", false) and
+      field(facts, "mode", "enforce") == "enforce" and
+      not field(facts, "runtime_gate", false) and
+      not granted?(facts) and
+      each >= least_users and
+      range["count"] >= each
+    places = floor(range["count"] / each)
+    {
+      "first" => range["first"] +
+        each * (number_of(facts["namespace"]) % places),
+      "count" => each
+    }
+  end
+end
+
+@doc """
+least_users: The fewest ids a pod may have of its own: what a program finds in every system has a place among them.
+
+    least_users #=> 1000
+"""
+def least_users()
+  1000
+end
+
+@doc """
+users_overlap: Why the ids for pods with users of their own can not be these, or nil. An id that is also a namespace's account would be somebody else outside.
+
+    users_overlap({"users" => {"first" => 100000, "count" => 65536}}) #=> "this pod asks for users of its own, and the ids this node keeps for them (runtime.native_users) are also accounts of namespaces (runtime.native_accounts)"
+    users_overlap({"users" => {"first" => 200000, "count" => 65536}}) #=> nil
+    users_overlap({}) #=> nil
+"""
+def users_overlap(facts)
+  users = field(facts, "users", nil)
+  accounts = account_range(facts)
+  if users != nil and
+      users["first"] < accounts["first"] + accounts["count"] and
+      accounts["first"] < users["first"] + users["count"]
+    "this pod asks for users of its own, and the ids this node keeps for them (runtime.native_users) are also accounts of namespaces (runtime.native_accounts)"
+  end
+end
+
+@doc """
+past_own_users: Why an id the pod declares is none of its own, or nil.
+
+    past_own_users({"count" => 65536}, {"run_as_user" => 65536}) #=> "runAsUser 65536 is past the 65536 users this pod has of its own"
+    past_own_users({"count" => 65536}, {"run_as_user" => 0}) #=> nil
+"""
+def past_own_users(users, declared)
+  past = filter(
+    (row) -> field(declared, row[0], -1) >= users["count"],
+    [
+      %w[run_as_user runAsUser],
+      %w[run_as_group runAsGroup],
+      %w[fs_group fsGroup]
+    ]
+  )
+  if length(past) != 0
+    row = retsu::first(past)
+    "#{row[1]} #{to_s(field(declared, row[0], nil))} is past the #{to_s(users["count"])} users this pod has of its own"
+  end
 end
 
 @doc """
@@ -1213,7 +1305,12 @@ refusal: Why this container may not start under an enforcing node, or nil.
 """
 def refusal(facts)
   declared = field(facts, "declared", {})
-  asked = demands(declared)
+  users = own_users(facts)
+  asked = if users.nil?
+    demands(declared)
+  else
+    without(demands(declared), "runAsUser 0")
+  end
   impossible = contradiction(declared)
   gate = field(facts, "runtime_gate", false)
   cannot = if gate
@@ -1227,7 +1324,14 @@ def refusal(facts)
     "this pod asks for #{join(cannot, "; ")}"
   elsif network_conflict(facts) != nil
     network_conflict(facts)
-  elsif not gate and not granted?(facts) and foreign_account(facts) != nil
+  elsif users != nil and users_overlap(facts) != nil
+    users_overlap(facts)
+  elsif users != nil and past_own_users(users, declared) != nil
+    past_own_users(users, declared)
+  elsif users.nil? and
+      not gate and
+      not granted?(facts) and
+      foreign_account(facts) != nil
     foreign_account(facts)
   elsif length(asked) != 0 and not granted?(facts)
     "this pod asks for #{join(asked, ", ")} and names no grant: add the annotation #{grant_annotation} with its reason"
@@ -1249,6 +1353,8 @@ def identity(facts)
     named
   elsif granted?(facts)
     nil
+  elsif own_users(facts) != nil
+    smaller(default_uid, own_users(facts)["count"] - 1)
   elsif field(facts, "namespace", "") != ""
     account_of(facts)
   else
@@ -1352,6 +1458,9 @@ def verdict_text(refused, ids, confine, warnings, facts?)
       else
         []
       end,
+      "users" => if confine
+        own_users(facts)
+      end,
       "narrowed" => if confine
         narrowed(access, own)
       else
@@ -1360,6 +1469,20 @@ def verdict_text(refused, ids, confine, warnings, facts?)
       "warnings" => warnings
     }
   )
+end
+
+@doc """
+smaller: The smaller of two numbers.
+
+    smaller(1, 2) #=> 1
+    smaller(2, 1) #=> 1
+"""
+def smaller(a, b)
+  if a > b
+    b
+  else
+    a
+  end
 end
 
 @doc """
@@ -1461,6 +1584,33 @@ def not_applied_warning(declared)
 end
 
 @doc """
+own_ports_warning: What a kept NET_BIND_SERVICE is not worth to a pod with users of its own: its network belongs to the machine's users.
+
+    own_ports_warning({"declared" => {"cap_add" => ["NET_BIND_SERVICE"]}}) #=> []
+"""
+def own_ports_warning(facts)
+  named_if(
+    own_users(facts) != nil and
+      length(kept_capabilities(field(facts, "declared", {}))) != 0,
+    ["this pod has users of its own, so its NET_BIND_SERVICE opens no port below 1024"]
+  )
+end
+
+@doc """
+left_unapplied: The declaration, less `hostUsers` where the pod gets users of its own.
+
+    left_unapplied({"declared" => {"not_applied" => ["hostUsers"]}}).not_applied #=> ["hostUsers"]
+"""
+def left_unapplied(facts)
+  declared = field(facts, "declared", {})
+  if own_users(facts).nil?
+    declared
+  else
+    {"not_applied" => without(field(declared, "not_applied", []), "hostUsers")}
+  end
+end
+
+@doc """
 enclose: The verdict for one container: refused or its identity, what it keeps, and what the node could not enforce.
 
     json_read(enclose(json_stringify({"mode" => "off", "can_enforce" => true, "declared" => {"run_as_user" => 0}}))).refused #=> nil
@@ -1558,8 +1708,12 @@ def enclose(facts_text)
               "this pod's root grant keeps no enclosure, so #{join(lost, ", ")} is not applied"
             ]
           ),
-          not_applied_warning(declared),
-          named_if(not granted, system_account_warning(declared)),
+          not_applied_warning(left_unapplied(facts)),
+          own_ports_warning(facts),
+          named_if(
+            not granted and own_users(facts).nil?,
+            system_account_warning(declared)
+          ),
           named_if(not granted, limit_gaps(field(facts, "bounds", []))),
           named_if(not granted, landlock_gaps(field(facts, "landlock_abi", 0)))
         ),
@@ -1708,8 +1862,68 @@ def enforced(extra)
     "bounds" => %w[memory pids],
     "landlock_abi" => field(extra, "landlock_abi", 9),
     "read_only_volumes" => field(extra, "read_only_volumes", []),
-    "grant" => field(extra, "grant", nil)
+    "grant" => field(extra, "grant", nil),
+    "namespace" => field(extra, "namespace", ""),
+    "users" => field(extra, "users", nil),
+    "users_each" => field(extra, "users_each", 65536)
   }
+end
+
+def asking_users(declared, users, each, grant)
+  answer(
+    enforced(
+      {
+        "namespace" => "shop",
+        "users" => users,
+        "users_each" => each,
+        "grant" => grant,
+        "declared" => {
+          "not_applied" => ["hostUsers"],
+          "run_as_user" => field(declared, "run_as_user", nil),
+          "privileged" => field(declared, "privileged", false)
+        }
+      }
+    )
+  )
+end
+
+test "a pod with users of its own is root without a grant, and only where the machine gives it some"
+  given = {"first" => 1_000_000, "count" => 655_360}
+  as_root = {"run_as_user" => 0}
+  root = asking_users(as_root, given, 65536, nil)
+  assert root.refused.nil?
+  assert root.uid == 0
+  assert root.enclosed and root.clear_caps and root.no_new_privs
+  own = root.users
+  assert own["count"] == 65536
+  assert own["first"] >= 1_000_000
+  assert own["first"] + 65536 <= 1_655_360
+  assert length(filter((w) -> contains?(w, "hostUsers"), root.warnings)) == 0
+  assert asking_users({}, given, 65536, nil).users == own
+  assert asking_users({}, given, 65536, nil).uid == default_uid
+  assert asking_users({}, given, 1000, nil).uid == 999
+  assert contains?(
+    asking_users({"run_as_user" => 100_001}, given, 65536, nil).refused,
+    "is past the 65536 users"
+  )
+  assert contains?(
+    asking_users({"privileged" => true}, given, 65536, nil).refused,
+    "privileged"
+  )
+  assert contains?(
+    asking_users({}, {"first" => 90000, "count" => 65536}, 65536, nil).refused,
+    "native_accounts"
+  )
+  assert contains?(
+    asking_users(as_root, nil, 65536, nil).refused,
+    "runAsUser 0"
+  )
+  none = asking_users({}, nil, 65536, nil)
+  assert none.users.nil?
+  assert length(filter((w) -> contains?(w, "hostUsers"), none.warnings)) == 1
+  granted = asking_users(as_root, given, 65536, "why")
+  assert granted.users.nil?
+  assert length(filter((w) -> contains?(w, "hostUsers"), granted.warnings)) == 1
 end
 
 test "a pod that asks for its network to be enforced starts only where it is"

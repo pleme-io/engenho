@@ -831,6 +831,30 @@ impl Default for TestClock {
     }
 }
 
+/// Where a machine is that says only the loopback of itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MachineAt {
+    /// The address it was told to say.
+    pub told: Option<std::net::IpAddr>,
+    /// Where its pods with a network of their own find it, whose loopback is
+    /// not the machine's.
+    pub from_pods: Option<std::net::IpAddr>,
+}
+
+impl MachineAt {
+    fn said(self, node: &Value) -> Option<std::net::IpAddr> {
+        let own = engenho_controllers::pod_network::address_of(node).map(std::net::IpAddr::from);
+        own.filter(|at| !at.is_loopback()).or(self.told).or(own)
+    }
+
+    fn told_to_pods(self, node: &Value) -> Option<std::net::IpAddr> {
+        let said = self.said(node);
+        said.filter(|at| !at.is_loopback())
+            .or(self.from_pods)
+            .or(said)
+    }
+}
+
 /// Per-node kubelet. Implements [`Controller`] so it slots into the
 /// standard [`engenho_controllers::ControllerRuntime`] + benefits from
 /// `WatchDriver` event-driven wakeup.
@@ -909,6 +933,7 @@ pub struct Kubelet {
     /// a filesystem write.
     last_sa_refresh: Mutex<Option<(Instant, Vec<u8>)>>,
     node_name: String,
+    machine_at: MachineAt,
     /// One pass over the pods at a time.
     passing: Mutex<()>,
     /// Set once this machine is no member any more: nothing is started here
@@ -997,6 +1022,7 @@ impl Kubelet {
             last_lease_renewal: Mutex::new(None),
             last_sa_refresh: Mutex::new(None),
             node_name: node_name.into(),
+            machine_at: MachineAt::default(),
             passing: Mutex::new(()),
             emptying: std::sync::atomic::AtomicBool::new(false),
             caught_up: std::sync::atomic::AtomicBool::new(false),
@@ -1051,6 +1077,14 @@ impl Kubelet {
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Builder: where this machine is, for when its Node says only the
+    /// loopback, as one that is alone does.
+    #[must_use]
+    pub const fn with_machine_at(mut self, machine_at: MachineAt) -> Self {
+        self.machine_at = machine_at;
         self
     }
 
@@ -1364,11 +1398,10 @@ impl Kubelet {
         // The heartbeat AS THE STORE HAS IT — absent when never written or lost.
         let lease =
             engenho_controllers::node_lease::heard_lease(&self.store, &self.node_name).await;
-        let node_key = ResourceKey::cluster_scoped("", "v1", "Node", &self.node_name);
 
         match publish_ready(
             &self.store,
-            &node_key,
+            &self.node_key(),
             lease.as_ref(),
             &engenho_types::time::now_rfc3339_utc(),
             Some(REPORT_FREQUENCY),
@@ -1598,9 +1631,12 @@ impl Kubelet {
                     .and_then(|v| v.as_str())
                     .map(String::from),
                 "status.hostIP" => pod
-                    .pointer("/status/hostIP")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
+                    .pointer("/spec/nodeName")
+                    .and_then(|node| node.as_str())
+                    .and_then(|node| sources.get(&("Node".to_owned(), node.to_owned())))
+                    .and_then(|at| at.as_str())
+                    .map(str::to_owned)
+                    .or_else(|| Some(pod.pointer("/status/hostIP")?.as_str()?.to_owned())),
                 other => {
                     return Err(invalid(format!(
                         "env {key}: unsupported fieldRef path {other:?} \
@@ -3847,6 +3883,10 @@ impl Kubelet {
         }
     }
 
+    fn node_key(&self) -> ResourceKey {
+        ResourceKey::cluster_scoped("", "v1", "Node", &self.node_name)
+    }
+
     /// Pre-fetch every `Secret` / `ConfigMap` referenced by `env[].valueFrom`
     /// (across both `spec.containers` and `spec.initContainers`) into a
     /// `(kind, name) → Value` lookup, so [`Self::resolve_env_entry`] can stay
@@ -3901,6 +3941,10 @@ impl Kubelet {
             if let Some(val) = self.store.get(&key).await {
                 out.insert((kind, name), val);
             }
+        }
+        let node = self.store.get(&self.node_key()).await;
+        if let Some(at) = node.and_then(|node| self.machine_at.told_to_pods(&node)) {
+            out.insert(("Node".to_owned(), self.node_name.clone()), json!(at));
         }
         out
     }
@@ -5943,6 +5987,7 @@ impl Kubelet {
         cname: &str,
         spec: &ContainerSpec,
         restart_count: u32,
+        crash_backoff: Option<crate::backoff::CrashBackoff>,
         permit: crate::backoff::StartPermit,
         resolved: &BTreeMap<String, MountSource>,
     ) -> Result<crate::backend::ContainerStatus, LaunchFailed> {
@@ -5964,10 +6009,7 @@ impl Kubelet {
                 // No init container carries probes here. Upstream probes a
                 // native sidecar; engenho does not yet (see `LocalPod`).
                 probes: ContainerProbes::default(),
-                // Init containers are not subject to CrashLoopBackOff here:
-                // the init sequence has its own ordering, and an entry it does
-                // not read would be a field nobody consults.
-                crash_backoff: None,
+                crash_backoff,
                 down: None,
                 mounts: spec.mounts.clone(),
                 mounts_unread: false,
@@ -6045,6 +6087,7 @@ impl Kubelet {
             .cloned()
             .unwrap_or_default();
         let mut observations: Vec<ContainerObservation> = Vec::with_capacity(init_specs.len());
+        let mut gates: BTreeMap<String, crate::backoff::CrashGate> = BTreeMap::new();
         for (cname, spec) in init_specs {
             // Every observation carries the kind so the fold can tell a
             // sidecar from a regular init container — without it the fold is
@@ -6076,9 +6119,14 @@ impl Kubelet {
                     Ok(Polled::Down { exit: polled, .. }) => {
                         // An init container that exited 0 and is then lost by
                         // the runtime has still succeeded (`SeenDown`).
-                        let (seen, _) = self
-                            .note_down(key, cname, LocalPod::inits, record, polled, self.now())
+                        let now = self.now();
+                        let (seen, entry) = self
+                            .note_down(key, cname, LocalPod::inits, record, polled, now)
                             .await;
+                        gates.insert(
+                            cname.clone(),
+                            crate::backoff::crash_gate(entry, seen.at, now),
+                        );
                         observations.push(mark(ContainerObservation::terminated(
                             cname,
                             &record.container_id,
@@ -6156,11 +6204,24 @@ impl Kubelet {
                             &cluster_ip_hosts,
                             &resolved,
                             &lp,
+                            gates.get(cname).copied(),
                             report,
                         )
                         .await?;
                     pod_ip = pod_ip.or(ip);
                 }
+                let held: BTreeMap<&str, Duration> = start
+                    .iter()
+                    .filter_map(|&index| {
+                        let cname = init_specs[index].0.as_str();
+                        match gates.get(cname) {
+                            Some(crate::backoff::CrashGate::Hold { remaining }) => {
+                                Some((cname, *remaining))
+                            }
+                            _ => None,
+                        }
+                    })
+                    .collect();
                 // ── ★ NOTHING BLOCKS: INITIALIZATION ENDS HERE TOO ─────────
                 // `blocked_on: None` means every REGULAR init container has
                 // succeeded and only sidecars were (re)started. This arm used
@@ -6195,7 +6256,7 @@ impl Kubelet {
                 // Re-read the (possibly just-updated) init records so the
                 // rendered initContainerStatuses reflect the freshly-started /
                 // restarted container.
-                let init_statuses = match self.init_statuses_current(key, init_specs).await {
+                let init_statuses = match self.init_statuses_current(key, init_specs, &held).await {
                     Ok(statuses) => statuses,
                     Err(unseen) => {
                         warn!(pod = %key.label(), %unseen, "pod status withheld");
@@ -6218,9 +6279,19 @@ impl Kubelet {
                 self.write_pod_status(key, value, &desired, report).await?;
 
                 // Arm a near requeue so the next tick advances the sequence
-                // (the probe-cadence requeue floor).
-                let next = soonest_requeue.map_or(MIN_PROBE_REQUEUE, |d| d.min(MIN_PROBE_REQUEUE));
-                *soonest_requeue = Some(next);
+                // (the probe-cadence requeue floor). When everything the
+                // sequence waits for is held, nothing can change before the
+                // first hold ends.
+                let all_held = start
+                    .iter()
+                    .chain(&blocked_on)
+                    .all(|&index| held.contains_key(init_specs[index].0.as_str()));
+                let next = held
+                    .values()
+                    .min()
+                    .filter(|_| all_held)
+                    .map_or(MIN_PROBE_REQUEUE, |hold| (*hold).max(MIN_PROBE_REQUEUE));
+                Self::accumulate_requeue(soonest_requeue, next);
                 Ok(())
             }
         }
@@ -6313,7 +6384,8 @@ impl Kubelet {
     ///   * Not yet recorded → start it fresh (`restart_count` 0).
     ///   * Recorded + Terminated with a restartable exit (the sequencer only
     ///     returns `AwaitInit` for a Terminated init container when the policy
-    ///     restarts it) → stop+remove the old, start fresh, bump `restart_count`.
+    ///     restarts it) → once `gate` lets it go, stop+remove the old, start
+    ///     fresh, bump `restart_count`. Held, it is left as it is.
     ///   * Recorded + Running → in flight: nothing to do (await its exit).
     ///
     /// Returns the active init container's pod IP when freshly started/restarted
@@ -6330,6 +6402,7 @@ impl Kubelet {
         cluster_ip_hosts: &[String],
         resolved: &BTreeMap<String, MountSource>,
         lp: &LocalPod,
+        gate: Option<crate::backoff::CrashGate>,
         report: &mut ReconcileReport,
     ) -> Result<Option<String>, ControllerError> {
         let spec = match Self::build_init_spec(
@@ -6366,7 +6439,7 @@ impl Kubelet {
                     "kubelet starting init container"
                 );
                 match self
-                    .start_init_container(key, cname, &spec, 0, permit, resolved)
+                    .start_init_container(key, cname, &spec, 0, None, permit, resolved)
                     .await
                 {
                     Ok(status) => {
@@ -6392,6 +6465,33 @@ impl Kubelet {
                         // AwaitInit for it) OR vanished → (re)start fresh,
                         // when its start curve allows. Asked BEFORE the old
                         // container is touched: a held restart leaves it.
+                        let penalty = match gate {
+                            Some(crate::backoff::CrashGate::Go(penalty)) => penalty,
+                            Some(crate::backoff::CrashGate::Hold { remaining }) => {
+                                debug!(
+                                    pod = %key.label(),
+                                    container = %cname,
+                                    restart_count = record.restart_count,
+                                    remaining_secs = remaining.as_secs(),
+                                    "init container held in CrashLoopBackOff"
+                                );
+                                self.emit(
+                                    key,
+                                    engenho_controllers::event_recorder::Reason::BackOff,
+                                    BackOffRestarting {
+                                        container: cname,
+                                        remaining,
+                                        prior_restarts: record.restart_count,
+                                    }
+                                    .to_string(),
+                                )
+                                .await;
+                                return Ok(None);
+                            }
+                            // It went down after this tick had looked at it;
+                            // the next tick judges the exit.
+                            None => return Ok(None),
+                        };
                         let Some(permit) = self.init_start_permit(key, value, cname, report).await
                         else {
                             return Ok(None);
@@ -6407,7 +6507,15 @@ impl Kubelet {
                             return Ok(None);
                         }
                         match self
-                            .start_init_container(key, cname, &spec, new_count, permit, resolved)
+                            .start_init_container(
+                                key,
+                                cname,
+                                &spec,
+                                new_count,
+                                Some(penalty),
+                                permit,
+                                resolved,
+                            )
                             .await
                         {
                             Ok(status) => {
@@ -6461,7 +6569,7 @@ impl Kubelet {
     /// Render `initContainerStatuses` by re-reading the CURRENT init records +
     /// polling each (used on the `AwaitInit` path so the just-started/restarted
     /// active container shows Running, prior ones Terminated exit 0, later ones
-    /// Waiting). Order follows `init_specs`.
+    /// Waiting). One in `held` waits for its next start. Order follows `init_specs`.
     ///
     /// # Errors
     /// [`Unseen`] for the first container whose poll failed: there is no
@@ -6470,6 +6578,7 @@ impl Kubelet {
         &self,
         key: &ResourceKey,
         init_specs: &[(String, ContainerSpec)],
+        held: &BTreeMap<&str, Duration>,
     ) -> Result<Vec<ContainerStatusOut>, Unseen> {
         let lp = self
             .local
@@ -6491,6 +6600,12 @@ impl Kubelet {
                 Some(record) => {
                     let state = match self.poll(&record.container_id).await {
                         Ok(Polled::Running(_)) => ContainerState::Running,
+                        Ok(Polled::Down { .. }) if held.contains_key(cname.as_str()) => {
+                            ContainerState::Waiting {
+                                reason: crate::backoff::CRASH_LOOP_BACK_OFF.to_string(),
+                                message: None,
+                            }
+                        }
                         // Exited, or vanished (an Unknown exit) — read with
                         // what this run's record already observed (`SeenDown`).
                         Ok(Polled::Down { exit, .. }) => ContainerState::terminated(
@@ -6735,7 +6850,13 @@ impl Kubelet {
                 "pod has no resourceVersion this tick; status write deferred"
             );
         }
-        if write_status_cas(&self.store, key, parent, desired)
+        let mut desired = desired.clone();
+        let node = self.store.get(&self.node_key()).await;
+        if let Some(at) = node.as_ref().and_then(|node| self.machine_at.said(node)) {
+            desired["hostIP"] = json!(at);
+            desired["hostIPs"] = json!([{ "ip": at }]);
+        }
+        if write_status_cas(&self.store, key, parent, &desired)
             .await?
             .changed()
         {

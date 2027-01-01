@@ -602,7 +602,7 @@ def rungs()
   [
     {
       name: :trial,
-      owes: 3,
+      owes: 5,
       gives: "what clients saw under faults is judged, and a rare failure can be played again"
     },
     {
@@ -647,7 +647,7 @@ def rungs()
     },
     {
       name: :environment,
-      owes: 9,
+      owes: 8,
       gives: "one declaration raises a whole environment, closed if it asks, and leaves nothing behind"
     },
     {name: :leave, owes: 0, gives: "machines come and go and nothing is lost"},
@@ -712,6 +712,18 @@ def owed()
         "the binary we ship is judged from outside",
         "Clients on the Kubernetes and etcd doors, faults on real machines, and a judge that we did not write.",
         []
+      ],
+      [
+        :trial,
+        "a pod divides the resources it was given",
+        "A pod that asks for it holds a tree of its own below its limits, so an engenho inside it can limit its own pods.",
+        []
+      ],
+      [
+        :trial,
+        "a machine under test is a pod of engenho",
+        "One test runs with machines that engenho carries and with those the builder makes, and both give the same answer.",
+        ["a pod divides the resources it was given"]
       ],
       [
         :keep,
@@ -940,15 +952,9 @@ def owed()
       ],
       [
         :environment,
-        "nothing starts behind an airgap until the closing is proven",
-        "A pod's first program waits until every road was tried from where it stands.",
-        []
-      ],
-      [
-        :environment,
         "a try that could not have succeeded proves nothing",
         "Something inside must answer first, and each try is shown to succeed where the road was left open.",
-        ["nothing starts behind an airgap until the closing is proven"]
+        []
       ],
       [
         :environment,
