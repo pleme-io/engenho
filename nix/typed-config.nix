@@ -427,6 +427,28 @@ in
         upstream's 600. `0`: every request runs at once, and a
         `PriorityLevelConfiguration` means nothing.
       '';
+      listsMadeAtOnce = optional types.ints.unsigned ''
+        How many large lists a node makes at once, whoever asks: an
+        administrator too. engenho's default is half of the cores, and never
+        fewer than two. `0`: as many as are asked for, where their connection
+        is served.
+      '';
+      listsHeldMib = optional types.ints.positive ''
+        How much memory finished lists may take until their readers have
+        them, in MiB. engenho's default is 512.
+      '';
+      listWaitsSeconds = optional types.ints.positive ''
+        How long a list waits for its turn before its sender gets a 429.
+        engenho's default is 15.
+      '';
+      listIdleSeconds = optional types.ints.positive ''
+        How long a reader may take nothing of its list while others wait for
+        the room. engenho's default is 10.
+      '';
+      listReadsSeconds = optional types.ints.positive ''
+        How long a reader may take for its list while others wait for the
+        room. engenho's default is 60.
+      '';
       aggregation = optional (types.enum [ "served" "off" ]) ''
         Whether an API group another server serves is reached through
         engenho. `served` (engenho's default): a request for a group an
@@ -1111,6 +1133,11 @@ in
         aggregation = cfg.runtime.aggregation;
         admission_webhooks = cfg.runtime.admissionWebhooks;
         requests_at_once = cfg.runtime.requestsAtOnce;
+        lists_made_at_once = cfg.runtime.listsMadeAtOnce;
+        lists_held_mib = cfg.runtime.listsHeldMib;
+        list_waits_seconds = cfg.runtime.listWaitsSeconds;
+        list_idle_seconds = cfg.runtime.listIdleSeconds;
+        list_reads_seconds = cfg.runtime.listReadsSeconds;
         admission_policies = cfg.runtime.admissionPolicies;
         namespace_limits = cfg.runtime.namespaceLimits;
         stored_crds = cfg.runtime.storedCrds;

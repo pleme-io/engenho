@@ -44,10 +44,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use bytes::Bytes;
+use futures::StreamExt as _;
 use engenho_controllers::admission::{AdmissionAction, Under};
 use engenho_controllers::reads::gvk;
 use engenho_kube_proto::{CONTENT_TYPE_PROTOBUF, Gvk, is_protobuf_content_type};
-use engenho_store::{Revision, WatchEventKind, WatchSignal, WatchStream};
+use engenho_store::{ContinueToken, Revision, WatchEventKind, WatchSignal, WatchStream};
 use engenho_types::auth::UserInfo;
 use engenho_types::generated_v1_34::Subresource;
 use engenho_types::patch::PatchType;
@@ -1314,7 +1315,7 @@ fn serve_openapi_v3_document(group: &str, version: &str) -> Result<Response, Api
 /// `Accept: application/vnd.kubernetes.protobuf,application/json`
 /// (protobuf first); the dynamic/unstructured client sends
 /// `Accept: application/json`.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum ResponseCodec {
     Json,
     /// Protobuf preferred, and whether the same `Accept` also takes JSON:
@@ -2146,10 +2147,12 @@ async fn watch_response(
             namespace: namespace.clone(),
             selectors: sel.clone(),
             shape: shape.clone(),
+            metadata: matches!(codec, ResponseCodec::PartialMetadata),
             end_bookmark,
         };
         let (rv, events) = if room.is_short(&scope, few) {
             let (events, rv) = asked.events().await?;
+            shape.goes_on_after(&events);
             (rv, futures::stream::iter([Ok(events)]).left_stream())
         } else {
             let answer = room
@@ -2163,6 +2166,7 @@ async fn watch_response(
             if answer.made.status != StatusCode::OK {
                 return Ok(room.tell(&answer));
             }
+            shape.goes_on_after(&answer.made.body);
             (answer.made.revision, room.read(&answer).right_stream())
         };
         // The snapshot answers "state not older than resourceVersion". A
@@ -2335,15 +2339,18 @@ struct StateAsked {
     namespace: Option<String>,
     selectors: Selectors,
     shape: WatchShape,
+    metadata: bool,
     end_bookmark: bool,
 }
 
 impl StateAsked {
     async fn events(mut self) -> Result<(Bytes, Revision), ApiError> {
-        let (items, rv) = self
-            .handler
-            .list_at(self.namespace.as_deref(), &self.selectors)
-            .await?;
+        let (h, namespace) = (self.handler, self.namespace.as_deref());
+        let (items, rv) = if self.metadata {
+            h.list_metadata_at(namespace, &self.selectors).await?
+        } else {
+            h.list_at(namespace, &self.selectors).await?
+        };
         let mut events = bytes::BytesMut::new();
         for item in &items {
             events.extend_from_slice(&self.shape.event(WatchEventKind::Added, item));

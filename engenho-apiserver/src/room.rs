@@ -23,7 +23,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -35,7 +35,7 @@ use engenho_store::Revision;
 use engenho_types::auth::UserInfo;
 use futures::FutureExt as _;
 use futures::future::{BoxFuture, Shared, WeakShared};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use crate::error::ApiError;
@@ -214,10 +214,14 @@ pub struct ListRoom {
     /// slow to answer holds up nobody else's.
     lines_elsewhere: Arc<Lines>,
     books: Mutex<Books>,
+    /// One is made of each question at a time; who comes meanwhile waits for
+    /// the next together.
+    asked: Mutex<HashMap<(Question, bool), Weak<Semaphore>>>,
     /// What is waited for and not begun.
     waiting: Mutex<HashMap<(Question, bool), (u64, WeakShared<BoxFuture<'static, Answered>>)>>,
     readers: Mutex<HashMap<u64, Arc<Reader>>>,
     numbers: AtomicU64,
+    made: AtomicU64,
     freed: Notify,
 }
 
@@ -322,7 +326,21 @@ struct Reading {
     room: Arc<ListRoom>,
     number: u64,
     reader: Arc<Reader>,
+    under_way: Arc<Semaphore>,
     at: usize,
+}
+
+/// A piece of an answer on its way to one reader. The next is cut when it has
+/// gone.
+struct Piece {
+    bytes: Vec<u8>,
+    _under_way: Option<OwnedSemaphorePermit>,
+}
+
+impl AsRef<[u8]> for Piece {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 impl Drop for Reading {
@@ -339,7 +357,9 @@ impl ListRoom {
             lines: turns(limits.made_at_once),
             lines_elsewhere: turns(limits.made_at_once),
             books: Mutex::default(),
+            asked: Mutex::default(),
             waiting: Mutex::default(),
+            made: AtomicU64::new(0),
             readers: Mutex::default(),
             numbers: AtomicU64::new(0),
             freed: Notify::new(),
@@ -472,6 +492,24 @@ impl ListRoom {
         job.await
     }
 
+    /// The turns of one question.
+    fn turns_of(&self, at: &(Question, bool)) -> Arc<Semaphore> {
+        let mut asked = open(&self.asked);
+        if let Some(turns) = asked.get(at).and_then(Weak::upgrade) {
+            return turns;
+        }
+        asked.retain(|_, turns| turns.strong_count() > 0);
+        let turns = Arc::new(Semaphore::new(1));
+        asked.insert(at.clone(), Arc::downgrade(&turns));
+        turns
+    }
+
+    /// How many answers have been made.
+    #[must_use]
+    pub fn made(&self) -> u64 {
+        self.made.load(Relaxed)
+    }
+
     async fn make<F>(
         self: Arc<Self>,
         joinable: Joinable,
@@ -483,6 +521,10 @@ impl ListRoom {
         F: Future<Output = Made> + 'static,
     {
         let scope = joinable.at.0.scope.clone();
+        let own = self.turns_of(&joinable.at).acquire_owned();
+        let Ok(Ok(own)) = tokio::time::timeout(self.limits.waits, own).await else {
+            return Err(turned_away(&payer, &scope, "turns"));
+        };
         let guess = open(&self.books).length.get(&scope).copied();
         let mut held = match self.hold(&payer, guess.unwrap_or(GUESS)).await {
             Some(held) => held,
@@ -498,13 +540,14 @@ impl ListRoom {
             return Err(turned_away(&payer, &scope, "turns"));
         };
         let making = Making::begins(&self);
+        self.made.fetch_add(1, Relaxed);
         drop(joinable);
         let here = tokio::runtime::Handle::current();
         let made = tokio::task::spawn_blocking(move || {
             let (mut made, said) = here.block_on(engenho_controllers::warned::listen(make()));
             made.said = said;
             held.becomes(made.body.len() as u64);
-            drop((seat, making));
+            drop((seat, own, making));
             Arc::new(Answer { made, _held: held })
         });
         let answer = made.await.map_err(|why| {
@@ -557,22 +600,32 @@ impl ListRoom {
             room: self.clone(),
             number,
             reader,
+            under_way: Arc::new(Semaphore::new(1)),
             at: 0,
         };
         futures::stream::try_unfold(reading, |mut reading| async move {
             if reading.at > 0 {
                 tokio::task::yield_now().await;
             }
+            // A connection takes what it is given long before it can send it.
+            let under_way = reading.under_way.clone().acquire_owned().await;
             let piece = match open(&reading.reader.answer).as_ref() {
                 None => return Err(TooSlow),
                 Some(answer) => {
                     let left = &answer.made.body[reading.at..];
-                    Bytes::copy_from_slice(&left[..left.len().min(PIECE)])
+                    left[..left.len().min(PIECE)].to_vec()
                 }
             };
+            if piece.is_empty() {
+                return Ok(None);
+            }
             *open(&reading.reader.took) = Instant::now();
             reading.at += piece.len();
-            Ok((!piece.is_empty()).then_some((piece, reading)))
+            let piece = Bytes::from_owner(Piece {
+                bytes: piece,
+                _under_way: under_way.ok(),
+            });
+            Ok(Some((piece, reading)))
         })
     }
 

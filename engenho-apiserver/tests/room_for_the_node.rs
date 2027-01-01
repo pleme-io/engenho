@@ -4,8 +4,10 @@
 //! The server is a process of its own, this test run again with
 //! `ROOM_SERVES`, so that its memory and its worker threads are its own.
 //! `ROOM_OBJECTS`, `ROOM_LISTS`, `ROOM_FORM` (`whole` or `metadata`) and
-//! `ROOM_SECONDS` change the size; the defaults fit a debug build. The
-//! measured night was 1,000 objects, 7.5 MB and 1,900 lists.
+//! `ROOM_SECONDS` change the size, `ROOM_CPUS` names the server's cores; the defaults fit a debug build. The
+//! measured night was 1,000 objects, 7.5 MB and 1,900 lists. With
+//! `ROOM_MADE_AT_ONCE=0` there is no room for lists, as before there was one,
+//! and the test fails.
 
 use std::io::{BufRead as _, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -13,9 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use engenho_apiserver::authn::{Authenticator, AuthnError, RequestCreds};
+use engenho_apiserver::authn::{Authenticator, AuthnError, ChainAuthenticator, RequestCreds};
 use engenho_apiserver::fairness::Fairness;
 use engenho_apiserver::health::FixedLiveness;
+use engenho_apiserver::room::ListLimits;
 use engenho_apiserver::{
     ApiServer, ResourceHandler, RouterState, ServerSanInputs, StoreBackedHandler,
     issue_server_material, load_or_generate_ca,
@@ -95,8 +98,14 @@ fn serves_for_the_test_beside_it() {
             ));
         }
         let state = RouterState::new(kinds)
-            .with_authenticator(Arc::new(Named))
+            .with_authenticator(Arc::new(ChainAuthenticator::from_stages(vec![
+                Box::new(Named),
+            ])))
             .with_fairness(Arc::new(Fairness::new(store.clone(), 600)))
+            .with_list_limits(ListLimits {
+                made_at_once: setting("ROOM_MADE_AT_ONCE", 2) as u32,
+                ..ListLimits::default()
+            })
             .with_liveness_source(Arc::new(FixedLiveness::all_alive(&["apiserver"])));
         let at = "127.0.0.1:0".parse().unwrap();
         let server = ApiServer::start_with_state(at, state, Some(material))
@@ -124,7 +133,16 @@ impl Drop for Served {
 impl Served {
     fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        let own = std::env::current_exe().unwrap();
+        let mut command = match std::env::var("ROOM_CPUS") {
+            Ok(cpus) => {
+                let mut bound = Command::new("taskset");
+                bound.args(["-c", &cpus]).arg(own);
+                bound
+            }
+            Err(_) => Command::new(own),
+        };
+        let mut child = command
             .args(["--exact", "serves_for_the_test_beside_it", "--nocapture"])
             .env("ROOM_SERVES", dir.path())
             .stdout(Stdio::piped())
@@ -156,7 +174,8 @@ impl Served {
 
     /// Resident memory in KiB, as the system counts it.
     fn resident(&self) -> u64 {
-        let ps = Command::new("ps")
+        let own = std::path::Path::new("/bin/ps");
+        let ps = Command::new(if own.exists() { own } else { "ps".as_ref() })
             .args(["-o", "rss=", "-p", &self.child.id().to_string()])
             .output();
         ps.ok()
@@ -214,7 +233,7 @@ impl Seen {
         let worst = self.took.last().copied().unwrap_or_default();
         let median = self.took.get(self.took.len() / 2).copied().unwrap_or_default();
         println!(
-            "{what:<14} {:>6} asked {:>5} failed  median {median:>10.1?}  worst {worst:>10.1?}",
+            "{what:<20} {:>6} asked {:>5} failed  median {median:>10.1?}  worst {worst:>10.1?}",
             self.took.len(),
             self.failed
         );
@@ -241,14 +260,16 @@ const PROBES: [Probe; 6] = [
     Probe { what: "small get", who: OTHER, path: SMALL, merge: None },
 ];
 
-/// Ask again and again until told to stop, each time on a new connection, as
-/// a health check does. What is not answered in ten seconds has failed.
+/// Ask every fifty milliseconds until told to stop, whether or not the last
+/// was answered, each time on a new connection, as a health check does. What
+/// is not answered in ten seconds has failed.
 async fn watch_over(served: &Served, probe: Probe, stop: Arc<AtomicBool>) -> Seen {
     let http = served.client(false, Duration::from_secs(10));
-    let mut seen = Seen::default();
     let url = [&served.base, probe.path].concat();
+    let mut asked = tokio::task::JoinSet::new();
+    let mut every = tokio::time::interval(Duration::from_millis(50));
     while !stop.load(Relaxed) {
-        let began = Instant::now();
+        every.tick().await;
         let request = match probe.merge {
             Some(body) => http
                 .patch(&url)
@@ -256,12 +277,18 @@ async fn watch_over(served: &Served, probe: Probe, stop: Arc<AtomicBool>) -> See
                 .body(body),
             None => http.get(&url),
         };
-        let answer = request.bearer_auth(probe.who).send().await;
-        seen.took.push(began.elapsed());
-        if !answer.is_ok_and(|answer| answer.status().is_success()) {
-            seen.failed += 1;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let request = request.bearer_auth(probe.who);
+        asked.spawn(async move {
+            let began = Instant::now();
+            let answer = request.send().await;
+            let good = answer.is_ok_and(|answer| answer.status().is_success());
+            (began.elapsed(), good)
+        });
+    }
+    let mut seen = Seen::default();
+    for (took, good) in asked.join_all().await {
+        seen.took.push(took);
+        seen.failed += usize::from(!good);
     }
     seen
 }

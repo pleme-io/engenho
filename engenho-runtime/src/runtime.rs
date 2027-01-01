@@ -576,6 +576,7 @@ impl Runtime {
             Some(aggregator) => router_state.with_aggregator(aggregator.clone()),
             None => router_state,
         };
+        let router_state = router_state.with_list_limits(boot.list_limits);
         let router_state = match boot.requests_at_once {
             0 => router_state,
             seats => router_state.with_fairness(Arc::new(
