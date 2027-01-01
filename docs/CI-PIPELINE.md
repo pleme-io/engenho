@@ -70,7 +70,7 @@ tatara similarly. Engenho follows the same shape.
 
   | Job | Uses | What |
   |---|---|---|
-  | `binary-engenho-mcp` | `rust-binary-release.yml`, `artifact-only`, `package: engenho-mcp` | Linux/macOS × x86_64/aarch64 binaries + `.sha256` → one workflow artifact |
+  | `binary-engenho-mcp` | `rust-binary-release.yml`, `artifact-only`, `package: engenho-mcp` | Linux × x86_64/aarch64 and macOS × aarch64 binaries + `.sha256` (`intel-mac: true` adds macOS × x86_64) → one workflow artifact |
   | `binary-engenho-cluster-config-render` | same, `package: engenho-cluster-config-render` | same |
   | `image-engenho-mcp-amd64` | `image-push.yml` | nix-built image → ghcr.io `:${tag}-amd64` |
   | `image-engenho-mcp-arm64` | `image-push.yml` | same, `-arm64` |
@@ -106,7 +106,7 @@ tatara similarly. Engenho follows the same shape.
   one workflow artifact named by its `artifact-name` output. (The default
   mode also uploaded a `linux-x86_64-binary` artifact from both jobs of
   one run, a name conflict.) `release-assets` downloads both artifacts
-  into `release-files/`, checks the 16 files there (each binary's sha256
+  into `release-files/`, checks the 12 files there (each binary's sha256
   against its `.sha256`) along with the OCI refs, and outputs `files`,
   the staged paths it checked. `publish-release` downloads the same
   artifacts and hands exactly that list to `gh-release-create` with
@@ -273,9 +273,9 @@ push + helm chart push would fail with `unauthorized`.
 
 On every `v*` tag:
 
-  * GitHub Release with 16 files, created by `publish-release` in one
-    call once every asset is checked: 8 binaries plus a .sha256 each,
-      engenho-mcp-{linux-x86_64, linux-aarch64, macos-x86_64, macos-aarch64}
+  * GitHub Release with 12 files, created by `publish-release` in one
+    call once every asset is checked: 6 binaries plus a .sha256 each,
+      engenho-mcp-{linux-x86_64, linux-aarch64, macos-aarch64}
       engenho-cluster-config-render-{... same legs}
   * 6 OCI refs on ghcr.io:
       ghcr.io/pleme-io/engenho-mcp:{${tag}-amd64, ${tag}-arm64,

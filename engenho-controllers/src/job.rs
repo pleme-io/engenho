@@ -15,8 +15,13 @@
 //!   * `owned_pods` = pods with controller-ref UID matching
 //!   * succeeded = pods with status.phase == "Succeeded"
 //!   * if succeeded >= completions → mark Job complete (no-op)
-//!   * else if failed > `spec.backoffLimit` (default 6) → mark Job Failed
-//!     (`BackoffLimitExceeded`), create nothing
+//!   * else if older than `spec.activeDeadlineSeconds` → mark Job Failed
+//!     (`DeadlineExceeded`), create nothing
+//!   * else if failed > `spec.backoffLimit` (default 6), or under
+//!     `restartPolicy: OnFailure` its running pods' containers restarted that
+//!     often → mark Job Failed (`BackoffLimitExceeded`), create nothing
+//!   * an ended Job stays ended: its condition is kept, no pod is created,
+//!     and a Failed one's pods that still run are deleted
 //!   * else if active_pods < parallelism → create more
 //!
 //! ## `CronJob` reconcile rule
@@ -78,6 +83,9 @@ pub const LEGACY_CONTROLLER_UID_LABEL: &str = "controller-uid";
 /// Upstream's legacy `job-name` pod label, still set beside the prefixed one.
 pub const LEGACY_JOB_NAME_LABEL: &str = "job-name";
 
+/// `batch/v1` `Job` `spec.activeDeadlineSeconds`: absent means no deadline.
+const ACTIVE_DEADLINE_SECONDS: &[&str] = &["spec", "activeDeadlineSeconds"];
+
 /// Where a `CronJob`'s job labels are declared.
 const JOB_TEMPLATE_LABELS: &[&str] = &["spec", "jobTemplate", "metadata", "labels"];
 
@@ -124,12 +132,37 @@ pub fn fixed_clock(unix_secs: u64) -> std::sync::Arc<FrozenClock> {
 // JobController — R16
 // =================================================================
 
+/// Why a Job failed for good: upstream's `Failed` condition reasons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobFailure {
+    BackoffLimitExceeded,
+    DeadlineExceeded,
+}
+
+impl JobFailure {
+    fn condition(self) -> Value {
+        let (reason, message) = match self {
+            Self::BackoffLimitExceeded => (
+                "BackoffLimitExceeded",
+                "Job has reached the specified backoff limit",
+            ),
+            Self::DeadlineExceeded => (
+                "DeadlineExceeded",
+                "Job was active longer than specified deadline",
+            ),
+        };
+        json!({"type": "Failed", "status": "True", "reason": reason, "message": message})
+    }
+}
+
 /// Job controller — creates pods until `completions` succeed.
 pub struct JobController {
     store: Arc<StoreMesh>,
     namespace: Option<String>,
     /// `controllers.job_selector`: upstream's generated selector and labels.
     selector: JobSelector,
+    /// What `spec.activeDeadlineSeconds` is measured against.
+    clock: Arc<dyn Clock>,
     /// Per-Job isolation (`FailedCreate` on a malformed template).
     sweep: Sweep,
 }
@@ -145,6 +178,7 @@ impl JobController {
             store,
             namespace,
             selector: JobSelector::Generated,
+            clock: Arc::new(WallClock),
             sweep: Sweep::new("job-controller", EventReason::FailedCreate),
         }
     }
@@ -154,6 +188,71 @@ impl JobController {
     pub fn with_selector(mut self, selector: JobSelector) -> Self {
         self.selector = selector;
         self
+    }
+
+    /// Measure deadlines against `clock` instead of the wall clock.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    fn pod_is_active(pod: &Value) -> bool {
+        !Self::pod_phase_is(pod, "Succeeded") && !Self::pod_phase_is(pod, "Failed")
+    }
+
+    /// Every container restart of `pod`, init containers included.
+    fn pod_restarts(pod: &Value) -> u64 {
+        ["/status/initContainerStatuses", "/status/containerStatuses"]
+            .iter()
+            .filter_map(|at| pod.pointer(at).and_then(Value::as_array))
+            .flatten()
+            .filter_map(|c| c.get("restartCount").and_then(Value::as_u64))
+            .fold(0, u64::saturating_add)
+    }
+
+    /// Why `job` has failed for good, or `None` while it may go on.
+    ///
+    /// # Errors
+    ///
+    /// [`ShapeError`] when a limit is not an integer.
+    fn failure_of(
+        &self,
+        job: &Value,
+        owned: &[(ResourceKey, Value)],
+    ) -> Result<Option<JobFailure>, ShapeError> {
+        let backoff_limit = BACKOFF_LIMIT.read_count(job)?;
+        if let Some(deadline) = int_at(job, ACTIVE_DEADLINE_SECONDS)? {
+            let deadline = u64::try_from(deadline.max(0)).unwrap_or(0);
+            if creation_unix(job)
+                .is_some_and(|since| self.clock.unix_secs().saturating_sub(since) >= deadline)
+            {
+                return Ok(Some(JobFailure::DeadlineExceeded));
+            }
+        }
+        let failed = owned
+            .iter()
+            .filter(|(_, p)| Self::pod_phase_is(p, "Failed"))
+            .count();
+        if failed > backoff_limit {
+            return Ok(Some(JobFailure::BackoffLimitExceeded));
+        }
+        if job
+            .pointer("/spec/template/spec/restartPolicy")
+            .and_then(Value::as_str)
+            == Some("OnFailure")
+        {
+            let restarts = owned
+                .iter()
+                .filter(|(_, p)| Self::pod_is_active(p))
+                .map(|(_, p)| Self::pod_restarts(p))
+                .fold(0, u64::saturating_add);
+            let limit = u64::try_from(backoff_limit).unwrap_or(u64::MAX).max(1);
+            if restarts >= limit {
+                return Ok(Some(JobFailure::BackoffLimitExceeded));
+            }
+        }
+        Ok(None)
     }
 
     fn pod_phase_is(pod: &Value, phase: &str) -> bool {
@@ -291,11 +390,25 @@ impl OwnedChildrenReconciler for JobController {
         // any early return, so `compute_status` never meets one.
         let completions = COMPLETIONS.read_count(job_value)?;
         let parallelism = PARALLELISM.read_count(job_value)?;
-        let backoff_limit = BACKOFF_LIMIT.read_count(job_value)?;
+        let failure = self.failure_of(job_value, owned)?;
         let Some(owner_ref) = owner_ref_for(job_value, "batch/v1", "Job") else {
             return Ok(ReconcileDelta::none());
         };
         let pod_ns = crate::owned_children::child_namespace(job_value, self.namespace.as_deref());
+
+        if job_is_terminal(job_value) {
+            // The condition is on record, so the pods it was read from can go.
+            let stop = owned
+                .iter()
+                .filter(|(_, p)| {
+                    job_condition_is_true(job_value, "Failed")
+                        && Self::pod_is_active(p)
+                        && p.pointer("/metadata/deletionTimestamp").is_none()
+                })
+                .map(|(key, _)| ResourceCommand::delete(key.clone(), Reason::Controller))
+                .collect();
+            return Ok(ReconcileDelta::from_commands(stop));
+        }
 
         let mut commands = Vec::new();
         let selected = match self.generated_selector(job_value)? {
@@ -325,11 +438,7 @@ impl OwnedChildrenReconciler for JobController {
             return Ok(ReconcileDelta::from_commands(commands));
         }
 
-        let failed = owned
-            .iter()
-            .filter(|(_, p)| Self::pod_phase_is(p, "Failed"))
-            .count();
-        if failed > backoff_limit {
+        if failure.is_some() {
             return Ok(ReconcileDelta::from_commands(commands));
         }
 
@@ -388,7 +497,7 @@ impl OwnedChildrenReconciler for JobController {
         let Ok(completions) = COMPLETIONS.read_count(job_value) else {
             return None;
         };
-        let Ok(backoff_limit) = BACKOFF_LIMIT.read_count(job_value) else {
+        let Ok(failure) = self.failure_of(job_value, owned_now) else {
             return None;
         };
         let succeeded_now = owned_now
@@ -411,18 +520,15 @@ impl OwnedChildrenReconciler for JobController {
             "failed": i64::try_from(failed_now).unwrap_or(i64::MAX),
             "observedGeneration": observed_generation,
         });
-        if succeeded_now >= completions {
+        if job_is_terminal(job_value) {
+            desired_status["conditions"] = job_value["status"]["conditions"].clone();
+        } else if succeeded_now >= completions {
             desired_status["conditions"] = json!([{
                 "type": "Complete",
                 "status": "True",
             }]);
-        } else if failed_now > backoff_limit {
-            desired_status["conditions"] = json!([{
-                "type": "Failed",
-                "status": "True",
-                "reason": "BackoffLimitExceeded",
-                "message": "Job has reached the specified backoff limit",
-            }]);
+        } else if let Some(failure) = failure {
+            desired_status["conditions"] = json!([failure.condition()]);
         }
         Some(desired_status)
     }
@@ -1620,6 +1726,122 @@ mod tests {
             json!("BackoffLimitExceeded")
         );
         assert!(job_is_terminal(&json!({"status": status})));
+    }
+
+    fn restarting_pod(restarts: u64) -> Vec<(ResourceKey, Value)> {
+        let mut pods = pods_in_phase("Running", 1);
+        pods[0].1["status"]["containerStatuses"] = json!([{"restartCount": restarts}]);
+        pods
+    }
+
+    async fn assert_failed_and_stopped(
+        c: &JobController,
+        job: &Value,
+        pods: &[(ResourceKey, Value)],
+        reason: &str,
+    ) {
+        let first = c.reconcile_one(job, pods).await.unwrap();
+        assert!(
+            first.commands.is_empty(),
+            "nothing goes before the reason is on record"
+        );
+        let status = c.compute_status(job, pods, 1).unwrap();
+        assert_eq!(status["conditions"][0]["reason"], json!(reason));
+
+        let mut ended = job.clone();
+        ended["status"] = status.clone();
+        let stop = c.reconcile_one(&ended, pods).await.unwrap();
+        assert!(
+            matches!(&stop.commands[..], [ResourceCommand::Delete { key, .. }] if *key == pods[0].0),
+            "the pod that still runs is deleted: {:?}",
+            stop.commands
+        );
+        assert!(
+            c.reconcile_one(&ended, &[])
+                .await
+                .unwrap()
+                .commands
+                .is_empty()
+        );
+        let after = c.compute_status(&ended, &[], 1).unwrap();
+        assert_eq!(
+            after["conditions"], status["conditions"],
+            "ended stays ended"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_container_that_restarts_forever_reaches_the_backoff_limit() {
+        let store = test_store("job-restarts").await;
+        let c = JobController::new(store, None).with_selector(JobSelector::Off);
+        let mut job = job_with_backoff(Some(2));
+        let pods = restarting_pod(3196);
+        assert!(
+            c.compute_status(&job, &pods, 1)
+                .unwrap()
+                .get("conditions")
+                .is_none(),
+            "only OnFailure counts restarts"
+        );
+        job["spec"]["template"]["spec"]["restartPolicy"] = json!("OnFailure");
+        let under = c.compute_status(&job, &restarting_pod(1), 1).unwrap();
+        assert!(under.get("conditions").is_none(), "{under}");
+        assert_failed_and_stopped(&c, &job, &restarting_pod(2), "BackoffLimitExceeded").await;
+    }
+
+    #[tokio::test]
+    async fn a_job_past_its_active_deadline_is_ended() {
+        let store = test_store("job-deadline").await;
+        let clock = fixed_clock(1_599);
+        let c = JobController::new(store, None)
+            .with_selector(JobSelector::Off)
+            .with_clock(clock);
+        let pods = pods_in_phase("Running", 1);
+        let mut job = job_with_backoff(None);
+        job["metadata"]["creationTimestamp"] = json!(unix_to_rfc3339(1_000));
+        assert!(
+            c.compute_status(&job, &pods, 1)
+                .unwrap()
+                .get("conditions")
+                .is_none()
+        );
+        job["spec"]["activeDeadlineSeconds"] = json!(600);
+        assert!(
+            c.compute_status(&job, &pods, 1)
+                .unwrap()
+                .get("conditions")
+                .is_none()
+        );
+        job["spec"]["activeDeadlineSeconds"] = json!(599);
+        assert_failed_and_stopped(&c, &job, &pods, "DeadlineExceeded").await;
+
+        let done = c
+            .compute_status(&job, &pods_in_phase("Succeeded", 1), 1)
+            .unwrap();
+        assert_eq!(
+            done["conditions"][0]["type"],
+            json!("Complete"),
+            "a success in time stays one"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_complete_job_whose_pod_is_gone_is_not_run_again() {
+        let store = test_store("job-complete-sticky").await;
+        let c = JobController::new(store, None).with_selector(JobSelector::Off);
+        let mut job = job_with_backoff(None);
+        job["status"] = c
+            .compute_status(&job, &pods_in_phase("Succeeded", 1), 1)
+            .unwrap();
+        assert!(
+            c.reconcile_one(&job, &[])
+                .await
+                .unwrap()
+                .commands
+                .is_empty()
+        );
+        let after = c.compute_status(&job, &[], 1).unwrap();
+        assert_eq!(after["conditions"][0]["type"], json!("Complete"));
     }
 
     #[tokio::test]
