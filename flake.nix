@@ -163,8 +163,10 @@
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
       }).checks.${system}.tests;
-      storeSizes = [ 1000 10000 100000 ];
-      storeCatchUpSizes = [ 10000 50000 ];
+      storeSizes = {
+        short = { sizes = [ 1000 10000 ]; catchUp = [ 10000 ]; };
+        atLength = { sizes = [ 1000 10000 100000 ]; catchUp = [ 10000 50000 ]; };
+      };
       storeTests = system: (substrate.rust.workspace {
         src = ./.;
         inherit prose;
@@ -187,14 +189,14 @@
           inherit (testsCargo) nativeBuildInputs buildInputs;
         };
       }).checks.${system}.tests;
-      storeSizeTests = shape: system: (substrate.rust.workspace {
+      storeSizeTests = { sizes, catchUp }: shape: system: (substrate.rust.workspace {
         src = ./.;
         inherit prose;
         member = "engenho";
         tests.cargo = {
           runs = map (test: { args = [ "-p" "engenho-store" "--profile" "measure" "--test" test "--" "--nocapture" ]; }) [ "store_size" "store_catch_up" ];
-          env.ENGENHO_STORE_SIZES = lib.concatMapStringsSep "," toString storeSizes;
-          env.ENGENHO_STORE_CATCH_UP_SIZES = lib.concatMapStringsSep "," toString storeCatchUpSizes;
+          env.ENGENHO_STORE_SIZES = lib.concatMapStringsSep "," toString sizes;
+          env.ENGENHO_STORE_CATCH_UP_SIZES = lib.concatMapStringsSep "," toString catchUp;
           env.ENGENHO_STORE_SHAPE = shape;
           env.${linuxLinkFlags} = testsCargo.env.${linuxLinkFlags};
           inherit (testsCargo) nativeBuildInputs buildInputs;
@@ -612,8 +614,10 @@
           cri = criTests system;
           store = storeTests system;
           store-trial = storeTrial system;
-          store-size = storeSizeTests "image" system;
-          store-size-records = storeSizeTests "records" system;
+          store-size = storeSizeTests storeSizes.short "image" system;
+          store-size-records = storeSizeTests storeSizes.short "records" system;
+          store-size-at-length = storeSizeTests storeSizes.atLength "image" system;
+          store-size-records-at-length = storeSizeTests storeSizes.atLength "records" system;
         } // lib.optionalAttrs (lib.hasSuffix "-linux" system) {
           crd-schema-oracle = crdSchemaOracleTests system;
         } // lib.optionalAttrs (builtins.elem system blueComponentSystems) {

@@ -5,6 +5,7 @@ The one way a change of engenho is compiled, tested and landed. A stage is a lis
     first(names(true)) #=> "shape"
 """
 
+use("kazu", %i[clamp max min])
 use("moji", %i[lines substring trim])
 use("retsu", %i[first is_empty last rest])
 use("ronri", [:any])
@@ -12,13 +13,15 @@ use("settei", [:merge])
 use("shisutemu", %i[status_of stderr_of stdout_of strip_ansi])
 
 @doc """
-stages: in the order they are run, the cheapest answer first. `lands` says whether main asks for it; `jobs` and `cores` are what a builder with 16 threads carries beside its own work.
+stages: the cheapest answer first. `lands` says whether main asks for it, and what does not land is for the night. Stages of one `wave` run at the same time. `jobs` and `cores` are the most a stage can use and `needs` the memory it takes, in MiB: a builder is chosen by what it has free, and gives what it has.
 """
 def stages()
   [
     {
       name: "shape",
       lands: true,
+      wave: 1,
+      needs: 4096,
       jobs: 4,
       cores: 2,
       builds: checks(
@@ -38,6 +41,8 @@ def stages()
     {
       name: "compile",
       lands: true,
+      wave: 2,
+      needs: 12288,
       jobs: 6,
       cores: 8,
       builds: map(
@@ -54,6 +59,8 @@ def stages()
     {
       name: "tests",
       lands: true,
+      wave: 3,
+      needs: 12288,
       jobs: 1,
       cores: 8,
       builds: checks(["tests"]),
@@ -62,14 +69,18 @@ def stages()
     {
       name: "store",
       lands: true,
+      wave: 3,
+      needs: 8192,
       jobs: 1,
       cores: 8,
-      builds: checks(%w[store build store-trial store-size store-size-records]),
-      says: "the store under faults, judged, and what a write costs"
+      builds: checks(%w[store build]),
+      says: "the store under faults, judged"
     },
     {
       name: "containers",
       lands: true,
+      wave: 3,
+      needs: 6144,
       jobs: 1,
       cores: 4,
       builds: checks(
@@ -86,8 +97,32 @@ def stages()
       says: "whole systems on the kernel of the builder"
     },
     {
+      name: "cost",
+      lands: true,
+      wave: 4,
+      needs: 4096,
+      jobs: 1,
+      cores: 8,
+      builds: checks(%w[store-size store-size-records]),
+      says: "what a write costs, measured with no other stage beside it"
+    },
+    {
+      name: "night",
+      lands: false,
+      wave: 5,
+      needs: 12288,
+      jobs: 1,
+      cores: 8,
+      builds: checks(
+        %w[store-trial store-size-at-length store-size-records-at-length]
+      ),
+      says: "the store under faults for long, judged, and with a hundred thousand objects"
+    },
+    {
       name: "machines",
       lands: false,
+      wave: 6,
+      needs: 8192,
       jobs: 1,
       cores: 4,
       builds: checks(
@@ -123,7 +158,7 @@ end
 @doc """
 names: the stages, or only the ones main asks for.
 
-    last(names(true)) #=> "containers"
+    last(names(true)) #=> "cost"
 """
 def names(landing)
   map((s) -> s[:name], filter((s) -> s[:lands] or not landing, stages))
@@ -137,6 +172,8 @@ stages_of: what a command runs: one stage, all that land, or nothing for a word 
 def stages_of(command)
   if command == "land" or command == "all"
     filter((s) -> s[:lands], stages)
+  elsif command == "nightly"
+    filter((s) -> not s[:lands], stages)
   else
     filter((s) -> s[:name] == command, stages)
   end
@@ -160,7 +197,10 @@ def build_line(stage, rev)
     to_s(stage[:cores]),
     "--option",
     "builders",
-    "''"
+    "''",
+    "--option",
+    "narinfo-cache-negative-ttl",
+    "0"
   ]
   join(
     flatten(
@@ -175,13 +215,24 @@ def build_line(stage, rev)
 end
 
 @doc """
+ssh_program: the one this machine came with, which reads its keychain, or the one on the path where there is none.
+"""
+def ssh_program()
+  if path_exists("/usr/bin/ssh")
+    "/usr/bin/ssh"
+  else
+    "ssh"
+  end
+end
+
+@doc """
 reach_argv: a line to the builder that says within a minute that it died.
 
     last(reach_argv("builder", "true")) #=> "true"
 """
 def reach_argv(builder, words)
   [
-    "/usr/bin/ssh",
+    ssh_program,
     "-n",
     "-o",
     "BatchMode=yes",
@@ -197,6 +248,27 @@ def reach_argv(builder, words)
 end
 
 @doc """
+held: a line that waits on the builder until what the stage needs is free there and promised to nobody else. A builder without that door runs it at once.
+
+    held("nix build", {name: "store", needs: 8192}, "abc", {door: false}) #=> "nix build"
+"""
+def held(line, stage, rev, room)
+  if room[:door]
+    "sentinela --config #{door_config} hold --as 'engenho gate #{stage[:name]} #{substring(rev, 0, 9)}' --need-mib #{to_s(stage[:needs])} --wait-seconds #{to_s(room[:patience])} -- #{line}"
+  else
+    line
+  end
+end
+
+def door_config()
+  getenv("GATE_DOOR_CONFIG", "/etc/pleme-gitops/config.yaml")
+end
+
+def door_line()
+  getenv("GATE_DOOR_LINE", "/run/pleme-host-build.lock.line")
+end
+
+@doc """
 start_line: start the build on the builder on its own, so that it outlives the line that started it. The kernel holds the lock for as long as the build runs and lets it go however the build ends.
 """
 def start_line(at, build)
@@ -204,12 +276,12 @@ def start_line(at, build)
 end
 
 @doc """
-wait_line: wait for the lock, then say how the build ended. It can be asked again after a line that died.
+wait_line: wait for the lock, then say how the build ended, when it began and when it ended. It can be asked again after a line that died.
 
-    wait_line("/tmp/a") #=> "flock /tmp/a.lock cat /tmp/a.rc"
+    wait_line("/tmp/a") #=> "flock /tmp/a.lock sh -c 'cat /tmp/a.rc && stat -c %Y /tmp/a.lock /tmp/a.rc'"
 """
 def wait_line(at)
-  "flock #{at}.lock cat #{at}.rc"
+  "flock #{at}.lock sh -c 'cat #{at}.rc && stat -c %Y #{at}.lock #{at}.rc'"
 end
 
 @doc """
@@ -253,30 +325,57 @@ def line_tries()
 end
 
 @doc """
-build_on: build a stage on a builder and say how it ended and what it wrote.
+started: a stage begun on the builder it was given. The line to it is free again at once, so another stage can begin.
 """
-def build_on(stage, builder, rev)
+def started(place, rev)
+  stage = place[:stage]
+  builder = place[:room][:builder]
+  say("⏳ #{stage[:name]} on #{builder}: #{stage[:says]}")
   at = "/tmp/engenho-gate-#{substring(rev, 0, 9)}-#{stage[:name]}-#{to_s(now_ms)}"
-  started = ask(builder, start_line(at, build_line(stage, rev)), 2)
-  if started[:status] != 0
-    {status: 255, log: started[:err]}
+  line = held(build_line(stage, rev), stage, rev, place[:room])
+  merge(place, {at:, began: ask(builder, start_line(at, line), 2)})
+end
+
+@doc """
+ended: wait for a stage that was begun, and say how it ended and what it wrote.
+"""
+def ended(begun)
+  at = begun[:at]
+  builder = begun[:room][:builder]
+  if begun[:began][:status] != 0
+    {status: 255, log: begun[:began][:err], minutes: 0}
   else
-    ended = ask(builder, wait_line(at), line_tries)
+    got = ask(builder, wait_line(at), line_tries)
     log = ask(builder, "flock #{at}.lock cat #{at}.log", line_tries)
     ask(builder, "sh -c 'rm -f #{at}.lock #{at}.log #{at}.rc'", 2)
-    {status: ended_with(ended), log: log[:out]}
+    {status: ended_with(got), log: log[:out], minutes: minutes_of(got[:out])}
+  end
+end
+
+@doc """
+minutes_of: how long a build took by the clock of its builder, the time it waited there included.
+
+    minutes_of("0\n1000\n1120\n") #=> 2
+    minutes_of("") #=> 0
+"""
+def minutes_of(said)
+  times = map(trim, lines(trim(said)))
+  if length(times) < 3
+    0
+  else
+    floor((json_parse(times[2]) - json_parse(times[1])) / 60)
   end
 end
 
 @doc """
 ended_with: the status the build left behind. A build that left none was ended from outside, and that says nothing about the change.
 
-    ended_with({status: 0, out: "1"}) #=> 1
+    ended_with({status: 0, out: "1\n1000\n1120"}) #=> 1
     ended_with({status: 1, out: ""}) #=> 255
 """
-def ended_with(ended)
-  if ended[:status] == 0 and trim(ended[:out]) != ""
-    json_parse(trim(ended[:out]))
+def ended_with(got)
+  if got[:status] == 0 and trim(got[:out]) != ""
+    json_parse(trim(first(lines(trim(got[:out])))))
   else
     255
   end
@@ -293,7 +392,7 @@ verdict_of: what a finished build says. A builder that was not reached or can no
 def verdict_of(status, log)
   if status == 0
     :pass
-  elsif killed?(log)
+  elsif killed?(log) or turned_away?(log)
     :blind
   elsif status == 255 and not contains?(log, "builder failed with exit code")
     :blind
@@ -311,17 +410,40 @@ def unable?(log)
   contains?(log, "required system or feature not available")
 end
 
+@doc """
+turned_away?: the builder had no room for the stage for as long as it waited.
+
+    turned_away?("ERROR sentinela: hold: not run error=...") #=> true
+"""
+def turned_away?(log)
+  contains?(log, "hold: not run")
+end
+
+@doc """
+held_up?: the builder was too busy for a time taken on it to mean anything.
+
+    held_up?("1000 objects: the machine was held up and its times say nothing: []") #=> true
+"""
+def held_up?(log)
+  contains?(log, held_up_words)
+end
+
+def held_up_words()
+  "the machine was held up and its times say nothing"
+end
+
 def killed?(log)
   any(
     (sign) -> contains?(log, sign),
     [
+      "Failed to fetch git repository",
       "signal: 9",
       "signal: 15",
       "exit code 137",
       "exit code 143",
       "No space left on device",
       "required system or feature not available",
-      "the machine was held up and its times say nothing"
+      held_up_words
     ]
   )
 end
@@ -370,36 +492,204 @@ def log_path(dir, rev, stage)
 end
 
 @doc """
-run_stage: a stage on the first of the builders that can run it.
+room_line: what a builder is asked before it is given work: its threads, its load, its free memory, how many wait for room there, and whether it has a door where they wait.
 """
-def run_stage(stage, builders, rev)
-  builder = first(builders)
-  say("⏳ #{stage[:name]} on #{builder}: #{stage[:says]}")
-  began = now_ms
-  built = build_on(stage, builder, rev)
+def room_line()
+  "sh -c 'nproc; cut -d\" \" -f1 /proc/loadavg; grep MemAvailable /proc/meminfo; ls #{door_line} 2>/dev/null | wc -l; test -r #{door_config} && command -v sentinela; true'"
+end
+
+@doc """
+room_of: what a builder has free at this moment: threads nobody uses, memory in MiB, and how many already wait for it. Nothing when it did not say.
+
+    room_of("a", "16\n4.0\nMemAvailable: 2097152 kB\n3\n") #=> {builder: "a", idle: 12, free: 2048, line: 3, door: false}
+    room_of("a", "") #=> nil
+"""
+def room_of(builder, said)
+  told = map(trim, lines(trim(said)))
+  if length(told) < 4
+    nil
+  else
+    kib = first(split(trim(last(split(told[2], ":"))), " "))
+    {
+      builder:,
+      idle: floor(json_parse(told[0]) - json_parse(told[1])),
+      free: floor(json_parse(kib) / 1024),
+      line: json_parse(told[3]),
+      door: length(told) > 4
+    }
+  end
+end
+
+def rooms_of(builders)
+  filter(
+    (r) -> r != nil,
+    map((b) -> room_of(b, ask(b, room_line, 2)[:out]), builders)
+  )
+end
+
+@doc """
+roomiest: the builder with the most idle threads among those that have the memory and nobody waiting. When there is none, the one with the shortest line, and of those the one with the most memory.
+
+    roomiest([{builder: "a", idle: 9, free: 1, line: 0}, {builder: "b", idle: 2, free: 8, line: 0}], 4)[:builder] #=> "b"
+    roomiest([{builder: "a", idle: 9, free: 8, line: 3}, {builder: "b", idle: 2, free: 2, line: 0}], 4)[:builder] #=> "b"
+"""
+def roomiest(rooms, needs)
+  fit = filter((r) -> r[:free] >= needs and r[:line] == 0, rooms)
+  if is_empty(fit)
+    most((r) -> r[:free], filter((r) -> r[:line] == shortest(rooms), rooms))
+  else
+    most((r) -> r[:idle], fit)
+  end
+end
+
+def shortest(rooms)
+  reduce((least, r) -> min(least, r[:line]), first(rooms)[:line], rooms)
+end
+
+def most(free, rooms)
+  reduce(
+    fn(best, r)
+      if free(r) > free(best)
+        r
+      else
+        best
+      end
+    end,
+    first(rooms),
+    rest(rooms)
+  )
+end
+
+@doc """
+placed: each stage with the builder it goes to. What one stage takes is no longer free for the next, so stages of one wave spread over the builders.
+"""
+def placed(stages_in, rooms)
+  reduce(place_next, {places: [], rooms:}, stages_in)[:places]
+end
+
+def place_next(acc, stage)
+  room = roomiest(acc[:rooms], stage[:needs])
+  given = fitted(stage, room)
+  left = merge(
+    room,
+    {
+      idle: room[:idle] - given[:jobs] * given[:cores],
+      free: room[:free] - stage[:needs]
+    }
+  )
+  patience = if length(acc[:rooms]) > 1
+    900
+  else
+    14400
+  end
+  {
+    places: append(
+      acc[:places],
+      [{stage: given, room: merge(room, {patience:})}]
+    ),
+    rooms: map(
+      fn(r)
+        if r[:builder] == room[:builder]
+          left
+        else
+          r
+        end
+      end,
+      acc[:rooms]
+    )
+  }
+end
+
+@doc """
+fitted: a stage takes the threads its builder has idle, never more than it can use and never fewer than two for each build.
+
+    fitted({jobs: 1, cores: 8}, {idle: 5})[:cores] #=> 5
+    fitted({jobs: 2, cores: 8}, {idle: -3})[:cores] #=> 2
+"""
+def fitted(stage, room)
+  share = floor(room[:idle] / stage[:jobs])
+  merge(stage, {cores: clamp(share, 2, max(2, stage[:cores]))})
+end
+
+@doc """
+run_wave: stages that say nothing about each other, all at the same time. Every one is heard to its end, so one run names every fault.
+"""
+def run_wave(stages_in, builders, rev)
+  rooms = rooms_of(builders)
+  if is_empty(rooms)
+    say("⚠️ no builder answered: #{join(builders, ", ")}")
+    :blind
+  else
+    begun = map((p) -> started(p, rev), placed(stages_in, rooms))
+    worst(map((b) -> heard(b, builders, rev), begun))
+  end
+end
+
+@doc """
+heard: how a stage ended, told. What its builder can not run, or has no room for, goes to the others.
+"""
+def heard(begun, builders, rev)
+  stage = begun[:stage]
+  built = ended(begun)
   log = built[:log]
   kept = log_path(getenv("TMPDIR", "/tmp"), rev, stage)
   write_file(kept, log)
   verdict = verdict_of(built[:status], log)
-  minutes = floor((now_ms - began) / 60000)
-  say("#{sign_of(verdict)} #{stage[:name]} #{to_s(minutes)}m  #{kept}")
+  say("#{sign_of(verdict)} #{stage[:name]} #{to_s(built[:minutes])}m  #{kept}")
   if verdict == :fail
     map(say, told(log))
   end
   if goes_on?(verdict, log, builders)
-    run_stage(stage, rest(builders), rev)
+    others = filter((b) -> b != begun[:room][:builder], builders)
+    run_wave([stage], others, rev)
   else
     verdict
   end
 end
 
 @doc """
-goes_on?: whether the next builder is asked: only when this one can not run the stage. What a builder did say stands.
+goes_on?: whether another builder is asked: only when this one can not run the stage, has no room for it, or was too busy to measure on. What a builder did say stands.
 
     goes_on?(:fail, "error", %w[a b]) #=> false
 """
 def goes_on?(verdict, log, builders)
-  verdict == :blind and unable?(log) and length(builders) > 1
+  verdict == :blind and
+    (unable?(log) or turned_away?(log) or held_up?(log)) and
+    length(builders) > 1
+end
+
+@doc """
+worst: what stages that ran together say as one. A fault is named before a builder that said nothing.
+
+    worst(%i[pass blind fail]) #=> :fail
+    worst(%i[pass blind]) #=> :blind
+    worst(%i[pass pass]) #=> :pass
+"""
+def worst(verdicts)
+  if member?(:fail, verdicts)
+    :fail
+  elsif member?(:blind, verdicts)
+    :blind
+  else
+    :pass
+  end
+end
+
+@doc """
+waves: stages by the wave they run in, in order.
+
+    map(length, waves(stages_of("land"))) #=> [1, 1, 3, 1]
+"""
+def waves(stages_in)
+  if is_empty(stages_in)
+    []
+  else
+    now = first(stages_in)[:wave]
+    append(
+      [filter((s) -> s[:wave] == now, stages_in)],
+      waves(filter((s) -> s[:wave] != now, stages_in))
+    )
+  end
 end
 
 @doc """
@@ -419,7 +709,7 @@ def sign_of(verdict)
 end
 
 @doc """
-until_one_stops: each stage in turn, and nothing after the first that did not pass, since what a later one says would be about the same fault.
+until_one_stops: each wave in turn, and nothing after the first that did not pass, since what a later one says would be about the same fault.
 
     until_one_stops((s) -> s, %i[pass fail pass]) #=> :fail
     until_one_stops((s) -> s, []) #=> :blind
@@ -484,12 +774,22 @@ def pushed?(rev)
 end
 
 @doc """
+forward?: whether main only goes forward to `rev`. It is asked before the first stage too, for a run that can not land is an hour lost.
+"""
+def forward?(rev)
+  git("fetch", "--quiet", "origin", "main")
+  ahead = status_of(git("merge-base", "--is-ancestor", "origin/main", rev)) == 0
+  if not ahead
+    say("❌ main moved: rebase on origin/main, push, and gate the new commit")
+  end
+  ahead
+end
+
+@doc """
 land: main moves to `rev` when it only goes forward.
 """
 def land(rev)
-  git("fetch", "--quiet", "origin", "main")
-  if status_of(git("merge-base", "--is-ancestor", "origin/main", rev)) != 0
-    say("❌ main moved: rebase on origin/main, push, and gate the new commit")
+  if not forward?(rev)
     1
   else
     pushed = git("push", "origin", "#{rev}:refs/heads/main")
@@ -580,9 +880,10 @@ def ask_the_spec(program)
 end
 
 def usage()
-  say("gate STAGE [REV] [BUILDER] [CORES]    REV is HEAD, BUILDER is rio, or more than one with commas between them, the next for what one can not run; CORES what the stage takes")
+  say("gate STAGE [REV] [BUILDER] [CORES]    REV is HEAD, BUILDER is rio,plo or others with commas between them, chosen by what each has free; CORES the most a build takes")
   map((s) -> say("  #{s[:name]}: #{s[:says]}"), stages)
   say("  all: every stage main asks for")
+  say("  nightly: every stage main does not ask for")
   say("  land: all, then main moves to REV")
   map((p) -> say("  #{first(p)}: #{p[2]}"), spec_programs)
   exit_with(2)
@@ -591,14 +892,14 @@ end
 @doc """
 held_to: a stage on a builder that has less to give: `cores` for each build and one build at a time. With no number it takes what it says.
 
-    held_to({jobs: 6, cores: 8}, "4") #=> {jobs: 1, cores: "4"}
+    held_to({jobs: 6, cores: 8}, "4") #=> {jobs: 1, cores: 4}
     held_to({jobs: 6, cores: 8}, "") #=> {jobs: 6, cores: 8}
 """
 def held_to(stage, cores)
   if cores == ""
     stage
   else
-    merge(stage, {jobs: 1, cores:})
+    merge(stage, {jobs: 1, cores: json_parse(cores)})
   end
 end
 
@@ -625,9 +926,15 @@ def main()
     say("❌ #{at[:why]}")
     exit_with(2)
   end
-  builders = split(given(2, "rio"), ",")
+  builders = split(given(2, "rio,plo"), ",")
   carried = map((s) -> held_to(s, given(3, "")), wanted)
-  verdict = until_one_stops((s) -> run_stage(s, builders, at[:rev]), carried)
+  if command == "land" and not forward?(at[:rev])
+    exit_with(1)
+  end
+  verdict = until_one_stops(
+    (wave) -> run_wave(wave, builders, at[:rev]),
+    waves(carried)
+  )
   if verdict == :pass and command == "land"
     exit_with(land(at[:rev]))
   end
@@ -635,7 +942,7 @@ def main()
 end
 
 test "what lands is every stage but whole machines, the cheapest first"
-  assert names(true) == %w[shape compile tests store containers]
+  assert names(true) == %w[shape compile tests store containers cost]
   assert map((s) -> s[:name], stages_of("land")) == names(true)
   assert map((s) -> s[:name], stages_of("machines")) == ["machines"]
 end
@@ -647,6 +954,53 @@ test "a stage is built where it was sent and at the revision that was named"
     line,
     "'git+ssh://git@github.com/pleme-io/engenho?rev=abc#packages.x86_64-linux.default'"
   )
+end
+
+test "stages of one wave go where there is room, and the second counts what the first took"
+  rooms = [
+    {builder: "a", idle: 12, free: 20000, line: 0, door: true},
+    {builder: "b", idle: 10, free: 20000, line: 0, door: false}
+  ]
+  wave = waves(stages_of("land"))[2]
+  places = placed(wave, rooms)
+  assert map((p) -> p[:stage][:name], places) == %w[tests store containers]
+  assert map((p) -> p[:room][:builder], places) == %w[a b a]
+  assert map((p) -> p[:stage][:cores], places) == [8, 8, 4]
+  full = [
+    {builder: "a", idle: 30, free: 100, line: 0, door: true},
+    {builder: "b", idle: 1, free: 9000, line: 0, door: false}
+  ]
+  alone = placed([wave[1]], full)
+  assert alone[0][:room][:builder] == "b"
+  assert alone[0][:stage][:cores] == 2
+end
+
+test "a stage waits at the door of a builder that has one, and says what it needs"
+  stage = {name: "store", needs: 8192}
+  line = held("nix build", stage, "0123456789", {door: true, patience: 900})
+  assert contains?(line, "hold --as 'engenho gate store 012345678'")
+  assert contains?(line, "--need-mib 8192 --wait-seconds 900 -- nix build")
+  assert verdict_of(1, "hold: not run error=the line") == :blind
+  assert goes_on?(:blind, "hold: not run error=the line", %w[a b])
+  assert not goes_on?(:blind, "hold: not run error=the line", ["a"])
+end
+
+test "a time is measured with no other stage beside it"
+  timed = (s) -> any((b) -> contains?(b, "store-size"), s[:builds])
+  assert every?(
+    (wave) -> length(wave) == 1 or not any(timed, wave),
+    waves(stages_of("land"))
+  )
+  assert any(timed, stages_of("land"))
+end
+
+test "what main does not ask for is the work of the night"
+  night = map((s) -> s[:name], stages_of("nightly"))
+  assert night == %w[night machines]
+  assert not any((n) -> member?(n, names(true)), night)
+  trial = "checks.x86_64-linux.store-trial"
+  assert member?(trial, first(stages_of("night"))[:builds])
+  assert not any((s) -> member?(trial, s[:builds]), stages_of("land"))
 end
 
 test "a build outlives the line that started it"
@@ -669,6 +1023,11 @@ test "a stage goes to the next builder only when one can not run it"
   assert not goes_on?(verdict_of(1, lacks), lacks, ["a"])
   assert not goes_on?(verdict_of(1, "error: test failed"), "", %w[a b])
   assert not goes_on?(verdict_of(255, ""), "", %w[a b])
+end
+
+test "a builder that could not read the revision says nothing about the change"
+  assert verdict_of(1, "error: Failed to fetch git repository ssh://a") ==
+    :blind
 end
 
 test "a build that was killed is blind and a build that failed is red"
