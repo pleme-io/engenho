@@ -306,6 +306,8 @@ struct Rules {
     on_identical: OnIdentical,
     gate: FinalizerGate,
     merge: MergeRule,
+    /// A uid is made of the system's own key too.
+    named: bool,
 }
 
 impl Rules {
@@ -314,10 +316,12 @@ impl Rules {
         on_identical: OnIdentical::Commit,
         gate: FinalizerGate::Metadata,
         merge: MergeRule::Legacy,
+        named: false,
     };
 
-    const fn under(semantics: ApplySemantics) -> Self {
+    const fn under(semantics: ApplySemantics, named: bool) -> Self {
         Self {
+            named,
             on_identical: OnIdentical::under(semantics),
             gate: FinalizerGate::under(semantics),
             merge: MergeRule::under(semantics),
@@ -883,6 +887,7 @@ impl ResourceCatalog {
             cmd,
             ApplySemantics::CURRENT,
             DeletionGeneration::Bumped,
+            false,
             term,
             index,
         )
@@ -914,6 +919,7 @@ impl ResourceCatalog {
             entry.command(),
             entry.semantics(),
             entry.deletion_generation(),
+            entry.named(),
             term,
             index,
         );
@@ -943,6 +949,7 @@ impl ResourceCatalog {
         cmd: &ResourceCommand,
         semantics: ApplySemantics,
         deletion_generation: DeletionGeneration,
+        named: bool,
         term: u64,
         index: u64,
     ) -> ApplyOutcome {
@@ -959,7 +966,7 @@ impl ResourceCatalog {
         // Tentatively reserve the next revision; only committed if the
         // mutation is real (not a no-op).
         let rev = self.history.next_revision();
-        let rules = Rules::under(semantics);
+        let rules = Rules::under(semantics, named);
         let outcome = self.decide(cmd, rules, deletion_generation, rev);
         self.last_applied_term = term;
         self.last_applied_index = index;
@@ -1026,7 +1033,7 @@ impl ResourceCatalog {
                 success,
                 failure,
                 ..
-            } => self.apply_txn(compares, success, failure, rev),
+            } => self.apply_txn(compares, success, failure, rules.named, rev),
         }
     }
 
@@ -1064,8 +1071,13 @@ impl ResourceCatalog {
         compares: &[TxnCompare],
         success: &[TxnOp],
         failure: &[TxnOp],
+        named: bool,
         rev: Revision,
     ) -> ApplyOutcome {
+        let rules = Rules {
+            named,
+            ..Rules::ETCD_TXN
+        };
         // An empty compare list is vacuously true — etcd's unconditional Txn.
         let taken = compares.iter().all(|c| self.eval_compare(c));
         let branch = if taken { success } else { failure };
@@ -1075,7 +1087,7 @@ impl ResourceCatalog {
             let outcome = match op {
                 // etcd: a Put is a revision even when the value is the same,
                 // so a transaction keeps committing identical writes.
-                TxnOp::Put { key, value } => self.apply_put(key, value, None, Rules::ETCD_TXN, rev),
+                TxnOp::Put { key, value } => self.apply_put(key, value, None, rules, rev),
                 TxnOp::Delete {
                     key,
                     deletion_timestamp,
@@ -1084,7 +1096,7 @@ impl ResourceCatalog {
                     None,
                     deletion_timestamp.as_deref(),
                     None,
-                    Rules::ETCD_TXN.gate,
+                    rules.gate,
                     DeletionGeneration::Kept,
                     rev,
                 ),
@@ -1113,6 +1125,14 @@ impl ResourceCatalog {
                 .is_some_and(|(_, m)| m.mod_revision == *revision),
             TxnCompare::NotExists { key } => !self.resources.contains_key(key),
         }
+    }
+
+    /// The public key this system was founded with, once a person declared it.
+    /// It cannot be changed, and it stands in the history like any object, so
+    /// every member reads the same one at the same entry.
+    pub(crate) fn system_key(&self) -> Option<&str> {
+        let (system, _) = self.resources.get(&ResourceKey::this_system())?;
+        system.pointer("/spec/foundingKey")?.as_str()
     }
 
     fn apply_put(
@@ -1152,6 +1172,7 @@ impl ResourceCatalog {
             &mut new_value,
             key,
             version_meta.create_revision,
+            self.system_key().filter(|_| rules.named),
             prior_value.as_ref(),
         );
 
@@ -1409,6 +1430,7 @@ impl ResourceCatalog {
             &mut merged,
             key,
             version_meta.create_revision,
+            self.system_key().filter(|_| rules.named),
             prior_value.as_ref(),
         );
 
@@ -2244,7 +2266,8 @@ fn metadata_mut(
 
 /// Stamp the identity the store owns on `value`, shared by the Put and
 /// server-side-apply paths: `uid` preserved from the prior object, else kept
-/// from the body, else minted deterministically from key + `create_revision`
+/// from the body, else minted deterministically from key + `create_revision`,
+/// and the system's own key where it has one
 /// (an empty or null `uid` is no `uid`, as upstream's decode reads it);
 /// `creationTimestamp` preserved from the prior object when it has one (a
 /// K8s create-time, IMMUTABLE field, like uid — a re-Put that dropped it must
@@ -2258,6 +2281,7 @@ fn stamp_identity(
     value: &mut serde_json::Value,
     key: &ResourceKey,
     create_revision: Revision,
+    system: Option<&str>,
     prior_value: Option<&serde_json::Value>,
 ) {
     let Some(meta_obj) = metadata_mut(value) else {
@@ -2268,7 +2292,7 @@ fn stamp_identity(
     if let Some(prior_uid) = prior_meta.and_then(|m| m.get("uid")).filter(|u| set(u)) {
         meta_obj.insert("uid".to_string(), prior_uid.clone());
     } else if !meta_obj.get("uid").is_some_and(set) {
-        let uid = mint_uid(&key.label(), create_revision);
+        let uid = mint_uid_in(system, &key.label(), create_revision);
         meta_obj.insert("uid".to_string(), serde_json::Value::String(uid));
     }
     if let Some(prior_creation) = prior_meta.and_then(|m| m.get("creationTimestamp")) {
@@ -4040,12 +4064,22 @@ const UID_NAMESPACE: &str = "engenho.pleme.io/resource-uid/v1";
 /// contract is already stated in terms of.
 #[must_use]
 pub fn mint_uid(key_label: &str, create_revision: crate::revision::Revision) -> String {
+    mint_uid_in(None, key_label, create_revision)
+}
+
+/// [`mint_uid`] in the system that was founded with the key `system`. Two
+/// systems that make the same object at the same number make two uids.
+fn mint_uid_in(system: Option<&str>, key_label: &str, create_revision: Revision) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(UID_NAMESPACE.as_bytes());
     hasher.update(b"\x00");
     hasher.update(key_label.as_bytes());
     hasher.update(b"\x00");
     hasher.update(&create_revision.get().to_be_bytes());
+    if let Some(system) = system {
+        hasher.update(b"\x00");
+        hasher.update(system.as_bytes());
+    }
     let digest = hasher.finalize();
     let b = digest.as_bytes();
 

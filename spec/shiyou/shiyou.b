@@ -153,6 +153,11 @@ def promises()
       ],
       [
         :truth,
+        "a uid names the system that made it",
+        "Two systems that make the same object at the same number make two uids, once each has said who it is. What was made before that keeps the uid it has."
+      ],
+      [
+        :truth,
         "every catalog kind has a class",
         "Every stored kind says how it comes back after a loss."
       ],

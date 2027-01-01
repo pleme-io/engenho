@@ -617,7 +617,7 @@ def rungs()
     },
     {
       name: :inception,
-      owes: 3,
+      owes: 2,
       gives: "a system starts from nothing, and a second is introduced to it"
     },
     {
@@ -753,12 +753,6 @@ def owed()
         :inception,
         "a system is made again from git and one sealed key",
         "Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.",
-        []
-      ],
-      [
-        :inception,
-        "a uid names the system that made it",
-        "Two systems that make the same object at the same number make two uids. What a system is called stands in its history, and no machine of an older engenho reads past that.",
         []
       ],
       [
@@ -1241,10 +1235,7 @@ def owed()
         :span,
         "a system that came back asks before it acts",
         "It asks each neighbour who holds its homes, takes the next number and has them refuse any up to it, and ends no machine until a person agrees.",
-        [
-          "a namespace moves home and loses no change",
-          "a uid names the system that made it"
-        ]
+        ["a namespace moves home and loses no change"]
       ],
       [
         :span,

@@ -1251,7 +1251,10 @@ impl StoreMesh {
         let command = LoggedCommand::proposed(cmd)
             .with_deletion_generation(self.deletion_generation)
             .no_newer_than(all_read.rules())
-            .made_under(hold.clone());
+            .made_under(hold.clone())
+            .of_a_named_system(
+                all_read >= Format::NAMED && self.store.read(|c| c.system_key().is_some()).await,
+            );
         let written = self.order(command).await?;
         match hold {
             Some(hold) if written.op == crate::command::ResourceOp::Unheld => {

@@ -54,7 +54,7 @@ pub(crate) fn founded_by(founding_key: &str) -> Result<(VerifyingKey, String), S
 }
 
 pub(crate) fn place() -> ResourceKey {
-    ResourceKey::cluster_scoped(OWN_GROUP, VERSION, KIND, THIS)
+    ResourceKey::this_system()
 }
 
 fn kind() -> OwnKind {

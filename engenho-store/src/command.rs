@@ -498,6 +498,11 @@ pub struct LoggedCommand {
     /// [`crate::Format::HOLDS`], so no two of them judge it differently.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     under: Option<crate::hold::Under>,
+    /// A uid this entry makes is made of the system's own key. Written only
+    /// when the system has one and every member reads
+    /// [`crate::Format::NAMED`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    named: bool,
 }
 
 /// What a kept write stands on: the objects as its leader held them, with the
@@ -533,6 +538,7 @@ impl LoggedCommand {
             deletion_generation: DeletionGeneration::Kept,
             upon: None,
             under: None,
+            named: false,
         }
         .with_deletion_generation(DeletionGeneration::Bumped)
     }
@@ -580,7 +586,11 @@ impl LoggedCommand {
         let ceiling = matches!(self.command, ResourceCommand::Ceiling { .. });
         let light = (ceiling || self.upon.is_some()).then_some(Format::LIGHT);
         let under = self.under.as_ref().map(|_| Format::HOLDS);
-        light.max(under).map_or(rules, |needs| rules.max(needs))
+        let named = self.named.then_some(Format::NAMED);
+        light
+            .max(under)
+            .max(named)
+            .map_or(rules, |needs| rules.max(needs))
     }
 
     pub(crate) fn upon(&self) -> Option<&Upon> {
@@ -594,6 +604,16 @@ impl LoggedCommand {
     #[must_use]
     pub(crate) fn made_under(mut self, hold: Option<crate::hold::Under>) -> Self {
         self.under = hold;
+        self
+    }
+
+    pub(crate) fn named(&self) -> bool {
+        self.named
+    }
+
+    #[must_use]
+    pub(crate) fn of_a_named_system(mut self, named: bool) -> Self {
+        self.named = named;
         self
     }
 

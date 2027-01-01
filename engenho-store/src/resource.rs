@@ -48,6 +48,12 @@ impl ResourceKey {
         }
     }
 
+    /// The one object that says which system this is.
+    #[must_use]
+    pub fn this_system() -> Self {
+        Self::cluster_scoped("engenho.io", "v1", "System", "this")
+    }
+
     #[must_use]
     pub fn cluster_scoped(
         group: impl Into<String>,

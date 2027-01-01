@@ -192,6 +192,8 @@ mod tests {
             Format::HOLDS
         );
         assert_eq!(plain().made_under(None).needs(), Format::HELD);
+        assert_eq!(plain().of_a_named_system(true).needs(), Format::NAMED);
+        assert_eq!(plain().of_a_named_system(false).needs(), Format::HELD);
     }
 
     #[test]
