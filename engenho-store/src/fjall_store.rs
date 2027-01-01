@@ -2224,6 +2224,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_start_looks_for_members_only_in_what_it_has_not_applied() {
+        let dir = temp_dir("members-not-applied");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = FjallStore::open(&dir).unwrap();
+        let entries = || (1..=3).map(|i| put_entry(i, "a"));
+        s.append_entries_durable(entries()).unwrap();
+        s.apply(entries().collect::<Vec<_>>()).await.unwrap();
+        for applied in 1..=3_u64 {
+            s.inner
+                .log
+                .insert(applied.to_be_bytes(), b"nobody reads this again")
+                .unwrap();
+        }
+        assert_eq!(s.newest_members().await.unwrap().voter_ids().count(), 0);
+
+        let only = std::collections::BTreeSet::from([7]);
+        let nodes = std::collections::BTreeMap::from([(7, openraft::BasicNode::default())]);
+        let mut next = put_entry(4, "a");
+        next.payload = EntryPayload::Membership(openraft::Membership::new(vec![only], nodes));
+        s.append_entries_durable([next]).unwrap();
+        let newest = s.newest_members().await.unwrap();
+        assert_eq!(newest.voter_ids().collect::<Vec<_>>(), [7]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn empty_store_reports_no_log_state_and_not_initialized() {
         let dir = temp_dir("empty");
         let _ = std::fs::remove_dir_all(&dir);

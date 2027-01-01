@@ -43,12 +43,13 @@ fn failed(what: impl std::fmt::Display) -> StoreError {
 
 impl FjallStore {
     /// The newest list of members the log holds, applied or not: the one a
-    /// member goes by.
+    /// member goes by. It reads only what was not applied: a log keeps the
+    /// places of all it let go, and a read from its beginning goes past each.
     pub(crate) async fn newest_members(
         &self,
     ) -> Result<Membership<RaftNodeId, BasicNode>, StoreError> {
         let applied = self.membership().await;
-        let from = applied.log_id().map_or(0, |at| at.index + 1);
+        let from = self.last_applied().await.map_or(0, |at| at.index + 1);
         let newer = self.clone().try_get_log_entries(from..).await;
         let newest = newer.map_err(failed)?.into_iter().rev().find_map(|entry| {
             let EntryPayload::Membership(members) = entry.payload else {
