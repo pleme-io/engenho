@@ -14,7 +14,7 @@ const GUESS: Duration = Duration::from_millis(3);
 
 /// Why a request got no seat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Refused {
+pub(crate) enum Refused {
     /// Its level turns away what it cannot run now.
     NoSeat,
     LineFull,
@@ -22,7 +22,7 @@ pub(super) enum Refused {
 }
 
 impl Refused {
-    pub(super) const fn reason(self) -> &'static str {
+    pub(crate) const fn reason(self) -> &'static str {
         match self {
             Self::NoSeat => "concurrency-limit",
             Self::LineFull => "queue-full",
@@ -31,7 +31,7 @@ impl Refused {
     }
 }
 
-pub(super) struct Lines {
+pub(crate) struct Lines {
     seats: u32,
     held: Mutex<Held>,
 }
@@ -64,7 +64,7 @@ struct Line {
 }
 
 /// The right to run one request.
-pub(super) struct Seat {
+pub(crate) struct Seat {
     of: Option<(Arc<Lines>, String, Option<usize>, Instant)>,
 }
 
@@ -176,7 +176,7 @@ impl Held {
 }
 
 impl Lines {
-    pub(super) fn new(seats: u32) -> Self {
+    pub(crate) fn new(seats: u32) -> Self {
         Self {
             seats,
             held: Mutex::default(),
@@ -188,7 +188,7 @@ impl Lines {
     }
 
     /// Share the seats out among `levels` from now on.
-    pub(super) fn follow(&self, levels: &[Level]) {
+    pub(crate) fn follow(&self, levels: &[Level]) {
         let mut held = self.held();
         let shares: u64 = levels
             .iter()
@@ -232,7 +232,7 @@ impl Lines {
 
     /// Wait for a seat of `level`. A level that is not shared out has always
     /// room.
-    pub(super) async fn seat(
+    pub(crate) async fn seat(
         self: &Arc<Self>,
         level: &str,
         flow: u64,

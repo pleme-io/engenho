@@ -162,9 +162,27 @@ Every create, update and delete is put to the admission webhooks installed in th
 | ✅ lending | a level's idle seats are used by others, up to what it lends and what they may borrow |
 | ✅ no seat taken | an exec, an attach, a port-forward, a proxy and a log; an open watch, once it has started |
 | ✅ who is it | `X-Kubernetes-PF-FlowSchema-UID` and `X-Kubernetes-PF-PriorityLevel-UID` on each answer |
-| ⚪ not yet | a list of many objects takes one seat, where upstream's takes up to ten; the `apiserver_flowcontrol_*` metrics |
+| ⚪ not yet | the `apiserver_flowcontrol_*` metrics |
 
 `runtime.requests_at_once: 0` turns it off: every request runs at once.
+
+## Room for large answers
+
+A list costs what it shows, whoever asks, so nobody is exempt here, not even `system:masters`. Health checks, leases, single objects, short lists and a watch that follows from a revision never wait for this room.
+
+| `runtime.` | default | |
+|---|---|---|
+| `lists_made_at_once` | half of the cores, at least 2 | how many large lists are made at once. Administrators have a quarter of the turns and everyone else the rest; idle turns are lent. `0`: no room, every list is made at once |
+| `lists_held_mib` | 512 | what finished lists may take until they are read. One user holds no more than half, and a quarter is kept for administrators |
+| `list_waits_seconds` | 15 | then a 429 with `Retry-After` |
+| `list_idle_seconds` | 10 | a reader that takes nothing for so long loses its answer to who waits |
+| `list_reads_seconds` | 60 | so does one that is not done; one that took nothing at all in so long always does |
+
+| | |
+|---|---|
+| ✅ asked by many | the same question is answered once, for all who had asked before the store was read. Each was authorized by itself |
+| ✅ a watch that begins with everything | its beginning is a list, and takes the same room |
+| ✅ cut off | the connection ends with an error before its stated length: a list is never short in silence |
 
 ## What a namespace may hold
 

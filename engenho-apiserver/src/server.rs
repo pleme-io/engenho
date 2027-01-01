@@ -79,6 +79,9 @@ pub struct ApiServer {
     addr: SocketAddr,
     task: JoinHandle<ServeReport>,
     stop: StopHandle,
+    /// Where the lists of this server are made, which may outlast the
+    /// connection that asked.
+    lists: Option<Arc<crate::room::ListRoom>>,
 }
 
 impl ApiServer {
@@ -117,12 +120,15 @@ impl ApiServer {
         state: RouterState,
         tls: Option<TlsMaterial>,
     ) -> Result<Self, ServerError> {
+        let lists = state.lists.clone();
         let router: Router = build(state);
 
-        match tls {
+        let mut server = match tls {
             Some(material) => Self::serve_over_tls(addr, router, material).await,
             None => Self::serve_plain(addr, router).await,
-        }
+        }?;
+        server.lists = Some(lists);
+        Ok(server)
     }
 
     /// Serve any `router` in plaintext (tls.enabled = false).
@@ -148,6 +154,7 @@ impl ApiServer {
             addr: bound_addr,
             task,
             stop: stop_handle,
+            lists: None,
         })
     }
 
@@ -211,6 +218,7 @@ impl ApiServer {
             addr: bound_addr,
             task,
             stop: stop_handle,
+            lists: None,
         })
     }
 
@@ -252,6 +260,9 @@ impl ApiServer {
                 "apiserver stopped"
             ),
             Err(err) => error!(error = %err, "apiserver serve task ended abnormally"),
+        }
+        if let Some(lists) = &self.lists {
+            lists.rests().await;
         }
         Ok(())
     }

@@ -334,6 +334,22 @@ pub trait ResourceHandler: Send + Sync + 'static {
         sel: &Selectors,
     ) -> Result<(Vec<Value>, Revision), ApiError>;
 
+    /// [`Self::list_at`] for who wants the metadata alone. The rest may be
+    /// left out.
+    async fn list_metadata_at(
+        &self,
+        namespace: Option<&str>,
+        sel: &Selectors,
+    ) -> Result<(Vec<Value>, Revision), ApiError> {
+        self.list_at(namespace, sel).await
+    }
+
+    /// Whether a list has at most `most` objects to look at. Who cannot tell
+    /// says no.
+    async fn has_at_most(&self, _namespace: Option<&str>, _most: usize) -> bool {
+        false
+    }
+
     /// PAGED LIST — at most `limit` selector-matched items, resuming from
     /// `continue_token` (the cursor of the previous page). The
     /// selector-vs-limit interaction is load-bearing: selectors are
@@ -564,19 +580,22 @@ pub trait ResourceHandler: Send + Sync + 'static {
         continue_: Option<String>,
         remaining: Option<u64>,
     ) -> Value {
-        let env = ListEnvelope {
-            kind: format!("{}List", self.kind()),
-            api_version: self.api_version(),
-            items,
-            metadata: ListMeta {
-                resource_version: rv.to_string(),
-                continue_,
-                // K8s `remainingItemCount` is an int64; our store count
-                // fits (resource counts are far below i64::MAX).
-                remaining_item_count: remaining.map(|r| r as i64),
-            },
+        let metadata = ListMeta {
+            resource_version: rv.to_string(),
+            continue_,
+            // K8s `remainingItemCount` is an int64; our store count
+            // fits (resource counts are far below i64::MAX).
+            remaining_item_count: remaining.map(|r| r as i64),
         };
-        serde_json::to_value(env).unwrap_or(Value::Null)
+        let mut list = serde_json::Map::new();
+        list.insert("kind".into(), [self.kind(), "List"].concat().into());
+        list.insert("apiVersion".into(), self.api_version().into());
+        list.insert("items".into(), Value::Array(items));
+        list.insert(
+            "metadata".into(),
+            serde_json::to_value(metadata).unwrap_or(Value::Null),
+        );
+        Value::Object(list)
     }
 }
 
@@ -790,6 +809,18 @@ impl StoreBackedHandler {
     ) -> Self {
         self.crd_schema_enforcement = enforcement;
         self
+    }
+
+    async fn list_shown(
+        &self,
+        namespace: Option<&str>,
+        sel: &Selectors,
+        show: fn(&Value) -> Value,
+    ) -> (Vec<Value>, Revision) {
+        let scope = ListScope::new(&self.group, self.kept_version(), &self.kind, namespace);
+        self.store
+            .list_shown(scope, |v| sel.matches(v).then(|| show(v)))
+            .await
     }
 
     async fn refuse_unreadable_secrets(&self, namespace: Option<&str>) -> Result<(), ApiError> {
@@ -1296,6 +1327,9 @@ impl ResourceHandler for StoreBackedHandler {
         // current_revision (dense MVCC), NOT last_applied_index — the
         // load-bearing fix. Selector filtering stays apiserver-side
         // (the store is GVK-keyed).
+        if self.presented.is_none() {
+            return Ok(self.list_shown(namespace, sel, item_shown).await);
+        }
         let (entries, rv) = self
             .store
             .list_at_revision(&self.group, self.kept_version(), &self.kind, namespace)
@@ -1304,9 +1338,26 @@ impl ResourceHandler for StoreBackedHandler {
         let items: Vec<Value> = entries
             .into_iter()
             .filter(|(_, v)| sel.matches(v))
-            .map(|(_, v)| strip_type_meta(&v))
+            .map(|(_, v)| strip_type_meta(v))
             .collect();
         Ok((items, rv))
+    }
+
+    async fn list_metadata_at(
+        &self,
+        namespace: Option<&str>,
+        sel: &Selectors,
+    ) -> Result<(Vec<Value>, Revision), ApiError> {
+        if self.presented.is_some() {
+            return self.list_at(namespace, sel).await;
+        }
+        self.refuse_unreadable_secrets(namespace).await?;
+        Ok(self.list_shown(namespace, sel, metadata_shown).await)
+    }
+
+    async fn has_at_most(&self, namespace: Option<&str>, most: usize) -> bool {
+        let scope = ListScope::new(&self.group, self.kept_version(), &self.kind, namespace);
+        self.store.has_at_most(scope, most).await
     }
 
     async fn list_page(
@@ -1345,7 +1396,7 @@ impl ResourceHandler for StoreBackedHandler {
             let items: Vec<Value> = entries
                 .into_iter()
                 .filter(|(_, v)| sel.matches(v))
-                .map(|(_, v)| strip_type_meta(&v))
+                .map(|(_, v)| strip_type_meta(v))
                 .collect();
             return Ok((items, rv, None, None));
         }
@@ -1392,7 +1443,7 @@ impl ResourceHandler for StoreBackedHandler {
             let entries = self.entries_shown(entries).await?;
             for (k, v) in entries {
                 if sel.matches(&v) {
-                    accepted.push(strip_type_meta(&v));
+                    accepted.push(strip_type_meta(v));
                     last_emitted_key = Some(k);
                     if accepted.len() == limit {
                         break;
@@ -2135,15 +2186,6 @@ impl DynamicHandlerSink for RouterHandlerSink {
 /// snapshot rv captured atomically with `items` in
 /// [`ResourceHandler::list_at`].
 #[derive(serde::Serialize)]
-struct ListEnvelope {
-    kind: String,
-    #[serde(rename = "apiVersion")]
-    api_version: String,
-    items: Vec<Value>,
-    metadata: ListMeta,
-}
-
-#[derive(serde::Serialize)]
 struct ListMeta {
     #[serde(rename = "resourceVersion")]
     resource_version: String,
@@ -2182,14 +2224,30 @@ fn admission_request(
     }
 }
 
+/// A list item: everything but its kind and version, which the list says.
+fn item_shown(object: &Value) -> Value {
+    let Some(fields) = object.as_object() else {
+        return object.clone();
+    };
+    fields
+        .iter()
+        .filter(|(name, _)| !matches!(name.as_str(), "kind" | "apiVersion"))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+fn metadata_shown(object: &Value) -> Value {
+    serde_json::json!({"metadata": object.get("metadata")})
+}
+
 /// Remove `kind` + `apiVersion` from a LIST item. The `<Kind>List` envelope
 /// carries the GVK (`ConfigMapList` / `v1`); each item is TypeMeta-less on
 /// the wire — kube-apiserver's codec clears item-level TypeMeta when encoding
 /// a list. A stored object may carry TypeMeta (a create/PUT body includes it),
 /// so list emission STRIPS rather than merely skips injection. (Single-object
 /// GET keeps TypeMeta via [`inject_type_meta`] — that IS conformant.)
-fn strip_type_meta(v: &Value) -> Value {
-    let mut out = v.clone();
+fn strip_type_meta(mut out: Value) -> Value {
     if let Some(obj) = out.as_object_mut() {
         obj.remove("kind");
         obj.remove("apiVersion");
@@ -2377,7 +2435,7 @@ mod tests {
             "metadata": {"name": "x"},
             "data": {"k": "v"},
         });
-        let out = strip_type_meta(&v);
+        let out = strip_type_meta(v);
         assert!(out.get("kind").is_none(), "item kind stripped");
         assert!(out.get("apiVersion").is_none(), "item apiVersion stripped");
         // Everything else survives untouched.
