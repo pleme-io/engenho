@@ -100,10 +100,10 @@ disk. The time to start is after a clean stop; after a crash a large store has
 more of its log to apply again, and that is not measured.
 
 A store can now keep one record for each object (`runtime.store_shape: records`,
-off by default). Both forms, one after the other on the same machine and day,
+the default since 2027-01-01). Both forms, one after the other on the same machine and day,
 one run each, at 100,000 objects, by `store-size` and `store-size-records`:
 
-| | `image`, the default | `records` |
+| | `image`, the default then | `records` |
 |---|---|---|
 | Writes a second, 64 writers | 626 | 596 |
 | One write, slowest of a hundred | 1.9 ms | 3.2 ms |
@@ -114,7 +114,12 @@ one run each, at 100,000 objects, by `store-size` and `store-size-records`:
 
 The stall is gone and the delay no longer grows with the store: the slowest write
 is 5 to 6 ms at every size. Memory is not better, because the whole state is
-still held in it. The debt stays owed while `image` is the default.
+still held in it.
+
+What the log let go stays on the disk as marks of what was removed: 400 MB after
+101 days on one node. They are not packed away by hand, because the library
+(`lsm-tree` 2.10.4, major compaction) drops the mark and may keep what it
+removed. Its own packing does that only from 2.5 TB in one level.
 
 #### A voter that fell far behind
 
@@ -122,7 +127,7 @@ Its missing log is gone, so it is sent the whole state, and making that holds
 every write. Measured on 2026-12-28 by the same two checks: three voters in one
 process on one disk, one writer, one run each. The slowest write in each phase:
 
-| | `image`, the default | `records` |
+| | `image`, the default then | `records` |
 |---|---|---|
 | 10,000 objects, the voter is missing | 175 ms | 🟢 13 ms |
 | 10,000 objects, it catches up | 213 ms | 🟢 57 ms |

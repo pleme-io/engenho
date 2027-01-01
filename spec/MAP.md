@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 133 | 112 | 5 | 2 |
+| 134 | 111 | 4 | 2 |
 
 ```mermaid
 flowchart LR
@@ -38,7 +38,7 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 | ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
 | ⚪ | airgap | 7 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
 | ⚪ | rehearse | 11 | the whole way to a cloud and back, on the simulated one | the simulated cloud | every step is cut once, and the cloud is empty after each |
-| ⚪ | store | 11 | a store that is judged by others, holds more than memory, and comes back | engenhos in virtual machines | a judge we did not write finds nothing lost, and a system is made again from git and one key |
+| ⚪ | store | 10 | a store that is judged by others, holds more than memory, and comes back | engenhos in virtual machines | a judge we did not write finds nothing lost, and a system is made again from git and one key |
 | ⚪ | bus | 23 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
 | ⚪ | together | 3 | machines join by any member, and a Mac holds its pods | engenhos in virtual machines, and a Mac | a large system costs its leader no more than a small one |
 | ⚪ | grow | 19 | a system buys, warms and renews its own machines | the simulated cloud | a day of load is played, and no pod waits longer than its pool allows |
@@ -634,7 +634,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 ```mermaid
 flowchart TD
   trial["trial · 5<br/>what clients saw under faults is judged, and a rare failure can be played again"]
-  keep["keep · 3<br/>a store holds far more than its memory, and comes back from a copy"]
+  keep["keep · 2<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 3<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 23<br/>systems hear each other over packaged NATS, Vector and change capture"]
@@ -675,7 +675,6 @@ flowchart TD
 
 ### keep: a store holds far more than its memory, and comes back from a copy
 
-- ⚪ **one change writes one change to disk**. Today the whole state is written again and again, so a write costs more as the system grows.
 - ⚪ **what is stored may be larger than memory**. Memory is a cache with a size, not the store.
 - ⚪ **a large value is kept once by its hash**. The object names it, and any engenho that has it can give it.
 
@@ -842,7 +841,6 @@ Read from the code. When the code changes, the check says so.
 |---|---|---|
 | a node cannot say which cloud machine it is | `engenho-runtime/src` | each proof of birth stops what it says it stops |
 | nothing here asks a cloud for a machine | `engenho-runtime/src` | a second try at one claim buys one machine |
-| the whole state is written to disk again and again | `engenho-store/src/fjall_store.rs` | one change writes one change to disk |
 | the whole state is held in memory | `engenho-store/src/state.rs` | what is stored may be larger than memory |
 | the etcd door refuses every write | `engenho-etcd/src/server.rs` | a kube apiserver we did not write runs on engenho |
 
@@ -1067,6 +1065,7 @@ Each is held by a test of the same name.
 | layer | 🟢 promise |
 |---|---|
 | truth | A write that changes nothing makes no history. |
+| truth | A write costs what it changes, however much the store holds. A store may still be kept as one image, where that is asked for. |
 | truth | Every stored kind says how it comes back after a loss. |
 | truth | A second node can join, follow and write through the leader. |
 | truth | An engenho told to join a system over a fabric that reaches none says so instead of running alone in silence. |

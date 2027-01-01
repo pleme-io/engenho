@@ -607,7 +607,7 @@ def rungs()
     },
     {
       name: :keep,
-      owes: 3,
+      owes: 2,
       gives: "a store holds far more than its memory, and comes back from a copy"
     },
     {
@@ -727,21 +727,15 @@ def owed()
       ],
       [
         :keep,
-        "one change writes one change to disk",
-        "Today the whole state is written again and again, so a write costs more as the system grows.",
-        []
-      ],
-      [
-        :keep,
         "what is stored may be larger than memory",
         "Memory is a cache with a size, not the store.",
-        ["one change writes one change to disk"]
+        []
       ],
       [
         :keep,
         "a large value is kept once by its hash",
         "The object names it, and any engenho that has it can give it.",
-        ["one change writes one change to disk"]
+        []
       ],
       [
         :inception,
