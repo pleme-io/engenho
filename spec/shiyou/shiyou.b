@@ -158,6 +158,11 @@ def promises()
       ],
       [
         :truth,
+        "one change writes one change to disk",
+        "A write costs what it changes, however much the store holds. A store may still be kept as one image, where that is asked for."
+      ],
+      [
+        :truth,
         "every catalog kind has a class",
         "Every stored kind says how it comes back after a loss."
       ],
@@ -842,13 +847,6 @@ def claims()
         "NodeClaim",
         :gone,
         "a second try at one claim buys one machine"
-      ],
-      [
-        "the whole state is written to disk again and again",
-        "engenho-store/src/fjall_store.rs",
-        "const IMAGE_CADENCE",
-        :there,
-        "one change writes one change to disk"
       ],
       [
         "the whole state is held in memory",

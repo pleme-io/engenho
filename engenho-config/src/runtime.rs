@@ -366,17 +366,17 @@ pub enum SecretsAtRest {
 
 /// The form a node's store keeps its applied state in.
 ///
-/// `Image`, the default: the whole state as one value, written again on a
-/// cadence. `Records`: one record for each object, so a change writes what it
-/// changed. The store converts as it opens, either way. An engenho that does
+/// `Records`, the default: one record for each object, so a change writes what
+/// it changed. `Image`: the whole state as one value, written again on a
+/// cadence. The store converts as it opens, either way. An engenho that does
 /// not know `Records` refuses to open such a store: set `Image` and start once
 /// before going back to one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(missing_docs)]
 pub enum StoreShape {
-    #[default]
     Image,
+    #[default]
     Records,
 }
 
@@ -1272,7 +1272,7 @@ impl TieredConfig for RuntimeConfig {
             closure_trusted_keys: Vec::new(),
             closure_local_builds: ClosureLocalBuilds::Trust,
             secrets_at_rest: SecretsAtRest::Encrypt,
-            store_shape: StoreShape::Image,
+            store_shape: StoreShape::Records,
             store_keep_free_mib: store_keep_free_mib(),
             history_kept_seconds: history_kept_seconds(),
             store_copies_to: None,
@@ -1391,7 +1391,7 @@ impl TieredConfig for RuntimeConfig {
             closure_trusted_keys: Vec::new(),
             closure_local_builds: ClosureLocalBuilds::Trust,
             secrets_at_rest: SecretsAtRest::Encrypt,
-            store_shape: StoreShape::Image,
+            store_shape: StoreShape::Records,
             store_keep_free_mib: store_keep_free_mib(),
             history_kept_seconds: history_kept_seconds(),
             store_copies_to: None,

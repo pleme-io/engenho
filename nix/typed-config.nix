@@ -557,10 +557,10 @@ in
       '';
 
       storeShape = optional (types.enum [ "image" "records" ]) ''
-        The form this node's store keeps its applied state in. `image`,
-        engenho's default: the whole state as one value, written again on a
-        cadence. `records`: one record for each object, so a change writes
-        what it changed. The store converts as it opens, either way. An
+        The form this node's store keeps its applied state in. `records`,
+        engenho's default: one record for each object, so a change writes
+        what it changed. `image`: the whole state as one value, written again
+        on a cadence. The store converts as it opens, either way. An
         engenho that does not know `records` refuses to open such a store: set
         `image` and start once before going back to one.
       '';

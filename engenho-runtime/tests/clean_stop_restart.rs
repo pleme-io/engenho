@@ -38,7 +38,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use engenho_config::{EngenhoConfig, KubeletBackendKind};
+use engenho_config::{EngenhoConfig, KubeletBackendKind, StoreShape};
 use engenho_runtime::{Runtime, RuntimeError};
 use engenho_store::{
     FjallStore, InProcessRouter, MeshFlushed, Reason, ResourceCommand, ResourceKey, StoreMesh,
@@ -62,6 +62,7 @@ fn config(data_dir: &Path) -> EngenhoConfig {
     cfg.runtime.etcd_listen_addr = "127.0.0.1:0".into();
     support::place(&mut cfg, data_dir);
     cfg.runtime.durable = true;
+    cfg.runtime.store_shape = StoreShape::Image;
     cfg.runtime.node_name = "node-A".into();
     cfg.runtime.kubelet_backend = KubeletBackendKind::Fake;
     cfg.runtime.leadership_timeout_seconds = 5;
