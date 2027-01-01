@@ -450,25 +450,45 @@ async fn deployment_status_converges_then_reconcile_is_bounded() {
         "RS status.readyReplicas should converge to 2"
     );
 
-    // ── BOUNDED RECONCILE: capture the revision at the fixpoint, idle
-    // past several fallback intervals with NO external mutation, re-read.
-    // The revision must advance by at most a small bounded constant
-    // (steady-state idempotent skip proposes nothing → 0), NEVER climb
-    // monotonically.
-    //
-    // We sample twice across an idle window: rev grows by a bounded
-    // amount (the last in-flight status converging) then STOPS.
+    // Each pod says the address of its machine, which the machine says itself
+    // once its kubelet listens: on a busy one that is the last to come.
+    let machine_told = poll_until(TIMEOUT, INTERVAL, || async {
+        let pods = http_list(&client, addr, "/api/v1/namespaces/default/pods").await;
+        let told = |pod: &serde_json::Value| pod["status"]["hostIP"].is_string();
+        (pods.len() == 2 && pods.iter().all(told)).then_some(())
+    })
+    .await;
+    assert!(machine_told.is_some(), "every pod says status.hostIP");
+
+    // ── BOUNDED RECONCILE: once everything is said, a system with nothing to
+    // do writes nothing, over an idle window longer than two fallback
+    // intervals (1s). A machine's proof of life is no reconcile: its Lease is
+    // renewed every ten seconds and may fall into the window.
     let store = rt.store();
     // Let any final in-flight status writes settle.
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let rev_a = store.current_revision().await;
-    // Idle window > 2 fallback intervals (fallback = 1s) with no mutation.
+    let settled = store.current_revision().await;
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let rev_b = store.current_revision().await;
-    assert_eq!(
-        rev_a, rev_b,
-        "post-convergence idle reconcile must NOT advance the revision \
-         (idempotent-skip hot-loop defense); rev_a={rev_a}, rev_b={rev_b}"
+    let mut written = Vec::new();
+    store
+        .for_each_change_since(settled, |change| {
+            if change.key.namespace.as_deref() != Some("kube-node-lease") {
+                written.push(format!(
+                    "{:?} {:?}\n  was {}\n  is  {}",
+                    change.kind,
+                    change.key,
+                    serde_json::to_string(&change.prior).unwrap_or_default(),
+                    serde_json::to_string(&change.value).unwrap_or_default()
+                ));
+            }
+        })
+        .await
+        .expect("the changes of three seconds are kept");
+    assert!(
+        written.is_empty(),
+        "an idle system wrote {} times; the first of them:\n{}",
+        written.len(),
+        written[..written.len().min(6)].join("\n")
     );
 
     // Drop our store clone BEFORE shutdown — `terminate` needs the sole
