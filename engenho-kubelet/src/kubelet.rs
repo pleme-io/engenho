@@ -262,9 +262,11 @@ impl std::fmt::Display for Unseen {
 }
 
 /// Upstream's held-start message: `back-off 10s restarting failed
-/// container=app pod=home_default(<uid>)`.
+/// container=app pod=home_default(<uid>)`. It names the whole pause, as
+/// upstream does: what is left of it is another message every second, and
+/// each one a write.
 struct BackOffMessage<'a> {
-    remaining: Duration,
+    pause: Duration,
     container: &'a str,
     key: &'a ResourceKey,
     value: &'a Value,
@@ -272,7 +274,11 @@ struct BackOffMessage<'a> {
 
 impl std::fmt::Display for BackOffMessage<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let secs = self.remaining.as_secs() + u64::from(self.remaining.subsec_nanos() > 0);
+        let secs = self.pause.as_secs();
+        let pause = match secs / 60 {
+            0 => format!("{secs}s"),
+            minutes => format!("{minutes}m{}s", secs % 60),
+        };
         let uid = self
             .value
             .pointer("/metadata/uid")
@@ -280,7 +286,7 @@ impl std::fmt::Display for BackOffMessage<'_> {
             .unwrap_or_default();
         write!(
             f,
-            "back-off {secs}s restarting failed container={} pod={}_{}({uid})",
+            "back-off {pause} restarting failed container={} pod={}_{}({uid})",
             self.container,
             self.key.name,
             self.key.namespace.as_deref().unwrap_or("default"),
@@ -5452,7 +5458,7 @@ impl Kubelet {
                         cname,
                         crate::backoff::CRASH_LOOP_BACK_OFF,
                         BackOffMessage {
-                            remaining: held.remaining,
+                            pause: crate::backoff::delay_for(held.consecutive_failures),
                             container: cname,
                             key,
                             value,

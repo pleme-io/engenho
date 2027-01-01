@@ -172,3 +172,32 @@ async fn a_held_start_says_it_is_backing_off_and_for_how_long() {
         "a container that never started keeps the pod Pending"
     );
 }
+
+#[tokio::test]
+async fn a_pod_that_waits_is_written_once_and_not_every_second() {
+    let store = boot_store("backoff-one-write").await;
+    let backend = Arc::new(FakeBackend::new());
+    backend
+        .seed_start_failure(CONTAINER, "exec format error")
+        .await;
+    let clock = TestClock::new();
+    let kubelet =
+        Kubelet::new(store.clone(), backend.clone(), "node-A").with_clock(clock.as_clock());
+    put_pod(&store).await;
+    let mut said = Vec::new();
+    for pause in [10_u64, 20, 40, 80, 160, 300] {
+        kubelet.tick().await.unwrap(); // the start fails
+        kubelet.tick().await.unwrap(); // held
+        let held = pod(&store).await;
+        for _ in 1..10 {
+            clock.advance(Duration::from_secs(1));
+            kubelet.tick().await.unwrap();
+        }
+        assert_eq!(pod(&store).await, held, "nothing changed but the clock");
+        let (_, message) = waiting(&held);
+        let message = message.unwrap_or_default();
+        said.push(message.split(' ').nth(1).unwrap_or_default().to_owned());
+        clock.advance(Duration::from_secs(pause - 9));
+    }
+    assert_eq!(said, ["10s", "20s", "40s", "1m20s", "2m40s", "5m0s"]);
+}
