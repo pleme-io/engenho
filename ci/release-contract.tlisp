@@ -93,10 +93,11 @@
         "actions/create-release@" "actions/upload-release-asset@"))
 (define rc:RELEASE-WRITER-RUN "gh\\s+release\\s+(create|upload|edit|delete)")
 
-;; The built-in legs of substrate's rust-binary-release.yml (its matrix at
-;; lines 175-179): gnu and musl builds use the same four suffixes. A caller
+;; The built-in legs of substrate's rust-binary-release.yml: gnu and musl
+;; builds use the same suffixes, and `intel-mac: true` adds one. A caller
 ;; that passes `matrix-include` has its own suffixes read from that JSON.
-(define rc:BINARY-LEGS (list "linux-x86_64" "linux-aarch64" "macos-x86_64" "macos-aarch64"))
+(define rc:BINARY-LEGS (list "linux-x86_64" "linux-aarch64" "macos-aarch64"))
+(define rc:INTEL-MAC-LEG "macos-x86_64")
 
 ;; `latest` as a tag: after `:`, whitespace, a quote or `=`, and before the
 ;; end, whitespace or a quote. `ubuntu-latest` (a runner label) does not match.
@@ -207,7 +208,9 @@
   (let ((inc (rc:get (rc:with job) "matrix-include")))
     (if (and (string? inc) (not (equal? (string-trim inc) "")))
       (map (fn (o) (alist-get o "suffix" "")) (json-parse inc))
-      rc:BINARY-LEGS)))
+      (if (equal? (rc:get (rc:with job) "intel-mac") true)
+        (append rc:BINARY-LEGS (list rc:INTEL-MAC-LEG))
+        rc:BINARY-LEGS))))
 
 (define (rc:image-repo job)
   (let ((reg (rc:get (rc:with job) "registry")))

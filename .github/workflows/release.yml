@@ -32,7 +32,7 @@ name: release
 #
 # Now each binary job leaves one workflow artifact (its `artifact-name`
 # output). release-assets downloads both into release-files/ and
-# ci/release-contract.tlisp (verify mode) looks up every asset: the 16 files
+# ci/release-contract.tlisp (verify mode) looks up every asset: the 12 files
 # there (each binary against its .sha256), the 4 arch images, the 2 indexes
 # and the chart. publish-release then creates the GitHub Release in one call,
 # with exactly the files release-assets checked, and promote-latest moves
