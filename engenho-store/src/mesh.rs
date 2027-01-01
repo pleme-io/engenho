@@ -1470,6 +1470,22 @@ impl StoreMesh {
         self.store.read(|c| c.list_where(scope, keep)).await
     }
 
+    /// What `show` makes of each item of `scope`, and the revision of the same
+    /// look: a list that copies only what is shown. The store is held for as
+    /// long as that takes.
+    pub async fn list_shown(
+        &self,
+        scope: ListScope<'_>,
+        show: impl Fn(&ResourceValue) -> Option<ResourceValue>,
+    ) -> (Vec<ResourceValue>, crate::revision::Revision) {
+        self.store.read(|c| c.list_shown(scope, show)).await
+    }
+
+    /// Whether `scope` has at most `most` items.
+    pub async fn has_at_most(&self, scope: ListScope<'_>, most: usize) -> bool {
+        self.store.read(|c| c.has_at_most(scope, most)).await
+    }
+
     /// List resources matching (group, version, kind), optionally
     /// namespace-scoped, AND the snapshot [`Revision`] read under the
     /// SAME backend guard — atomically.

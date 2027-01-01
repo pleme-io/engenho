@@ -53,6 +53,7 @@ use engenho_types::generated_v1_34::Subresource;
 use engenho_types::patch::PatchType;
 use utoipa::OpenApi;
 
+use crate::room::{FEW, ListRoom, Made, Payer, Question, Scope, TooSlow};
 use crate::accept::{self, Served};
 use crate::answer_age::{self, NewestReads};
 use crate::discovery;
@@ -156,6 +157,8 @@ pub struct RouterState {
     pub aggregator: Option<Arc<crate::aggregated::Aggregator>>,
     /// Makes requests take turns; `None` ⇒ each runs at once.
     pub fairness: Option<Arc<crate::fairness::Fairness>>,
+    /// Where large answers are made and held.
+    pub lists: Arc<crate::room::ListRoom>,
     /// The API audit log, wrapped around every route by [`build`].
     ///
     /// `None` ⇒ nothing is recorded. The runtime installs one unless
@@ -264,6 +267,7 @@ impl RouterState {
             metrics_source: None,
             aggregator: None,
             fairness: None,
+            lists: crate::room::ListRoom::new(crate::room::ListLimits::default()),
             audit_log: None,
             cert_renewals: None,
             api_face: engenho_types::ApiFace::VENDORED,
@@ -370,6 +374,13 @@ impl RouterState {
     #[must_use]
     pub fn with_aggregator(mut self, aggregator: Arc<crate::aggregated::Aggregator>) -> Self {
         self.aggregator = Some(aggregator);
+        self
+    }
+
+    /// What large answers may take.
+    #[must_use]
+    pub fn with_list_limits(mut self, limits: crate::room::ListLimits) -> Self {
+        self.lists = crate::room::ListRoom::new(limits);
         self
     }
 
@@ -1941,13 +1952,15 @@ async fn do_list_or_watch(
     p: ListWatchParams,
     newest: NewestReads,
     codec: ResponseCodec,
+    room: &Arc<ListRoom>,
+    payer: Payer,
 ) -> Result<Response, ApiError> {
     let sel = p.selectors()?;
     if watch {
         if p.asks_for_the_newest() && newest == NewestReads::Majority {
             h.read_the_newest().await?;
         }
-        watch_response(h, namespace, p, sel, codec).await
+        watch_response(h, namespace, p, sel, codec, room, payer).await
     } else {
         p.validate_list()?;
         // Paged path when `limit` or `continue` is present; otherwise the
@@ -1958,26 +1971,76 @@ async fn do_list_or_watch(
         // A continued page reads the snapshot its token carries, which the
         // first page already brought this member to.
         let age = answer_age::stand(&h, &p, newest).await?;
-        let shown = if limit > 0 || continue_token.is_some() {
-            let (items, rv, cont, remaining) = h
-                .list_page(namespace.as_deref(), &sel, limit, continue_token)
-                .await?;
-            render_list(
-                codec,
-                &handler_gvk(&h),
-                &h.printer(),
-                h.list_response(items, rv, cont, remaining),
-            )
+        let scope = scope_of(h.as_ref(), namespace.as_deref());
+        let few = h.has_at_most(namespace.as_deref(), FEW).await;
+        let question = Question {
+            scope: scope.clone(),
+            version: h.version().to_string(),
+            asked: format!("list {codec:?} {sel:?} {limit} {continue_token:?}"),
+        };
+        let asked = ListAsked {
+            handler: h.clone(),
+            namespace,
+            selectors: sel,
+            limit,
+            continue_token,
+            codec,
+        };
+        let shown = if room.is_short(&scope, few) {
+            let (shown, _) = asked.show().await?;
+            room.saw(&scope, &shown);
+            shown
         } else {
-            let (items, rv) = h.list_at(namespace.as_deref(), &sel).await?;
-            render_list(
-                codec,
-                &handler_gvk(&h),
-                &h.printer(),
-                h.list_response(items, rv, None, None),
-            )
-        }?;
+            let answer = room
+                .answer(question, payer, h.converts(), move || async move {
+                    match asked.show().await {
+                        Ok((shown, rv)) => Made::from_response(shown, rv).await,
+                        Err(e) => Made::from_response(e.into_response(), Revision::default()).await,
+                    }
+                })
+                .await?;
+            room.tell(&answer)
+        };
         Ok(answer_age::say(age, shown))
+    }
+}
+
+/// A list, as one request asks for it.
+struct ListAsked {
+    handler: Arc<dyn ResourceHandler>,
+    namespace: Option<String>,
+    selectors: Selectors,
+    limit: usize,
+    continue_token: Option<ContinueToken>,
+    codec: ResponseCodec,
+}
+
+impl ListAsked {
+    async fn show(self) -> Result<(Response, Revision), ApiError> {
+        let (h, namespace) = (self.handler, self.namespace.as_deref());
+        let (items, rv, cont, remaining) = if self.limit > 0 || self.continue_token.is_some() {
+            h.list_page(namespace, &self.selectors, self.limit, self.continue_token)
+                .await?
+        } else {
+            let (items, rv) = match self.codec {
+                ResponseCodec::PartialMetadata => {
+                    h.list_metadata_at(namespace, &self.selectors).await?
+                }
+                _ => h.list_at(namespace, &self.selectors).await?,
+            };
+            (items, rv, None, None)
+        };
+        let list = h.list_response(items, rv, cont, remaining);
+        let shown = render_list(self.codec, &handler_gvk(&h), &h.printer(), list)?;
+        Ok((shown, rv))
+    }
+}
+
+fn scope_of(h: &dyn ResourceHandler, namespace: Option<&str>) -> Scope {
+    Scope {
+        group: h.group().to_string(),
+        kind: h.kind().to_string(),
+        namespace: namespace.map(str::to_string),
     }
 }
 
@@ -2025,6 +2088,8 @@ async fn watch_response(
     p: ListWatchParams,
     sel: Selectors,
     codec: ResponseCodec,
+    room: &Arc<ListRoom>,
+    payer: Payer,
 ) -> Result<Response, ApiError> {
     // A metadata-only client sends ONE Accept for its LIST and its WATCH, so
     // a stream that ignores the `as=` parameter hands a full object to a
@@ -2067,9 +2132,39 @@ async fn watch_response(
     // after the stream registers but before the snapshot is taken, and the
     // client would see it twice; the reverse order can only ever REPLAY,
     // never drop.
-    let mut prelude: Vec<Bytes> = Vec::new();
+    let mut prelude = None;
     if let InitialEvents::Snapshot { end_bookmark } = initial {
-        let (items, rv) = h.list_at(namespace.as_deref(), &sel).await?;
+        let scope = scope_of(h.as_ref(), namespace.as_deref());
+        let few = h.has_at_most(namespace.as_deref(), FEW).await;
+        let question = Question {
+            scope: scope.clone(),
+            version: h.version().to_string(),
+            asked: format!("watch {codec:?} {sel:?} {end_bookmark}"),
+        };
+        let asked = StateAsked {
+            handler: h.clone(),
+            namespace: namespace.clone(),
+            selectors: sel.clone(),
+            shape: shape.clone(),
+            end_bookmark,
+        };
+        let (rv, events) = if room.is_short(&scope, few) {
+            let (events, rv) = asked.events().await?;
+            (rv, futures::stream::iter([Ok(events)]).left_stream())
+        } else {
+            let answer = room
+                .answer(question, payer, h.converts(), move || async move {
+                    match asked.events().await {
+                        Ok((events, rv)) => Made::from_response(events.into_response(), rv).await,
+                        Err(e) => Made::from_response(e.into_response(), Revision::default()).await,
+                    }
+                })
+                .await?;
+            if answer.made.status != StatusCode::OK {
+                return Ok(room.tell(&answer));
+            }
+            (answer.made.revision, room.read(&answer).right_stream())
+        };
         // The snapshot answers "state not older than resourceVersion". A
         // resourceVersion the snapshot has not reached would get older state
         // than the client demanded, so the watch is refused in-band instead,
@@ -2077,17 +2172,7 @@ async fn watch_response(
         if let Some(refusal) = WatchRefusal::ahead_of(requested, rv) {
             return refused_watch_response(&refusal);
         }
-        prelude.reserve(items.len() + 1);
-        for item in &items {
-            prelude.push(shape.event(WatchEventKind::Added, item));
-        }
-        // The terminator, for a client that asked for bookmarks. Without
-        // this annotation a kube-rs `watcher` / client-go reflector stays in
-        // its initializing state forever even though every object above was
-        // delivered. A client that did not ask gets none, as upstream.
-        if end_bookmark {
-            prelude.push(shape.bookmark(rv, true));
-        }
+        prelude = Some(events);
         from = ResumePoint::At(rv);
     }
 
@@ -2237,11 +2322,41 @@ async fn watch_response(
 
     // The initial-events replay, then the live stream. `prelude` is empty
     // unless the watch sends its initial state (params::InitialEvents).
-    let body = Body::from_stream(futures::StreamExt::chain(
-        futures::stream::iter(prelude.into_iter().map(Ok::<Bytes, Infallible>)),
-        live,
-    ));
-    watch_ok_response(body)
+    let live = live.map(|line: Result<Bytes, Infallible>| line.map_err(TooSlow::from));
+    watch_ok_response(match prelude {
+        Some(events) => Body::from_stream(events.chain(live)),
+        None => Body::from_stream(live),
+    })
+}
+
+/// The state a watch begins with, as one client asks for it.
+struct StateAsked {
+    handler: Arc<dyn ResourceHandler>,
+    namespace: Option<String>,
+    selectors: Selectors,
+    shape: WatchShape,
+    end_bookmark: bool,
+}
+
+impl StateAsked {
+    async fn events(mut self) -> Result<(Bytes, Revision), ApiError> {
+        let (items, rv) = self
+            .handler
+            .list_at(self.namespace.as_deref(), &self.selectors)
+            .await?;
+        let mut events = bytes::BytesMut::new();
+        for item in &items {
+            events.extend_from_slice(&self.shape.event(WatchEventKind::Added, item));
+        }
+        // The terminator, for a client that asked for bookmarks. Without
+        // this annotation a kube-rs `watcher` / client-go reflector stays in
+        // its initializing state forever even though every object above was
+        // delivered. A client that did not ask gets none, as upstream.
+        if self.end_bookmark {
+            events.extend_from_slice(&self.shape.bookmark(rv, true));
+        }
+        Ok((events.freeze(), rv))
+    }
 }
 
 /// The whole response to a watch that cannot start at its resume point: the
@@ -2948,6 +3063,8 @@ async fn resource_get_or_list(
                 p,
                 state.newest_reads,
                 codec,
+                &state.lists,
+                Payer::from(&user_info.0),
             )
             .await
         }
