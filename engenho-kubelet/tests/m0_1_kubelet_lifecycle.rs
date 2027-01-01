@@ -967,6 +967,45 @@ async fn only_a_pod_that_may_still_start_holds_on_to_an_adopted_container() {
 
 // ── T1.2 c2 — a poll that failed is not a container that never started ───
 
+#[tokio::test]
+async fn a_pod_says_when_it_started_when_it_turned_and_when_it_ended() {
+    let store = boot_store().await;
+    let backend = Arc::new(FakeBackend::new());
+    let kubelet = Kubelet::new(store.clone(), backend.clone(), "node-A");
+    put_pod(&store, "p1", "img", Some("node-A")).await;
+    kubelet.tick().await.unwrap();
+    let ready_since = |pod: &Value| {
+        let conditions = pod["status"]["conditions"].as_array().unwrap().clone();
+        assert!(
+            conditions
+                .iter()
+                .all(|c| c["lastTransitionTime"].is_string())
+        );
+        let ready = conditions.iter().find(|c| c["type"] == "Ready").unwrap();
+        ready["lastTransitionTime"].as_str().unwrap().to_owned()
+    };
+    let up = store.get(&pod_key("p1")).await.unwrap();
+    let started = up["status"]["containerStatuses"][0]["state"]["running"]["startedAt"].clone();
+    assert!(started.is_string(), "{started}");
+    let ready = ready_since(&up);
+
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let later = kubelet.tick().await.unwrap();
+    assert_eq!(later.objects_changed, 0, "time that passes is not a change");
+
+    backend
+        .set_exit(&first_container_id(&backend).await, 0)
+        .await;
+    kubelet.tick().await.unwrap();
+    let ended = store.get(&pod_key("p1")).await.unwrap();
+    let end = &ended["status"]["containerStatuses"][0]["state"]["terminated"];
+    assert_eq!(end["startedAt"], started);
+    assert!(end["finishedAt"].as_str() > started.as_str(), "{end}");
+    assert!(ready_since(&ended) > ready, "Ready turned when it ended");
+
+    teardown(store, kubelet).await;
+}
+
 /// ★ A status poll that errors used to render the container
 /// `Waiting{ContainerCreating}` with no id — a running pod published
 /// `Pending` on every podman hiccup. The write is withheld instead: the last
