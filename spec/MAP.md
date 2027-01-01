@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 133 | 112 | 5 | 2 |
+| 134 | 112 | 5 | 2 |
 
 ```mermaid
 flowchart LR
@@ -686,7 +686,7 @@ flowchart TD
 
 - ⚪ **what binds systems is carried and needs no network to start**. The bus comes by hash, its charts already rendered, since engenho has no Helm engine of its own yet.
 - ⚪ **a system is made again from git and one sealed key**. Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.
-- ⚪ **a store that came back never gives a number or a uid twice**. It starts above every number it may have given, and a uid names the system that made it.
+- ⚪ **a uid names the system that made it**. Two systems that make the same object at the same number make two uids. What a system is called stands in its history, and no machine of an older engenho reads past that.
 
 ### bind: systems hear each other over packaged NATS, Vector and change capture
 
@@ -1067,6 +1067,7 @@ Each is held by a test of the same name.
 | layer | 🟢 promise |
 |---|---|
 | truth | A write that changes nothing makes no history. |
+| truth | It starts above every number it may have given, also when it came back before from the same copy, and a uid is made of its number. |
 | truth | Every stored kind says how it comes back after a loss. |
 | truth | A second node can join, follow and write through the leader. |
 | truth | An engenho told to join a system over a fabric that reaches none says so instead of running alone in silence. |

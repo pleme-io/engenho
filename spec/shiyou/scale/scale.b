@@ -757,8 +757,8 @@ def owed()
       ],
       [
         :inception,
-        "a store that came back never gives a number or a uid twice",
-        "It starts above every number it may have given, and a uid names the system that made it.",
+        "a uid names the system that made it",
+        "Two systems that make the same object at the same number make two uids. What a system is called stands in its history, and no machine of an older engenho reads past that.",
         []
       ],
       [
@@ -1243,7 +1243,7 @@ def owed()
         "It asks each neighbour who holds its homes, takes the next number and has them refuse any up to it, and ends no machine until a person agrees.",
         [
           "a namespace moves home and loses no change",
-          "a store that came back never gives a number or a uid twice"
+          "a uid names the system that made it"
         ]
       ],
       [

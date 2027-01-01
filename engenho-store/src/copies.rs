@@ -26,6 +26,8 @@ const NEWEST: u32 = 1;
 /// How far a store that came back jumps ahead, so it gives no number the
 /// system gave after the copy was taken.
 const LEAP: u64 = 1 << 32;
+/// Where a store says that it came back, beside the copies.
+const CAME_BACK: &str = "came-back";
 
 /// Where copies are kept. A name is a path of at most two parts.
 #[async_trait]
@@ -402,14 +404,56 @@ pub fn holds_nothing(path: &Path) -> bool {
     !path.exists() || mark_of(path).exists()
 }
 
+/// Where a store began that came back.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct Began {
+    revision: Revision,
+    term: u64,
+}
+
+/// Begin above every number any store of this place may have given, and say so
+/// there before one is given. Two stores made from one copy never share a
+/// number, and a uid is made of its number.
+async fn begin_above(place: &dyn Place, copy: &StoreCopy) -> Result<Began, CopyFailed> {
+    let mut given = vec![Began {
+        revision: copy.holds.revision,
+        term: copy.holds.term,
+    }];
+    given.extend(copies(place).await?.iter().map(|copy| Began {
+        revision: copy.holds.revision,
+        term: copy.holds.term,
+    }));
+    for name in place.names().await? {
+        if name.split_once('/').is_some_and(|(at, _)| at == CAME_BACK) {
+            let said = place.get(&name).await?;
+            given.push(
+                serde_json::from_slice(&said).map_err(|e| CopyFailed::NotWhole {
+                    copy: name,
+                    why: e.to_string(),
+                })?,
+            );
+        }
+    }
+    let highest = |number: fn(&Began) -> u64| given.iter().map(number).max().unwrap_or(0);
+    let began = Began {
+        revision: Revision(highest(|began| began.revision.get()).saturating_add(LEAP)),
+        term: highest(|began| began.term).saturating_add(crate::alone::LEAP),
+    };
+    let said = serde_json::to_vec(&began).map_err(io::Error::other)?;
+    let name = format!("{:020}", began.revision.get());
+    place.put(&within(CAME_BACK, &name), said).await?;
+    Ok(began)
+}
+
 /// Make the store at `path` from a copy, as a system whose only member is
-/// `me`. The numbers go on far above the copy's. Nothing may be there but
-/// what an earlier try left.
+/// `me`. The numbers go on far above the copy's, and above those of every
+/// store that came back from this place before. Nothing may be there but what
+/// an earlier try left.
 ///
 /// # Errors
 ///
 /// The copy is not whole, this machine lacks the key its Secrets are sealed
-/// under, or a store is there already.
+/// under, a store is there already, or the place takes no word of it.
 pub async fn come_back(
     path: &Path,
     options: impl Into<StoreOptions>,
@@ -431,7 +475,7 @@ pub async fn come_back(
         })?;
     }
     let records = read(place, copy).await?;
-    let revision = Revision(copy.holds.revision.get().saturating_add(LEAP));
+    let Began { revision, term } = begin_above(place, copy).await?;
     let mark = mark_of(path);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -440,7 +484,6 @@ pub async fn come_back(
     if path.exists() {
         std::fs::remove_dir_all(path)?;
     }
-    let term = copy.holds.term.saturating_add(crate::alone::LEAP);
     let index = copy.holds.index + 1;
     let catalog = ResourceCatalog::at_rest(records, term, index, revision, None);
     let store = FjallStore::open_with(path, options)?;

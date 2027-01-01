@@ -155,7 +155,7 @@ async fn a_copy_of_the_store_is_taken_while_writes_go_on() {
             let key = key.unwrap();
             std::fs::copy(key.path(), to.join(key.file_name())).unwrap();
         }
-        come_back(&dir, &place, &copy).await.unwrap();
+        come_back(&dir, &place.place, &copy).await.unwrap();
         let again = start(&dir, StoreShape::Records).await;
         for (key, n) in &expected {
             let held = again.get(key).await.unwrap();
@@ -230,6 +230,37 @@ async fn a_store_that_came_back_goes_on_above_every_number_it_gave() {
         assert!(Revision(mesh.propose(write(3)).await.unwrap().revision) > from);
         mesh.terminate().await.unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_came_back_never_gives_a_number_or_a_uid_twice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, place) = (tmp.path().join("store"), far(&tmp));
+    let mesh = start(&dir, StoreShape::Records).await;
+    mesh.propose(write(1)).await.unwrap();
+    let copy = mesh.copy_to(&place, 7, PIECE).await.unwrap();
+    let mut lives = vec![mesh];
+    let (mut numbers, mut uids) = (Vec::new(), std::collections::BTreeSet::new());
+    for _ in 0..4 {
+        let mesh = match lives.pop() {
+            Some(first) => first,
+            None => {
+                come_back(&dir, &place, &copy).await.unwrap();
+                start(&dir, StoreShape::Records).await
+            }
+        };
+        numbers.push(mesh.propose(write(2)).await.unwrap().revision);
+        let held = mesh.get(&nth(2)).await.unwrap();
+        uids.insert(held["metadata"]["uid"].as_str().unwrap().to_owned());
+        mesh.terminate().await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    assert!(numbers.is_sorted_by(|a, b| a < b), "{numbers:?}");
+    assert_eq!(uids.len(), numbers.len(), "{uids:?}");
+    assert_eq!(copies::copies(&place).await.unwrap(), [copy]);
+    assert_eq!(copies::thin(&place, 1).await.unwrap(), 0);
+    let said = |names: Vec<String>| names.iter().filter(|n| n.starts_with("came-back/")).count();
+    assert_eq!(said(place.names().await.unwrap()), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]

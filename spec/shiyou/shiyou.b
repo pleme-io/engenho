@@ -148,6 +148,11 @@ def promises()
       ],
       [
         :truth,
+        "a store that came back never gives a number or a uid twice",
+        "It starts above every number it may have given, also when it came back before from the same copy, and a uid is made of its number."
+      ],
+      [
+        :truth,
         "every catalog kind has a class",
         "Every stored kind says how it comes back after a loss."
       ],
