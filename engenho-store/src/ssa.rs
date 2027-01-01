@@ -190,6 +190,30 @@ impl FieldSet {
         }
     }
 
+    fn reaches(&self, elems: &[PathElement]) -> bool {
+        match elems.split_first() {
+            None => true,
+            Some((head, tail)) => self.children.get(head).is_some_and(|c| c.reaches(tail)),
+        }
+    }
+
+    fn entries_missing_in(&self, now: &Self) -> Vec<Vec<PathElement>> {
+        let mut out = Vec::new();
+        for (element, child) in &self.children {
+            match now.children.get(element) {
+                None if matches!(element, PathElement::Key(_)) => out.push(vec![element.clone()]),
+                None => {}
+                Some(still) => out.extend(child.entries_missing_in(still).into_iter().map(
+                    |mut path| {
+                        path.insert(0, element.clone());
+                        path
+                    },
+                )),
+            }
+        }
+        out
+    }
+
     /// Serialize this trie to the wire [`engenho_types::meta::FieldsV1`]
     /// `.`/`f:`/`k:`/`v:`/`i:` JSON object.
     #[must_use]
@@ -654,6 +678,16 @@ pub fn apply_ssa_under(
         .find(|e| e.manager == manager && e.operation == ManagedOp::Apply)
         .map(|e| e.fields.clone())
         .unwrap_or_default();
+    let another_reaches = |path: &[PathElement]| {
+        entries.iter().any(|e| {
+            e.manager != manager && e.operation == ManagedOp::Apply && e.fields.reaches(path)
+        })
+    };
+    for path in prior_self.entries_missing_in(&applied_fs) {
+        if !another_reaches(&path) {
+            remove_at(&mut merged, &path);
+        }
+    }
     for path in prior_self.owned_paths() {
         if applied_fs.owns(&path) {
             continue; // still applied — keep.
