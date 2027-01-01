@@ -1415,6 +1415,83 @@ mod tests {
         assert_eq!(containers[0]["image"], "nginx:1.28");
     }
 
+    fn volumes_env() -> MockPatchEnv {
+        MockPatchEnv::new().seed(
+            deploy_gvk(),
+            "spec.template.spec.volumes",
+            ListMergeStrategy::MergeByKeyRetainKeys(vec!["name".into()]),
+        )
+    }
+
+    fn volumes_after(applies: &[(&str, Value)]) -> Value {
+        let env = volumes_env();
+        let mut current: Option<Value> = None;
+        for (manager, volumes) in applies {
+            let config = json!({"spec": {"template": {"spec": {"volumes": volumes}}}});
+            let out = apply_ssa(
+                current.as_ref(),
+                &config,
+                manager,
+                true,
+                &deploy_gvk(),
+                &env,
+                TIME,
+            )
+            .unwrap();
+            current = Some(out.merged().clone());
+        }
+        current.unwrap()["spec"]["template"]["spec"]["volumes"].clone()
+    }
+
+    #[test]
+    fn a_dropped_list_entry_goes_as_a_whole_and_leaves_no_shell_of_its_source() {
+        assert_eq!(
+            volumes_after(&[
+                (
+                    "mgr",
+                    json!([
+                        {"name": "config", "configMap": {"name": "bus"}},
+                        {"name": "data", "hostPath": {"path": "/a", "type": "Directory"}}
+                    ])
+                ),
+                (
+                    "mgr",
+                    json!([{"name": "state", "hostPath": {"path": "/b", "type": "Directory"}}])
+                ),
+            ]),
+            json!([{"name": "state", "hostPath": {"path": "/b", "type": "Directory"}}])
+        );
+    }
+
+    #[test]
+    fn a_source_that_is_still_declared_empty_stays() {
+        assert_eq!(
+            volumes_after(&[
+                ("mgr", json!([{"name": "v", "emptyDir": {"medium": "Memory"}}])),
+                ("mgr", json!([{"name": "v", "emptyDir": {}}])),
+            ]),
+            json!([{"name": "v", "emptyDir": {}}])
+        );
+    }
+
+    #[test]
+    fn an_entry_another_manager_still_applies_stays_whole() {
+        assert_eq!(
+            volumes_after(&[
+                ("one", json!([{"name": "v", "configMap": {"name": "bus"}}])),
+                ("two", json!([{"name": "v", "configMap": {"name": "bus"}}])),
+                ("one", json!([{"name": "w", "emptyDir": {}}])),
+            ])
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["name"] == "v")
+            .cloned()
+            .collect::<Vec<_>>(),
+            vec![json!({"name": "v", "configMap": {"name": "bus"}})]
+        );
+    }
+
     // ── FieldSet ↔ FieldsV1 round-trip ─────────────────────────────────
 
     #[test]
