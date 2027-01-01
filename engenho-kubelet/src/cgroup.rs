@@ -26,6 +26,12 @@ pub const ENABLED_CONTROLLERS: [&str; 4] = ["cpu", "memory", "pids", "io"];
 pub const SLICE_ANNOTATION: &str = "engenho.pleme.io/slice";
 pub const PLACED_PREFIX: &str = "engenho-workload-";
 const SLICE_DEPTH: usize = 8;
+/// How deep a pod may divide what it was given, and into how many parts. The
+/// kernel holds it to both, so what engenho walks at its end has a bound.
+pub const MOST_LEVELS: (&str, &str) = ("cgroup.max.depth", "16");
+pub const MOST_PARTS: (&str, &str) = ("cgroup.max.descendants", "1024");
+/// What of a cgroup whoever may divide it owns. Its limits are not among them.
+pub const GIVEN: [&str; 3] = [PROCS, "cgroup.threads", SUBTREE_CONTROL];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SliceName {
@@ -300,6 +306,7 @@ pub enum CgroupOp {
     List,
     Open,
     Xattr,
+    Give,
 }
 
 impl fmt::Display for CgroupOp {
@@ -312,6 +319,7 @@ impl fmt::Display for CgroupOp {
             Self::List => "list",
             Self::Open => "open",
             Self::Xattr => "read the delegation marker of",
+            Self::Give => "give away",
         })
     }
 }
@@ -461,6 +469,9 @@ pub trait CgroupFs: fmt::Debug + Send + Sync {
     fn writable(&self, path: &Path) -> bool;
     fn delegation_marked(&self, path: &Path) -> io::Result<bool>;
     fn open_procs(&self, path: &Path) -> io::Result<std::fs::File>;
+    /// Mark the cgroup delegated and make `uid` and `gid` the owners of it and
+    /// of [`GIVEN`].
+    fn give(&self, path: &Path, uid: u32, gid: u32) -> io::Result<()>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -543,6 +554,16 @@ impl CgroupFs for HostFs {
             .truncate(false)
             .open(self.root.resolve(path))
     }
+
+    fn give(&self, path: &Path, uid: u32, gid: u32) -> io::Result<()> {
+        let dir = self.root.resolve(path);
+        let [marker, _] = DELEGATION_MARKERS;
+        rustix::fs::setxattr(dir.as_path(), marker, b"1", rustix::fs::XattrFlags::empty())?;
+        for file in GIVEN {
+            std::os::unix::fs::chown(dir.join(file), Some(uid), Some(gid))?;
+        }
+        std::os::unix::fs::chown(dir, Some(uid), Some(gid))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -605,7 +626,7 @@ impl CgroupTree {
         write(fs.as_ref(), &workloads.join(SUBTREE_CONTROL), &enable)?;
         let placed = placed_leaves(fs.as_ref())
             .into_iter()
-            .filter(|(_, path)| fs.remove_dir(path).is_err())
+            .filter(|(_, path)| remove_empty(fs.as_ref(), path).is_err())
             .collect();
         let tree = Self {
             fs,
@@ -730,7 +751,7 @@ impl CgroupTree {
             if let Err(e) = write(self.fs.as_ref(), &path.join(KILL), "1") {
                 tracing::warn!(leaf = %path.display(), error = %e, "a previous daemon's slice leaf could not be killed");
             }
-            if let Err(e) = self.fs.remove_dir(&path) {
+            if let Err(e) = remove_empty(self.fs.as_ref(), &path) {
                 tracing::info!(leaf = %path.display(), error = %e, "a previous daemon's slice leaf is still emptying; the next start sweeps it");
             }
         }
@@ -751,6 +772,19 @@ impl CgroupTree {
                 Err(e)
             }
         }
+    }
+
+    /// Let `uid` and `gid` divide the leaf `name`: make cgroups below it, move
+    /// their processes there and set their limits. The limits of the leaf
+    /// itself stay root's.
+    pub fn hand_over(&self, name: &str, uid: u32, gid: u32) -> Result<(), CgroupError> {
+        let dir = self.leaf(name);
+        for (file, most) in [MOST_LEVELS, MOST_PARTS] {
+            write(self.fs.as_ref(), &dir.join(file), most)?;
+        }
+        self.fs
+            .give(&dir, uid, gid)
+            .map_err(|e| CgroupError::io(CgroupOp::Give, &dir, &e))
     }
 
     /// What the leaf `name` has used: cumulative CPU time from `cpu.stat`
@@ -797,11 +831,7 @@ impl CgroupTree {
     }
 
     pub fn occupants(&self, name: &str) -> Result<Vec<u32>, CgroupError> {
-        let text = read(self.fs.as_ref(), &self.leaf(name).join(PROCS))?;
-        Ok(text
-            .lines()
-            .filter_map(|line| line.trim().parse().ok())
-            .collect())
+        occupants_of(self.fs.as_ref(), &self.leaf(name))
     }
 
     pub fn kill(&self, name: &str) -> Result<(), CgroupError> {
@@ -810,7 +840,7 @@ impl CgroupTree {
 
     pub fn release(&self, name: &str) -> Result<(), CgroupError> {
         let dir = self.leaf(name);
-        match self.fs.remove_dir(&dir) {
+        match remove_empty(self.fs.as_ref(), &dir) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(CgroupError::io(CgroupOp::RemoveDir, &dir, &e)),
@@ -839,7 +869,7 @@ impl CgroupTree {
         let workloads = self.workloads();
         for name in subdirs(self.fs.as_ref(), &workloads)? {
             let leaf = workloads.join(&name);
-            if let Err(e) = self.fs.remove_dir(&leaf) {
+            if let Err(e) = remove_empty(self.fs.as_ref(), &leaf) {
                 tracing::info!(leaf = %leaf.display(), error = %e, "a previous daemon's leaf is still in use; kept");
             }
         }
@@ -937,6 +967,51 @@ impl Cgroups {
 }
 
 /// Every leaf a daemon placed in a systemd slice, by its leaf name.
+/// `dir` and every cgroup below it, each before those it holds. A pod that
+/// divides its own may have made some, as many as [`MOST_PARTS`].
+fn parts(fs: &dyn CgroupFs, dir: &Path) -> Vec<PathBuf> {
+    let mut found = vec![dir.to_path_buf()];
+    let mut at = 0;
+    while let Some(part) = found.get(at).cloned() {
+        for child in fs.subdirs(&part).unwrap_or_default() {
+            found.push(part.join(child));
+        }
+        at += 1;
+    }
+    found
+}
+
+fn occupants_of(fs: &dyn CgroupFs, dir: &Path) -> Result<Vec<u32>, CgroupError> {
+    let mut all = Vec::new();
+    for part in parts(fs, dir) {
+        let text = match fs.read(&part.join(PROCS)) {
+            // It went while it was looked at, and so did who was in it.
+            Err(e) if part != dir && e.kind() == io::ErrorKind::NotFound => continue,
+            said => said.map_err(|e| CgroupError::io(CgroupOp::Read, &part.join(PROCS), &e))?,
+        };
+        all.extend(
+            text.lines()
+                .filter_map(|line| line.trim().parse::<u32>().ok()),
+        );
+    }
+    Ok(all)
+}
+
+/// Remove `dir` and the cgroups below it. One that holds a process keeps them
+/// all: an empty one below it is still its pod's.
+fn remove_empty(fs: &dyn CgroupFs, dir: &Path) -> io::Result<()> {
+    if occupants_of(fs, dir).is_ok_and(|held| !held.is_empty()) {
+        return Err(rustix::io::Errno::BUSY.into());
+    }
+    for part in parts(fs, dir).iter().rev() {
+        match fs.remove_dir(part) {
+            Err(e) if part != dir && e.kind() == io::ErrorKind::NotFound => {}
+            done => done?,
+        }
+    }
+    Ok(())
+}
+
 fn placed_leaves(fs: &dyn CgroupFs) -> std::collections::BTreeMap<String, PathBuf> {
     let mut found = std::collections::BTreeMap::new();
     let mut stack = vec![(PathBuf::from(CGROUP_MOUNT), 0_usize)];
@@ -1078,6 +1153,7 @@ mod tests {
         Write(PathBuf, String),
         CreateDir(PathBuf),
         RemoveDir(PathBuf),
+        Give(PathBuf, String),
     }
 
     #[derive(Debug)]
@@ -1267,6 +1343,15 @@ mod tests {
 
         fn open_procs(&self, path: &Path) -> io::Result<std::fs::File> {
             self.host.open_procs(path)
+        }
+
+        fn give(&self, path: &Path, uid: u32, gid: u32) -> io::Result<()> {
+            let owner = [uid.to_string(), gid.to_string()].join(":");
+            self.log
+                .lock()
+                .unwrap()
+                .push(Op::Give(path.to_path_buf(), owner));
+            Ok(())
         }
     }
 
@@ -2200,6 +2285,45 @@ mod tests {
             }
         );
         assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_leaf_its_pod_divided_is_bounded_given_and_goes_whole() {
+        let node = Node::delegated();
+        let (tree, log) = node.adopt();
+        let tree = tree.unwrap();
+        tree.prepare(
+            "own",
+            &plan(&serde_json::json!({"limits": {"memory": "64Mi"}})),
+        )
+        .unwrap();
+        log.lock().unwrap().clear();
+        tree.hand_over("own", 30_000, 30_001).unwrap();
+        let leaf = tree.leaf("own");
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                Op::Write(leaf.join("cgroup.max.depth"), "16".into()),
+                Op::Write(leaf.join("cgroup.max.descendants"), "1024".into()),
+                Op::Give(leaf.clone(), "30000:30001".into()),
+            ]
+        );
+        let (fs, _) = node.kernel();
+        for part in ["supervisor", "workloads", "workloads/deep"] {
+            fs.create_dir(&leaf.join(part)).unwrap();
+        }
+        fs.write(&leaf.join("workloads/deep").join(PROCS), "4242")
+            .unwrap();
+        assert_eq!(tree.occupants("own").unwrap(), [4242]);
+        assert!(
+            tree.release("own").is_err(),
+            "somebody runs in a part of it"
+        );
+        assert_eq!(fs.subdirs(&leaf).unwrap(), ["supervisor", "workloads"]);
+        fs.write(&unit("supervisor").join(PROCS), "4242").unwrap();
+        assert!(tree.occupants("own").unwrap().is_empty());
+        tree.release("own").unwrap();
+        assert!(!node.path(leaf.to_str().unwrap()).exists());
     }
 
     #[test]

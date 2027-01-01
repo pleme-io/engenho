@@ -2217,6 +2217,21 @@ impl ContainerRuntime for NativeBackend {
                     None => tree.prepare(&id, &plan),
                 }
                 .map_err(|e| NativeError::ResourcesUnenforceable(Unenforceable::Leaf(e)))?;
+                if verdict.divides
+                    && let Some(uid) = verdict.uid
+                    && let Err(e) = tree.hand_over(
+                        &id,
+                        verdict.outside(uid),
+                        verdict.outside(verdict.gid.unwrap_or(uid)),
+                    )
+                {
+                    Leaf {
+                        tree,
+                        name: prepared.name,
+                    }
+                    .release();
+                    return Err(NativeError::ResourcesUnenforceable(Unenforceable::Leaf(e)).into());
+                }
                 join_on_exec(&mut cmd, prepared.procs);
                 Some(Leaf {
                     tree,

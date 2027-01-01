@@ -656,6 +656,11 @@
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
           };
+          a-pod-divides-the-resources-it-was-given = import ./nix/tests/a-pod-divides-the-resources-it-was-given.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+          };
           cri-vm = import ./nix/tests/cri-vm.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;

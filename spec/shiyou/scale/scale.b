@@ -602,7 +602,7 @@ def rungs()
   [
     {
       name: :trial,
-      owes: 5,
+      owes: 4,
       gives: "what clients saw under faults is judged, and a rare failure can be played again"
     },
     {
@@ -715,15 +715,9 @@ def owed()
       ],
       [
         :trial,
-        "a pod divides the resources it was given",
-        "A pod that asks for it holds a tree of its own below its limits, so an engenho inside it can limit its own pods.",
-        []
-      ],
-      [
-        :trial,
         "a machine under test is a pod of engenho",
         "One test runs with machines that engenho carries and with those the builder makes, and both give the same answer.",
-        ["a pod divides the resources it was given"]
+        []
       ],
       [
         :keep,
