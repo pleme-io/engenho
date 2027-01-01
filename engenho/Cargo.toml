@@ -19,6 +19,13 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+default = ["mimalloc"]
+# The allocator of the program. Off: the C library's own, which on musl is one
+# lock for every thread. On plo 64 % of the daemon's CPU samples were in
+# malloc, free and libc's lock (bpftrace, 2027-01-01: 728 of 1,139).
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
 engenho-types       = { workspace = true }
 engenho-config      = { workspace = true }
@@ -38,6 +45,7 @@ engenho-serve          = { workspace = true }
 anyhow             = { workspace = true }
 chrono             = { version = "0.4", default-features = false, features = ["clock", "std"] }
 kazari             = { workspace = true }
+mimalloc           = { version = "0.1", default-features = false, optional = true }
 serde              = { workspace = true }
 serde_json         = { workspace = true }
 serde_norway         = { workspace = true }

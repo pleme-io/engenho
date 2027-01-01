@@ -49,6 +49,10 @@
 #[cfg(not(unix))]
 compile_error!("the engenho daemon is unix-only: its stop path is SIGTERM/SIGINT (see StopCause)");
 
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1087,6 +1091,14 @@ mod tests {
         for argv in [&["--version"], &["-V"], &["version"]] {
             assert_eq!(parse(argv).unwrap(), Command::Version, "argv {argv:?}");
         }
+    }
+
+    /// Without `#[global_allocator]` on it, `GLOBAL` is dead code and the
+    /// build is refused; without `GLOBAL` this does not compile.
+    #[cfg(feature = "mimalloc")]
+    #[test]
+    fn the_daemon_does_not_share_one_allocator_lock() {
+        let _: &mimalloc::MiMalloc = &super::GLOBAL;
     }
 
     /// Neither help nor version may be mistaken for the daemon — booting a

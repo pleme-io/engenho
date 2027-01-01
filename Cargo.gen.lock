@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "dcff2851edf672bf46a99ca3d6aa7b670df7f5c8b21c1acb07d00e1626f1a825",
+  "cargo_lock_sha256": "8036d9326aebe74e6ec876c370af16cec923821cdf6db21bde2dffb1e071b6be",
   "manifest_sha256": {
     "Cargo.toml": "d64ceacac93109ca206b9528ed28a8798ff14a382346c38fe5133b9ed6ee476e",
     "engenho-apiserver/Cargo.toml": "89b501b2a183b07826787ff15380e31638fda56d0f5a0fb2fdfddd94c9779e19",
@@ -39,7 +39,7 @@
     "engenho-teia/Cargo.toml": "c0b840a05f7e1a944503ea3701d4f1f2a4e3656b3c334d9029e8ceb6ee8cbbcc",
     "engenho-types/Cargo.toml": "db73ac6ee09d29dd3e33af9245a0b26fde27cfe78c2ea17c5f6483fc411e564d",
     "engenho-unit/Cargo.toml": "c50c84e16c1c00b4114eb42306bd59b21ce535cb6d4c67237ba9ddb2c68be3e3",
-    "engenho/Cargo.toml": "3994bf5af14bb68aefc41c912d2cf1bb47de5cd43a8474abd0ad53f99a616a3f"
+    "engenho/Cargo.toml": "35754b01e4c1c6fa653350786fca27c24ef49f0faf1c4434dc4de93cbaec3203"
   },
   "target_resolves": {
     "base": {
@@ -5139,6 +5139,16 @@
             "tree": "target"
           },
           {
+            "name": "mimalloc",
+            "package_key": "mimalloc-0.1.52",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
             "name": "kazari",
             "package_key": "pleme-io-kazari-0.2.5",
             "kind": "normal",
@@ -5218,7 +5228,10 @@
           }
         ],
         "build_dependencies": [],
-        "features": []
+        "features": [
+          "default",
+          "mimalloc"
+        ]
       },
       "engenho-apiserver-0.53.197": {
         "runtime_dependencies": [
@@ -18108,6 +18121,22 @@
           "default"
         ]
       },
+      "libmimalloc-sys-0.1.49": {
+        "runtime_dependencies": [],
+        "build_dependencies": [
+          {
+            "name": "cc",
+            "package_key": "cc-1.11.2",
+            "kind": "build",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "host"
+          }
+        ],
+        "features": []
+      },
       "litemap-0.8.3": {
         "runtime_dependencies": [],
         "build_dependencies": [],
@@ -18794,6 +18823,22 @@
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "mimalloc-0.1.52": {
+        "runtime_dependencies": [
+          {
+            "name": "libmimalloc_sys",
+            "package_key": "libmimalloc-sys-0.1.49",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
             "optional": false,
             "target": null,
             "tree": "target"
@@ -50887,6 +50932,11 @@
       "edition": "2021",
       "build_script": "build.rs"
     },
+    "libmimalloc-sys-0.1.49": {
+      "edition": "2018",
+      "build_script": "build.rs",
+      "links": "mimalloc"
+    },
     "linux-raw-sys-0.12.1": {
       "edition": "2021"
     },
@@ -50980,6 +51030,9 @@
     "miette-derive-7.6.0": {
       "edition": "2018",
       "proc_macro": true
+    },
+    "mimalloc-0.1.52": {
+      "edition": "2018"
     },
     "mime-0.3.18": {
       "edition": "2015"
