@@ -3892,9 +3892,17 @@ mod tests {
             allow_watch_bookmarks: bookmarks,
             ..ListWatchParams::default()
         };
-        let resp = watch_response(h, None, p, Selectors::default(), codec)
-            .await
-            .unwrap();
+        let resp = watch_response(
+            h,
+            None,
+            p,
+            Selectors::default(),
+            codec,
+            &ListRoom::new(crate::room::ListLimits::default()),
+            Payer::from(&UserInfo::anonymous()),
+        )
+        .await
+        .unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "every watch end is in-band");
         let body = tokio::time::timeout(
             std::time::Duration::from_secs(3),

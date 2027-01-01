@@ -1040,7 +1040,7 @@ pub struct RuntimeConfig {
     /// How many large lists this member makes at once, whoever asks: an
     /// administrator too. Absent: half of the cores, and never fewer than
     /// two. Zero: as many as are asked for, where their connection is served.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub lists_made_at_once: Option<u32>,
     /// How much memory finished lists may take until their readers have them,
     /// in MiB. One user holds no more than half of it, and a quarter is kept
