@@ -1894,6 +1894,28 @@ impl ResourceCatalog {
             .collect()
     }
 
+    /// What `show` makes of each item of `scope`, with this catalog's
+    /// revision. An item it says `None` to is not copied, and of the others
+    /// only what it takes.
+    #[must_use]
+    pub fn list_shown(
+        &self,
+        scope: ListScope<'_>,
+        show: impl Fn(&ResourceValue) -> Option<ResourceValue>,
+    ) -> (Vec<ResourceValue>, Revision) {
+        let items = scope
+            .range(&self.resources, None)
+            .filter_map(|(_, (v, _))| show(v))
+            .collect();
+        (items, self.revision())
+    }
+
+    /// Whether `scope` has at most `most` items. It counts no further.
+    #[must_use]
+    pub fn has_at_most(&self, scope: ListScope<'_>, most: usize) -> bool {
+        scope.range(&self.resources, None).nth(most).is_none()
+    }
+
     /// One page of resources matching (group, version, kind), optionally
     /// namespace-scoped, in total [`ResourceKey`] order — the
     /// range-pagination primitive (etcd consistent-list semantics).

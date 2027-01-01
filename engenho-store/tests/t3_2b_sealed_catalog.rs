@@ -62,8 +62,9 @@ enum Bound {
 /// cannot rot.
 const DECLARED: &[(&str, &str, Bound)] = &[
     ("StoreMesh", "list", Bound::Scope),
-    // What of one scope the caller keeps: never more than `list` answers.
+    // What of one scope the caller keeps or shows: never more than `list` answers.
     ("StoreMesh", "list_where", Bound::Scope),
+    ("StoreMesh", "list_shown", Bound::Scope),
     ("StoreMesh", "list_at_revision", Bound::Scope),
     ("StoreMesh", "list_page_at_revision", Bound::Page),
     // T3.9b: a page read under a ReadConsistency, from the present or
