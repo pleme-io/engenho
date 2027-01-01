@@ -13,6 +13,7 @@ use crate::backend::Confinement;
 use crate::blue_worker::BlueWorker;
 
 /// How a node treats a native container's security.
+pub use crate::pod_users::Users;
 pub use engenho_config::{NativeAccounts, NativeSeatbelt, NativeSecurity};
 
 const FILES: &[(&str, &str)] = &[
@@ -83,6 +84,8 @@ struct Facts<'a> {
     kernel_decides: bool,
     holds_networks: bool,
     accounts: Accounts,
+    users: Option<Accounts>,
+    users_each: u32,
     grant: Option<&'a str>,
     access: Option<serde_json::Value>,
     access_invalid: bool,
@@ -135,6 +138,17 @@ pub struct Node {
     pub holds_networks: bool,
     /// The accounts it gives to namespaces.
     pub accounts: NativeAccounts,
+    /// The ids it gives to pods that ask for users of their own.
+    pub users: UsersToGive,
+}
+
+/// The ids a machine has for pods with users of their own, and how many of
+/// them each namespace gets. `None` gives none.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsersToGive {
+    pub of: Option<NativeAccounts>,
+    pub each: u32,
 }
 
 impl Node {
@@ -154,6 +168,7 @@ impl Node {
             }),
             holds_networks: false,
             accounts: NativeAccounts::default(),
+            users: UsersToGive::default(),
         }
     }
 }
@@ -263,6 +278,9 @@ pub struct Verdict {
     /// The kernel namespaces the child gets of its own.
     #[serde(default)]
     pub namespaces: Vec<String>,
+    /// The users it has of its own; `None` leaves it the machine's.
+    #[serde(default)]
+    pub users: Option<Users>,
     /// Volumes that stay read-only, because the pod's access does not write them.
     #[serde(default)]
     pub narrowed: Vec<String>,
@@ -272,6 +290,12 @@ pub struct Verdict {
 }
 
 impl Verdict {
+    /// What `id`, as the container knows it, is on this machine.
+    #[must_use]
+    pub fn outside(&self, id: u32) -> u32 {
+        self.users.map_or(id, |users| users.outside(id))
+    }
+
     /// Whether the Landlock domain holds every write and truncation, so a mount
     /// that appears after the start is not writable either.
     #[must_use]
@@ -375,6 +399,11 @@ impl Kakoi {
                 first: node.accounts.first(),
                 count: node.accounts.count(),
             },
+            users: node.users.of.map(|given| Accounts {
+                first: given.first(),
+                count: given.count(),
+            }),
+            users_each: node.users.each,
             grant: root_grant.as_deref(),
             access_invalid: matches!(parsed, Some(Err(_))),
             access: parsed.and_then(Result::ok),
@@ -1175,6 +1204,7 @@ pub fn enter_on_exec(
             own_namespace(word).map(|(flag, _, _)| flags | flag)
         })?;
     let steps = Steps::of(&v, Door::Start)?;
+    let users = v.users.map(Users::make).transpose()?;
     let empty = c"";
     let tmpfs = c"tmpfs";
     let scratch = cstrings(
@@ -1234,7 +1264,7 @@ pub fn enter_on_exec(
                     lid.close()?;
                 }
             }
-            become_declared(&v, &steps)
+            become_declared(&v, &steps, users.as_ref())
         });
     }
     Ok(())
@@ -1274,18 +1304,26 @@ fn supplementary(fs_group: Option<u32>) -> Vec<rustix::fs::Gid> {
 }
 
 /// The child's last steps before `exec`, in this one order: the Landlock ruleset,
-/// groups, gid, uid, capabilities, `no_new_privs`, the Landlock domain, the
+/// the pod's own users, after which every id is one of theirs, groups, gid, uid, capabilities, `no_new_privs`, the Landlock domain, the
 /// filter. A kept capability survives the uid change through `PR_SET_KEEPCAPS`,
 /// and `exec` through the ambient set.
 #[cfg(target_os = "linux")]
-fn become_declared(v: &Verdict, steps: &Steps) -> std::io::Result<()> {
-    use rustix::thread::{CapabilitySet, CapabilitySets};
+fn become_declared(
+    v: &Verdict,
+    steps: &Steps,
+    users: Option<&std::fs::File>,
+) -> std::io::Result<()> {
+    use rustix::thread::{CapabilitySet, CapabilitySets, LinkNameSpaceType};
+    use std::os::fd::AsFd as _;
 
     let ruleset = steps
         .landlock
         .as_ref()
         .map(LandlockCalls::ruleset)
         .transpose()?;
+    if let Some(users) = users {
+        rustix::thread::move_into_link_name_space(users.as_fd(), Some(LinkNameSpaceType::User))?;
+    }
     if !steps.kept.is_empty() {
         rustix::thread::set_keep_capabilities(true)?;
     }
@@ -1391,6 +1429,7 @@ pub fn join_on_exec(
         return Ok(());
     }
     let mut joined = Vec::new();
+    let mut users = None;
     if v.enclosed {
         let pid = container_pid.ok_or_else(|| {
             std::io::Error::new(
@@ -1401,6 +1440,9 @@ pub fn join_on_exec(
         for word in &v.namespaces {
             let (_, kind, file) = own_namespace(word)?;
             joined.push((std::fs::File::open(format!("/proc/{pid}/ns/{file}"))?, kind));
+        }
+        if v.users.is_some() {
+            users = Some(std::fs::File::open(format!("/proc/{pid}/ns/user"))?);
         }
     }
     let steps = Steps::of(&v, Door::Join)?;
@@ -1418,7 +1460,7 @@ pub fn join_on_exec(
             if v.enclosed {
                 rustix::process::chdir(c"/")?;
             }
-            become_declared(&v, &steps)
+            become_declared(&v, &steps, users.as_ref())
         });
     }
     Ok(())
@@ -1587,6 +1629,7 @@ mod tests {
             seatbelt: None,
             holds_networks: false,
             accounts: NativeAccounts::default(),
+            users: UsersToGive::default(),
         }
     }
 

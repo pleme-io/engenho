@@ -448,6 +448,11 @@ def promises()
       ],
       [
         :engenho,
+        "a pod with users of its own is root inside and nobody outside",
+        "`hostUsers: false` on a machine that names ids for it in `runtime.native_users`. It needs no root grant, and stays enclosed."
+      ],
+      [
+        :engenho,
         "a machine that leaves is drained first and forgotten after",
         "Deleting its Node starts it: its pods go under their budgets, then its daemons, then its membership; it learns that it left, stops what still runs, and its key opens nothing again."
       ],
@@ -790,6 +795,11 @@ def promises()
         :makers,
         "an airgap is off until it is asked for and then closed before anything starts",
         "The declaration alone turns it on, and its namespace then says `engenho.io/airgap: closed`. Its pods get roads to what is in the system and to nothing else, and no policy opens more to them than their own namespace. A node that cannot keep that starts none of them, and nothing is started before a kernel holds the edge."
+      ],
+      [
+        :makers,
+        "nothing starts behind an airgap until the closing is proven",
+        "One pod tries every road first, and each pod tries them again from where it stands before its own program runs. A road that answers, or refuses, is open: the environment says which, and nothing in it starts. The chart's `airgap.roads` says which roads there are; with none, the environment says that nobody tried."
       ],
       [
         :makers,

@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 131 | 111 | 5 | 2 |
+| 133 | 112 | 5 | 2 |
 
 ```mermaid
 flowchart LR
@@ -36,9 +36,9 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 | ⚪ | raise | 0 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
 | ⚪ | close | 0 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
 | ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
-| ⚪ | airgap | 8 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
+| ⚪ | airgap | 7 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
 | ⚪ | rehearse | 11 | the whole way to a cloud and back, on the simulated one | the simulated cloud | every step is cut once, and the cloud is empty after each |
-| ⚪ | store | 9 | a store that is judged by others, holds more than memory, and comes back | engenhos in virtual machines | a judge we did not write finds nothing lost, and a system is made again from git and one key |
+| ⚪ | store | 11 | a store that is judged by others, holds more than memory, and comes back | engenhos in virtual machines | a judge we did not write finds nothing lost, and a system is made again from git and one key |
 | ⚪ | bus | 23 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
 | ⚪ | together | 3 | machines join by any member, and a Mac holds its pods | engenhos in virtual machines, and a Mac | a large system costs its leader no more than a small one |
 | ⚪ | grow | 19 | a system buys, warms and renews its own machines | the simulated cloud | a day of load is played, and no pod waits longer than its pool allows |
@@ -633,7 +633,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 
 ```mermaid
 flowchart TD
-  trial["trial · 3<br/>what clients saw under faults is judged, and a rare failure can be played again"]
+  trial["trial · 5<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 3<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 3<br/>a system starts from nothing, and a second is introduced to it"]
@@ -642,7 +642,7 @@ flowchart TD
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
   close["close · 0<br/>a pod reaches what it declared and nothing else"]
-  environment["environment · 9<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
+  environment["environment · 8<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
   leave["leave · 0<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   abroad["abroad · 6<br/>an engenho that runs raises another in a cloud, and takes it down"]
@@ -670,6 +670,8 @@ flowchart TD
 - ⚪ **a whole system runs again from one seed**. Network, clock and disk are ours in the run, so a rare failure is played again until it is understood.
 - ⚪ **each small protocol is tried in every order**. Joining, handing over and splitting have few steps, so every order of them can be walked.
 - ⚪ **the binary we ship is judged from outside**. Clients on the Kubernetes and etcd doors, faults on real machines, and a judge that we did not write.
+- ⚪ **a pod divides the resources it was given**. A pod that asks for it holds a tree of its own below its limits, so an engenho inside it can limit its own pods.
+- ⚪ **a machine under test is a pod of engenho**. One test runs with machines that engenho carries and with those the builder makes, and both give the same answer.
 
 ### keep: a store holds far more than its memory, and comes back from a copy
 
@@ -734,7 +736,6 @@ flowchart TD
 ### environment: one declaration raises a whole environment, closed if it asks, and leaves nothing behind
 
 - ⚪ **a whole system stands in a machine of its own and proves itself**. A bare engenho starts from the image, says who it is, runs a pod, and is taken down.
-- ⚪ **nothing starts behind an airgap until the closing is proven**. A pod's first program waits until every road was tried from where it stands.
 - ⚪ **a try that could not have succeeded proves nothing**. Something inside must answer first, and each try is shown to succeed where the road was left open.
 - ⚪ **an airgap is tried from inside and outside for as long as it lives**. The rules in place are read against the declared ones, and the roads are tried again on a beat.
 - ⚪ **a road that opened and shut between two tries is told**. The rules have a number that rises when they change, and a try reads it too.
@@ -1126,6 +1127,7 @@ Each is held by a test of the same name.
 | engenho | One that was let in by a claim is a full member: what was written before it came, at it, and at another reads alike at both. |
 | engenho | The key they are signed with is one for the system, and a machine is told it when it is let in. |
 | engenho | `runtime.native_accounts` names the range. An engenho in a container has fewer accounts than a whole machine. |
+| engenho | `hostUsers: false` on a machine that names ids for it in `runtime.native_users`. It needs no root grant, and stays enclosed. |
 | engenho | Deleting its Node starts it: its pods go under their budgets, then its daemons, then its membership; it learns that it left, stops what still runs, and its key opens nothing again. |
 | engenho | One of three is killed: the others take the next write and hold every one before it, a follower that has caught up takes its seat, and one more can be killed. |
 | engenho | The leader gives them out: one while there are fewer than three members, three then, and five only where that is asked for. |
@@ -1195,6 +1197,7 @@ Each is held by a test of the same name.
 | makers | The time is written on its namespace, and engenho deletes a namespace whose time has passed. `controllers.namespace_ends` turns that off. |
 | makers | Its pods reach each other and nobody else, and nobody else reaches them. A name of another namespace is not there for them, and with their own account they read nothing of it. The chart's `edge` turns that off, and where no kernel holds the policies the environment says so. |
 | makers | The declaration alone turns it on, and its namespace then says `engenho.io/airgap: closed`. Its pods get roads to what is in the system and to nothing else, and no policy opens more to them than their own namespace. A node that cannot keep that starts none of them, and nothing is started before a kernel holds the edge. |
+| makers | One pod tries every road first, and each pod tries them again from where it stands before its own program runs. A road that answers, or refuses, is open: the environment says which, and nothing in it starts. The chart's `airgap.roads` says which roads there are; with none, the environment says that nobody tried. |
 | makers | It is gone when its mark was found nowhere, twice. It says which kinds it looked for and how many are left, and the whole API is read to check that. |
 
 ## Layers

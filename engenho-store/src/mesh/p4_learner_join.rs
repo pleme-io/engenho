@@ -381,6 +381,111 @@ async fn the_lead_is_handed_over_also_where_an_answer_takes_its_time() {
     }
 }
 
+/// Nobody told this member that the lead moved, and nobody will: it hears it
+/// from the one that led.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_goes_to_the_leader_that_the_one_before_it_names() {
+    let net = crate::testing::FaultNet::new();
+    let mut all = Vec::new();
+    for id in 1..=3 {
+        let at = format!("m{id}");
+        let config = fast_config(CLUSTER).unwrap();
+        all.push(
+            StoreMesh::start(id, at, net.node(id), config)
+                .await
+                .unwrap(),
+        );
+    }
+    all[0].initialize_singleton().await.unwrap();
+    assert!(all[0].wait_for_leadership(BOUND).await);
+    for id in 2..=3 {
+        all[0].admit(id, format!("m{id}")).await.unwrap();
+    }
+    all[0].promote_voter(2).await.unwrap();
+    let at = all[0].current_revision().await;
+    assert!(all[2].wait_for_revision(at, BOUND).await);
+    assert!(all[2].wait_for_a_known_leader(BOUND).await);
+
+    net.cut(2, 3);
+    all[0].hand_over(2).await.unwrap();
+    assert_eq!(all[2].leader_known().0, Some(1), "it did not hear");
+    let key = config_map("told");
+    let value = json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "told", "namespace": "default"}});
+    all[2]
+        .propose(ResourceCommand::put(key.clone(), value, Reason::Operator))
+        .await
+        .unwrap();
+    assert!(all[1].get(&key).await.is_some(), "the leader has it");
+    net.heal();
+    for one in all {
+        one.terminate().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_that_answers_late_or_only_when_asked_again_is_not_taken_for_an_old_one() {
+    let net = crate::testing::FaultNet::new();
+    let config = fast_config(CLUSTER).unwrap();
+    let a = StoreMesh::start(1, "m1".into(), net.node(1), config.clone())
+        .await
+        .unwrap();
+    let late = StoreMesh::start(2, "m2".into(), net.node(2), config)
+        .await
+        .unwrap();
+    a.initialize_singleton().await.unwrap();
+    assert!(a.wait_for_leadership(BOUND).await);
+    net.drop_next(1, 2, 1);
+    net.delay(1, 2, Duration::from_millis(600));
+    a.admit(2, "m2".into()).await.unwrap();
+    net.heal();
+    for one in [a, late] {
+        one.terminate().await.unwrap();
+    }
+}
+
+/// How long the lead goes on moving: shorter than a write follows it.
+const MOVES_FOR: Duration = Duration::from_secs(5);
+
+/// One write can meet any number of changes of the lead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_waits_for_a_leader_as_often_as_the_lead_moves() {
+    let ca_key = b"the shared cluster CA key";
+    let a = Member::form(gate(ca_key)).await;
+    let b = Member::start(gate(ca_key)).await;
+    let c = Member::start(gate(ca_key)).await;
+    b.join(&[&a]).await;
+    c.join(&[&a]).await;
+    a.mesh.seat([a.id(), b.id(), c.id()].into()).await.unwrap();
+
+    let enough = std::sync::atomic::AtomicBool::new(false);
+    let writes = async |on: &Member, by: String| {
+        let mut made = 0;
+        while !enough.load(std::sync::atomic::Ordering::Relaxed) {
+            write(on, &format!("{by}-{made}")).await;
+            made += 1;
+        }
+    };
+    let moves = async {
+        let all = [&a, &b, &c];
+        let until = tokio::time::Instant::now() + MOVES_FOR;
+        let mut moved = 0;
+        while tokio::time::Instant::now() < until {
+            let leads = leader_among(&all).await.expect("somebody leads");
+            let heir = all[(leads + 1) % all.len()];
+            if all[leads].mesh.hand_over(heir.id()).await.is_ok() {
+                moved += 1;
+            }
+        }
+        enough.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(moved > 3, "the lead moved {moved} times");
+    };
+    let many = futures::future::join_all((0..24).map(|n| {
+        let on = [&a, &b, &c][n % 3];
+        writes(on, format!("w{n}"))
+    }));
+    tokio::join!(many, moves);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_lead_is_handed_over_while_every_member_takes_writes() {
     let ca_key = b"the shared cluster CA key";

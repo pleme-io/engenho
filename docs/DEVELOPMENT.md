@@ -14,7 +14,7 @@ flowchart LR
 | Stage | Run | It answers |
 |---|---|---|
 | shape | `./tools/gate.b shape` | do the options, the spec, the lock and the tools agree? |
-| compile | `./tools/gate.b compile` | does the daemon build? Every error of every crate at once |
+| compile | `./tools/gate.b compile` | does every program that ships build? Every error of every crate at once |
 | tests | `./tools/gate.b tests` | does every test pass? |
 | store | `./tools/gate.b store` | does the store hold under faults, and at what cost? |
 | land | `./tools/gate.b land` | all of the above, then `main` moves |

@@ -23,6 +23,9 @@ use crate::state::ResourceCatalog;
 use crate::type_config::{RaftNodeId, TypeConfig};
 
 const ANSWER_WITHIN: Duration = Duration::from_millis(250);
+/// How long a machine that is let in has to say what it reads. It is no member
+/// yet, so what it is asked over may be closed under the question.
+const GUEST_ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 const ASK_AGAIN: Duration = Duration::from_secs(1);
 
 /// How much of the history's form a member can read. Each number reads all that
@@ -223,7 +226,19 @@ impl Readers {
 
     /// What `node` says it reads.
     pub(crate) async fn read_by(&self, node: RaftNodeId, addr: String) -> Format {
-        reads(&self.router, node, addr).await
+        let until = Instant::now() + GUEST_ANSWERS_WITHIN;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            let asked = self.router.reads(node, addr.clone());
+            match tokio::time::timeout(left, asked).await {
+                Ok(Ok(format)) => return format,
+                Ok(Err(why)) => {
+                    tracing::debug!(%why, node, "a machine that is let in did not say what it reads");
+                    tokio::time::sleep(ANSWER_WITHIN).await;
+                }
+                Err(_) => break,
+            }
+        }
+        Format::UNSAID
     }
 }
 

@@ -487,12 +487,16 @@ impl<N: MeshNetwork> Registration for N {
 /// How many of the longest elections a member waits for the others before it
 /// trusts its own disk.
 const TRUST_AFTER: u32 = 10;
-const FORWARD_HOPS: usize = 3;
+/// How long a write follows the lead from one member to the next.
+const FOLLOWED_FOR: Duration = Duration::from_secs(10);
 const ANSWERED_WITHIN: Duration = Duration::from_secs(5);
 /// How long a reader waits only to learn how old its answer is.
 const AGE_ASKED_WITHIN: Duration = Duration::from_millis(250);
 const FORWARD_CATCH_UP: Duration = Duration::from_secs(5);
 const FORWARD_ELECTION_PAUSE: Duration = Duration::from_millis(500);
+/// How long a write that met a member that does not lead waits to hear for
+/// itself who does, before it asks whom that member named.
+const HEARS_FOR_ITSELF: Duration = Duration::from_millis(50);
 
 /// Raft-replicated K8s resource store, over whichever [`MeshNetwork`] it
 /// was started on.
@@ -1291,30 +1295,31 @@ impl StoreMesh {
     }
 
     pub(crate) fn leader_known(&self) -> (Option<RaftNodeId>, Option<String>) {
+        let leader = self.raft.metrics().borrow().current_leader;
+        (leader, leader.and_then(|leader| self.addr_of(leader)))
+    }
+
+    fn addr_of(&self, member: RaftNodeId) -> Option<String> {
         let metrics = self.raft.metrics();
         let metrics = metrics.borrow();
-        let leader = metrics.current_leader;
-        let addr = leader.and_then(|l| {
-            metrics
-                .membership_config
-                .membership()
-                .get_node(&l)
-                .map(|node| node.addr.clone())
-        });
-        (leader, addr)
+        let node = metrics.membership_config.membership().get_node(&member)?;
+        Some(node.addr.clone())
     }
 
     async fn forward(&self, command: LoggedCommand) -> Result<ApplyResult, StoreError> {
-        let mut hops = 0;
-        let mut waited_for_election = false;
+        let until = tokio::time::Instant::now() + FOLLOWED_FOR;
+        let in_time = || tokio::time::Instant::now() < until;
+        let mut named = None;
         loop {
-            let (Some(leader), Some(addr)) = self.leader_known() else {
-                if waited_for_election {
-                    return Err(StoreError::NoLeader);
+            let asked = named
+                .take()
+                .filter(|named| *named != self.node_id)
+                .and_then(|named| Some((Some(named), Some(self.addr_of(named)?))));
+            let (Some(leader), Some(addr)) = asked.unwrap_or_else(|| self.leader_known()) else {
+                if in_time() && self.wait_for_a_known_leader(FORWARD_CATCH_UP).await {
+                    continue;
                 }
-                waited_for_election = true;
-                self.wait_for_a_known_leader(FORWARD_CATCH_UP).await;
-                continue;
+                return Err(StoreError::NoLeader);
             };
             if leader == self.node_id {
                 let _open = self.light.open().await;
@@ -1344,16 +1349,17 @@ impl StoreMesh {
                 Err(refused) => refused,
             };
             match refused {
-                ForwardRefused::NotLeader { leader: None, .. } if hops < FORWARD_HOPS => {
-                    hops += 1;
+                ForwardRefused::NotLeader { leader: None, .. } if in_time() => {
                     tokio::time::sleep(FORWARD_ELECTION_PAUSE).await;
                 }
                 ForwardRefused::NotLeader { leader: None, .. } => return Err(StoreError::NoLeader),
                 ForwardRefused::NotLeader {
-                    leader: Some(_), ..
-                } if hops < FORWARD_HOPS => {
-                    hops += 1;
-                    self.wait_for_another_leader(leader, FORWARD_CATCH_UP).await;
+                    leader: Some(leads),
+                    ..
+                } if in_time() => {
+                    if !self.hears_of_another(leader, HEARS_FOR_ITSELF).await {
+                        named = Some(leads);
+                    }
                 }
                 ForwardRefused::Failed(reason) => {
                     return Err(StoreError::ClientWriteFailed(reason));
@@ -1368,20 +1374,23 @@ impl StoreMesh {
         }
     }
 
-    /// Wait until this member knows of a leader, or `within` elapses.
-    pub async fn wait_for_a_known_leader(&self, within: Duration) {
+    /// Wait until this member knows of a leader, or `within` elapses, and say
+    /// whether it does.
+    pub async fn wait_for_a_known_leader(&self, within: Duration) -> bool {
         let mut metrics = self.raft.metrics();
-        let _ =
-            tokio::time::timeout(within, metrics.wait_for(|m| m.current_leader.is_some())).await;
+        tokio::time::timeout(within, metrics.wait_for(|m| m.current_leader.is_some()))
+            .await
+            .is_ok_and(|known| known.is_ok())
     }
 
-    async fn wait_for_another_leader(&self, than: RaftNodeId, within: Duration) {
+    async fn hears_of_another(&self, than: RaftNodeId, within: Duration) -> bool {
         let mut metrics = self.raft.metrics();
-        let _ = tokio::time::timeout(
+        tokio::time::timeout(
             within,
             metrics.wait_for(|m| m.current_leader.is_some_and(|l| l != than)),
         )
-        .await;
+        .await
+        .is_ok_and(|heard| heard.is_ok())
     }
 
     async fn stamp_births(&self, cmd: &mut ResourceCommand) {

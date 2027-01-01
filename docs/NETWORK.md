@@ -130,7 +130,8 @@ flowchart LR
 | ✅ | a word that is not known closes it, and starts nothing |
 | ⚠️ | a pod that runs already keeps the roads it has; it is refused when a container of it starts again |
 | ⚠️ | its own machine still reaches it, as upstream has it |
-| ❌ | nobody tries the roads yet, so it is closed and not proven |
+| ✅ | in an `Environment`, nothing starts before every road was tried from inside and found shut (`airgap.roads` in the maker's chart) |
+| ❌ | the roads are not tried again later, nor from outside |
 
 The rules are the chains `ENGENHO-POLICY`, `ENGENHO-IN-<address>` and
 `ENGENHO-OUT-<address>`. Set back to `computed`, the next start takes them away.
@@ -150,6 +151,7 @@ Proof: `nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix`,
 `nix/tests/what-a-network-policy-forbids-does-not-pass.nix`,
 `nix/tests/a-second-environment-on-one-host-meets-nothing-of-the-first.nix`,
 `nix/tests/an-airgap-is-off-until-it-is-asked-for-and-then-closed-before-anything-starts.nix`,
+`nix/tests/nothing-starts-behind-an-airgap-until-the-closing-is-proven.nix`,
 `nix/tests/a-plugin-of-the-machine-links-a-pod.nix`, and
 `a_service_name_resolves_on_every_node` in `engenho/tests/joins_a_system.rs`.
 

@@ -2564,6 +2564,7 @@ fn build_backend(boot: &BootConfig) -> Result<Arc<dyn ContainerRuntime>, Runtime
             boot.native_slices,
             boot.native_seatbelt,
             boot.native_accounts,
+            boot.native_users,
             boot.native_pod_ip(),
             Some(native_network(boot)),
             boot.volume_limits,
@@ -5095,6 +5096,7 @@ fn build_kubelet(
         kubelet
             .with_sa_projector(sa_projector)
             .serving_on(boot.pods_serve_on)
+            .with_machine_at(boot.machine_at())
             .with_volume_materializer(csi_materializer)
             // Deny-all unless this node named prefixes. Load-bearing for the
             // native backend, whose only honourable volume shape is a hostPath

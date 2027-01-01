@@ -7,6 +7,21 @@ beatSeconds: 5
 # `open`. A node holds it where `networking.policy` is `enforce`; elsewhere the
 # environment says that nothing does.
 edge: closed
+# How the roads out of an environment with `airgap: true` are tried. Nothing in
+# it starts before every one of them was found shut. With no road at all it is
+# closed, and says that nobody tried it.
+airgap:
+  # How many seconds an answer may take. A road that is slower looks shut.
+  withinSeconds: 3
+  roads:
+    # Addresses outside, on both address families.
+    world: ["1.1.1.1:443", "[2606:4700:4700::1111]:443"]
+    # Names that only the outside knows.
+    names: ["example.com"]
+    # The machine the pod runs on; a port alone is a port of that machine.
+    host: [":6443"]
+    # The door by which a cloud gives out keys.
+    cloud: ["169.254.169.254:80"]
 resources:
   requests:
     memory: 64Mi

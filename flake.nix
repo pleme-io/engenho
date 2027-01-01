@@ -700,6 +700,12 @@
             package = self.packages.${system}.default;
             inside = "containers";
           };
+          a-pod-with-users-of-its-own-is-root-inside-and-nobody-outside = import ./nix/tests/a-pod-with-users-of-its-own-is-root-inside-and-nobody-outside.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            inside = "containers";
+          };
           a-plugin-of-the-machine-links-a-pod = import ./nix/tests/a-plugin-of-the-machine-links-a-pod.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
@@ -743,6 +749,14 @@
             inside = "containers";
           };
           an-airgap-is-off-until-it-is-asked-for-and-then-closed-before-anything-starts = import ./nix/tests/an-airgap-is-off-until-it-is-asked-for-and-then-closed-before-anything-starts.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            maker = environmentBase.packages.${system}.default;
+            chart = environmentChart system;
+            inside = "containers";
+          };
+          nothing-starts-behind-an-airgap-until-the-closing-is-proven = import ./nix/tests/nothing-starts-behind-an-airgap-until-the-closing-is-proven.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;

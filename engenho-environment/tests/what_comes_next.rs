@@ -1,6 +1,6 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
-use engenho_environment::{Edge, Facts, Found, Hand, MARK, Next, Rules};
+use engenho_environment::{Edge, Facts, Found, Hand, MARK, Next, Rules, Tries};
 use serde_json::{Value, json};
 
 fn declared(contents: &Value) -> Value {
@@ -21,6 +21,7 @@ fn at_first(environment: Value) -> Facts {
         until_text: "2026-12-29T12:00:00Z".into(),
         found: Vec::new(),
         edge: Edge::Closed,
+        tries: Tries::default(),
     }
 }
 
@@ -44,6 +45,8 @@ fn done(facts: &mut Facts, next: &Next) {
                     ready: false,
                     held: false,
                     going: false,
+                    exit: None,
+                    open: Vec::new(),
                     uid: String::new(),
                 });
             }
@@ -221,6 +224,8 @@ async fn a_state_that_takes_too_long_ends_and_a_ready_one_does_not() {
             ready: false,
             held: false,
             going: false,
+            exit: None,
+            open: Vec::new(),
             uid: String::new(),
         }];
         let next = ask(&rules, &facts).await;
@@ -268,4 +273,112 @@ async fn an_environment_that_would_pass_its_most_is_refused_before_it_starts() {
         assert_eq!((next.state.as_str(), next.step.as_str()), ("gone", why));
         assert!(next.hands.is_empty());
     }
+}
+
+fn airgapped() -> Facts {
+    let contents = json!({ "closures": [{ "name": "web", "path": "/nix/store/x-web" }] });
+    let mut environment = declared(&contents);
+    environment["spec"]["airgap"] = json!(true);
+    let mut facts = at_first(environment);
+    facts.tries = Tries {
+        image: "nix:/nix/store/m-maker".into(),
+        within: 7,
+        roads: vec![
+            "world=1.1.1.1:443".parse().unwrap(),
+            "host=:6443".parse().unwrap(),
+        ],
+    };
+    facts
+}
+
+/// Go on until nothing is left to do but wait, with an edge that is held.
+async fn until_it_waits(rules: &Rules, facts: &mut Facts) -> Next {
+    for _ in 0..20 {
+        let next = ask(rules, facts).await;
+        done(facts, &next);
+        if next.hands.is_empty() {
+            return next;
+        }
+        for thing in &mut facts.found {
+            thing.held = thing.kind == "NetworkPolicy";
+        }
+    }
+    panic!("it never waits");
+}
+
+fn pods(facts: &Facts) -> Vec<&str> {
+    let pods = facts.found.iter().filter(|thing| thing.kind == "Pod");
+    pods.map(|thing| thing.name.as_str()).collect()
+}
+
+fn ended(facts: &mut Facts, exit: i64) {
+    let pod = facts.found.iter_mut().find(|thing| thing.name == "roads");
+    let pod = pod.unwrap();
+    pod.exit = Some(exit);
+    pod.open = engenho_environment::roads::open_by(exit);
+}
+
+#[tokio::test]
+async fn nothing_is_made_behind_an_airgap_while_a_road_is_open_or_was_not_tried() {
+    let rules = Rules::load().unwrap();
+    let mut facts = airgapped();
+    let next = until_it_waits(&rules, &mut facts).await;
+    assert_eq!(next.step, "it waits until its roads were tried");
+    assert_eq!(pods(&facts), ["roads"]);
+
+    ended(&mut facts, 64 | 1 | 4);
+    let next = until_it_waits(&rules, &mut facts).await;
+    assert_eq!(next.step, "a road is open: world, host");
+    assert_eq!(pods(&facts), ["roads"]);
+
+    ended(&mut facts, 1);
+    let next = ask(&rules, &facts).await;
+    assert_eq!(next.step, "its roads could not be tried");
+    assert!(matches!(&next.hands[..], [Hand::Remove { name, .. }] if name == "roads"));
+
+    ended(&mut facts, 0);
+    let next = ask(&rules, &facts).await;
+    assert_eq!(next.step, "what it holds is started");
+    let [Hand::Make { object }] = &next.hands[..] else {
+        panic!("{next:?}");
+    };
+    let first = &object["spec"]["initContainers"][0];
+    assert_eq!(
+        first["command"],
+        json!([
+            "engenho-environment",
+            "try",
+            "--within",
+            "7",
+            "--road",
+            "world=1.1.1.1:443",
+            "--road",
+            "host=:6443"
+        ])
+    );
+    assert_eq!(first["image"], "nix:/nix/store/m-maker");
+}
+
+#[tokio::test]
+async fn an_airgap_whose_roads_nobody_can_try_is_refused_and_one_without_roads_says_so() {
+    let rules = Rules::load().unwrap();
+    let mut facts = airgapped();
+    facts.tries.image = String::new();
+    let next = ask(&rules, &facts).await;
+    assert_eq!((next.state.as_str(), next.hands.len()), ("removing", 0));
+
+    let mut facts = airgapped();
+    facts.environment["spec"]["contents"]["closures"][0]["name"] = json!("roads");
+    assert_eq!(ask(&rules, &facts).await.state, "removing");
+
+    let mut facts = airgapped();
+    facts.tries.roads.clear();
+    until_it_waits(&rules, &mut facts).await;
+    assert_eq!(pods(&facts), ["web"]);
+    facts.found.iter_mut().for_each(|thing| thing.ready = true);
+    let next = ask(&rules, &facts).await;
+    assert_eq!(
+        next.step,
+        "all it holds is ready, and nobody tried its roads"
+    );
 }

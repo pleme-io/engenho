@@ -994,6 +994,7 @@ pub struct NativeBackend {
     security: NativeSecurity,
     seatbelt: NativeSeatbelt,
     accounts: NativeAccounts,
+    users: crate::kakoi::UsersToGive,
     slices: NativeSlices,
     pod_ip: std::net::IpAddr,
     mounts: NativeMounts,
@@ -1096,6 +1097,14 @@ impl NativeBackend {
     #[must_use]
     pub fn with_accounts(mut self, accounts: NativeAccounts) -> Self {
         self.accounts = accounts;
+        self
+    }
+
+    /// Say which ids stand for those of pods with `hostUsers: false`. The
+    /// default is none, which leaves such a pod the machine's users.
+    #[must_use]
+    pub fn with_users(mut self, users: crate::kakoi::UsersToGive) -> Self {
+        self.users = users;
         self
     }
 
@@ -1372,6 +1381,7 @@ impl NativeBackend {
         let mut node = Node::measured(self.security, self.seatbelt, self.cgroups.default_bounds());
         node.holds_networks = self.holds_networks();
         node.accounts = self.accounts;
+        node.users = self.users;
         kakoi
             .enclose(
                 Asked {
@@ -1412,12 +1422,12 @@ impl NativeBackend {
                 MountSource::PvcHostDir { path, read_only } => (path.as_path(), false, *read_only),
                 _ => continue,
             };
-            let owner = verdict
-                .uid
-                .filter(|_| made)
-                .map(|uid| (uid, verdict.gid.unwrap_or(uid)));
+            let owner = verdict.uid.filter(|_| made).map(|uid| {
+                let gid = verdict.gid.unwrap_or(uid);
+                (verdict.outside(uid), verdict.outside(gid))
+            });
             let read_only = m.read_only || forced_read_only;
-            let group = fs_group.map(|gid| (gid, read_only));
+            let group = fs_group.map(|gid| (verdict.outside(gid), read_only));
             if owner.is_none() && group.is_none() {
                 continue;
             }
@@ -1484,6 +1494,7 @@ impl NativeBackend {
             security: NativeSecurity::default(),
             seatbelt: NativeSeatbelt::default(),
             accounts: NativeAccounts::default(),
+            users: crate::kakoi::UsersToGive::default(),
             slices: NativeSlices::default(),
             pod_ip: SHARED_LOOPBACK,
             mounts: NativeMounts::default(),

@@ -1,11 +1,13 @@
 //! `engenho-environment`: raise the environments of the system whose pod this
 //! is, one look every `--every` seconds, each with the `--edge` that was asked
-//! for. `engenho-environment kind` prints the definition of the kind instead.
+//! for. `engenho-environment kind` prints the definition of the kind instead,
+//! and `engenho-environment try` tries the `--road`s from where it runs: it
+//! ends with 0 when every one is shut.
 
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
-use engenho_environment::{Edge, Maker, MakerError, Rules};
+use engenho_environment::{Edge, Maker, MakerError, Rules, Tries, roads};
 use engenho_kube_client::{Connection, ReqwestKubeClient};
 
 /// How many seconds pass between two looks when nobody says.
@@ -15,32 +17,44 @@ fn say(what: &str, why: &dyn std::fmt::Display) {
     eprintln!("engenho-environment: {what}: {why}");
 }
 
-fn seconds(text: &str) -> Result<Duration, &'static str> {
+fn seconds(text: &str) -> Result<u64, String> {
     text.parse()
         .ok()
         .filter(|seconds| *seconds > 0)
-        .map(Duration::from_secs)
-        .ok_or("--every is a number of seconds, at least 1")
+        .ok_or_else(|| "--every and --within are a number of seconds, at least 1".to_owned())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Settings {
     every: Duration,
     edge: Edge,
+    tries: Tries,
 }
 
-fn settings(asked: &[&str]) -> Result<Settings, &'static str> {
+fn settings(asked: &[&str]) -> Result<Settings, String> {
     let mut said = Settings {
         every: Duration::from_secs(EVERY_SECONDS),
         edge: Edge::default(),
+        tries: Tries::default(),
     };
     for pair in asked.chunks(2) {
         match pair {
-            ["--every", text] => said.every = seconds(text)?,
+            ["--every", text] => said.every = Duration::from_secs(seconds(text)?),
             ["--edge", text] => said.edge = text.parse()?,
+            ["--image", text] => said.tries.image = (*text).to_owned(),
+            ["--within", text] => said.tries.within = seconds(text)?,
+            ["--road", text] => {
+                let road = text
+                    .parse()
+                    .map_err(|why: roads::Untried| why.to_string())?;
+                said.tries.roads.push(road);
+            }
             _ => {
                 return Err(
-                    "usage: engenho-environment [--every SECONDS] [--edge closed|open] | kind",
+                    "usage: engenho-environment [--every SECONDS] [--edge closed|open] \
+                     [--image IMAGE] [--within SECONDS] [--road SIDE=END]... | kind \
+                     | try [--within SECONDS] [--road SIDE=END]..."
+                        .to_owned(),
                 );
             }
         }
@@ -48,9 +62,11 @@ fn settings(asked: &[&str]) -> Result<Settings, &'static str> {
     Ok(said)
 }
 
-async fn work(Settings { every, edge }: Settings) -> Result<(), MakerError> {
+async fn work(Settings { every, edge, tries }: Settings) -> Result<(), MakerError> {
     let client = ReqwestKubeClient::new(Connection::in_pod()?);
-    let maker = Maker::new(client, Rules::load()?).with_edge(edge);
+    let maker = Maker::new(client, Rules::load()?)
+        .with_edge(edge)
+        .with_tries(tries);
     loop {
         match maker.pass(SystemTime::now()).await {
             Ok(steps) => {
@@ -71,11 +87,31 @@ async fn kind() -> Result<(), MakerError> {
     Ok(())
 }
 
+/// A name that is still being asked for must not hold the end of the program.
+async fn try_roads(Settings { tries, .. }: Settings) -> ! {
+    let host = std::env::var("HOST_IP").ok();
+    let within = Duration::from_secs(tries.within);
+    match roads::tried(&tries.roads, within, host.as_deref()).await {
+        Ok(open) => std::process::exit(roads::code_of(&open).into()),
+        Err(why) => {
+            say("a road can not be tried", &why);
+            std::process::exit(1)
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let asked: Vec<String> = std::env::args().skip(1).collect();
     let done = match asked.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["kind"] => kind().await,
+        ["try", ref asked @ ..] => match settings(asked) {
+            Ok(said) => try_roads(said).await,
+            Err(why) => {
+                say("its settings", &why);
+                return ExitCode::from(2);
+            }
+        },
         ref asked => match settings(asked) {
             Ok(said) => work(said).await,
             Err(why) => {
@@ -99,10 +135,19 @@ mod tests {
 
     #[test]
     fn the_time_between_two_looks_is_a_number_of_seconds_and_never_none() {
-        assert_eq!(seconds("7"), Ok(Duration::from_secs(7)));
+        assert_eq!(seconds("7"), Ok(7));
         for wrong in ["0", "-1", "soon", ""] {
             assert!(seconds(wrong).is_err(), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn the_roads_are_those_that_were_said_and_a_wrong_one_is_refused() {
+        let roads = |asked: &[&str]| settings(asked).map(|said| said.tries.roads.len());
+        assert_eq!(roads(&[]), Ok(0));
+        let two = ["--road", "world=1.1.1.1:443", "--road", "host=:6443"];
+        assert_eq!(roads(&two), Ok(2));
+        assert!(roads(&["--road", "world"]).is_err());
     }
 
     #[test]
