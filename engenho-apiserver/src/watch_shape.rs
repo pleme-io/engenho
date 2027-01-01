@@ -14,6 +14,7 @@ use crate::printer::Printer;
 use crate::table::{IncludeObject, to_partial_object_metadata, to_table};
 
 /// The shape the client negotiated.
+#[derive(Clone)]
 pub(crate) enum ShownAs {
     Whole,
     Metadata,
@@ -24,6 +25,7 @@ pub(crate) enum ShownAs {
 }
 
 /// One watch's lines.
+#[derive(Clone)]
 pub(crate) struct WatchShape {
     api_version: String,
     kind: String,
@@ -32,6 +34,11 @@ pub(crate) struct WatchShape {
 }
 
 impl WatchShape {
+    /// These lines were sent before, in this shape.
+    pub(crate) fn goes_on_after(&mut self, lines: &[u8]) {
+        self.columns_said |= !lines.is_empty();
+    }
+
     pub(crate) fn new(api_version: String, kind: &str, shown_as: ShownAs) -> Self {
         Self {
             api_version,

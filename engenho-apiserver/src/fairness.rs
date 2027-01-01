@@ -10,8 +10,8 @@
 //! This member counts its own seats, as each upstream apiserver does.
 
 pub mod given;
-mod lines;
-mod plan;
+pub(crate) mod lines;
+pub(crate) mod plan;
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
