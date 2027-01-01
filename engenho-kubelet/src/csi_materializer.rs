@@ -446,6 +446,10 @@ impl VolumeMaterializer for CsiVolumeMaterializer {
         self.base.remove_materialized(dir).await
     }
 
+    async fn remove_all_but(&self, here: &BTreeSet<String>) {
+        self.base.remove_all_but(here).await;
+    }
+
     async fn publish_csi(
         &self,
         namespace: &str,

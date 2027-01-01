@@ -143,6 +143,10 @@ impl VolumeMaterializer for Materializer {
     async fn remove_materialized(&self, dir: &MaterializedDir) -> Result<(), VolumeResolveError> {
         self.inner.remove_materialized(dir).await
     }
+
+    async fn remove_all_but(&self, here: &std::collections::BTreeSet<String>) {
+        self.inner.remove_all_but(here).await;
+    }
 }
 
 struct Node {

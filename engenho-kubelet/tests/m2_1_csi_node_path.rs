@@ -343,6 +343,7 @@ async fn volume_attributes_are_carried_to_the_driver_unchanged() {
         ) -> Result<(), engenho_kubelet::pod_volume::VolumeResolveError> {
             Ok(())
         }
+        async fn remove_all_but(&self, _: &std::collections::BTreeSet<String>) {}
         async fn publish_csi(
             &self,
             _: &str,

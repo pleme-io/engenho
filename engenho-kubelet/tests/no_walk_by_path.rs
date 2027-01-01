@@ -80,6 +80,11 @@ const NO_POD_WRITES_THESE: &[(&str, usize, &str)] = &[
         "engenho's records of what the plugins linked",
     ),
     (
+        "engenho-kubelet/src/pod_volume.rs",
+        1,
+        "the directories engenho made for pods: one writes in its own, never beside it",
+    ),
+    (
         "engenho-runtime/src/census/source.rs",
         2,
         "a copy of a store",
