@@ -354,7 +354,9 @@ impl Runtime {
     ) -> Result<Assembled, RuntimeError> {
         let joins = boot.membership.joins();
         if !joins {
-            // 3. Wait for raft leadership — MUST precede any propose.
+            // 3. Wait until the store is led — MUST precede any propose. By
+            //    this node when it is alone, by whoever leads when it formed
+            //    the system and comes back to it.
             rec.enter(BootPhase::AwaitLeadership)?;
             await_leadership(store, boot, rec).await?;
         }
@@ -1370,7 +1372,7 @@ async fn await_leadership(
 ) -> Result<(), RuntimeError> {
     let timeout_s = boot.leadership_timeout_seconds;
     let led = tokio::select! {
-        led = store.wait_for_leadership(Duration::from_secs(u64::from(timeout_s))) => led,
+        led = store.wait_until_led(Duration::from_secs(u64::from(timeout_s))) => led,
         () = rec.cancelled() => {
             return Err(RuntimeError::BootCancelled {
                 phase: BootPhase::AwaitLeadership,
@@ -1380,7 +1382,8 @@ async fn await_leadership(
     if !led {
         return Err(RuntimeError::LeadershipTimeout { seconds: timeout_s });
     }
-    info!(node = %boot.node_name, "store reached leadership");
+    let leads = store.is_leader().await;
+    info!(node = %boot.node_name, leads, "the store is led");
     Ok(())
 }
 

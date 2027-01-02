@@ -275,6 +275,39 @@ async fn three_daemons_one_cluster_survive_the_leader_being_killed() {
 
 /// What one member says of the seats as they change: how many there are, and
 /// who led when `leaves` gave its own up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn who_formed_a_system_comes_back_to_it_while_another_leads() {
+    let ca_dir = tempfile::tempdir().unwrap();
+    let ca = ca(ca_dir.path());
+    let one = Node::start(&ca, "node-one", &[]).await;
+    let two = Node::start(&ca, "node-two", &[&one]).await;
+    let three = Node::start(&ca, "node-three", &[&one]).await;
+    for joined in [&two, &three] {
+        until_votes(&one, joined, true).await;
+    }
+    let (bind, id) = (one.mesh(), one.id());
+    let Node { runtime, dir } = one;
+    runtime.shutdown().await.unwrap();
+    let leads = leader_among(&[&two, &three]).await.expect("another leads");
+    let at = leads.write("while-it-was-away").await;
+
+    let mut again = config(dir.path(), &ca, "node-one", vec![]);
+    again.fabric = Fabric::Quic { bind };
+    let runtime = tokio::time::timeout(4 * BOUND, Runtime::start(again))
+        .await
+        .expect("it waits to lead")
+        .unwrap();
+    let one = Node { runtime, dir };
+    assert_eq!(one.id(), id);
+    assert!(one.serves("while-it-was-away", at).await);
+    let at = one.write("through-it").await;
+    assert!(leads.serves("through-it", at).await);
+
+    for node in [one, two, three] {
+        node.runtime.shutdown().await.unwrap();
+    }
+}
+
 async fn watched(
     on: std::sync::Arc<engenho_store::StoreMesh>,
     leaves: u64,
