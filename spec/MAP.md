@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 138 | 108 | 4 | 2 |
+| 139 | 107 | 4 | 2 |
 
 ```mermaid
 flowchart LR
@@ -38,7 +38,7 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 | ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
 | ⚪ | airgap | 7 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
 | ⚪ | rehearse | 11 | the whole way to a cloud and back, on the simulated one | the simulated cloud | every step is cut once, and the cloud is empty after each |
-| ⚪ | store | 7 | a store that is judged by others, holds more than memory, and comes back | engenhos in virtual machines | a judge we did not write finds nothing lost, and a system is made again from git and one key |
+| ⚪ | store | 6 | a store that is judged by others, holds more than memory, and comes back | engenhos in virtual machines | a judge we did not write finds nothing lost, and a system is made again from git and one key |
 | ⚪ | bus | 23 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
 | ⚪ | together | 3 | machines join by any member, and a Mac holds its pods | engenhos in virtual machines, and a Mac | a large system costs its leader no more than a small one |
 | ⚪ | grow | 19 | a system buys, warms and renews its own machines | the simulated cloud | a day of load is played, and no pod waits longer than its pool allows |
@@ -636,7 +636,7 @@ flowchart TD
   trial["trial · 3<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 2<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
-  inception["inception · 2<br/>a system starts from nothing, and a second is introduced to it"]
+  inception["inception · 1<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 23<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
@@ -681,7 +681,6 @@ flowchart TD
 ### inception: a system starts from nothing, and a second is introduced to it
 
 - ⚪ **what binds systems is carried and needs no network to start**. The bus comes by hash, its charts already rendered, since engenho has no Helm engine of its own yet.
-- ⚪ **a system is made again from git and one sealed key**. Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.
 
 ### bind: systems hear each other over packaged NATS, Vector and change capture
 
@@ -1064,6 +1063,7 @@ Each is held by a test of the same name.
 | truth | It starts above every number it may have given, also when it came back before from the same copy, and a uid is made of its number. |
 | truth | Two systems that make the same object at the same number make two uids, once each has said who it is. What was made before that keeps the uid it has. |
 | truth | A write costs what it changes, however much the store holds. A store may still be kept as one image, where that is asked for. |
+| truth | Git gives what was declared, a copy gives the rest, and the key of one holder opens both. Who holds it stands beside the copies. A machine that lacks the key begins no other system. |
 | truth | Every stored kind says how it comes back after a loss. |
 | truth | A second node can join, follow and write through the leader. |
 | truth | An engenho told to join a system over a fabric that reaches none says so instead of running alone in silence. |

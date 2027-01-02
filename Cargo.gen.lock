@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "dcff2851edf672bf46a99ca3d6aa7b670df7f5c8b21c1acb07d00e1626f1a825",
+  "cargo_lock_sha256": "a1a037af046348bb5feb94321086df13e8696f5cfe1599c535625fdbfaf13e0a",
   "manifest_sha256": {
     "Cargo.toml": "d64ceacac93109ca206b9528ed28a8798ff14a382346c38fe5133b9ed6ee476e",
     "engenho-apiserver/Cargo.toml": "89b501b2a183b07826787ff15380e31638fda56d0f5a0fb2fdfddd94c9779e19",
@@ -27,7 +27,7 @@
     "engenho-mcp/Cargo.toml": "2d34bdb27493966f1ca44828393bae7c7b3efd4585e568e9a6e8f8a0b7919910",
     "engenho-oracle/Cargo.toml": "9b0da2a6c1d469c28eb0617b8d71df0b0bf6db7751596956e0bb74a6ac979984",
     "engenho-revoada/Cargo.toml": "ddc1cee69537a0bc6cbc42d785c59dbbdabdd3ec2c803248f16dfc44afdc1013",
-    "engenho-runtime/Cargo.toml": "ec68a1bcac1e41461ff8f752b0ea8b16e2feb414c7307da2fccde345a56a92aa",
+    "engenho-runtime/Cargo.toml": "0c72bec96c091b6e9b5fc9dd9077112f7705cdeb65a7b8ce85b0fad9bae5abf8",
     "engenho-scheduler/Cargo.toml": "b8e178bbb3012942524cd91c4f5e3c1160e11d2ec81eb81ce5f18bd1504426d1",
     "engenho-serve/Cargo.toml": "e91e4b03ebb3c2537969e30bce65f374c368c8e5a668006970524d2687023cd6",
     "engenho-store/Cargo.toml": "360fb096c8f0100470c94e8f60ff2be4e8a7bb676206392e218367082f4f4d39",
@@ -97,6 +97,300 @@
           "getrandom",
           "rand_core"
         ]
+      },
+      "age-0.11.5": {
+        "runtime_dependencies": [
+          {
+            "name": "age_core",
+            "package_key": "age-core-0.11.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "base64",
+            "package_key": "base64-0.21.7",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "bech32",
+            "package_key": "bech32-0.9.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "chacha20poly1305",
+            "package_key": "chacha20poly1305-0.10.1",
+            "kind": "normal",
+            "features": [
+              "alloc"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "cookie_factory",
+            "package_key": "cookie-factory-0.3.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "hmac",
+            "package_key": "hmac-0.12.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "i18n_embed",
+            "package_key": "i18n-embed-0.15.4",
+            "kind": "normal",
+            "features": [
+              "fluent-system"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "i18n_embed_fl",
+            "package_key": "i18n-embed-fl-0.9.4",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "host"
+          },
+          {
+            "name": "lazy_static",
+            "package_key": "lazy_static-1.5.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "nom",
+            "package_key": "nom-7.1.3",
+            "kind": "normal",
+            "features": [
+              "alloc"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "pin_project",
+            "package_key": "pin-project-1.1.13",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rand",
+            "package_key": "rand-0.8.8",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rust_embed",
+            "package_key": "rust-embed-8.14.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "scrypt",
+            "package_key": "scrypt-0.11.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "sha2",
+            "package_key": "sha2-0.10.9",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "subtle",
+            "package_key": "subtle-2.6.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "x25519_dalek",
+            "package_key": "x25519-dalek-2.0.1",
+            "kind": "normal",
+            "features": [
+              "static_secrets"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "zeroize",
+            "package_key": "zeroize-1.9.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "age-core-0.11.0": {
+        "runtime_dependencies": [
+          {
+            "name": "base64",
+            "package_key": "base64-0.21.7",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "chacha20poly1305",
+            "package_key": "chacha20poly1305-0.10.1",
+            "kind": "normal",
+            "features": [
+              "alloc"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "cookie_factory",
+            "package_key": "cookie-factory-0.3.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "hkdf",
+            "package_key": "hkdf-0.12.4",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "io_tee",
+            "package_key": "io_tee-0.1.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "nom",
+            "package_key": "nom-7.1.3",
+            "kind": "normal",
+            "features": [
+              "alloc"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rand",
+            "package_key": "rand-0.8.8",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "secrecy",
+            "package_key": "secrecy-0.10.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "sha2",
+            "package_key": "sha2-0.10.9",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
       },
       "aho-corasick-1.1.5": {
         "runtime_dependencies": [
@@ -1568,6 +1862,15 @@
         "build_dependencies": [],
         "features": []
       },
+      "base64-0.21.7": {
+        "runtime_dependencies": [],
+        "build_dependencies": [],
+        "features": [
+          "alloc",
+          "default",
+          "std"
+        ]
+      },
       "base64-0.22.1": {
         "runtime_dependencies": [],
         "build_dependencies": [],
@@ -1592,6 +1895,30 @@
         "build_dependencies": [],
         "features": [
           "alloc"
+        ]
+      },
+      "basic-toml-0.1.10": {
+        "runtime_dependencies": [
+          {
+            "name": "serde",
+            "package_key": "serde-1.0.229",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "bech32-0.9.1": {
+        "runtime_dependencies": [],
+        "build_dependencies": [],
+        "features": [
+          "default",
+          "std"
         ]
       },
       "beef-0.5.2": {
@@ -3375,6 +3702,27 @@
         "runtime_dependencies": [],
         "build_dependencies": [],
         "features": [
+          "std"
+        ]
+      },
+      "cookie-factory-0.3.3": {
+        "runtime_dependencies": [
+          {
+            "name": "futures",
+            "package_key": "futures-0.3.34",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "async",
+          "default",
+          "futures",
           "std"
         ]
       },
@@ -8249,6 +8597,16 @@
       "engenho-runtime-0.53.197": {
         "runtime_dependencies": [
           {
+            "name": "age",
+            "package_key": "age-0.11.5",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
             "name": "arc_swap",
             "package_key": "arc-swap-1.9.5",
             "kind": "normal",
@@ -9929,6 +10287,22 @@
         "build_dependencies": [],
         "features": []
       },
+      "find-crate-0.6.3": {
+        "runtime_dependencies": [
+          {
+            "name": "toml",
+            "package_key": "toml-0.5.11",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
       "find-msvc-tools-0.1.15": {
         "runtime_dependencies": [],
         "build_dependencies": [],
@@ -10073,6 +10447,156 @@
           "miniz_oxide",
           "runtime_detection",
           "rust_backend"
+        ]
+      },
+      "fluent-0.16.1": {
+        "runtime_dependencies": [
+          {
+            "name": "fluent_bundle",
+            "package_key": "fluent-bundle-0.15.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "unic_langid",
+            "package_key": "unic-langid-0.9.6",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "fluent-bundle-0.15.3": {
+        "runtime_dependencies": [
+          {
+            "name": "fluent_langneg",
+            "package_key": "fluent-langneg-0.13.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "fluent_syntax",
+            "package_key": "fluent-syntax-0.11.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "intl_memoizer",
+            "package_key": "intl-memoizer-0.5.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "intl_pluralrules",
+            "package_key": "intl_pluralrules-7.0.2",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rustc_hash",
+            "package_key": "rustc-hash-1.1.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "self_cell",
+            "package_key": "self_cell-0.10.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "smallvec",
+            "package_key": "smallvec-1.16.5",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "unic_langid",
+            "package_key": "unic-langid-0.9.6",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "default"
+        ]
+      },
+      "fluent-langneg-0.13.1": {
+        "runtime_dependencies": [
+          {
+            "name": "unic_langid",
+            "package_key": "unic-langid-0.9.6",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "default"
+        ]
+      },
+      "fluent-syntax-0.11.1": {
+        "runtime_dependencies": [
+          {
+            "name": "thiserror",
+            "package_key": "thiserror-1.0.69",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "default"
         ]
       },
       "fnv-1.0.7": {
@@ -16614,6 +17138,22 @@
           "std"
         ]
       },
+      "hkdf-0.12.4": {
+        "runtime_dependencies": [
+          {
+            "name": "hmac",
+            "package_key": "hmac-0.12.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
       "hmac-0.12.1": {
         "runtime_dependencies": [
           {
@@ -17101,6 +17641,407 @@
         ],
         "build_dependencies": [],
         "features": []
+      },
+      "i18n-config-0.4.8": {
+        "runtime_dependencies": [
+          {
+            "name": "basic_toml",
+            "package_key": "basic-toml-0.1.10",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "log",
+            "package_key": "log-0.4.35",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde",
+            "package_key": "serde-1.0.229",
+            "kind": "normal",
+            "features": [
+              "derive"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde_derive",
+            "package_key": "serde_derive-1.0.229",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "host"
+          },
+          {
+            "name": "thiserror",
+            "package_key": "thiserror-1.0.69",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "unic_langid",
+            "package_key": "unic-langid-0.9.6",
+            "kind": "normal",
+            "features": [
+              "serde"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "i18n-embed-0.15.4": {
+        "runtime_dependencies": [
+          {
+            "name": "arc_swap",
+            "package_key": "arc-swap-1.9.5",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "fluent",
+            "package_key": "fluent-0.16.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "fluent_langneg",
+            "package_key": "fluent-langneg-0.13.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "fluent_syntax",
+            "package_key": "fluent-syntax-0.11.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "i18n_embed_impl",
+            "package_key": "i18n-embed-impl-0.8.4",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "host"
+          },
+          {
+            "name": "intl_memoizer",
+            "package_key": "intl-memoizer-0.5.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "log",
+            "package_key": "log-0.4.35",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "parking_lot",
+            "package_key": "parking_lot-0.12.5",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rust_embed",
+            "package_key": "rust-embed-8.14.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "thiserror",
+            "package_key": "thiserror-1.0.69",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "unic_langid",
+            "package_key": "unic-langid-0.9.6",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "walkdir",
+            "package_key": "walkdir-2.5.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "arc-swap",
+          "default",
+          "filesystem-assets",
+          "fluent",
+          "fluent-syntax",
+          "fluent-system",
+          "i18n-embed-impl",
+          "parking_lot",
+          "rust-embed",
+          "walkdir"
+        ]
+      },
+      "i18n-embed-fl-0.9.4": {
+        "runtime_dependencies": [
+          {
+            "name": "find_crate",
+            "package_key": "find-crate-0.6.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "fluent",
+            "package_key": "fluent-0.16.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "fluent_syntax",
+            "package_key": "fluent-syntax-0.11.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "i18n_config",
+            "package_key": "i18n-config-0.4.8",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "i18n_embed",
+            "package_key": "i18n-embed-0.15.4",
+            "kind": "normal",
+            "features": [
+              "filesystem-assets",
+              "fluent-system"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "proc_macro_error2",
+            "package_key": "proc-macro-error2-2.0.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "proc_macro2",
+            "package_key": "proc-macro2-1.0.107",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "quote",
+            "package_key": "quote-1.0.47",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "strsim",
+            "package_key": "strsim-0.11.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "syn",
+            "package_key": "syn-2.0.119",
+            "kind": "normal",
+            "features": [
+              "derive",
+              "extra-traits",
+              "full",
+              "parsing",
+              "printing",
+              "proc-macro"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "unic_langid",
+            "package_key": "unic-langid-0.9.6",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "i18n-embed-impl-0.8.4": {
+        "runtime_dependencies": [
+          {
+            "name": "find_crate",
+            "package_key": "find-crate-0.6.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "i18n_config",
+            "package_key": "i18n-config-0.4.8",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "proc_macro2",
+            "package_key": "proc-macro2-1.0.107",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "quote",
+            "package_key": "quote-1.0.47",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "syn",
+            "package_key": "syn-2.0.119",
+            "kind": "normal",
+            "features": [
+              "derive",
+              "extra-traits",
+              "parsing",
+              "printing",
+              "proc-macro"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "default",
+          "find-crate",
+          "fluent-system",
+          "i18n-config",
+          "quote"
+        ]
       },
       "icu_collections-2.4.0": {
         "runtime_dependencies": [
@@ -17798,6 +18739,48 @@
         "build_dependencies": [],
         "features": []
       },
+      "intl-memoizer-0.5.3": {
+        "runtime_dependencies": [
+          {
+            "name": "type_map",
+            "package_key": "type-map-0.5.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "unic_langid",
+            "package_key": "unic-langid-0.9.6",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "intl_pluralrules-7.0.2": {
+        "runtime_dependencies": [
+          {
+            "name": "unic_langid",
+            "package_key": "unic-langid-0.9.6",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
       "inventory-0.3.25": {
         "runtime_dependencies": [],
         "build_dependencies": [],
@@ -17848,6 +18831,11 @@
         "features": [
           "default"
         ]
+      },
+      "io_tee-0.1.1": {
+        "runtime_dependencies": [],
+        "build_dependencies": [],
+        "features": []
       },
       "ipnet-2.12.2": {
         "runtime_dependencies": [],
@@ -18806,6 +19794,46 @@
         "runtime_dependencies": [],
         "build_dependencies": [],
         "features": []
+      },
+      "mime_guess-2.0.5": {
+        "runtime_dependencies": [
+          {
+            "name": "mime",
+            "package_key": "mime-0.3.18",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "unicase",
+            "package_key": "unicase-2.10.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [
+          {
+            "name": "unicase",
+            "package_key": "unicase-2.10.0",
+            "kind": "build",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "host"
+          }
+        ],
+        "features": [
+          "default",
+          "rev-mappings"
+        ]
       },
       "minimal-lexical-0.2.1": {
         "runtime_dependencies": [],
@@ -19784,6 +20812,37 @@
         "build_dependencies": [],
         "features": []
       },
+      "pbkdf2-0.12.2": {
+        "runtime_dependencies": [
+          {
+            "name": "digest",
+            "package_key": "digest-0.10.7",
+            "kind": "normal",
+            "features": [
+              "mac"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "hmac",
+            "package_key": "hmac-0.12.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "default",
+          "hmac"
+        ]
+      },
       "pear-0.2.9": {
         "runtime_dependencies": [
           {
@@ -20293,6 +21352,81 @@
         ],
         "build_dependencies": [],
         "features": []
+      },
+      "proc-macro-error-attr2-2.0.0": {
+        "runtime_dependencies": [
+          {
+            "name": "proc_macro2",
+            "package_key": "proc-macro2-1.0.107",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "quote",
+            "package_key": "quote-1.0.47",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "proc-macro-error2-2.0.1": {
+        "runtime_dependencies": [
+          {
+            "name": "proc_macro_error_attr2",
+            "package_key": "proc-macro-error-attr2-2.0.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "host"
+          },
+          {
+            "name": "proc_macro2",
+            "package_key": "proc-macro2-1.0.107",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "quote",
+            "package_key": "quote-1.0.47",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "syn",
+            "package_key": "syn-2.0.119",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "default",
+          "syn-error"
+        ]
       },
       "proc-macro2-1.0.107": {
         "runtime_dependencies": [
@@ -23501,6 +24635,139 @@
           "std"
         ]
       },
+      "rust-embed-8.14.0": {
+        "runtime_dependencies": [
+          {
+            "name": "rust_embed_impl",
+            "package_key": "rust-embed-impl-8.14.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "host"
+          },
+          {
+            "name": "rust_embed_utils",
+            "package_key": "rust-embed-utils-8.14.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "walkdir",
+            "package_key": "walkdir-2.5.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "rust-embed-impl-8.14.0": {
+        "runtime_dependencies": [
+          {
+            "name": "mime_guess",
+            "package_key": "mime_guess-2.0.5",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "proc_macro2",
+            "package_key": "proc-macro2-1.0.107",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "quote",
+            "package_key": "quote-1.0.47",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rust_embed_utils",
+            "package_key": "rust-embed-utils-8.14.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "syn",
+            "package_key": "syn-2.0.119",
+            "kind": "normal",
+            "features": [
+              "derive",
+              "parsing",
+              "printing",
+              "proc-macro"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "walkdir",
+            "package_key": "walkdir-2.5.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "rust-embed-utils-8.14.0": {
+        "runtime_dependencies": [
+          {
+            "name": "sha2",
+            "package_key": "sha2-0.11.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "walkdir",
+            "package_key": "walkdir-2.5.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
       "rust_decimal-1.43.0": {
         "runtime_dependencies": [
           {
@@ -23884,6 +25151,22 @@
           "default"
         ]
       },
+      "salsa20-0.10.2": {
+        "runtime_dependencies": [
+          {
+            "name": "cipher",
+            "package_key": "cipher-0.4.4",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
       "same-file-1.0.6": {
         "runtime_dependencies": [],
         "build_dependencies": [],
@@ -24124,6 +25407,76 @@
       },
       "scopeguard-1.2.0": {
         "runtime_dependencies": [],
+        "build_dependencies": [],
+        "features": []
+      },
+      "scrypt-0.11.0": {
+        "runtime_dependencies": [
+          {
+            "name": "pbkdf2",
+            "package_key": "pbkdf2-0.12.2",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "salsa20",
+            "package_key": "salsa20-0.10.2",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "sha2",
+            "package_key": "sha2-0.10.9",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "secrecy-0.10.3": {
+        "runtime_dependencies": [
+          {
+            "name": "zeroize",
+            "package_key": "zeroize-1.9.1",
+            "kind": "normal",
+            "features": [
+              "alloc"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "self_cell-0.10.3": {
+        "runtime_dependencies": [
+          {
+            "name": "new_self_cell",
+            "package_key": "self_cell-1.3.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
         "build_dependencies": [],
         "features": []
       },
@@ -25328,7 +26681,10 @@
         "runtime_dependencies": [],
         "build_dependencies": [],
         "features": [
-          "const-generics"
+          "const-generics",
+          "default",
+          "i128",
+          "std"
         ]
       },
       "sui-bytecode-0.1.246": {
@@ -27748,6 +29104,8 @@
         ],
         "build_dependencies": [],
         "features": [
+          "alloc",
+          "default",
           "zerovec"
         ]
       },
@@ -28155,6 +29513,24 @@
           "default",
           "io",
           "libc"
+        ]
+      },
+      "toml-0.5.11": {
+        "runtime_dependencies": [
+          {
+            "name": "serde",
+            "package_key": "serde-1.0.229",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "default"
         ]
       },
       "toml-0.8.23": {
@@ -29420,6 +30796,22 @@
           "sha1"
         ]
       },
+      "type-map-0.5.1": {
+        "runtime_dependencies": [
+          {
+            "name": "rustc_hash",
+            "package_key": "rustc-hash-2.1.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
       "typed-arena-2.0.2": {
         "runtime_dependencies": [],
         "build_dependencies": [],
@@ -29714,6 +31106,53 @@
         "features": [
           "alloc",
           "default"
+        ]
+      },
+      "unic-langid-0.9.6": {
+        "runtime_dependencies": [
+          {
+            "name": "unic_langid_impl",
+            "package_key": "unic-langid-impl-0.9.6",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "default",
+          "serde"
+        ]
+      },
+      "unic-langid-impl-0.9.6": {
+        "runtime_dependencies": [
+          {
+            "name": "serde",
+            "package_key": "serde-1.0.229",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tinystr",
+            "package_key": "tinystr-0.8.5",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "serde"
         ]
       },
       "unicase-2.10.0": {
@@ -32615,6 +34054,8 @@
         ],
         "build_dependencies": [],
         "features": [
+          "alloc",
+          "default",
           "precomputed-tables",
           "static_secrets",
           "zeroize"
@@ -33175,6 +34616,7 @@
         ],
         "build_dependencies": [],
         "features": [
+          "alloc",
           "derive",
           "yoke"
         ]
@@ -49562,6 +51004,12 @@
     "aead-0.5.2": {
       "edition": "2021"
     },
+    "age-0.11.5": {
+      "edition": "2021"
+    },
+    "age-core-0.11.0": {
+      "edition": "2021"
+    },
     "aho-corasick-1.1.5": {
       "edition": "2021"
     },
@@ -49661,6 +51109,9 @@
     "bao-0.13.1": {
       "edition": "2021"
     },
+    "base64-0.21.7": {
+      "edition": "2018"
+    },
     "base64-0.22.1": {
       "edition": "2018"
     },
@@ -49669,6 +51120,12 @@
     },
     "base64ct-1.8.3": {
       "edition": "2024"
+    },
+    "basic-toml-0.1.10": {
+      "edition": "2021"
+    },
+    "bech32-0.9.1": {
+      "edition": "2018"
     },
     "beef-0.5.2": {
       "edition": "2018"
@@ -49860,6 +51317,9 @@
     },
     "constant_time_eq-0.4.2": {
       "edition": "2024"
+    },
+    "cookie-factory-0.3.3": {
+      "edition": "2018"
     },
     "core-foundation-0.10.1": {
       "edition": "2021"
@@ -50389,6 +51849,9 @@
     "filetime-0.2.29": {
       "edition": "2018"
     },
+    "find-crate-0.6.3": {
+      "edition": "2018"
+    },
     "find-msvc-tools-0.1.15": {
       "edition": "2021"
     },
@@ -50400,6 +51863,28 @@
     },
     "flate2-1.1.11": {
       "edition": "2018"
+    },
+    "fluent-0.16.1": {
+      "edition": "2021"
+    },
+    "fluent-bundle-0.15.3": {
+      "edition": "2021"
+    },
+    "fluent-langneg-0.13.1": {
+      "edition": "2018"
+    },
+    "fluent-syntax-0.11.1": {
+      "edition": "2021",
+      "binaries": [
+        {
+          "name": "parser",
+          "path": "src/bin/parser.rs"
+        },
+        {
+          "name": "update_fixtures",
+          "path": "src/bin/update_fixtures.rs"
+        }
+      ]
     },
     "fnv-1.0.7": {
       "edition": "2015",
@@ -50704,6 +52189,9 @@
     "hickory-proto-0.26.4": {
       "edition": "2021"
     },
+    "hkdf-0.12.4": {
+      "edition": "2018"
+    },
     "hmac-0.12.1": {
       "edition": "2018"
     },
@@ -50737,6 +52225,20 @@
     },
     "hyper-util-0.1.21": {
       "edition": "2024"
+    },
+    "i18n-config-0.4.8": {
+      "edition": "2018"
+    },
+    "i18n-embed-0.15.4": {
+      "edition": "2018"
+    },
+    "i18n-embed-fl-0.9.4": {
+      "edition": "2018",
+      "proc_macro": true
+    },
+    "i18n-embed-impl-0.8.4": {
+      "edition": "2018",
+      "proc_macro": true
     },
     "iana-time-zone-0.1.65": {
       "edition": "2021"
@@ -50809,6 +52311,12 @@
     "interval-heap-0.0.5": {
       "edition": "2015"
     },
+    "intl-memoizer-0.5.3": {
+      "edition": "2021"
+    },
+    "intl_pluralrules-7.0.2": {
+      "edition": "2018"
+    },
     "inventory-0.3.25": {
       "edition": "2021"
     },
@@ -50826,6 +52334,9 @@
     "io-lifetimes-3.0.1": {
       "edition": "2021",
       "build_script": "build.rs"
+    },
+    "io_tee-0.1.1": {
+      "edition": "2018"
     },
     "ipnet-2.12.2": {
       "edition": "2018"
@@ -50984,6 +52495,16 @@
     "mime-0.3.18": {
       "edition": "2015"
     },
+    "mime_guess-2.0.5": {
+      "edition": "2015",
+      "build_script": "build.rs",
+      "quirks": [
+        {
+          "kind": "fold-normal-into-build",
+          "extern_crate": null
+        }
+      ]
+    },
     "minimal-lexical-0.2.1": {
       "edition": "2018"
     },
@@ -51134,6 +52655,9 @@
     "path-dedot-3.1.1": {
       "edition": "2021"
     },
+    "pbkdf2-0.12.2": {
+      "edition": "2021"
+    },
     "pear-0.2.9": {
       "edition": "2018"
     },
@@ -51210,6 +52734,13 @@
       "edition": "2021",
       "build_script": "build.rs",
       "links": "prettyplease03"
+    },
+    "proc-macro-error-attr2-2.0.0": {
+      "edition": "2021",
+      "proc_macro": true
+    },
+    "proc-macro-error2-2.0.1": {
+      "edition": "2021"
     },
     "proc-macro2-1.0.107": {
       "edition": "2021",
@@ -51420,6 +52951,16 @@
     "rtnetlink-0.24.0": {
       "edition": "2024"
     },
+    "rust-embed-8.14.0": {
+      "edition": "2018"
+    },
+    "rust-embed-impl-8.14.0": {
+      "edition": "2018",
+      "proc_macro": true
+    },
+    "rust-embed-utils-8.14.0": {
+      "edition": "2018"
+    },
     "rust_decimal-1.43.0": {
       "edition": "2021",
       "build_script": "build.rs"
@@ -51480,6 +53021,9 @@
     "safe_arch-0.7.4": {
       "edition": "2018"
     },
+    "salsa20-0.10.2": {
+      "edition": "2021"
+    },
     "same-file-1.0.6": {
       "edition": "2018"
     },
@@ -51501,11 +53045,20 @@
     "scopeguard-1.2.0": {
       "edition": "2015"
     },
+    "scrypt-0.11.0": {
+      "edition": "2021"
+    },
+    "secrecy-0.10.3": {
+      "edition": "2021"
+    },
     "security-framework-3.7.0": {
       "edition": "2024"
     },
     "security-framework-sys-2.17.0": {
       "edition": "2021"
+    },
+    "self_cell-0.10.3": {
+      "edition": "2018"
     },
     "self_cell-1.3.0": {
       "edition": "2018"
@@ -51821,6 +53374,9 @@
     "tokio-util-0.7.20": {
       "edition": "2021"
     },
+    "toml-0.5.11": {
+      "edition": "2018"
+    },
     "toml-0.8.23": {
       "edition": "2021"
     },
@@ -51882,6 +53438,9 @@
     "tungstenite-0.24.0": {
       "edition": "2018"
     },
+    "type-map-0.5.1": {
+      "edition": "2018"
+    },
     "typed-arena-2.0.2": {
       "edition": "2015"
     },
@@ -51904,6 +53463,22 @@
     "uncased-0.9.10": {
       "edition": "2018",
       "build_script": "build.rs"
+    },
+    "unic-langid-0.9.6": {
+      "edition": "2021"
+    },
+    "unic-langid-impl-0.9.6": {
+      "edition": "2021",
+      "binaries": [
+        {
+          "name": "generate_layout",
+          "path": "src/bin/generate_layout.rs"
+        },
+        {
+          "name": "generate_likelysubtags",
+          "path": "src/bin/generate_likelysubtags.rs"
+        }
+      ]
     },
     "unicase-2.10.0": {
       "edition": "2018"

@@ -4721,7 +4721,11 @@ impl Parts {
             ),
             Driver::StoreCopy => {
                 let copies = self.boot.copies.clone();
-                self.watch(driver, crate::copying::Copying::new(store.clone(), copies))
+                let data_dir = self.boot.data_dir.clone();
+                self.watch(
+                    driver,
+                    crate::copying::Copying::new(store.clone(), copies, data_dir),
+                )
             }
             Driver::SystemIdentity => {
                 self.watch(driver, crate::known_as::KnownAs::new(store.clone()))

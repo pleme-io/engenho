@@ -328,6 +328,8 @@ fn build() -> Vec<LeafSpec> {
         store_copies_kept => restart,
         store_copy_piece_mib => restart,
         store_comes_back => restart,
+        store_keys_sealed_to => restart,
+        store_keys_opened_with => restart,
         store_warn_free_mib => restart,
         light_room => restart,
         kept_classes => restart,

@@ -15,6 +15,7 @@ use engenho_store::{RaftNodeId, StoreError, StoreMesh};
 
 use crate::boot_config::BootConfig;
 use crate::runtime::{STORE_DIR, store_options};
+use crate::sealed_keys::{self, Holders};
 
 /// Where copies of the store go, and how many.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +26,11 @@ pub(crate) struct Copies {
     pub(crate) piece_bytes: usize,
     /// Whether a machine that would begin a new system goes on from the newest.
     pub(crate) comes_back: bool,
+    /// Who may open this machine's keys, which are kept beside the copies.
+    /// Nobody: they are not.
+    pub(crate) keys_sealed_to: Holders,
+    /// The file with the key that opens them, on a machine that comes back.
+    pub(crate) keys_opened_with: Option<PathBuf>,
 }
 
 fn now_ms() -> u64 {
@@ -38,15 +44,25 @@ fn now_ms() -> u64 {
 pub(crate) struct Copying {
     store: Arc<StoreMesh>,
     copies: Option<Copies>,
+    data_dir: PathBuf,
     /// When the newest copy was taken. Zero: not known yet.
     last_ms: AtomicU64,
 }
 
 impl Copying {
-    pub(crate) fn new(store: Arc<StoreMesh>, copies: Option<Copies>) -> Self {
+    pub(crate) fn new(store: Arc<StoreMesh>, copies: Option<Copies>, data_dir: PathBuf) -> Self {
+        if copies
+            .as_ref()
+            .is_some_and(|copies| copies.keys_sealed_to.is_empty())
+        {
+            tracing::warn!(
+                "the store is copied and the keys of this machine are not: a copy's Secrets open here alone (runtime.store_keys_sealed_to)"
+            );
+        }
         Self {
             store,
             copies,
+            data_dir,
             last_ms: AtomicU64::new(0),
         }
     }
@@ -71,10 +87,21 @@ impl Copying {
                 return Ok(());
             }
         }
+        // First, so no copy lies there without the keys it needs.
+        let keys = self.keep_keys(to, &place, now).await;
         let taken = self.store.copy_to(&place, now, to.piece_bytes).await?;
         self.last_ms.store(now, Ordering::Relaxed);
         let gone = thin(&place, to.keep).await?;
         tracing::info!(copy = %taken.name, objects = taken.holds.objects, gone, "copied the store");
+        Ok(keys?)
+    }
+
+    async fn keep_keys(&self, to: &Copies, place: &Directory, now: u64) -> std::io::Result<()> {
+        let holders = &to.keys_sealed_to;
+        if !holders.is_empty() && sealed_keys::keep(place, &self.data_dir, holders, now).await? {
+            let who: Vec<&str> = holders.keys().map(String::as_str).collect();
+            tracing::info!(who = %who.join(", "), "the keys of this machine lie beside the copies, sealed to these");
+        }
         Ok(())
     }
 }
@@ -116,7 +143,17 @@ pub(crate) async fn go_on_from_a_copy(
     let newest = match boot.copies.as_ref().filter(|copies| copies.comes_back) {
         Some(from) => {
             let place = Directory(from.to.clone());
-            copies(&place).await?.pop().map(|copy| (place, copy))
+            let copy = copies(&place).await?.pop();
+            if let (Some(_), Some(with)) = (&copy, &from.keys_opened_with) {
+                let lacked = sealed_keys::take_back(&place, &boot.data_dir, with).await?;
+                if lacked > 0 {
+                    tracing::warn!(
+                        lacked,
+                        "this machine took back the keys that lay beside the copies"
+                    );
+                }
+            }
+            copy.map(|copy| (place, copy))
         }
         None => None,
     };

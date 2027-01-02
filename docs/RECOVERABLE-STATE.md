@@ -208,3 +208,21 @@ WASI capabilities, is the future workload face that makes movement (§4) and
 allocation (§5) language-native: an instance's memory and WASI handles are a
 snapshot by construction, and the form that declares the workload types its
 own placement requirements. It is deliberately not designed here.
+
+## A machine is gone: make the system again
+
+| What | Where it comes from | Setting |
+|---|---|---|
+| what was declared | git | `runtime.node_manifests_dir`, or the controller that reads git |
+| everything else | the newest copy of the store | `runtime.store_copies_to` |
+| the keys: CA, admin token, account tokens, Secrets | beside the copies, sealed | `runtime.store_keys_sealed_to` |
+| the one key that opens them | its holder, never the machine | `runtime.store_keys_opened_with` |
+
+1. **Before.** Name each holder with an `age` recipient: `store_keys_sealed_to: { ana: age1... }`. A recipient is no secret.
+   The names lie in clear beside the copies, in `keys/who-can-open-them.json`.
+2. **The day it happens.** Give a new machine the same config, the place of the copies, and the file with the key for that
+   one start. It takes the keys back, then the newest copy. Old kubeconfigs and tokens work on.
+3. **Without the key** it starts nothing and says which key it lacks. It never begins a new system in place of the old one.
+
+A person can open the keys without engenho: `age -d -i key.txt keys/<newest>.age`. What was written after the newest copy
+is lost (`runtime.store_copy_every_seconds`).

@@ -357,6 +357,8 @@ impl BootConfig {
             store_copies_kept,
             store_copy_piece_mib,
             store_comes_back,
+            store_keys_sealed_to,
+            store_keys_opened_with,
             store_warn_free_mib,
             light_room,
             kept_classes,
@@ -442,6 +444,8 @@ impl BootConfig {
                 keep: *store_copies_kept as usize,
                 piece_bytes: (*store_copy_piece_mib as usize) << 20,
                 comes_back: *store_comes_back,
+                keys_sealed_to: store_keys_sealed_to.clone(),
+                keys_opened_with: store_keys_opened_with.clone(),
             }),
             store_room: engenho_store::RoomKept {
                 keep_free: store_keep_free_mib.saturating_mul(1 << 20),

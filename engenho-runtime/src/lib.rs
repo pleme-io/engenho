@@ -148,6 +148,7 @@ mod layout;
 pub mod lifecycle;
 mod neighbours;
 mod own_kinds;
+mod sealed_keys;
 mod signing_key;
 mod tie;
 
