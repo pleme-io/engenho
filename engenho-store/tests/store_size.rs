@@ -41,7 +41,8 @@ struct StoreSize {
     disk_mib: f64,
     start_ms: f64,
     objects_after_start: usize,
-    /// How late the slowest 1 % of the witness was while the store was measured.
+    /// How late the slowest 1 % of the witness was: while the store was measured,
+    /// or while the writes that are judged one by one were made, if that is later.
     machine_late_ms: f64,
 }
 
@@ -49,7 +50,23 @@ struct StoreSize {
 /// says how late that ended: the processor and the disk, without the store.
 struct Witness {
     stop: Arc<AtomicBool>,
-    thread: std::thread::JoinHandle<Vec<Duration>>,
+    thread: std::thread::JoinHandle<Vec<Seen>>,
+}
+
+/// When the witness began a nap and how late it ended.
+type Seen = (Instant, Duration);
+
+/// How late the slowest 1 % were, of all of it or of what was seen while the
+/// judged writes were made. A short stall is hidden by a long time without one.
+fn late_of(seen: &[Seen], judged: &std::ops::Range<Instant>) -> Duration {
+    let slowest = |mut late: Vec<Duration>| {
+        late.sort_unstable();
+        late.get(late.len() * 99 / 100).copied().unwrap_or_default()
+    };
+    let beside = |(began, late): &Seen| *began < judged.end && *began + NAP + *late > judged.start;
+    let all = slowest(seen.iter().map(|(_, late)| *late).collect());
+    let then = seen.iter().filter(|s| beside(s)).map(|(_, late)| *late);
+    all.max(slowest(then.collect()))
 }
 
 impl Witness {
@@ -64,18 +81,16 @@ impl Witness {
                 std::thread::sleep(NAP);
                 file.write_all(&[0; 512]).unwrap();
                 file.sync_data().unwrap();
-                late.push(began.elapsed().saturating_sub(NAP));
+                late.push((began, began.elapsed().saturating_sub(NAP)));
             }
             late
         });
         Self { stop, thread }
     }
 
-    fn late_ms(self) -> f64 {
+    fn late_ms(self, judged: &std::ops::Range<Instant>) -> f64 {
         self.stop.store(true, Ordering::Relaxed);
-        let mut late = self.thread.join().unwrap();
-        late.sort_unstable();
-        late.get(late.len() * 99 / 100).copied().map_or(0.0, ms)
+        ms(late_of(&self.thread.join().unwrap(), judged))
     }
 }
 
@@ -269,9 +284,11 @@ async fn measure(objects: usize) -> StoreSize {
     let witness = Witness::start(witness_dir.path());
     let mut serial = Vec::with_capacity(SERIAL_WRITES);
     let written = bytes_written();
+    let judged_from = Instant::now();
     for n in 0..SERIAL_WRITES {
         serial.push(put(&store, n * 7919 % objects, 1).await);
     }
+    let judged = judged_from..Instant::now();
     serial.sort_unstable();
     let written = written
         .zip(bytes_written())
@@ -305,7 +322,7 @@ async fn measure(objects: usize) -> StoreSize {
     let started = Instant::now();
     let store = open(dir.path()).await;
     let start = started.elapsed();
-    let machine_late_ms = witness.late_ms();
+    let machine_late_ms = witness.late_ms(&judged);
     let after = store
         .list_at_revision("", "v1", "Pod", Some("default"))
         .await
@@ -402,6 +419,32 @@ fn measured_alone(objects: usize, answer: &Path) -> StoreSize {
     let line = std::fs::read_to_string(answer).unwrap();
     println!("STORE_SIZE {line}");
     serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn a_short_stall_beside_the_judged_writes_is_seen() {
+    let start = Instant::now();
+    let at = |n: u32| start + NAP * n;
+    let judged = at(10)..at(90);
+    let seen = |late: std::ops::Range<u32>| -> Vec<Seen> {
+        let stall = Duration::from_millis(100);
+        let lateness = |n| {
+            if late.contains(&n) {
+                stall
+            } else {
+                Duration::ZERO
+            }
+        };
+        (0..1000).map(|n| (at(n), lateness(n))).collect()
+    };
+    assert_eq!(late_of(&seen(40..43), &judged), Duration::from_millis(100));
+    assert_eq!(late_of(&seen(500..503), &judged), Duration::ZERO);
+    assert_eq!(
+        late_of(&seen(500..520), &judged),
+        Duration::from_millis(100)
+    );
+    assert_eq!(late_of(&seen(0..0), &judged), Duration::ZERO);
+    assert_eq!(late_of(&[], &judged), Duration::ZERO);
 }
 
 #[test]
