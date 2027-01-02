@@ -71,8 +71,11 @@ pkgs.testers.runNixOSTest {
     def tie(machine, state):
         until(machine, K + f"get neighbour other -o jsonpath='{{.status.tie.state}}' | grep -x '{state}'")
 
+    # Asked with the token of the account, and with nothing of the administrator.
     def may(machine, what):
-        said = machine.execute(K + f"auth can-i {what} --as=system:serviceaccount:default:bus -A")[1].strip()
+        token = machine.succeed(K + "create token bus").strip()
+        said = machine.execute(f"kubectl --kubeconfig /dev/null --server https://127.0.0.1:6443 --insecure-skip-tls-verify --token '{token}' auth can-i {what} -A 2>/dev/null")[1].strip()
+        said = said.split(" ")[0]
         assert said in ("yes", "no"), said
         return said == "yes"
 
@@ -106,8 +109,9 @@ pkgs.testers.runNixOSTest {
 
     with subtest("without it the tie wears away, engenho goes on, and the next one begins where it was"):
         here.succeed(H + "uninstall bus")
-        tie(here, "apart")
-        tie(there, "apart")
+        # It closes, and then asks again for as long as both are named.
+        tie(here, "proving")
+        tie(there, "proving")
         for machine in (here, there):
             machine.succeed(K + "wait --for=condition=Ready node --all --timeout=10s")
         here.succeed(H + f"install bus ${chart} --set 'servers={{{SERVER}}}' --set everySeconds=1")
