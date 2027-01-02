@@ -251,6 +251,9 @@ impl DeclaresReads for KnownAs {
             gvk(OWN_GROUP, VERSION, KIND),
             gvk(OWN_GROUP, VERSION, "Neighbour"),
             gvk(OWN_GROUP, VERSION, "Hello"),
+            gvk(OWN_GROUP, VERSION, "News"),
+            gvk(OWN_GROUP, VERSION, "Offer"),
+            gvk("", "v1", "Service"),
             gvk("", "v1", "Secret"),
         ])
     }
@@ -264,7 +267,8 @@ impl Controller for KnownAs {
 
     async fn tick(&self) -> Result<ReconcileOutcome, ControllerError> {
         let mut report = ReconcileReport::default();
-        for kind in neighbours::kinds().iter().chain([&kind()]) {
+        let own = neighbours::kinds().into_iter().chain(crate::news::kinds());
+        for kind in own.chain([kind()]) {
             kind.serve(&self.store, &mut report).await?;
         }
         let us = self.name(&mut report).await?;
@@ -286,6 +290,7 @@ mod tests {
         let told: Vec<(String, u32, String)> = neighbours::kinds()
             .into_iter()
             .chain([kind()])
+            .chain(crate::news::kinds())
             .map(|kind| {
                 let mut whole = kind.definition();
                 whole.sort_all_objects();
@@ -294,9 +299,11 @@ mod tests {
             })
             .collect();
         let known = [
-            ("Neighbour", 3, "8d843f3194a40dc9"),
+            ("Neighbour", 4, "22066c75478580c6"),
             ("Hello", 2, "8061e3ddef85670f"),
             ("System", 4, "ffee224a74a08fa1"),
+            ("News", 1, "8e7f8e124451b759"),
+            ("Offer", 1, "45588dc3afb1cd77"),
         ];
         let known = known.map(|(kind, shape, digest)| (kind.to_owned(), shape, digest.to_owned()));
         assert_eq!(told, known);

@@ -622,7 +622,7 @@ def rungs()
     },
     {
       name: :bind,
-      owes: 21,
+      owes: 17,
       gives: "systems hear each other over packaged NATS, Vector and change capture"
     },
     {
@@ -763,15 +763,9 @@ def owed()
       ],
       [
         :bind,
-        "engenho signs and checks news and the bus never holds the key",
-        "Neighbours and their offers are kinds of ours, and what the bus wrote is not captured again.",
-        []
-      ],
-      [
-        :bind,
         "news is believed for its signature and not for its road",
         "Each system signs what it says, so any road will do.",
-        ["engenho signs and checks news and the bus never holds the key"]
+        []
       ],
       [
         :bind,
@@ -799,27 +793,9 @@ def owed()
       ],
       [
         :bind,
-        "a system tells its neighbour only what its policy lets out",
-        "What is let in is chosen the same way, on the other side.",
-        []
-      ],
-      [
-        :bind,
-        "an offer from a neighbour is shown as its own kind and never as ours",
-        "It says whose it is and how old, so nobody takes a neighbour's word for our history.",
-        ["a system tells its neighbour only what its policy lets out"]
-      ],
-      [
-        :bind,
         "an offer that is used is not ended before its notice",
         "This is what two systems may lean on in each other, and nothing more.",
-        ["a system tells its neighbour only what its policy lets out"]
-      ],
-      [
-        :bind,
-        "a secret never leaves by the bus",
-        "The class of a thing decides it, before any policy is asked.",
-        ["a system tells its neighbour only what its policy lets out"]
+        []
       ],
       [
         :bind,
@@ -1254,7 +1230,7 @@ def owed()
         :span,
         "a pod reaches a service that a neighbour offers",
         "The offer is a name here and a path to there.",
-        ["a system tells its neighbour only what its policy lets out"]
+        []
       ],
       [
         :reshape,

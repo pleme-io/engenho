@@ -89,8 +89,8 @@ pkgs.testers.runNixOSTest {
 
     with subtest("engenho has no bus in it, and without one nobody is heard"):
         for machine in (here, there):
-            machine.fail("grep -rc -e 'engenho[.]hello[.]' -e async_nats ${package}/bin")
-        here.succeed("grep -rc 'engenho[.]hello[.]' ${carrier}/bin")
+            machine.fail("grep -rc -e 'engenho[.]word[.]' -e async_nats ${package}/bin")
+        here.succeed("grep -rc 'engenho[.]word[.]' ${carrier}/bin")
         here.sleep(5)
         here.fail(K + "get hellos -o name | grep .")
 
@@ -102,9 +102,9 @@ pkgs.testers.runNixOSTest {
             tie(machine, "open")
 
     with subtest("its account reads neighbours, writes what they say, and nothing more"):
-        for what in ("list neighbours", "watch neighbours", "create hellos", "patch hellos"):
+        for what in ("list neighbours", "watch neighbours", "create hellos", "patch hellos", "create news", "patch news"):
             assert may(here, what), what
-        for what in ("get secrets", "list secrets", "list pods", "update neighbours", "patch neighbours", "patch systems", "delete hellos", "list hellos"):
+        for what in ("get secrets", "list secrets", "list pods", "update neighbours", "patch neighbours", "patch systems", "delete hellos", "list hellos", "list offers", "create offers", "list services"):
             assert not may(here, what), what
 
     with subtest("without it the tie wears away, engenho goes on, and the next one begins where it was"):

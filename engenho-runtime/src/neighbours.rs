@@ -357,7 +357,7 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
         OwnKind {
             kind: NEIGHBOUR,
             plural: "neighbours",
-            shape: 3,
+            shape: 4,
             columns: &[
                 ("State", ".status.tie.state"),
                 ("Id", ".status.id"),
@@ -412,6 +412,18 @@ pub(crate) fn kinds() -> [OwnKind; 2] {
                     "id": {"type": "string", "description": "Made from its founding key."},
                     "refused": {"type": "string", "description": "Why there is no id."},
                     "hello": (hello_schema()),
+                    "news": {
+                        "type": "object",
+                        "properties": {
+                            "says": (crate::news::news_schema()),
+                            "heard": {
+                                "type": "integer", "format": "int64",
+                                "description": "The number of its list that is shown here. An older one is refused."
+                            },
+                            "refused": {"type": "string", "description": "Why its newest word is not shown."},
+                            "untold": {"type": "string", "description": "Why it is not told the newest of ours."}
+                        }
+                    },
                     "conditions": {
                         "type": "array",
                         "x-kubernetes-list-type": "map",
@@ -619,7 +631,13 @@ async fn forget(
     report: &mut ReconcileReport,
 ) -> Result<Option<TimeDelta>, ControllerError> {
     let mut soonest = None;
-    for (key, hello) in store.list(OWN_GROUP, VERSION, HELLO, None).await {
+    let mut words = store.list(OWN_GROUP, VERSION, HELLO, None).await;
+    words.extend(
+        store
+            .list(OWN_GROUP, VERSION, crate::news::NEWS, None)
+            .await,
+    );
+    for (key, hello) in words {
         if named.contains(&key.name) {
             continue;
         }
@@ -666,6 +684,7 @@ pub(crate) async fn tend(
             .as_str()
             .map(String::from)
     };
+    let offered = crate::news::offered(store).await;
     held.sort_by_cached_key(|(key, neighbour)| (made(neighbour), key.name.clone()));
     for (key, neighbour) in held {
         report.objects_examined += 1;
@@ -682,7 +701,7 @@ pub(crate) async fn tend(
         let founded = match founded {
             Ok(founded) => founded,
             Err(why) => {
-                let status = json!({"id": null, "refused": why, "hello": null, "tie": null, "terms": null, "conditions": null});
+                let status = json!({"id": null, "refused": why, "hello": null, "news": null, "tie": null, "terms": null, "conditions": null});
                 say(store, key, &neighbour, &status, report).await?;
                 continue;
             }
@@ -694,6 +713,10 @@ pub(crate) async fn tend(
         };
         let (id, life) = (&declared.founded.1, declared.life);
         let before: Tie = read(&neighbour["status"]["tie"]);
+        let list = ResourceKey::cluster_scoped(OWN_GROUP, VERSION, crate::news::NEWS, id);
+        if let Some(news) = store.get(&list).await {
+            belongs_to(store, list, &news, &neighbour, report).await?;
+        }
         let told = ResourceKey::cluster_scoped(OWN_GROUP, VERSION, HELLO, id);
         let hello = store.get(&told).await;
         if let Some(hello) = &hello {
@@ -723,7 +746,23 @@ pub(crate) async fn tend(
         }
         let next = tie.next_look(life, now);
         soonest = Some(soonest.map_or(next, |soonest: TimeDelta| soonest.min(next)));
-        let status = json!({"id": id, "refused": null, "hello": says, "tie": tie, "terms": terms, "conditions": conditions});
+        let before = serde_json::from_value(neighbour["status"]["news"]["says"].clone()).ok();
+        let (tells, untold) =
+            crate::news::says(us, id, terms.as_ref(), tie.state, &offered, before, now)
+                .map_err(|e| ControllerError::Internal(e.to_string()))?;
+        let hears = crate::news::Hears {
+            neighbour: &neighbour,
+            named: &key.name,
+            founded: &declared.founded,
+            us: us.ok().map(|us| us.id.as_str()),
+            terms: terms.as_ref(),
+            state: tie.state,
+        };
+        let heard = crate::news::hear(store, hears, now, report).await?;
+        let news = json!({
+            "says": tells, "untold": untold, "heard": heard.number, "refused": heard.refused
+        });
+        let status = json!({"id": id, "refused": null, "hello": says, "news": news, "tie": tie, "terms": terms, "conditions": conditions});
         say(store, key, &neighbour, &status, report).await?;
     }
     let forgets = forget(store, &named, report).await?;

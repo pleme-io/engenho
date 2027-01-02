@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 146 | 102 | 4 | 2 |
+| 150 | 98 | 4 | 2 |
 
 ```mermaid
 flowchart LR
@@ -35,7 +35,7 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 |---|---|---|---|---|---|
 | ⚪ | raise | 0 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
 | ⚪ | close | 0 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
-| ⚪ | bus | 22 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
+| ⚪ | bus | 18 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
 | ⚪ | split | 5 | one system writes faster than one log allows | engenhos in virtual machines | writes rise with the voters, and a control plane we did not write runs on it |
 | ⚪ | span | 29 | many systems answer as one, and change shape while they serve | many systems in virtual machines | a namespace moves, a system splits and two become one, and no change is lost |
 | ⚪ | airgap | 5 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
@@ -647,7 +647,7 @@ flowchart TD
   keep["keep · 2<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 2<br/>a system starts from nothing, and a second is introduced to it"]
-  bind["bind · 21<br/>systems hear each other over packaged NATS, Vector and change capture"]
+  bind["bind · 17<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
@@ -699,16 +699,12 @@ flowchart TD
 - ⚪ **a change told twice is taken once**. Every change has one name, made of who said it, about what, at which version.
 - ⚪ **news that was missed is noticed and asked for**. Each stream counts its own news, so a hole is seen and the list is asked for again.
 - ⚪ **the bus can be emptied and engenho says it all again**. The bus keeps news, never truth. Its default settings can lose what it said it stored.
-- ⚪ **engenho signs and checks news and the bus never holds the key**. Neighbours and their offers are kinds of ours, and what the bus wrote is not captured again.
 - ⚪ **news is believed for its signature and not for its road**. Each system signs what it says, so any road will do.
 - ⚪ **each message is held by a recorded example**. The bytes are kept, so a change of shape is seen before a neighbour sees it.
 - ⚪ **one neighbour cannot drown the rest**. Each has its own share of what may be told and what may be asked.
 - ⚪ **each system has its own bus and none is the middle of all**. Neighbours link their buses; there is nothing everyone depends on.
 - ⚪ **a bench runs many systems and breaks any road between them**. Lost, late, twice, out of order, or one way only: every later promise between systems is tested on it.
-- ⚪ **a system tells its neighbour only what its policy lets out**. What is let in is chosen the same way, on the other side.
-- ⚪ **an offer from a neighbour is shown as its own kind and never as ours**. It says whose it is and how old, so nobody takes a neighbour's word for our history.
 - ⚪ **an offer that is used is not ended before its notice**. This is what two systems may lean on in each other, and nothing more.
-- ⚪ **a secret never leaves by the bus**. The class of a thing decides it, before any policy is asked.
 - ⚪ **news is told by its maker alone and never passed on**. So nothing can go round, and nothing held grows with systems that are far away.
 - ⚪ **a thousand systems cost each one no more than ten do**. Measured on the bench: what each holds, says and waits for.
 - ⚪ **an older system reads the news of a newer one**. News says its shape, and what is not known is passed over, never guessed.
@@ -1171,6 +1167,10 @@ Each is held by a test of the same name.
 | truth | Its edge says which machines may come in, by their key or by a label of their claim. What is only near is told nothing, and one that is refused is told why. |
 | truth | The founding key signs which key speaks for the system and until when. engenho makes that key and says only its public half. |
 | truth | Each names the other by its founding key and answers its questions, signed. The tie lasts as long as the answers come; without them it wears away. |
+| truth | What is told is the whole list of what is offered: marked with `engenho.io/offered`, of a kind that both sides let, and made field by field. Of a service that is its ports. What is let out no longer is gone there at once. |
+| truth | It is an `Offer`, named by our name for the neighbour, and says whose it is. When its maker is no longer heard it is old, and when the tie closes it goes. No service of ours follows from it. |
+| truth | No kind that holds secrets can be offered, whatever both sides let and however it is marked, and its name is not told either. |
+| truth | Each list has a number that only rises and is signed under the key that the founding key granted. One that was changed on the way, signed by another or older than the last is refused, and why is said at the neighbour. |
 | truth | A late proof is a condition and a number while the tie is still open, with the time it will close. |
 | truth | The id, the key, the proof and the shapes are looked at first, and the one refused is told why. Policies that share nothing make a tie with nothing in it, and it says so. |
 | truth | Each side says what it reads, lets out and lets in, and both find the same terms by one rule. An old word changes nothing, and what is no longer let out ends at once. |

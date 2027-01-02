@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use engenho_blue::BlueWorker;
+use engenho_kube_client::thing::Known;
 use engenho_kube_client::{Thing, known_kind};
 use engenho_types::client::{KubeClient, ListOptions};
 use engenho_types::error::KubeError;
@@ -30,6 +31,11 @@ known_kind!(
 known_kind!(
     /// The word of another system, named by its id.
     Hello "engenho.io" "hellos" Cluster
+);
+
+known_kind!(
+    /// What another system offers, named by its id.
+    News "engenho.io" "news" Cluster
 );
 
 /// Why something was not carried.
@@ -114,8 +120,12 @@ pub struct Carrier<C, R> {
     road: R,
     rules: Rules,
     every: Duration,
-    /// What was said last, and where.
-    said: BTreeMap<String, Value>,
+    /// What was said last, where and as which kind.
+    said: BTreeMap<(String, String), Value>,
+}
+
+fn kind_of(word: &Value) -> &str {
+    word["kind"].as_str().unwrap_or_default()
 }
 
 type Said = BoxStream<'static, Vec<u8>>;
@@ -194,30 +204,32 @@ impl<C: KubeClient, R: Road> Carrier<C, R> {
         };
         let next = self.rules.next(&facts).await?;
         for Say { at, word } in &next.says {
-            if self.said.get(at) != Some(word) {
+            let place = (at.clone(), kind_of(word).to_owned());
+            if self.said.get(&place) != Some(word) {
                 self.road.say(at, word.to_string().into_bytes()).await?;
-                self.said.insert(at.clone(), word.clone());
+                self.said.insert(place, word.clone());
             }
         }
         for word in &next.keeps {
-            self.keep(word).await?;
+            match kind_of(word) {
+                "News" => self.keep::<News>(word).await?,
+                _ => self.keep::<Hello>(word).await?,
+            }
         }
         Ok(next)
     }
 
-    async fn keep(&self, word: &Value) -> Result<(), KubeError> {
-        let from = word["from"].as_str().unwrap_or_default();
-        let hello = json!({
-            "apiVersion": "engenho.io/v1", "kind": "Hello",
-            "metadata": { "name": from }, "spec": word,
+    async fn keep<K: Known>(&self, word: &Value) -> Result<(), KubeError> {
+        let from = word["spec"]["from"].as_str().unwrap_or_default();
+        let whole = json!({
+            "apiVersion": "engenho.io/v1", "kind": K::GVK.kind,
+            "metadata": { "name": from }, "spec": word["spec"],
         });
-        let new = Patch::Merge(json!({ "spec": word }));
-        match self.client.patch::<Thing<Hello>>(None, from, &new).await {
-            Err(KubeError::NotFound(_)) => self
-                .client
-                .create(&Thing::<Hello>::from(hello))
-                .await
-                .map(drop),
+        let new = Patch::Merge(json!({ "spec": word["spec"] }));
+        match self.client.patch::<Thing<K>>(None, from, &new).await {
+            Err(KubeError::NotFound(_)) => {
+                self.client.create(&Thing::<K>::from(whole)).await.map(drop)
+            }
             done => done.map(drop),
         }
     }

@@ -253,9 +253,30 @@ impl Site {
                 "metadata": {"name": self.id}, "spec": hello,
             });
             put_hello(&other.api, &self.id, &object).await;
+            let news = &one["status"]["news"]["says"];
+            if news.is_object() {
+                put_news(&other.api, &self.id, news).await;
+            }
         }
     }
 }
+
+async fn put_news(api: &Api, from: &str, spec: &Value) {
+    let news = json!({
+        "apiVersion": "engenho.io/v1", "kind": "News",
+        "metadata": {"name": from}, "spec": spec,
+    });
+    let at = [NEWS, "/", from].concat();
+    let (status, said) = api.send(Method::PATCH, &at, Some(&news)).await;
+    if status == StatusCode::NOT_FOUND {
+        api.make(NEWS, &news).await;
+    } else {
+        assert_eq!(status, StatusCode::OK, "{said}");
+    }
+}
+
+const NEWS: &str = "/apis/engenho.io/v1/news";
+const OFFERS: &str = "/apis/engenho.io/v1/offers";
 
 async fn put_hello(api: &Api, from: &str, hello: &Value) {
     let at = [HELLOS, "/", from].concat();
@@ -822,4 +843,212 @@ async fn a_system_taken_out_leaves_nothing_behind_in_the_others() {
     );
     back.says_until(&here, &brings, agreed).await;
     here.rt.shutdown().await.unwrap();
+}
+
+/// Two systems with an open tie, where `here` names `there` with `out` and
+/// `there` names `here` with `into`.
+async fn tied(seeds: (u8, u8), out: &Value, into: &Value) -> (Site, Site) {
+    let (here, there) = tokio::join!(Site::start(seeds.0), Site::start(seeds.1));
+    here.name("there", &there).await;
+    there.name("here", &here).await;
+    for (site, name, lets) in [
+        (&here, "there", json!({"out": out})),
+        (&there, "here", json!({"in": into})),
+    ] {
+        let at = [NEIGHBOURS, "/", name].concat();
+        let life = json!({"proveEvery": 1, "open": 6, "quiet": 4, "closing": 2, "proving": 600});
+        let spec = json!({"spec": {"lets": lets, "life": life}});
+        let (status, said) = site.api.send(Method::PATCH, &at, Some(&spec)).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+    }
+    (here, there)
+}
+
+async fn carried<T>(here: &Site, there: &Site, told: impl Future<Output = T>) -> T {
+    let carrying = async {
+        loop {
+            here.carry_to(there).await;
+            there.carry_to(here).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::select! {
+        () = carrying => unreachable!(),
+        done = told => done,
+    }
+}
+
+async fn serves(site: &Site, name: &str, offered: bool) {
+    let labels = if offered {
+        json!({"engenho.io/offered": "true"})
+    } else {
+        json!({})
+    };
+    let service = json!({
+        "apiVersion": "v1", "kind": "Service",
+        "metadata": {"name": name, "labels": labels, "annotations": {"note": "of-the-house"}},
+        "spec": {"selector": {"app": name}, "ports": [{"name": "web", "port": 80}]},
+    });
+    site.api
+        .make("/api/v1/namespaces/default/services", &service)
+        .await;
+}
+
+fn names(list: &Value) -> Vec<&str> {
+    let items = list["items"].as_array().into_iter().flatten();
+    items
+        .filter_map(|one| one["metadata"]["name"].as_str())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_system_tells_its_neighbour_only_what_its_policy_lets_out() {
+    let (here, there) = tied(
+        (31, 32),
+        &json!(["services"]),
+        &json!(["services", "nodes"]),
+    )
+    .await;
+    serves(&here, "open-door", true).await;
+    serves(&here, "own-door", false).await;
+    let told = async {
+        let one = ["here.services.default.open-door"];
+        there.api.until(OFFERS, |all| names(all) == one).await;
+        let at = [NEIGHBOURS, "/there"].concat();
+        let says = here.api.read(&at).await["status"]["news"]["says"].to_string();
+        for kept in ["own-door", "of-the-house", "clusterIP", "selector"] {
+            assert!(!says.contains(kept), "{kept} in {says}");
+        }
+
+        serves(&here, "second-door", true).await;
+        there.api.until(OFFERS, |all| names(all).len() == 2).await;
+
+        let nothing = json!({"spec": {"lets": {"out": []}}});
+        let (status, said) = here.api.send(Method::PATCH, &at, Some(&nothing)).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        there.api.until(OFFERS, |all| names(all).is_empty()).await;
+    };
+    carried(&here, &there, told).await;
+    here.rt.shutdown().await.unwrap();
+    there.rt.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_offer_from_a_neighbour_is_shown_as_its_own_kind_and_never_as_ours() {
+    let (here, there) = tied((33, 34), &json!(["services"]), &json!(["services"])).await;
+    serves(&here, "door", true).await;
+    let offer = [OFFERS, "/here.services.default.door"].concat();
+    let told = async {
+        let seen = there
+            .api
+            .until(&offer, |offer| offer["status"]["state"] == "fresh")
+            .await;
+        assert_eq!(seen["spec"]["neighbour"], "here", "{seen}");
+        assert_eq!(seen["spec"]["from"], *here.id, "{seen}");
+        assert_eq!(seen["spec"]["says"]["ports"][0]["port"], 80, "{seen}");
+        let ours = there.api.read("/api/v1/services").await;
+        assert!(!names(&ours).contains(&"door"), "{ours}");
+    };
+    carried(&here, &there, told).await;
+    // Nobody carries any more: it is old, and then it goes.
+    there
+        .api
+        .until(&offer, |offer| offer["status"]["state"] == "old")
+        .await;
+    there.api.until(OFFERS, |all| names(all).is_empty()).await;
+    here.rt.shutdown().await.unwrap();
+    there.rt.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_secret_never_leaves_by_the_bus() {
+    let all = json!(["services", "secrets"]);
+    let (here, there) = tied((35, 36), &all, &all).await;
+    serves(&here, "door", true).await;
+    let secret = json!({
+        "apiVersion": "v1", "kind": "Secret",
+        "metadata": {"name": "the-safe", "labels": {"engenho.io/offered": "true"}},
+        "stringData": {"code": "nobody-may-read-this"},
+    });
+    here.api
+        .make("/api/v1/namespaces/default/secrets", &secret)
+        .await;
+    let told = async {
+        let one = ["here.services.default.door"];
+        there.api.until(OFFERS, |all| names(all) == one).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(names(&there.api.read(OFFERS).await), one);
+        let code = B64.encode("nobody-may-read-this");
+        for (site, at) in [(&here, NEIGHBOURS), (&there, NEWS), (&there, HELLOS)] {
+            let carried = site.api.read(at).await.to_string();
+            for kept in ["the-safe", "nobody-may-read-this", &code] {
+                assert!(!carried.contains(kept), "{kept} in {at}");
+            }
+        }
+    };
+    carried(&here, &there, told).await;
+    here.rt.shutdown().await.unwrap();
+    there.rt.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn engenho_signs_and_checks_news_and_the_bus_never_holds_the_key() {
+    let (here, there) = tied((37, 38), &json!(["services"]), &json!(["services"])).await;
+    serves(&here, "door", true).await;
+    let at_here = [NEIGHBOURS, "/there"].concat();
+    let at_there = [NEIGHBOURS, "/here"].concat();
+    let first = carried(&here, &there, async {
+        there.api.until(OFFERS, |all| names(all).len() == 1).await;
+        let first = here.api.read(&at_here).await["status"]["news"]["says"].clone();
+        serves(&here, "second", true).await;
+        there.api.until(OFFERS, |all| names(all).len() == 2).await;
+        first
+    })
+    .await;
+    let second = here.api.read(&at_here).await["status"]["news"]["says"].clone();
+    let refused = async |news: &Value, because: &str| {
+        put_news(&there.api, &here.id, news).await;
+        let told = there.api.until(&at_there, |held| {
+            let why = held["status"]["news"]["refused"].as_str();
+            why.is_some_and(|why| why.contains(because))
+        });
+        told.await;
+        assert_eq!(names(&there.api.read(OFFERS).await).len(), 2, "{because}");
+    };
+    let keep = async {
+        // The greetings go on, so the tie stays open while the news is bad.
+        loop {
+            for (from, to) in [(&here, &there), (&there, &here)] {
+                let named = from.api.read(NEIGHBOURS).await;
+                let hello = json!({
+                    "apiVersion": "engenho.io/v1", "kind": "Hello",
+                    "metadata": {"name": from.id},
+                    "spec": named["items"][0]["status"]["hello"],
+                });
+                put_hello(&to.api, &from.id, &hello).await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let told = async {
+        refused(&first, "older than what it told before").await;
+        let mut changed = second.clone();
+        let word = changed["word"]
+            .as_str()
+            .unwrap()
+            .replace("second", "secund");
+        changed["word"] = word.into();
+        refused(&changed, "was changed on the way").await;
+        let mut stranger = second.clone();
+        let signer = SigningKey::from_bytes(&[99; 32]);
+        let said = ["engenho.io/v1 news\n", second["word"].as_str().unwrap()].concat();
+        stranger["proof"] = B64.encode(signer.sign(said.as_bytes()).to_bytes()).into();
+        refused(&stranger, "was changed on the way").await;
+    };
+    tokio::select! {
+        () = keep => {}
+        () = told => {}
+    }
+    here.rt.shutdown().await.unwrap();
+    there.rt.shutdown().await.unwrap();
 }

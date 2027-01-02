@@ -100,7 +100,7 @@ async fn words_come_over_a_road_that_loses_and_repeats_and_strangers_are_not_hea
     assert_eq!(heard(&a, "b").await, Some(word("b", "a")));
     assert_eq!(heard(&b, "a").await, Some(word("a", "b")));
     let said = road.said.lock().unwrap().clone();
-    assert!(said["engenho.hello.a.c"] > 1, "it was said: {said:?}");
+    assert!(said["engenho.word.a.c"] > 1, "it was said: {said:?}");
     assert_eq!(heard(&a, "c").await, None, "nobody here named it");
 }
 
@@ -200,7 +200,7 @@ async fn what_a_neighbour_costs_does_not_grow_with_how_many_systems_there_are() 
     for many in [5, 60] {
         let costs = first_of(many, &rules).await;
         let last = ["s", &(many - 1).to_string()].concat();
-        let place = |to: &str, from: &str| ["engenho.hello.", to, ".", from].concat();
+        let place = |to: &str, from: &str| ["engenho.word.", to, ".", from].concat();
         assert_eq!(
             costs,
             Costs {

@@ -663,6 +663,26 @@ def promises()
       ],
       [
         :truth,
+        "a system tells its neighbour only what its policy lets out",
+        "What is told is the whole list of what is offered: marked with `engenho.io/offered`, of a kind that both sides let, and made field by field. Of a service that is its ports. What is let out no longer is gone there at once."
+      ],
+      [
+        :truth,
+        "an offer from a neighbour is shown as its own kind and never as ours",
+        "It is an `Offer`, named by our name for the neighbour, and says whose it is. When its maker is no longer heard it is old, and when the tie closes it goes. No service of ours follows from it."
+      ],
+      [
+        :truth,
+        "a secret never leaves by the bus",
+        "No kind that holds secrets can be offered, whatever both sides let and however it is marked, and its name is not told either."
+      ],
+      [
+        :truth,
+        "engenho signs and checks news and the bus never holds the key",
+        "Each list has a number that only rises and is signed under the key that the founding key granted. One that was changed on the way, signed by another or older than the last is refused, and why is said at the neighbour."
+      ],
+      [
+        :truth,
         "a tie tells how old its proof is and warns before it closes",
         "A late proof is a condition and a number while the tie is still open, with the time it will close."
       ],

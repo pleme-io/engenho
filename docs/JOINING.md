@@ -484,7 +484,33 @@ When a neighbour falls silent, what was agreed with it is withdrawn once the tie
 closes. Writes, pods and the other ties go on: no vote is ever held between two
 systems.
 
-⚠️ Nothing is told over a tie yet, and engenho carries no hello by itself.
+### Offer something to a neighbour
+
+Label a Service `engenho.io/offered: "true"`. While the tie is open and both sides let
+`services`, the neighbour sees it:
+
+```
+kubectl get offers
+NAME                          FROM            KIND       NAMESPACE   NAME   STATE
+the-old-house.services.shop.web   the-old-house   services   shop        web    fresh
+```
+
+| | |
+| --- | --- |
+| What is told | the ports of the Service. Its selector, address, labels and annotations stay here |
+| `STATE` | `old` once the neighbour is not heard; gone when the tie closes |
+| `status.news` of the `Neighbour` | our signed list, the number of theirs that is shown, and why a word of theirs was refused |
+| Secrets | never, whatever both sides let |
+
+engenho carries nothing by itself. The chart `engenho-bus` installs a pod that does, over
+the NATS of each system:
+
+```bash
+helm install bus "$(nix build --print-out-paths .#engenho-bus-chart)" --set 'servers={nats://nats:4222}'
+```
+
+Its account may watch neighbours and write what they say, and nothing else. An offer is
+shown here; nothing reaches the service yet.
 
 Proof: `two_systems_are_neighbours_only_when_both_say_so` in
 `engenho-runtime/tests/who_a_system_is.rs`, and the rules of a tie in

@@ -13,7 +13,7 @@ rules:
     resources: ["neighbours"]
     verbs: ["list", "watch"]
   - apiGroups: ["engenho.io"]
-    resources: ["hellos"]
+    resources: ["hellos", "news"]
     verbs: ["create", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

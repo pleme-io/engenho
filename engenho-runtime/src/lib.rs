@@ -147,6 +147,7 @@ mod kubelet_publish;
 mod layout;
 pub mod lifecycle;
 mod neighbours;
+mod news;
 mod own_kinds;
 mod sealed_keys;
 mod signing_key;
