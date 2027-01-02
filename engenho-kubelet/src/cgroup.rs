@@ -1926,7 +1926,10 @@ mod tests {
             "systemd starts the next daemon in this cgroup, so it enables nothing"
         );
         for op in log.lock().unwrap().iter() {
-            let (Op::Write(path, _) | Op::CreateDir(path) | Op::RemoveDir(path)) = op;
+            let (Op::Write(path, _)
+            | Op::CreateDir(path)
+            | Op::RemoveDir(path)
+            | Op::Give(path, _)) = op;
             assert!(!path.starts_with(UNIT), "{op:?}");
         }
     }
