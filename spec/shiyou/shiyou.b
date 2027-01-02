@@ -473,6 +473,11 @@ def promises()
       ],
       [
         :engenho,
+        "a machine under test is a pod of engenho",
+        "An engenho runs in a pod of another one, bounds its own pods and comes back after a kill. It answers as the same engenho does on a machine the builder makes."
+      ],
+      [
+        :engenho,
         "a machine that leaves is drained first and forgotten after",
         "Deleting its Node starts it: its pods go under their budgets, then its daemons, then its membership; it learns that it left, stops what still runs, and its key opens nothing again."
       ],

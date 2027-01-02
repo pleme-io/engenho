@@ -602,7 +602,7 @@ def rungs()
   [
     {
       name: :trial,
-      owes: 4,
+      owes: 3,
       gives: "what clients saw under faults is judged, and a rare failure can be played again"
     },
     {
@@ -711,12 +711,6 @@ def owed()
         :trial,
         "the binary we ship is judged from outside",
         "Clients on the Kubernetes and etcd doors, faults on real machines, and a judge that we did not write.",
-        []
-      ],
-      [
-        :trial,
-        "a machine under test is a pod of engenho",
-        "One test runs with machines that engenho carries and with those the builder makes, and both give the same answer.",
         []
       ],
       [

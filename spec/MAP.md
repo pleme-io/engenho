@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 137 | 109 | 4 | 2 |
+| 138 | 108 | 4 | 2 |
 
 ```mermaid
 flowchart LR
@@ -38,7 +38,7 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 | ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
 | ⚪ | airgap | 7 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
 | ⚪ | rehearse | 11 | the whole way to a cloud and back, on the simulated one | the simulated cloud | every step is cut once, and the cloud is empty after each |
-| ⚪ | store | 8 | a store that is judged by others, holds more than memory, and comes back | engenhos in virtual machines | a judge we did not write finds nothing lost, and a system is made again from git and one key |
+| ⚪ | store | 7 | a store that is judged by others, holds more than memory, and comes back | engenhos in virtual machines | a judge we did not write finds nothing lost, and a system is made again from git and one key |
 | ⚪ | bus | 23 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
 | ⚪ | together | 3 | machines join by any member, and a Mac holds its pods | engenhos in virtual machines, and a Mac | a large system costs its leader no more than a small one |
 | ⚪ | grow | 19 | a system buys, warms and renews its own machines | the simulated cloud | a day of load is played, and no pod waits longer than its pool allows |
@@ -633,7 +633,7 @@ In building order. The name is the test that will hold it. An arrow means a step
 
 ```mermaid
 flowchart TD
-  trial["trial · 4<br/>what clients saw under faults is judged, and a rare failure can be played again"]
+  trial["trial · 3<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 2<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 2<br/>a system starts from nothing, and a second is introduced to it"]
@@ -669,7 +669,6 @@ flowchart TD
 - ⚪ **a whole system runs again from one seed**. Network, clock and disk are ours in the run, so a rare failure is played again until it is understood.
 - ⚪ **each small protocol is tried in every order**. Joining, handing over and splitting have few steps, so every order of them can be walked.
 - ⚪ **the binary we ship is judged from outside**. Clients on the Kubernetes and etcd doors, faults on real machines, and a judge that we did not write.
-- ⚪ **a machine under test is a pod of engenho**. One test runs with machines that engenho carries and with those the builder makes, and both give the same answer.
 
 ### keep: a store holds far more than its memory, and comes back from a copy
 
@@ -1127,6 +1126,7 @@ Each is held by a test of the same name.
 | engenho | `runtime.native_accounts` names the range. An engenho in a container has fewer accounts than a whole machine. |
 | engenho | `hostUsers: false` on a machine that names ids for it in `runtime.native_users`. It needs no root grant, and stays enclosed. |
 | engenho | One that carries `kakoi.pleme.io/resources: divide` and has users of its own holds a tree below its limits, so an engenho inside it can limit its own pods. It can not raise what it was given. |
+| engenho | An engenho runs in a pod of another one, bounds its own pods and comes back after a kill. It answers as the same engenho does on a machine the builder makes. |
 | engenho | Deleting its Node starts it: its pods go under their budgets, then its daemons, then its membership; it learns that it left, stops what still runs, and its key opens nothing again. |
 | engenho | One of three is killed: the others take the next write and hold every one before it, a follower that has caught up takes its seat, and one more can be killed. |
 | engenho | The leader gives them out: one while there are fewer than three members, three then, and five only where that is asked for. |

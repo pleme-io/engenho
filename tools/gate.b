@@ -131,6 +131,7 @@ def stages()
           a-disk-the-host-unmounts-is-free
           native-cgroups-vm
           a-pod-divides-the-resources-it-was-given
+          a-machine-under-test-is-a-pod-of-engenho
           a-sub-path-stays-in-its-volume
           a-tree-of-any-depth-ends-no-engenho
           a-volume-is-given-and-not-what-a-link-names
