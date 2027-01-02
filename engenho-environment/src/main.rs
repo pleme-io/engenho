@@ -53,6 +53,11 @@ fn settings(asked: &[&str]) -> Result<Settings, String> {
             ["--edge", text] => said.edge = text.parse()?,
             ["--image", text] => said.tries.image = (*text).to_owned(),
             ["--within", text] => said.tries.within = seconds(text)?,
+            ["--again", text] => {
+                said.tries.again = text
+                    .parse()
+                    .map_err(|_| "--again is a number of seconds, or 0".to_owned())?;
+            }
             ["--inside", text] => said.tries.inside = port(text)?,
             ["--unshown", text] => said.tries.unshown = text.parse()?,
             ["--first", text] => said.first = Some((*text).to_owned()),
@@ -66,7 +71,7 @@ fn settings(asked: &[&str]) -> Result<Settings, String> {
                 return Err(
                     "usage: engenho-environment [--every SECONDS] [--edge closed|open] \
                      [--image IMAGE] [--within SECONDS] [--inside PORT] \
-                     [--unshown tell|wait] [--road SIDE=END]... | kind \
+                     [--unshown tell|wait] [--again SECONDS] [--road SIDE=END]... | kind \
                      | try [--within SECONDS] [--first NAME:PORT] [--road SIDE=END]... \
                      | answer [--inside PORT]"
                         .to_owned(),
@@ -198,12 +203,28 @@ mod tests {
     #[test]
     fn what_answers_first_and_what_a_useless_try_does_are_said() {
         let said = |asked: &[&str]| {
-            settings(asked).map(|said| (said.first, said.tries.inside, said.tries.unshown))
+            settings(asked).map(|Settings { first, tries, .. }| {
+                (first, tries.inside, tries.unshown, tries.again)
+            })
         };
-        assert_eq!(said(&[]), Ok((None, 8099, Unshown::Tell)));
-        let all = ["--first", "a:1", "--inside", "9", "--unshown", "wait"];
-        assert_eq!(said(&all), Ok((Some("a:1".into()), 9, Unshown::Wait)));
-        for wrong in [["--inside", "0"], ["--inside", "x"], ["--unshown", "pass"]] {
+        assert_eq!(said(&[]), Ok((None, 8099, Unshown::Tell, 300)));
+        let all = [
+            "--first",
+            "a:1",
+            "--inside",
+            "9",
+            "--unshown",
+            "wait",
+            "--again",
+            "0",
+        ];
+        assert_eq!(said(&all), Ok((Some("a:1".into()), 9, Unshown::Wait, 0)));
+        for wrong in [
+            ["--inside", "0"],
+            ["--inside", "x"],
+            ["--unshown", "pass"],
+            ["--again", "-1"],
+        ] {
             assert!(said(&wrong).is_err(), "{wrong:?}");
         }
     }

@@ -686,12 +686,108 @@ def unshown(facts)
   end
 end
 
-def try_outside(found)
+@doc """
+inward: Every pod inside that has an address, as it is asked for from outside. Nobody has to listen at the port, since a refusal is an answer too.
+
+    inward({"found" => [{"kind" => "Pod", "name" => "a", "address" => "10.0.0.7"}]}) #=> [{"name" => "a", "at" => "10.0.0.7:8099"}]
+"""
+def inward(facts)
+  pods = filter(
+    fn(thing)
+      field(thing, "kind", "") == "Pod" and
+        field(thing, "address", nil) != nil and
+        field(thing, "exit", nil).nil? and
+        not field(thing, "going", false)
+    end,
+    field(facts, "found", [])
+  )
+  map(
+    fn(pod)
+      {
+        "name" => field(pod, "name", ""),
+        "at" => "#{field(pod, "address", "")}:#{door_of(facts)}"
+      }
+    end,
+    pods
+  )
+end
+
+def try_outside(facts, found)
   {
     "does" => "try",
     "roads" => field(found, "roads", []),
-    "host" => field(found, "host", nil)
+    "host" => field(found, "host", nil),
+    "inward" => inward(facts),
+    "ended" => field(found, "ended", nil)
   }
+end
+
+@doc """
+unlike: What closes this environment and is not as it was declared, in words, or nil.
+
+    unlike({"edge" => "open"}) #=> nil
+"""
+def unlike(facts)
+  environment = field(facts, "environment", {})
+  place = seen(facts, "Namespace", space_of(environment))
+  rules = field(seen(facts, "NetworkPolicy", "edge"), "closes", nil)
+  if not airgapped?(environment)
+    nil
+  elsif field(place, "closes", nil) != "closed"
+    "its namespace no longer says that it is airgapped"
+  elsif rules != edge(environment)["spec"]
+    "the rules of its edge are not the declared ones"
+  end
+end
+
+def proven_once?(facts)
+  waited = length(unshown(facts)) != 0 and
+    field(tries_of(facts), "unshown", "tell") == "wait" and
+    field(facts, "state", "wanted") != "ready"
+  tries?(facts) and field(facts, "counted", nil) != nil and not waited
+end
+
+@doc """
+broken: What was found since the roads were proven shut that says they are not, or nil.
+"""
+def broken(facts)
+  status = field(field(facts, "environment", {}), "status", {})
+  reached = field(field(status, "airgap", {}), "reached", [])
+  open = field(seen(facts, "Pod", roads), "open", [])
+  if unlike(facts) != nil
+    unlike(facts)
+  elsif length(open) != 0
+    "a road is open: #{join(open, ", ")}"
+  elsif length(reached) != 0
+    "it is reached from outside: #{join(reached, ", ")}"
+  end
+end
+
+@doc """
+again: What the hands do so that roads that were proven shut are tried once more when it is time, from inside and then from outside. The environment stays as it is meanwhile.
+
+    again({}) #=> []
+"""
+def again(facts)
+  found = seen(facts, "Pod", roads)
+  ended = field(found, "ended", nil)
+  counted = field(facts, "counted", 0)
+  every = field(tries_of(facts), "again", 300)
+  if not proven_once?(facts) or every == 0
+    []
+  elsif unanswered(facts, "ready") != nil
+    unanswered(facts, "ready")["hands"]
+  elsif found.nil?
+    [make(trier(facts))]
+  elsif field(found, "exit", nil).nil?
+    []
+  elsif field(found, "exit", 0) == 0 and ended != nil and ended > counted
+    [try_outside(facts, found)]
+  elsif ended.nil? or field(facts, "now", 0) >= ended + every
+    map(remove, staying([found]))
+  else
+    []
+  end
 end
 
 @doc """
@@ -726,7 +822,7 @@ def unproven(facts, waits)
     answer(
       waits,
       "its roads are tried from where they are open",
-      [try_outside(found)]
+      [try_outside(facts, found)]
     )
   elsif exit == 0 and
       length(unshown(facts)) != 0 and
@@ -734,7 +830,7 @@ def unproven(facts, waits)
     answer(
       waits,
       "no try of #{join(unshown(facts), ", ")} could have succeeded",
-      [try_outside(found)]
+      [try_outside(facts, found)]
     )
   elsif exit == 0
     nil
@@ -797,8 +893,10 @@ def raising(facts)
     )
   elsif airgapped?(environment) and not edge_held?(facts)
     answer(kept(stood, "making"), "it waits until a kernel holds its edge", [])
-  elsif unproven(facts, waits) != nil
+  elsif not proven_once?(facts) and unproven(facts, waits) != nil
     unproven(facts, waits)
+  elsif proven_once?(facts) and broken(facts) != nil
+    answer(waits, broken(facts), again(facts))
   elsif length(absent) != 0
     answer(
       waits,
@@ -809,7 +907,7 @@ def raising(facts)
     names = map((closure) -> field(closure, "name", ""), waited)
     answer(waits, "it waits for #{join(names, ", ")}", [])
   else
-    answer("ready", stands(facts), [])
+    answer("ready", stands(facts), again(facts))
   end
 end
 
@@ -983,7 +1081,13 @@ def shown()
             ),
             64,
             "The roads that were found shut inside, and then tried from outside."
-          )
+          ),
+          "reached" => list_of(
+            text("A pod."),
+            64,
+            "What is inside and answered somebody outside."
+          ),
+          "at" => text("When they were last tried.")
         }
       ),
       "made" => list_of(

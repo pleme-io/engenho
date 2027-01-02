@@ -15,10 +15,12 @@ async fn go_on(api: &MockKubeClient) {
     let all = ListOptions::default();
     let pods = api.list::<Thing<Pod>>(None, &all).await.unwrap();
     for pod in pods.items {
-        let mut status = json!({ "hostIP": "127.0.0.1",
+        let mut status = json!({ "hostIP": "127.0.0.1", "podIP": "127.0.0.1",
             "conditions": [{ "type": "Ready", "status": "True" }] });
         if pod.name() == "roads" {
-            status["containerStatuses"] = json!([{ "state": { "terminated": { "exitCode": 0 } } }]);
+            status["containerStatuses"] = json!([{ "state": { "terminated": {
+                "exitCode": 0, "finishedAt": "2026-12-29T12:00:01Z"
+            } } }]);
         }
         let now = Patch::Merge(json!({ "status": status }));
         let space = pod.namespace();
@@ -65,7 +67,10 @@ async fn the_maker_tries_the_same_roads_where_they_are_open_and_says_what_it_fou
         go_on(&api).await;
         let environment = api.get::<Thing<Environment>>(None, "try").await.unwrap();
         said = environment.value()["status"].clone();
-        if said["state"] == "ready" {
+        if said["step"]
+            .as_str()
+            .is_some_and(|step| step.starts_with("it is reached"))
+        {
             break;
         }
     }
@@ -74,8 +79,7 @@ async fn the_maker_tries_the_same_roads_where_they_are_open_and_says_what_it_fou
         json!([{ "road": open, "outside": "open" }, { "road": shut, "outside": "shut" }]),
         "{said}"
     );
-    assert_eq!(
-        said["step"],
-        "all it holds is ready, and no try of names=nobody.invalid could have succeeded"
-    );
+    assert_eq!(said["airgap"]["at"], "2026-12-29T12:00:01Z", "{said}");
+    assert_eq!(said["airgap"]["reached"], json!(["answers"]), "{said}");
+    assert_eq!(said["step"], "it is reached from outside: answers");
 }

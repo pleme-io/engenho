@@ -84,8 +84,11 @@ impl<K: Known> KubeResource for Thing<K> {
 /// The annotation in which a network policy says whether anything holds it.
 const HELD: &str = "engenho.io/network-policy-enforcement";
 
+/// The annotation in which a namespace says that it has no road out.
+const AIRGAP: &str = "engenho.io/airgap";
+
 /// One thing that carries the mark of an environment.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Found {
     /// Its kind.
     pub kind: String,
@@ -109,6 +112,13 @@ pub struct Found {
     pub roads: Vec<String>,
     /// The machine it runs on.
     pub host: Option<String>,
+    /// The address it has of its own.
+    pub address: Option<String>,
+    /// When its first program ended, in seconds.
+    pub ended: Option<u64>,
+    /// What closes the environment, as it is there: the rules of a network
+    /// policy, or what a namespace says of its airgap.
+    pub closes: Value,
     /// Which one it is, among all that ever had its name.
     #[serde(skip)]
     pub uid: String,
@@ -128,6 +138,13 @@ impl<K: Known> From<&Thing<K>> for Found {
             silent: exit == Some(roads::SILENT.into()),
             roads: roads_of(&thing.value["spec"]["containers"][0]["command"]),
             host: thing.some("/status/hostIP").map(str::to_owned),
+            address: thing.some("/status/podIP").map(str::to_owned),
+            ended: crate::at(thing.text("/status/containerStatuses/0/state/terminated/finishedAt")),
+            closes: match K::GVK.kind {
+                "NetworkPolicy" => thing.value["spec"].clone(),
+                "Namespace" => thing.value["metadata"]["annotations"][AIRGAP].clone(),
+                _ => Value::Null,
+            },
             kind: K::GVK.kind.to_owned(),
             namespace: thing.some("/metadata/namespace").map(str::to_owned),
             name: thing.text("/metadata/name").to_owned(),

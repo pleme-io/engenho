@@ -70,6 +70,8 @@ spec:
             - {{ .Values.airgap.insidePort | quote }}
             - --unshown
             - {{ .Values.airgap.unshown | quote }}
+            - --again
+            - {{ .Values.airgap.againSeconds | quote }}
             {{- range $side, $ends := .Values.airgap.roads }}
             {{- range $ends }}
             - --road

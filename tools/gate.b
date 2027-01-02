@@ -93,6 +93,7 @@ def stages()
           an-airgap-is-off-until-it-is-asked-for-and-then-closed-before-anything-starts
           nothing-starts-behind-an-airgap-until-the-closing-is-proven
           a-try-that-could-not-have-succeeded-proves-nothing
+          an-airgap-is-tried-from-inside-and-outside-for-as-long-as-it-lives
           the-binary-we-ship-is-judged-from-outside
         ]
       ),

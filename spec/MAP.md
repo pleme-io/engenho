@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 143 | 104 | 4 | 2 |
+| 144 | 103 | 4 | 2 |
 
 ```mermaid
 flowchart LR
@@ -36,7 +36,7 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 | ⚪ | raise | 0 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
 | ⚪ | close | 0 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
 | ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
-| ⚪ | airgap | 6 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
+| ⚪ | airgap | 5 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
 | ⚪ | rehearse | 11 | the whole way to a cloud and back, on the simulated one | the simulated cloud | every step is cut once, and the cloud is empty after each |
 | ⚪ | store | 4 | a store that is judged by others, holds more than memory, and comes back | engenhos in virtual machines | a judge we did not write finds nothing lost, and a system is made again from git and one key |
 | ⚪ | bus | 23 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
@@ -642,7 +642,7 @@ flowchart TD
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
   close["close · 0<br/>a pod reaches what it declared and nothing else"]
-  environment["environment · 7<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
+  environment["environment · 6<br/>one declaration raises a whole environment, closed if it asks, and leaves nothing behind"]
   leave["leave · 0<br/>machines come and go and nothing is lost"]
   breathe["breathe · 14<br/>the system buys and returns its own machines"]
   abroad["abroad · 6<br/>an engenho that runs raises another in a cloud, and takes it down"]
@@ -728,7 +728,6 @@ flowchart TD
 ### environment: one declaration raises a whole environment, closed if it asks, and leaves nothing behind
 
 - ⚪ **a whole system stands in a machine of its own and proves itself**. A bare engenho starts from the image, says who it is, runs a pod, and is taken down.
-- ⚪ **an airgap is tried from inside and outside for as long as it lives**. The rules in place are read against the declared ones, and the roads are tried again on a beat.
 - ⚪ **a road that opened and shut between two tries is told**. The rules have a number that rises when they change, and a try reads it too.
 - ⚪ **a disturbed airgap is told and what was tried in it stops counting**. The alarm names the road, the side and the time. It is never ready again, even if the road is shut again.
 - ⚪ **a watcher that falls silent is told like a road that opened**. No answer is not a shut road.
@@ -1198,6 +1197,7 @@ Each is held by a test of the same name.
 | makers | The declaration alone turns it on, and its namespace then says `engenho.io/airgap: closed`. Its pods get roads to what is in the system and to nothing else, and no policy opens more to them than their own namespace. A node that cannot keep that starts none of them, and nothing is started before a kernel holds the edge. |
 | makers | One pod tries every road first, and each pod tries them again from where it stands before its own program runs. A road that answers, or refuses, is open: the environment says which, and nothing in it starts. The chart's `airgap.roads` says which roads there are; with none, the environment says that nobody tried. |
 | makers | A pod inside answers before a road is tried, and where it is not heard nothing starts. Roads that were found shut are tried again by the maker, whom nothing closes: one that is shut there too is named by the environment, or is waited for when the chart's `airgap.unshown` is `wait`. |
+| makers | When the time in the chart's `airgap.againSeconds` has passed, a new pod inside tries the roads again and the maker asks for every pod from outside. What closes the environment is read at each look. An open road, a pod that is reached, or rules that are not the declared ones are told, and what the environment holds goes on. |
 | makers | It is gone when its mark was found nowhere, twice. It says which kinds it looked for and how many are left, and the whole API is read to check that. |
 
 ## Layers

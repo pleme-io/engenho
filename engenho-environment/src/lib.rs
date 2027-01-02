@@ -73,7 +73,21 @@ pub enum Hand {
         roads: Vec<String>,
         /// The machine on which they were tried.
         host: Option<String>,
+        /// What is inside, which nobody may reach from here.
+        inward: Vec<Inward>,
+        /// When they were tried inside, in seconds.
+        ended: Option<u64>,
     },
+}
+
+/// A pod of an environment, as it is asked for from outside.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Inward {
+    /// What it is called.
+    pub name: String,
+    /// Its address and a port. Nothing has to listen there: a refusal is an
+    /// answer too.
+    pub at: std::net::SocketAddr,
 }
 
 /// What an environment needs next.
@@ -112,6 +126,8 @@ pub struct Facts {
     pub edge: Edge,
     /// How the roads out of an airgapped one are tried.
     pub tries: Tries,
+    /// When the last try of its roads ended that was counted, in seconds.
+    pub counted: Option<u64>,
 }
 
 /// How the roads out of an environment are tried.
@@ -128,6 +144,8 @@ pub struct Tries {
     pub inside: u16,
     /// What follows when a road is shut even where nothing closes it.
     pub unshown: Unshown,
+    /// How many seconds after a try the roads are tried again. Zero: once.
+    pub again: u64,
 }
 
 /// What follows when a road that is shut inside was shut outside too, so the
@@ -162,6 +180,7 @@ impl Default for Tries {
             roads: Vec::new(),
             inside: 8099,
             unshown: Unshown::default(),
+            again: 300,
         }
     }
 }
@@ -294,7 +313,7 @@ impl<C: KubeClient> Maker<C> {
         let now = seconds(now);
         let until = ends_at(&environment)?;
         let was = environment.text("/status/state");
-        let since = parse_rfc3339_system_time(environment.text("/status/since")).map(seconds);
+        let since = at(environment.text("/status/since"));
         let facts = Facts {
             state: if was.is_empty() { "wanted" } else { was }.to_owned(),
             step: environment.text("/status/step").to_owned(),
@@ -306,6 +325,7 @@ impl<C: KubeClient> Maker<C> {
             environment: environment.value().clone(),
             edge: self.edge,
             tries: self.tries.clone(),
+            counted: at(environment.text("/status/airgap/at")),
         };
         let next = self.rules.next(&facts).await?;
         let mut did = Did::default();
@@ -322,13 +342,29 @@ impl<C: KubeClient> Maker<C> {
     async fn act(&self, hand: &Hand, found: &[Found], did: &mut Did) -> Result<(), MakerError> {
         match hand {
             Hand::Make { object } => Ok(kinds::make(&self.client, object).await?),
-            Hand::Try { roads, host } => {
+            Hand::Try {
+                roads,
+                host,
+                inward,
+                ended,
+            } => {
                 let roads = roads
                     .iter()
                     .map(|road| road.parse())
                     .collect::<Result<Vec<Road>, _>>()?;
                 let within = Duration::from_secs(self.tries.within);
-                did.tried = Some(roads::tried(&roads, within, host.as_deref()).await?);
+                let outside = roads::tried(&roads, within, host.as_deref()).await?;
+                let mut reached = Vec::new();
+                for one in inward {
+                    if roads::reached(one.at, within).await {
+                        reached.push(one.name.clone());
+                    }
+                }
+                did.tried = Some(Counted {
+                    outside,
+                    reached,
+                    at: ended.unwrap_or_default(),
+                });
                 Ok(())
             }
             Hand::Remove {
@@ -383,11 +419,16 @@ impl<C: KubeClient> Maker<C> {
             "looked": looked,
         });
         if let Some(tried) = did.tried {
-            let tried: Vec<Value> = tried
+            let roads: Vec<Value> = tried
+                .outside
                 .iter()
                 .map(|one| json!({"road": one.road, "outside": one.word()}))
                 .collect();
-            status["airgap"] = json!({ "tried": tried });
+            status["airgap"] = json!({
+                "tried": roads,
+                "reached": tried.reached,
+                "at": stamp(tried.at),
+            });
         }
         let held = &environment.value()["status"];
         let news = status
@@ -410,7 +451,14 @@ impl<C: KubeClient> Maker<C> {
 #[derive(Default)]
 struct Did {
     trouble: Option<String>,
-    tried: Option<Vec<Tried>>,
+    tried: Option<Counted>,
+}
+
+/// A try of the roads, from both sides.
+struct Counted {
+    outside: Vec<Tried>,
+    reached: Vec<String>,
+    at: u64,
 }
 
 fn without_nulls(mut object: Value) -> Value {
@@ -424,6 +472,10 @@ fn seconds(at: SystemTime) -> u64 {
     at.duration_since(UNIX_EPOCH)
         .unwrap_or(Duration::ZERO)
         .as_secs()
+}
+
+fn at(text: &str) -> Option<u64> {
+    parse_rfc3339_system_time(text).map(seconds)
 }
 
 fn stamp(at: u64) -> String {

@@ -853,6 +853,11 @@ def promises()
       ],
       [
         :makers,
+        "an airgap is tried from inside and outside for as long as it lives",
+        "When the time in the chart's `airgap.againSeconds` has passed, a new pod inside tries the roads again and the maker asks for every pod from outside. What closes the environment is read at each look. An open road, a pod that is reached, or rules that are not the declared ones are told, and what the environment holds goes on."
+      ],
+      [
+        :makers,
         "an environment that was removed left nothing and says what it looked for",
         "It is gone when its mark was found nowhere, twice. It says which kinds it looked for and how many are left, and the whole API is read to check that."
       ]

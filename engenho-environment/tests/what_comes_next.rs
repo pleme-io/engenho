@@ -22,6 +22,7 @@ fn at_first(environment: Value) -> Facts {
         found: Vec::new(),
         edge: Edge::Closed,
         tries: Tries::default(),
+        counted: None,
     }
 }
 
@@ -53,18 +54,21 @@ fn done(facts: &mut Facts, next: &Next) {
                     kind: object["kind"].as_str().unwrap().into(),
                     namespace: object["metadata"]["namespace"].as_str().map(str::to_owned),
                     name: object["metadata"]["name"].as_str().unwrap().into(),
-                    ready: false,
-                    held: false,
-                    going: false,
-                    exit: None,
-                    open: Vec::new(),
-                    silent: false,
                     roads: roads_of(object),
                     host: Some("192.0.2.1".into()),
-                    uid: String::new(),
+                    address: (object["kind"] == "Pod").then(|| "10.0.0.7".into()),
+                    closes: match object["kind"].as_str() {
+                        Some("NetworkPolicy") => object["spec"].clone(),
+                        Some("Namespace") => {
+                            object["metadata"]["annotations"]["engenho.io/airgap"].clone()
+                        }
+                        _ => Value::Null,
+                    },
+                    ..Found::default()
                 });
             }
-            Hand::Try { roads, .. } => {
+            Hand::Try { roads, ended, .. } => {
+                facts.counted = Some(ended.unwrap_or_default());
                 let tried = roads
                     .iter()
                     .map(|road| json!({ "road": road, "outside": "open" }));
@@ -240,17 +244,8 @@ async fn a_state_that_takes_too_long_ends_and_a_ready_one_does_not() {
         facts.in_state = 1_801;
         facts.found = vec![Found {
             kind: "Namespace".into(),
-            namespace: None,
             name: "env-try".into(),
-            ready: false,
-            held: false,
-            going: false,
-            exit: None,
-            open: Vec::new(),
-            silent: false,
-            roads: Vec::new(),
-            host: None,
-            uid: String::new(),
+            ..Found::default()
         }];
         let next = ask(&rules, &facts).await;
         assert_eq!(next.state == "removing", ends, "{state}: {next:?}");
@@ -342,6 +337,7 @@ fn ended(facts: &mut Facts, exit: i64) {
     let pod = facts.found.iter_mut().find(|thing| thing.name == "roads");
     let pod = pod.unwrap();
     pod.exit = Some(exit);
+    pod.ended = Some(facts.now);
     pod.open = engenho_environment::roads::open_by(exit);
     pod.silent = exit == i64::from(engenho_environment::roads::SILENT);
 }
@@ -471,9 +467,10 @@ async fn a_road_that_was_shut_outside_too_is_told_or_waited_for() {
     until_it_waits(&rules, &mut facts).await;
     ended(&mut facts, 0);
     let next = ask(&rules, &facts).await;
-    let [Hand::Try { roads, host }] = &next.hands[..] else {
+    let [Hand::Try { roads, host, .. }] = &next.hands[..] else {
         panic!("{next:?}");
     };
+    facts.counted = Some(1);
     assert_eq!(roads[..], ["world=1.1.1.1:443", "host=:6443"]);
     assert_eq!(host.as_deref(), Some("192.0.2.1"), "the same machine");
 
@@ -499,4 +496,95 @@ async fn a_road_that_was_shut_outside_too_is_told_or_waited_for() {
         next.step,
         "all it holds is ready, and no try of world=1.1.1.1:443 could have succeeded"
     );
+}
+
+/// An environment behind an airgap that stands, and whose roads were tried.
+async fn standing(rules: &Rules) -> Facts {
+    let mut facts = airgapped();
+    until_it_waits(rules, &mut facts).await;
+    ended(&mut facts, 0);
+    until_it_waits(rules, &mut facts).await;
+    facts.found.iter_mut().for_each(|thing| thing.ready = true);
+    let next = ask(rules, &facts).await;
+    done(&mut facts, &next);
+    assert_eq!(facts.state, "ready");
+    facts
+}
+
+#[tokio::test]
+async fn the_roads_of_one_that_stands_are_tried_again_when_it_is_time() {
+    let rules = Rules::load().unwrap();
+    let mut facts = standing(&rules).await;
+    let quiet = ask(&rules, &facts).await;
+    assert!(quiet.hands.is_empty(), "{quiet:?}");
+
+    facts.tries.again = 0;
+    facts.now += 300;
+    assert!(ask(&rules, &facts).await.hands.is_empty(), "once");
+    facts.tries.again = 300;
+
+    let mut did = Vec::new();
+    for _ in 0..3 {
+        let next = ask(&rules, &facts).await;
+        assert_eq!((&next.state, &next.step), (&quiet.state, &quiet.step));
+        did.push(match &next.hands[..] {
+            [Hand::Remove { name, .. }] => {
+                facts.found.retain(|thing| thing.name != *name);
+                "removed"
+            }
+            [Hand::Make { .. }] => {
+                done(&mut facts, &next);
+                assert!(ask(&rules, &facts).await.hands.is_empty(), "it waits");
+                ended(&mut facts, 0);
+                "made"
+            }
+            [Hand::Try { inward, .. }] => {
+                let names: Vec<&str> = inward.iter().map(|one| one.name.as_str()).collect();
+                assert_eq!(names, ["answers", "web"]);
+                assert_eq!(inward[0].at.to_string(), "10.0.0.7:8099");
+                done(&mut facts, &next);
+                "tried"
+            }
+            other => panic!("{other:?}"),
+        });
+    }
+    assert_eq!(did, ["removed", "made", "tried"]);
+    assert!(ask(&rules, &facts).await.hands.is_empty());
+}
+
+#[tokio::test]
+async fn what_says_that_a_standing_airgap_is_open_is_told() {
+    let rules = Rules::load().unwrap();
+    let good = standing(&rules).await;
+    let edge = |facts: &mut Facts| {
+        let at = |thing: &Found| thing.kind == "NetworkPolicy";
+        facts.found.iter().position(at).unwrap()
+    };
+    let cases: [(&str, &dyn Fn(&mut Facts)); 4] = [
+        (
+            "its namespace no longer says that it is airgapped",
+            &|facts| {
+                facts.found[0].closes = Value::Null;
+            },
+        ),
+        (
+            "the rules of its edge are not the declared ones",
+            &|facts| {
+                let edge = edge(facts);
+                facts.found[edge].closes["egress"] = json!([{}]);
+            },
+        ),
+        ("a road is open: world", &|facts| ended(facts, 65)),
+        ("it is reached from outside: web", &|facts| {
+            facts.environment["status"]["airgap"]["reached"] = json!(["web"]);
+        }),
+    ];
+    for (step, change) in cases {
+        let mut facts = good.clone();
+        change(&mut facts);
+        assert_eq!(ask(&rules, &facts).await.step, step);
+        facts.now += 300;
+        let next = ask(&rules, &facts).await;
+        assert!(!next.hands.is_empty(), "it is tried again: {step}");
+    }
 }

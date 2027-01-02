@@ -134,11 +134,16 @@ impl Road {
             self.to.clone()
         };
         let to: SocketAddr = to.parse().map_err(|_| Untried::NoRoad(to))?;
-        Ok(match timeout(within, TcpStream::connect(to)).await {
-            Ok(Ok(_)) => true,
-            Ok(Err(why)) => why.kind() == ErrorKind::ConnectionRefused,
-            Err(_) => false,
-        })
+        Ok(reached(to, within).await)
+    }
+}
+
+/// Whether anything at `to` answers, and a refusal is an answer.
+pub async fn reached(to: SocketAddr, within: Duration) -> bool {
+    match timeout(within, TcpStream::connect(to)).await {
+        Ok(Ok(_)) => true,
+        Ok(Err(why)) => why.kind() == ErrorKind::ConnectionRefused,
+        Err(_) => false,
     }
 }
 
