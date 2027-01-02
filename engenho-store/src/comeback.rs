@@ -358,4 +358,280 @@ mod tests {
         assert!(mesh.wait_for_leadership(Duration::from_secs(20)).await);
         assert_eq!(read(ReadConsistency::Latest).await.unwrap(), None);
     }
+
+    /// Three members with one log each. Entries are named by who led when they
+    /// were written.
+    mod in_every_order {
+        use super::*;
+        use crate::testing::walk::{Walk, every_state};
+        use openraft::LeaderId;
+
+        type Entry = CommittedLeaderId<RaftNodeId>;
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Rule {
+            Ours,
+            /// It goes by the first answer.
+            OneAnswer,
+            /// It votes although it is not filled.
+            VotesAtOnce,
+            /// It hears any leader.
+            HearsAll,
+        }
+
+        #[derive(Clone, Debug)]
+        struct Member {
+            vote: Vote<RaftNodeId>,
+            log: Vec<Entry>,
+            /// How much of its log it knows to be committed.
+            sure: usize,
+        }
+
+        #[derive(Clone, Debug)]
+        struct World {
+            members: BTreeMap<RaftNodeId, Member>,
+            /// What was ever committed.
+            kept: Vec<Entry>,
+            phase: Phase,
+            lost_once: bool,
+            /// Answers that are under way.
+            mail: BTreeMap<RaftNodeId, Vote<RaftNodeId>>,
+            broken: Option<&'static str>,
+        }
+
+        const ME: RaftNodeId = 1;
+        const TERMS: u64 = 3;
+        const ENTRIES: usize = 3;
+
+        fn healthy() -> World {
+            let led = Member {
+                vote: Vote::new_committed(1, 2),
+                log: vec![CommittedLeaderId::new(1, 2)],
+                sure: 0,
+            };
+            let new = |vote| Member {
+                vote,
+                log: Vec::new(),
+                sure: 0,
+            };
+            // It leads because this member voted for it.
+            let (me, third) = (new(Vote::new(1, 2)), new(Vote::default()));
+            World {
+                members: [(1, me), (2, led), (3, third)].into(),
+                kept: Vec::new(),
+                phase: Phase::Back,
+                lost_once: false,
+                mail: BTreeMap::new(),
+                broken: None,
+            }
+        }
+
+        fn comeback(world: &World, rule: Rule) -> Comeback {
+            let mut one = Comeback::among(others(&[2, 3]), true);
+            if rule == Rule::OneAnswer {
+                one.need = 1;
+            }
+            *one.phase() = world.phase.clone();
+            one
+        }
+
+        fn leads(world: &World, id: RaftNodeId) -> bool {
+            let vote = world.members[&id].vote;
+            vote.committed && vote.leader_id.node_id == id
+        }
+
+        /// `from` sends all it has to `to`, which answers at once.
+        fn sent(mut world: World, from: RaftNodeId, to: RaftNodeId, rule: Rule) -> Option<World> {
+            let leader = world.members[&from].clone();
+            if to == ME && rule != Rule::HearsAll {
+                let one = comeback(&world, rule);
+                let committed = leader
+                    .sure
+                    .checked_sub(1)
+                    .map(|last| LogId::new(leader.log[last], last as u64));
+                if !one.hears(&leader.vote, committed.as_ref()) {
+                    return None;
+                }
+                world.phase = one.phase().clone();
+            }
+            let member = world.members.get_mut(&to)?;
+            if !(leader.vote >= member.vote) {
+                return None;
+            }
+            *member = leader.clone();
+            let own = leader.log.last()? == &leader.vote.leader_id;
+            if own && leader.sure < leader.log.len() {
+                world.members.get_mut(&from)?.sure = leader.log.len();
+                if leader.log.starts_with(&world.kept) {
+                    world.kept = leader.log;
+                } else if !world.kept.starts_with(&leader.log) {
+                    world.broken = Some("what was committed is gone");
+                }
+            }
+            Some(world)
+        }
+
+        /// `of` votes for `who`, which then has two of three.
+        fn chosen(mut world: World, who: RaftNodeId, of: RaftNodeId, rule: Rule) -> Option<World> {
+            let stands = world.members[&who].clone();
+            let back = world.phase == Phase::Back || rule == Rule::VotesAtOnce;
+            if of == ME && !back {
+                return None;
+            }
+            let voter = world.members.get_mut(&of)?;
+            let newer = |log: &[Entry]| (log.last().copied(), log.len());
+            if !(stands.vote > voter.vote) || newer(&stands.log) < newer(&voter.log) {
+                return None;
+            }
+            voter.vote = stands.vote;
+            let leader = world.members.get_mut(&who)?;
+            let term = stands.vote.leader_id.term;
+            leader.vote = Vote::new_committed(term, who);
+            leader.log.push(CommittedLeaderId::new(term, who));
+            if !stands.log.starts_with(&world.kept) {
+                world.broken = Some("a leader lacks what was committed");
+            }
+            Some(world)
+        }
+
+        fn after_one(world: &World, rule: Rule) -> Vec<World> {
+            let mut all = Vec::new();
+            if world.broken.is_some() {
+                return all;
+            }
+            if !world.lost_once {
+                let mut next = world.clone();
+                next.lost_once = true;
+                next.phase = Phase::Asking {
+                    heard: BTreeMap::new(),
+                };
+                let me = next.members.get_mut(&ME).unwrap();
+                (me.vote, me.log, me.sure) = (Vote::default(), Vec::new(), 0);
+                all.push(next);
+            }
+            for from in comeback(world, rule)
+                .unheard()
+                .into_iter()
+                .map(|(id, _)| id)
+            {
+                let mut next = world.clone();
+                if let Some(vote) = next.mail.remove(&from) {
+                    let one = comeback(world, rule);
+                    one.heard(from, vote);
+                    next.phase = one.phase().clone();
+                    if matches!(next.phase, Phase::Filling { .. }) {
+                        next.mail.clear();
+                    }
+                } else {
+                    next.mail.insert(from, world.members[&from].vote);
+                }
+                all.push(next);
+            }
+            let me = &world.members[&ME];
+            let applied = me.sure.checked_sub(1).map(|last| last as u64);
+            if comeback(world, rule).filled(applied) {
+                let mut next = world.clone();
+                next.phase = Phase::Back;
+                all.push(next);
+            }
+            for who in 1..=3 {
+                let may_stand = who != ME || world.phase == Phase::Back;
+                let term = world.members[&who].vote.leader_id.term;
+                if leads(world, who) {
+                    if world.members[&who].log.len() < ENTRIES {
+                        let mut next = world.clone();
+                        let member = next.members.get_mut(&who).unwrap();
+                        member.log.push(CommittedLeaderId::new(term, who));
+                        all.push(next);
+                    }
+                    let to = (1..=3).filter(|to| *to != who);
+                    all.extend(to.filter_map(|to| sent(world.clone(), who, to, rule)));
+                } else if may_stand && term < TERMS {
+                    let mut next = world.clone();
+                    next.members.get_mut(&who).unwrap().vote = Vote::new(term + 1, who);
+                    all.push(next);
+                }
+                let vote = world.members[&who].vote;
+                let stands = !vote.committed
+                    && vote.leader_id == Vote::new(vote.leader_id.term, who).leader_id;
+                if may_stand && stands && vote.leader_id.term > 0 {
+                    let of = (1..=3).filter(|of| *of != who);
+                    all.extend(of.filter_map(|of| chosen(world.clone(), who, of, rule)));
+                }
+            }
+            all
+        }
+
+        fn bytes(world: &World) -> Vec<u8> {
+            let mut all = Vec::new();
+            let small = |n: u64| u8::try_from(n).unwrap();
+            let vote = |all: &mut Vec<u8>, vote: &Vote<RaftNodeId>| {
+                let LeaderId { term, node_id } = vote.leader_id;
+                all.extend([small(term), small(node_id), u8::from(vote.committed)]);
+            };
+            let log = |all: &mut Vec<u8>, log: &[Entry]| {
+                all.push(small(log.len() as u64));
+                all.extend(
+                    log.iter()
+                        .flat_map(|by| [small(by.term), small(by.node_id)]),
+                );
+            };
+            for member in world.members.values() {
+                vote(&mut all, &member.vote);
+                log(&mut all, &member.log);
+                all.push(small(member.sure as u64));
+            }
+            log(&mut all, &world.kept);
+            let votes = |all: &mut Vec<u8>, votes: &BTreeMap<RaftNodeId, Vote<RaftNodeId>>| {
+                all.push(small(votes.len() as u64));
+                for (from, said) in votes {
+                    all.push(small(*from));
+                    vote(all, said);
+                }
+            };
+            votes(&mut all, &world.mail);
+            match &world.phase {
+                Phase::Asking { heard } => {
+                    all.push(0);
+                    votes(&mut all, heard);
+                }
+                Phase::Filling { floor, until } => {
+                    all.extend([1, until.map_or(u8::MAX, small)]);
+                    vote(&mut all, floor);
+                }
+                Phase::Back => all.push(2),
+            }
+            all.extend([world.lost_once, world.broken.is_some()].map(u8::from));
+            all
+        }
+
+        fn walk(rule: Rule) -> Walk<World> {
+            every_state(
+                healthy(),
+                1_000_000,
+                bytes,
+                |world| after_one(world, rule),
+                |world| world.broken.is_some(),
+            )
+        }
+
+        #[test]
+        fn a_member_that_lost_its_disk_comes_back_and_nothing_committed_is_lost() {
+            let walk = walk(Rule::Ours);
+            let broken = walk.way_to(|world| world.broken.is_some());
+            assert!(broken.is_none(), "{broken:#?}");
+            let back = |world: &World| world.lost_once && world.phase == Phase::Back;
+            assert!(walk.way_to(back).is_some(), "HARNESS: it never came back");
+        }
+
+        #[test]
+        fn a_member_that_comes_back_any_faster_loses_something() {
+            for rule in [Rule::OneAnswer, Rule::VotesAtOnce, Rule::HearsAll] {
+                let way = walk(rule)
+                    .way_to(|world| world.broken.is_some())
+                    .map(|way| way.len());
+                assert!(way.is_some(), "{rule:?} loses nothing here");
+            }
+        }
+    }
 }

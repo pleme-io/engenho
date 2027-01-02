@@ -791,3 +791,162 @@ end
 test "the model catches an end that is written late, taken away early or left to the maker"
   assert filter((rule) -> is_empty(stranded(rule)), %i[late tidy alone]) == []
 end
+
+@doc """
+begin_split: the model of a system `a` that gives two of its engenhos, `x` and `y`, to a new system `b`, and may get them back. `seats` is who each system counts on, `holds` whose history each engenho has, `took` the last number each system took it under, and `sent` every word so far, which may come late or twice.
+
+    begin_split[:seats][:b] #=> [:second]
+"""
+def begin_split()
+  {
+    seats: {a: %i[first x y], b: [:second]},
+    holds: {x: :a, y: :a},
+    took: {a: {x: 0, y: 0}, b: {x: 0, y: 0}},
+    sent: [],
+    mixed: false
+  }
+end
+
+def without_seat(s, who, one)
+  left = filter((x) -> x != one, get(s[:seats], who))
+  assoc(s, :seats, assoc(s[:seats], who, left))
+end
+
+def let_go(rule, s, who, one)
+  other = if who == :a
+    :b
+  else
+    :a
+  end
+  number = get(get(s[:took], who), one) + 1
+  seats = get(s[:seats], who)
+  when_true(
+    member?(one, seats) and number < 3 and (size(seats) > 1 or rule == :all_go),
+    () -> say(without_seat(s, who, one), [:release, one, other, number])
+  )
+end
+
+def emptied(rule, s, one)
+  holds = get(s[:holds], one)
+  released = filter((m) -> m[0] == :release and m[1] == one, s[:sent])
+  seated = holds != nil and member?(one, get(s[:seats], holds))
+  flat_map(
+    filter((m) -> m[2] != holds, released),
+    fn(m)
+      when_true(
+        holds != nil and (not seated or rule == :hasty),
+        fn()
+          say(
+            assoc(s, :holds, assoc(s[:holds], one, nil)),
+            [:empty, one, m[2], m[3]]
+          )
+        end
+      )
+    end
+  )
+end
+
+def let_in(rule, s, who, one)
+  flat_map(
+    filter((m) -> m[0] == :release and m[1] == one and m[2] == who, s[:sent]),
+    fn(m)
+      empty = member?([:empty, one, who, m[3]], s[:sent])
+      newer = m[3] > get(get(s[:took], who), one)
+      taken = assoc(
+        s[:took],
+        who,
+        assoc(
+          get(s[:took], who),
+          one,
+          max_of(m[3], get(get(s[:took], who), one))
+        )
+      )
+      when_true(
+        (empty or rule == :brings) and (newer or rule == :used),
+        fn()
+          merge(
+            s,
+            {
+              took: taken,
+              holds: assoc(s[:holds], one, who),
+              mixed: s[:mixed] or not empty,
+              seats: assoc(
+                s[:seats],
+                who,
+                sorted_by_text(distinct(append(get(s[:seats], who), [one])))
+              )
+            }
+          )
+        end
+      )
+    end
+  )
+end
+
+@doc """
+split_moves: every event of a split, under a rule. `:ours` is the design. With `:hasty` an engenho empties itself before it is let go, with `:brings` it is let in with the history it has, with `:used` an old release counts again, and with `:all_go` the last seat may leave.
+
+    size(split_moves(:ours, begin_split)) #=> 2
+"""
+def split_moves(rule, s)
+  flat_map(
+    %i[x y],
+    fn(one)
+      append(
+        flat_map(%i[a b], (who) -> let_go(rule, s, who, one)),
+        emptied(rule, s, one),
+        flat_map(%i[a b], (who) -> let_in(rule, s, who, one))
+      )
+    end
+  )
+end
+
+@doc """
+cut: the states of a split where a system counts on an engenho that does not hold its history, has no seat left, or got the history of the other.
+
+    cut(:ours) #=> []
+"""
+def cut(rule)
+  start = if rule == :all_go
+    assoc(begin_split, :seats, {a: %i[x y], b: [:second]})
+  else
+    begin_split
+  end
+  filter(
+    fn(s)
+      empty_seat = fn(who)
+        any_of(
+          fn(one)
+            member?(one, get(s[:seats], who)) and get(s[:holds], one) != who
+          end,
+          %i[x y]
+        )
+      end
+      s[:mixed] or
+        empty_seat(:a) or
+        empty_seat(:b) or
+        is_empty(s[:seats][:a]) or
+        is_empty(s[:seats][:b])
+    end,
+    every_state((s) -> split_moves(rule, s), start)
+  )
+end
+
+def any_of(f, xs)
+  not is_empty(filter(f, xs))
+end
+
+test "in every order of events a split leaves each engenho one system, and each system its seats"
+  assert cut(:ours) == []
+  ends = every_state((s) -> split_moves(:ours, s), begin_split)
+  assert any_of((s) -> s[:seats][:b] == %i[second x y], ends)
+  assert any_of(
+    (s) -> s[:seats][:a] == %i[first x y] and s[:took][:a][:x] == 2,
+    ends
+  )
+end
+
+test "the model catches an engenho that empties too early, brings what it had, comes on an old release or leaves nobody"
+  assert filter((rule) -> is_empty(cut(rule)), %i[hasty brings used all_go]) ==
+    []
+end

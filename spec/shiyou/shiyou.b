@@ -148,6 +148,16 @@ def promises()
       ],
       [
         :truth,
+        "a member that lost its disk comes back and nothing committed is lost",
+        "In every order of answers, elections and writes among three members, it votes for nobody before it is filled again."
+      ],
+      [
+        :truth,
+        "a tie holds in every order of what both sides hear",
+        "It is open only while the other speaks, heals from any state, and no old word holds it."
+      ],
+      [
+        :truth,
         "every catalog kind has a class",
         "Every stored kind says how it comes back after a loss."
       ],
