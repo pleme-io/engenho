@@ -14,6 +14,7 @@ let
       # A pod may not enclose others, so neither does here.
       native_security = "off";
     };
+    control.socket.path = "/data/run/control.sock";
   });
   runs = [ "${package}/bin/engenho" "daemon" ];
 
@@ -78,7 +79,7 @@ pkgs.testers.runNixOSTest {
     virtualisation = { memorySize = 3072; cores = 2; diskSize = 4096; };
     boot.kernel.sysctl."vm.panic_on_oom" = lib.mkForce 0;
     environment.systemPackages = [ pkgs.kubectl ];
-    system.extraDependencies = [ package config eaters pkgs.busybox ];
+    system.extraDependencies = [ package config eaters pkgs.busybox pkgs.coreutils pkgs.kubectl ];
     services.engenho = {
       enable = true;
       inherit package;
@@ -102,7 +103,7 @@ pkgs.testers.runNixOSTest {
     virtualisation = { memorySize = 2048; cores = 2; diskSize = 4096; };
     boot.kernel.sysctl."vm.panic_on_oom" = lib.mkForce 0;
     environment.systemPackages = [ pkgs.kubectl ];
-    system.extraDependencies = [ eaters pkgs.busybox ];
+    system.extraDependencies = [ eaters pkgs.busybox pkgs.coreutils ];
     systemd.tmpfiles.rules = [ "d /data 0700 root root -" ];
     systemd.services.tried = {
       wantedBy = [ "multi-user.target" ];
@@ -115,7 +116,7 @@ pkgs.testers.runNixOSTest {
     import json
 
     K = "KUBECONFIG=/var/lib/engenho/kubeconfig timeout 60 kubectl "
-    ASK = "env KUBECONFIG=/data/kubeconfig HOME=/tmp timeout 30 kubectl "
+    ASK = "${pkgs.coreutils}/bin/env KUBECONFIG=/data/kubeconfig HOME=/tmp ${pkgs.coreutils}/bin/timeout 30 ${pkgs.kubectl}/bin/kubectl "
 
     def unit(name):
         return "/sys/fs/cgroup" + {"carrier": carrier, "made": made}[name[0]].succeed(f"systemctl show -p ControlGroup --value {name[1]}.service").strip()
