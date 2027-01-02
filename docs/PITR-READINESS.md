@@ -1,3 +1,6 @@
+---
+kind: receipt
+---
 # PITR on engenho — the readiness ledger
 
 **Measured 2026-09-14 at `b08927a`.** This answers one question: can a

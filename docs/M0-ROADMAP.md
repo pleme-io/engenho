@@ -1,3 +1,6 @@
+---
+kind: decision
+---
 # M0 — generation pipeline + kubectl-conformant single-node
 
 > This doc owns the *step-by-step path-down* for milestone M0

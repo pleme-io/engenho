@@ -1,3 +1,9 @@
+---
+kind: reference
+watches: spec/engenho-control.openapi.yaml, engenho-control-server/src/, engenho-mcp/src/control.rs, engenho-runtime/src/child.rs
+checked: 2027-01-02
+seal: 59a9677d1fe7
+---
 # engenho control plane — managing a running engenho without the Kubernetes API
 
 The `engenho` binary talks to a running engenho, locally and from another
@@ -322,13 +328,12 @@ dependency on anything boot creates, and it authorizes clients by
 **SPKI-SHA256 pin** (the `authorized_keys` model), each pin carrying a tier
 declared on the server. Clients pin the server the same way.
 
-Why not the cluster CA, measured in this repository:
+Why not the cluster CA:
 
-* Cluster-CA leaves are pinned to a fixed 2020–2100 window —
-  `engenho-apiserver/src/pki.rs` `set_validity` ignores `_days` on purpose,
-  for byte-deterministic certs — with seed-derived keys and fixed serials. A
-  control credential issued from it could never expire or be revoked short
-  of re-seeding the whole cluster.
+* A control credential from it could not be taken back on its own. A leaf ends
+  by its lease (`engenho-apiserver/src/pki_rotation.rs`), and before that only a
+  new seed for the whole cluster ends it. (When this was decided, leaves ran from
+  2020 to 2100.)
 * The apiserver accepts **any** leaf that chains to that CA as a Kubernetes
   identity (`client_verifier` with `allow_unauthenticated`,
   `server/tls_acceptor.rs`). A control cert from the same CA would double as

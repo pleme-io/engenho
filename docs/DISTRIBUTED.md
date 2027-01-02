@@ -1,3 +1,6 @@
+---
+kind: decision
+---
 # engenho — distributed substrate design
 
 > **Codename: `revoada`** (Portuguese: *the murmuration of starlings* —

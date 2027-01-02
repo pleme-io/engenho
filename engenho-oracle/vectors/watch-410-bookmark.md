@@ -1,3 +1,6 @@
+---
+kind: receipt
+---
 # Watch cache: 410, too-large RV, bookmarks and slow watchers
 
 Upstream versions: kubernetes `v1.34.0` (`staging/src/k8s.io/apiserver/pkg/storage/cacher/*`, plus `storage/errors.go`, `endpoints/handlers/{watch,get}.go`, `features/kube_features.go`, apimachinery `errors.go` and `validation.go`, client-go `reflector.go`) and kube-rs `4.2.0` (`kube-runtime/src/watcher.rs`, `kube-core/src/params.rs`). Every file was fetched raw from GitHub at the tag. The fixture file is `watch-410-bookmark.json`, with 82 cases: 45 asserted by an upstream test and 37 read directly off the code. Each case carries an `evidence` field saying which.

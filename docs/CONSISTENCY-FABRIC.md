@@ -1,3 +1,6 @@
+---
+kind: decision
+---
 # engenho — eventually-consistent data fabric
 
 > **Codename: `correnteza`** (Portuguese: *current/flow*) — the

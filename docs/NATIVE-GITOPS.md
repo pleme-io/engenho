@@ -1,3 +1,12 @@
+---
+kind: reference
+watches:
+  - engenho-runtime/src/flux.rs
+  - engenho-gitops/src/
+  - engenho-gitops/crds/flux-v2.8.8.yaml
+checked: 2026-12-14
+seal: ca6ae73501e3
+---
 # Native GitOps — engenho serves and reconciles the Flux API, in the binary
 
 > **Operator decision, 2026-12-15.** engenho mimics FluxCD and its **full API**

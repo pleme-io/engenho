@@ -1,3 +1,6 @@
+---
+kind: decision
+---
 # engenho — resilience by formation
 
 > **Set aside 2026-12-27:** how many engenhos vote is `seats` in

@@ -1,3 +1,7 @@
+---
+kind: decision
+standing: historical
+---
 # engenho — many faces, one substrate
 
 > **The user's directive (verbatim):**

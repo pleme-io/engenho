@@ -1,3 +1,6 @@
+---
+kind: receipt
+---
 # GC owner resolution: upstream oracle notes
 
 Sources: kubernetes/kubernetes@v1.34.0 (`pkg/controller/garbagecollector/*`, its unit tests, `test/integration/garbagecollector`, `cmd/kube-controller-manager/app/core.go`, client-go `restmapper/discovery.go`, apimachinery `api/meta`, `runtime/schema` and `api/validation/objectmeta.go`), plus kube-rs/kube@4.2.0 `kube-runtime/src/reflector/object_ref.rs`. The fixtures are in `gc-owner-resolution.json` (64 cases, 20 with a `naive_trap`).

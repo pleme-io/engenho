@@ -195,7 +195,7 @@ them for the two binaries in each GitHub Release (`cargo build
 test.yml's `ci-contract-tests`). It also fails on a step that raises
 `PROPTEST_CASES` without the stress profile, and on a
 `CARGO_PROFILE_RELEASE_*` / `CARGO_PROFILE_STRESS_*` env or a
-`.cargo/config` `[profile]` that would override either from outside
+`.cargo/config.toml` `[profile]` that would override either from outside
 `Cargo.toml`. Under nextest, `--profile` names a nextest profile; the
 cargo profile is `--cargo-profile`.
 

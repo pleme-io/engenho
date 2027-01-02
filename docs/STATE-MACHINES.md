@@ -1,3 +1,9 @@
+---
+kind: reference
+watches: engenho-substrate/src/maquina.rs, engenho-revoada/src/topology.rs, engenho-runtime/src/lifecycle/, engenho-scheduler/src/scheduler.rs
+checked: 2027-01-02
+seal: a21f130382d9
+---
 # engenho — the state-machine catalog
 
 > Every finite-state machine in the engenho runtime, in one place:
@@ -34,10 +40,10 @@
 | ① | Cluster lifecycle (kikai) | lifecycle backend | `kikai/src/state.rs` | ✅ exhaustively tested |
 | ② | Node membership (phi-accrual) | revoada A | `engenho-revoada/src/membership/` | ✅ shipped |
 | ③ | Topology / formation node-state | revoada policy | `engenho-revoada/src/topology.rs::TopologyReactor` · `engenho-revoada/src/policy/formation.rs::FormationPolicy` | 🟡 typed; transitions unguarded; in no binary |
-| ④ | Raft consensus (per group) | revoada B / store | `engenho-revoada/src/consensus/`, `engenho-store/` | ✅ openraft (in-process transport) |
-| ⑤ | Store write path | store | `engenho-store/src/{mesh,state,watch}.rs` | ✅ in-memory; disk pending C4 |
+| ④ | Raft consensus (per group) | revoada B / store | `engenho-revoada/src/consensus/`, `engenho-store/` | ✅ openraft; the store over QUIC, revoada in process |
+| ⑤ | Store write path | store | `engenho-store/src/{mesh,state,watch}.rs` | ✅ in memory or on disk (`engenho-store/src/fjall_store.rs`) |
 | ⑥ | Derivation / materialization | substrate | `engenho-substrate/src/quorum.rs::QuorumTracker` · `engenho-substrate/src/{receipt,derivation,shape,ledger,roca}.rs` | 🟡 quorum fold only; no lifecycle FSM; no running path drives it |
-| ⑦ | Pod lifecycle (kubelet) | control | `engenho-kubelet/src/kubelet.rs` | 🟡 start path; stop/probes pending |
+| ⑦ | Pod lifecycle (kubelet) | control | `engenho-kubelet/src/lifecycle.rs` · `engenho-kubelet/src/kubelet.rs` | ✅ pure fold, proptested; the tick carries it out |
 | ⑧ | Scheduler placement | control | `engenho-scheduler/src/scheduler.rs` | ✅ |
 | ⑨ | Controller reconcile | control | `engenho-controllers/src/controller.rs` | ✅ generic trait + core set |
 | ⑩ | Fonte convergence (7-beat) | source-of-truth | `engenho-fonte/src/lib.rs` | 🔴 mock-universe; real M1.x |
@@ -49,7 +55,7 @@
 
 ## ① Cluster lifecycle — kikai (`kikai/src/state.rs`)
 
-The exemplar. 14 states, 17 events, **29 valid transitions**, every
+The exemplar. 15 states, 17 events, **29 valid transitions**, every
 `(state,event)` pair deterministic, every state reachable from
 `Uninitialized`, no self-loops except the two monitoring ones — all
 proven by proptest.
@@ -165,8 +171,10 @@ Two independent openraft groups in one mesh: **Revoada** (commands =
 **States:** `Follower → Candidate → Leader` (+ step-down on higher term).
 **Triggers:** election timeout (F→C), majority votes (C→L), AppendEntries/
 heartbeat, InstallSnapshot, higher-term observation (→F). `DefaultConfig`:
-heartbeat 250 ms, election timeout 500–1000 ms. Transport is in-process
-today; `engenho-teia::RaftTransport` over NATS subjects swaps in at C3/F2.
+heartbeat 250 ms, election timeout 500–1000 ms. The members of a system speak
+QUIC (`engenho-store/src/quic_network.rs`); a system of one, and the tests, stay
+in the process (`engenho-store/src/network.rs`); NATS is a third road
+(`engenho-store/src/nats_network.rs`). Revoada's group is in process only.
 
 ---
 
@@ -181,9 +189,10 @@ WatchEvent{Added|Modified|Deleted} fan-out (broadcast; JetStream at F3)
 ```
 
 A read of the newest is brought up to the leader's read index on any member; any
-other read is local and carries its age. Idempotent deletes; patch-on-missing errors. Durability:
-in-memory state machine now; `DurableInMemoryStore` + `PersistentLog`
-exist behind the API, wired at C4 (snapshot every 10k entries).
+other read is local and carries its age. Idempotent deletes; patch-on-missing errors.
+Durability: `runtime.durable` opens `engenho-store/src/fjall_store.rs::FjallStore`,
+which keeps the log and the applied state on disk; without it the state machine
+lives in memory. `engenho-store/src/image_cadence.rs` says when the image is written.
 
 ---
 
@@ -268,17 +277,23 @@ Defined ─hash▶ Hashed ─build▶ Built ─nar▶ Realised ─put_realisatio
 
 ---
 
-## ⑦ Pod lifecycle — kubelet (`engenho-kubelet/src/kubelet.rs`)
+## ⑦ Pod lifecycle — kubelet (`engenho-kubelet/src/lifecycle.rs`)
 
-**States:** `Unscheduled → Scheduled → PendingMaterialization →
-Materializing → Running → Terminating → Terminated`, with
-`MaterializationFailed → (retry) PendingMaterialization`. Driven by the
-`ContainerRuntime` trait (`start/status/stop/remove`); fake, podman,
-podman API, native and wasm (`WasmBackend`, `runtimeClassName: wasm`) backends
-today, youki/containerd/cloud-hypervisor planned. On `Running`,
-kubelet patches `status.phase=Running` + `Ready=True` + `podIP`, which
-④/⑨ observe (EndpointsController). **Maturity:** start path implemented;
-`stop`/probes/init-containers/volumes/graceful-termination pending.
+**States** of a container (`engenho-kubelet/src/lifecycle.rs::ContainerState`):
+`Waiting{reason} → Running → Terminated(how)`. A pod's phase is never stored on
+its own: `engenho-kubelet/src/lifecycle.rs::reconcile_pod_phase` works it out from
+what was observed of each container and the pod's `restartPolicy`, and
+`engenho-kubelet/src/lifecycle.rs::reconcile_pod_phase_with_init` does the same
+with init containers and sidecars.
+
+**What is done next** is a second pure answer:
+`engenho-kubelet/src/lifecycle.rs::running_action` for a container that runs,
+`engenho-kubelet/src/lifecycle.rs::down_action` for one that ended (start it again,
+wait, or leave it). The tick in `engenho-kubelet/src/kubelet.rs` carries it out:
+volumes, init containers, probes, the `preStop` hook, the grace, then the stop.
+
+It drives the `ContainerRuntime` trait (`start/status/stop/remove`). Backends: CRI
+(containerd, CRI-O), podman and its API, native, wasm (`runtimeClassName: wasm`), fake.
 
 ---
 
@@ -302,10 +317,8 @@ skipped, note}`. **Runner states:** `Idle → Ticking → {Succeeded |
 TransientErr → Backoff → Idle | Failed → (operator)}`. **Per-resource
 within a tick:** `Discovered → Filter → {Skip | Decide → Act(propose) →
 Changed | AlreadyDone}`. Per-controller intervals so a slow controller
-never blocks a fast one. The 18 controllers (deployment, replicaset,
-endpoints, hpa, ingress, job, dns, network_policy, gc, admission,
-attestation, crd, owner, event_driven, + drv-build) each instantiate
-this loop.
+never blocks a fast one. The controllers a daemon runs are the rows of
+`engenho-runtime/src/child.rs::Driver`, each with its switch and its way to start again.
 
 ---
 
@@ -339,7 +352,7 @@ the `Universe` it resolved for each slot at startup (T5.5).
 **States:** `Stopped → Running → Stopped` (`start` / `shutdown` /
 `is_running`). Resource verbs (`apply/get/list/delete_resource`) default
 to `Unsupported` until an impl provides them. In-tree: `PureRaftFace`,
-`KubernetesFace`; planned: `NomadFace`, systemd, bare-metal supervisor.
+`KubernetesFace`, `NomadFace`, `SystemdFace`, `BareMetalSupervisorFace`.
 Snapshot/restore for hot-swap (`FaceSnapshot`).
 
 ---

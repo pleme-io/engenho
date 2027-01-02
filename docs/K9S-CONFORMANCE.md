@@ -1,3 +1,10 @@
+---
+kind: reference
+watches:
+  - engenho-apiserver/tests/k9s_conformance/matrix.rs
+checked: 2026-10-13
+seal: 189361dac0d0
+---
 # k9s conformance
 
 "Every k9s action works on engenho" is a test, not a claim:

@@ -1,3 +1,7 @@
+---
+kind: receipt
+standing: historical
+---
 # engenho-local fast bring-up — root-cause + substrate fix
 
 ## The 50-minute cold bring-up (2026-05-23)

@@ -1,3 +1,6 @@
+---
+kind: decision
+---
 # engenho: improvement plan (revision 2)
 
 *HEAD `5d7b38e` (v0.53.118), 2026-09-19. This revision keeps the plan's structure and adds the results of two independent critiques:*

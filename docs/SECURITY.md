@@ -1,3 +1,9 @@
+---
+kind: reference
+watches: engenho-kubelet/blue/kakoi/kakoi.b, engenho-kubelet/blue/trust/trust.b, engenho-kubelet/src/kakoi.rs, engenho-apiserver/src/pki_rotation.rs, docs/NETWORK.md#settings
+checked: 2027-01-02
+seal: 4ed9b436f65b
+---
 # Security by default
 
 A native pod is secure by what it does not say. The policy is blue: `engenho-kubelet/blue/kakoi/kakoi.b`, loaded under an empty posture. Rust states the facts and applies the verdict (`engenho-kubelet/src/kakoi.rs`). This file says what holds today.
@@ -35,7 +41,7 @@ A pod may carry blue's `access` value as the annotation `kakoi.pleme.io/access`.
 
 ## A pod that asks for its network to be enforced
 
-A node holds no `NetworkPolicy` yet: it says so in an event and runs the pod. A pod that must not run without it carries `kakoi.pleme.io/network: enforce`, and starts only where its network is enforced, in every mode of the node.
+A node puts `NetworkPolicy` into its kernel where `networking.policy` is `enforce` ([NETWORK.md](NETWORK.md)). By default it only works the rules out: it says so in an event and runs the pod. A pod that must not run without them carries `kakoi.pleme.io/network: enforce`, and starts only where its network is enforced, in every mode of the node.
 
 | The pod | It starts |
 |---|---|
@@ -60,7 +66,7 @@ A `runAsUser` at pod level now reaches its containers, as Kubernetes specifies. 
 | `hostPID`, `hostIPC`, `seccompProfile: Unconfined`, a `hostPath` of type `CharDevice` or `BlockDevice` | refused, by name | honoured: it keeps no enclosure |
 | `seccompProfile: Localhost` or an unknown type, `securityContext.sysctls`, `volumeDevices` | refused: this node has no way to apply them | refused too |
 | `seccompProfile: RuntimeDefault` | satisfied: the enclosure's filter is what it gets | runs, with a warning that no filter applies |
-| `hostNetwork: true` | runs. It changes nothing today, since every pod with the network effect already shares the host. With an access that lacks `network` it is refused as a contradiction | runs |
+| `hostNetwork: true` | runs with the host's network. By default every pod with the network effect has that; with `networking.native_pods: own` only this one does. With an access that lacks `network` it is refused as a contradiction | runs |
 | `runAsUser` from 1000 up | **kept as declared.** A pod's own declaration is honoured, since a volume's owner may rest on it. Two pods that name one uid share that identity: each can read the other's files and see its processes. Landlock stops signals between them, and the filter stops `ptrace` | kept |
 | `runAsUser` from 1 to 999 | kept, with a warning that it shares that account with any host service running as it | kept |
 | `runAsUser` or `runAsGroup` in `runtime.native_accounts` (100000 to 165535) | refused, unless it is its own namespace's account, since the range belongs to the namespaces that hash to it | kept |
@@ -234,7 +240,7 @@ Under `runtime.native_workloads: outlive` a process enters its enclosure once, w
 
 ## What this does not do yet
 
-- **The network is not yet per pod.** A pod with the network effect, which is every pod with no access value, shares the host's network, so it can reach whatever listens on loopback. Each surface engenho itself listens on is gated above; a workload's own listener must authenticate.
+- **By default a native pod has no network of its own.** `networking.native_pods: own` gives it one. Without that, a pod with the network effect, which is every pod with no access value, shares the host's network, so it can reach whatever listens on loopback. Each surface engenho itself listens on is gated above; a workload's own listener must authenticate.
 - **Pathname sockets on a kernel below Landlock ABI 9 (7.1).** plo runs 6.12.93, ABI 6, so a host socket the pod's account may open stays reachable unless its directory is hidden. `kakoi::hidden_paths` hides engenho's, tailscale's, systemd's, udev's, dhcpcd's, dbus's and the nix daemon's; `/run/nscd` stays. On ABI 9 the domain reaches only sockets under its volumes and scratch. That half is built and has no kernel to run on yet.
 - **A kernel below Landlock ABI 6** leaves abstract sockets and signals unscoped, and one with no Landlock leaves every file rule unheld. Each is a `ConfinementNotEnforced` event naming what is missing, never a refused pod.
 - **A pod with no access** may run what it wrote to a volume or its scratch, since a chart's ConfigMap script and an init container's copied tool are real workloads. An access value closes that.
@@ -249,10 +255,10 @@ Read 2026-11-04 from engenho's source, against Kubernetes Pod Security Standards
 
 | # | Root | Where it lands |
 |---|---|---|
-| 2 | The fleet default in `nix/modules/pleme/nixos/engenho-node.nix` is `audit`, not `enforce` | each node brought across, then the default raised |
-| 4 | A pod with the network effect still shares the host's network: `hostNetwork` is true in effect, which fails even the Baseline standard, and `NetworkPolicy` is computed and never installed | a per-pod netns with nftables default deny, from `egress` and `listen` |
+| 2 | Our own machines run with `audit`, not `enforce` | each node brought across, then the default raised |
+| 4 | ✅ built, off by default (read 2027-01-02): a network per pod (`networking.native_pods: own`) and its policies in the kernel (`networking.policy: enforce`). By default `hostNetwork` is still true in effect, which fails even the Baseline standard | each node brought across, then the defaults raised |
 | 10 | An OCI image a pod names is not verified; `TameshiAttestationWebhook` has no caller and no registry producer | a registry verifier behind `SignatureVerifier` |
-| 11 | The CA runs to 2100, and a client leaf copied before rotation stays valid with nothing to revoke it | CA rollover and a revocation list |
+| 11 | The CA runs to 2100, and a client leaf copied before rotation stays valid with nothing to revoke it, but for the certificate of a machine that left ([JOINING.md](JOINING.md)) | CA rollover and a revocation list |
 
 Policy still written in Rust that belongs in blue: the hostPath permit, mount classification, always-allowed API paths and RBAC, audit levels, token clamping, image reference extraction, webhook matching, NetworkPolicy translation and control tiers. A second standard bidama already loads in an embedded program; a second private package needs `EmbeddedOver`, which the pinned `blue-lang-host` 0.0.125 lacks. `shisei`, `bougyo`, `kyohi` and `kousei` hold shapes to reuse.
 

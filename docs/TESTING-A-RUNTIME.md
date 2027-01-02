@@ -1,3 +1,9 @@
+---
+kind: howto
+watches: tools/cri.b, engenho-config/src/runtime.rs
+checked: 2027-01-02
+seal: c154455c883a
+---
 # Testing a container runtime
 
 engenho drives containerd and CRI-O through its CRI backend. Each layer below proves a different part, and one command runs each.

@@ -1,3 +1,6 @@
+---
+kind: decision
+---
 # engenho — the strategy (one truth, many faces, attested bits)
 
 > The decision frame that every engenho action obeys. Where

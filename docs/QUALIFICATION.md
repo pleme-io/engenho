@@ -1,3 +1,7 @@
+---
+kind: explanation
+checked: 2026-09-29
+---
 # engenho as a qualification substrate
 
 A local engenho cluster is where manifests bound for an upstream Kubernetes

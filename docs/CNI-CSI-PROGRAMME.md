@@ -1,3 +1,6 @@
+---
+kind: decision
+---
 # CNI + CSI — the plugin-contract programme
 
 **Status: both contracts are implemented (2026-08-30).** Volumes are attached

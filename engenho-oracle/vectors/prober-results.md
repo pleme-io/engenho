@@ -1,3 +1,6 @@
+---
+kind: receipt
+---
 # Kubelet prober result handling: upstream oracle notes (kubernetes v1.34.0)
 
 Every file listed below was downloaded from `raw.githubusercontent.com/kubernetes/kubernetes/v1.34.0/...` and read in full. The oracle is `prober-results.json`, with 93 cases. kube-rs was not used as a source because this behaviour lives in the kubelet, not in an API client.

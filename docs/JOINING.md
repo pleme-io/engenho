@@ -1,3 +1,9 @@
+---
+kind: howto
+watches: engenho-runtime/src/tie.rs, engenho-runtime/tests/who_a_system_is.rs, engenho-runtime/tests/a_store_comes_back.rs, engenho-store/tests/copies.rs, engenho-store/tests/history_on_disk.rs
+checked: 2027-01-02
+seal: 9b9bd7812573
+---
 # How a machine is let into a system, and leaves it
 
 A machine joins with one claim. It never holds the system's private key. It
@@ -315,6 +321,10 @@ writes go on, and puts it outside the system.
 | --- | --- |
 | `store.keys` | ❌ the machine does not start: a Secret is sealed in the copy too |
 | `pki` | ⚠️ it makes a new CA and new token keys: each client needs a new kubeconfig |
+
+`runtime.store_keys_sealed_to` keeps both beside the copies, sealed to the holders you
+name. Then you keep one key, and give its file to the new machine for that one start:
+[RECOVERABLE-STATE.md](RECOVERABLE-STATE.md) § A machine is gone. Nobody is named by default.
 
 | A machine with no store starts | |
 | --- | --- |
