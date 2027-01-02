@@ -120,6 +120,16 @@ impl KubeletBackendKind {
 #[allow(missing_docs)]
 pub const RESERVED_RUNTIME_CLASSES: &[&str] = &["wasm"];
 
+/// One who may open what is sealed to them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyHolder {
+    /// What they are called, for whoever looks for them.
+    pub who: String,
+    /// Their `age` recipient, which is no secret.
+    pub recipient: String,
+}
+
 #[allow(missing_docs)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -958,7 +968,8 @@ pub struct RuntimeConfig {
     /// A directory outside this machine, or on another disk, that copies of the
     /// store go to. Unset, the default: none is taken. It must be there:
     /// engenho does not make it, since a disk that is not mounted looks the
-    /// same. A Secret stays sealed in a copy, so keep `store.keys` too.
+    /// same. A Secret stays sealed in a copy: say in `store_keys_sealed_to` who
+    /// may open this machine's keys, or keep `store.keys` by hand.
     #[serde(default)]
     pub store_copies_to: Option<PathBuf>,
     /// How often a copy is taken: what is written between the newest one and a
@@ -975,6 +986,14 @@ pub struct RuntimeConfig {
     /// on from the newest copy instead.
     #[serde(default = "store_comes_back")]
     pub store_comes_back: bool,
+    /// Who may open this machine's keys. With one or more, the keys a copy needs lie beside the
+    /// copies, sealed to these. None, the default: they stay here alone.
+    #[serde(default)]
+    pub store_keys_sealed_to: Vec<KeyHolder>,
+    /// The file with an `age` key that opens them, for a machine that holds
+    /// nothing and goes on from a copy.
+    #[serde(default)]
+    pub store_keys_opened_with: Option<PathBuf>,
     /// With less than this many MiB free on the store's disk, engenho says so
     /// in its log. Zero: it does not.
     #[serde(default = "store_warn_free_mib")]
@@ -1316,6 +1335,8 @@ impl TieredConfig for RuntimeConfig {
             store_copies_kept: store_copies_kept(),
             store_copy_piece_mib: store_copy_piece_mib(),
             store_comes_back: store_comes_back(),
+            store_keys_sealed_to: Vec::new(),
+            store_keys_opened_with: None,
             store_warn_free_mib: store_warn_free_mib(),
             light_room: light_room(),
             kept_classes: Vec::new(),
@@ -1440,6 +1461,8 @@ impl TieredConfig for RuntimeConfig {
             store_copies_kept: store_copies_kept(),
             store_copy_piece_mib: store_copy_piece_mib(),
             store_comes_back: store_comes_back(),
+            store_keys_sealed_to: Vec::new(),
+            store_keys_opened_with: None,
             store_warn_free_mib: store_warn_free_mib(),
             light_room: light_room(),
             kept_classes: Vec::new(),
@@ -1564,6 +1587,10 @@ impl TieredConfig for RuntimeConfig {
             store_copies_kept: self.store_copies_kept,
             store_copy_piece_mib: self.store_copy_piece_mib,
             store_comes_back: self.store_comes_back,
+            store_keys_sealed_to: self.store_keys_sealed_to.clone(),
+            store_keys_opened_with: self
+                .store_keys_opened_with
+                .or_else(|| base.store_keys_opened_with.clone()),
             store_warn_free_mib: self.store_warn_free_mib,
             light_room: self.light_room,
             kept_classes: self.kept_classes.clone(),
@@ -1960,6 +1987,8 @@ mod tests {
             store_copies_kept: store_copies_kept(),
             store_copy_piece_mib: store_copy_piece_mib(),
             store_comes_back: store_comes_back(),
+            store_keys_sealed_to: Vec::new(),
+            store_keys_opened_with: None,
             store_warn_free_mib: store_warn_free_mib(),
             light_room: light_room(),
             kept_classes: Vec::new(),

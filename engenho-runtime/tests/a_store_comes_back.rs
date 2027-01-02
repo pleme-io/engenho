@@ -97,3 +97,106 @@ async fn a_store_comes_back_from_its_copy_outside_the_system() {
         rt.shutdown().await.unwrap();
     }
 }
+
+/// An `age` key and the recipient that seals to it.
+fn holder(at: &Path, name: &str) -> (std::path::PathBuf, String) {
+    use age::secrecy::ExposeSecret as _;
+    let key = age::x25519::Identity::generate();
+    let file = at.join(name);
+    std::fs::write(&file, key.to_string().expose_secret()).unwrap();
+    (file, key.to_public().to_string())
+}
+
+/// What is declared, as it is checked out of git.
+fn declare(git: &Path, name: &str) {
+    std::fs::create_dir_all(git).unwrap();
+    let object = json!({
+        "apiVersion": "v1", "kind": "ConfigMap",
+        "metadata": {"name": name, "namespace": "default"},
+        "data": {"k": "from git"},
+    });
+    std::fs::write(git.join([name, ".yaml"].concat()), object.to_string()).unwrap();
+}
+
+async fn until_held(store: &Arc<StoreMesh>, name: &str) {
+    tokio::time::timeout(BOUND, async {
+        while held(store, "ConfigMap", name).await != Some("from git".into()) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("what git declares");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_system_is_made_again_from_git_and_one_sealed_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (first, second) = (tmp.path().join("first"), tmp.path().join("second"));
+    let (far, git) = (tmp.path().join("far"), tmp.path().join("git"));
+    std::fs::create_dir(&far).unwrap();
+    declare(&git, "declared");
+    let (ours, recipient) = holder(tmp.path(), "ours");
+    let (strangers, _) = holder(tmp.path(), "strangers");
+    let config = |data_dir: &Path, with: Option<&Path>| {
+        let mut cfg = config(data_dir, &far);
+        cfg.runtime.tls.enabled = true;
+        cfg.runtime.node_manifests_dir = git.clone();
+        cfg.runtime.store_keys_sealed_to = vec![engenho_config::KeyHolder {
+            who: "ana".into(),
+            recipient: recipient.clone(),
+        }];
+        cfg.runtime.store_keys_opened_with = with.map(Path::to_path_buf);
+        cfg
+    };
+
+    let rt = Runtime::start(config(&first, None)).await.unwrap();
+    let store = rt.store();
+    until_held(&store, "declared").await;
+    let wrote = write(&store, "Secret", "door", "dg==").await;
+    let place = Directory(far.clone());
+    tokio::time::timeout(BOUND, async {
+        while copies(&place)
+            .await
+            .unwrap()
+            .last()
+            .is_none_or(|copy| copy.holds.revision < wrote)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("a copy that holds what was written");
+    let uid = store.get(&key("Secret", "door")).await.unwrap()["metadata"]["uid"].clone();
+    let access = |data_dir: &Path| {
+        ["ca.crt", "ca.key", "admin.token", "sa.key"]
+            .map(|file| std::fs::read(data_dir.join("pki").join(file)).unwrap())
+    };
+    let had = access(&first);
+    drop(store);
+    rt.shutdown().await.unwrap();
+    std::fs::remove_dir_all(&first).unwrap();
+    declare(&git, "declared-later");
+
+    for with in [None, Some(strangers.as_path())] {
+        let refused = Runtime::start(config(&second, with)).await;
+        assert!(
+            matches!(refused, Err(RuntimeError::StoreCopy(_))),
+            "{with:?}"
+        );
+        assert!(!second.join("store").exists(), "it began a system anyway");
+        assert!(!second.join("pki").exists(), "it made keys of its own");
+    }
+
+    let rt = Runtime::start(config(&second, Some(&ours))).await.unwrap();
+    let store = rt.store();
+    assert_eq!(held(&store, "Secret", "door").await.unwrap(), "dg==");
+    assert_eq!(
+        store.get(&key("Secret", "door")).await.unwrap()["metadata"]["uid"],
+        uid
+    );
+    until_held(&store, "declared").await;
+    until_held(&store, "declared-later").await;
+    assert!(access(&second) == had, "who had access before has it still");
+    drop(store);
+    rt.shutdown().await.unwrap();
+}

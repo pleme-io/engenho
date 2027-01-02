@@ -328,6 +328,8 @@ fn build() -> Vec<LeafSpec> {
         store_copies_kept => restart,
         store_copy_piece_mib => restart,
         store_comes_back => restart,
+        store_keys_sealed_to => restart,
+        store_keys_opened_with => restart,
         store_warn_free_mib => restart,
         light_room => restart,
         kept_classes => restart,
@@ -463,6 +465,10 @@ mod tests {
             backend: crate::KubeletBackendKind::PodmanApi,
             endpoint: None,
             handler: None,
+        }];
+        config.runtime.store_keys_sealed_to = vec![crate::KeyHolder {
+            who: "ana".into(),
+            recipient: "age1".into(),
         }];
         let tls = &mut config.runtime.tls;
         tls.ca_cert_path = Some(PathBuf::from("/ca.crt"));

@@ -604,7 +604,8 @@ in
         A directory outside this machine, or on another disk, that copies of
         the store go to. Unset: none is taken. It must be there: engenho does
         not make it, since a disk that is not mounted looks the same. A Secret
-        stays sealed in a copy, so keep `store.keys` too.
+        stays sealed in a copy: name in `storeKeysSealedTo` who may open this
+        machine's keys, or keep `store.keys` by hand.
       '';
 
       storeCopyEverySeconds = optional types.ints.unsigned
@@ -619,6 +620,20 @@ in
       storeComesBack = optional types.bool ''
         Whether a machine that holds no store and would begin a new system goes
         on from the newest copy instead. Unset: engenho's default, true.
+      '';
+
+      storeKeysSealedTo = optional (types.attrsOf types.str) ''
+        Who may open this machine's keys: a name, and that one's `age`
+        recipient (`age1...`, which is no secret). The keys a copy needs then
+        lie beside the copies, sealed to these, and the names beside them in
+        clear. Unset: the keys stay on this machine alone, and with it goes
+        what a copy keeps sealed.
+      '';
+
+      storeKeysOpenedWith = optional types.str ''
+        The file with the `age` key that opens them, for a machine that holds
+        nothing and goes on from a copy. Give it for that one start, from
+        wherever its holder keeps it.
       '';
 
       storeWarnFreeMib = optional types.ints.unsigned ''
@@ -1127,6 +1142,11 @@ in
         store_copies_kept = cfg.runtime.storeCopiesKept;
         store_copy_piece_mib = cfg.runtime.storeCopyPieceMib;
         store_comes_back = cfg.runtime.storeComesBack;
+        store_keys_sealed_to =
+          if cfg.runtime.storeKeysSealedTo == null
+          then null
+          else lib.mapAttrsToList (who: recipient: { inherit who recipient; }) cfg.runtime.storeKeysSealedTo;
+        store_keys_opened_with = cfg.runtime.storeKeysOpenedWith;
         store_warn_free_mib = cfg.runtime.storeWarnFreeMib;
         light_room = cfg.runtime.lightRoom;
         kept_classes = cfg.runtime.keptClasses;

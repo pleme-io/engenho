@@ -173,6 +173,11 @@ def promises()
       ],
       [
         :truth,
+        "a system is made again from git and one sealed key",
+        "Git gives what was declared, a copy gives the rest, and the key of one holder opens both. Who holds it stands beside the copies. A machine that lacks the key begins no other system."
+      ],
+      [
+        :truth,
         "every catalog kind has a class",
         "Every stored kind says how it comes back after a loss."
       ],

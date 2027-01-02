@@ -617,7 +617,7 @@ def rungs()
     },
     {
       name: :inception,
-      owes: 2,
+      owes: 1,
       gives: "a system starts from nothing, and a second is introduced to it"
     },
     {
@@ -723,12 +723,6 @@ def owed()
         :inception,
         "what binds systems is carried and needs no network to start",
         "The bus comes by hash, its charts already rendered, since engenho has no Helm engine of its own yet.",
-        []
-      ],
-      [
-        :inception,
-        "a system is made again from git and one sealed key",
-        "Git gives what was declared, the copy gives the rest, and the key opens both. Who holds the key is written down.",
         []
       ],
       [
