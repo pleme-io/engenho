@@ -621,6 +621,10 @@ impl NodeManifestsController {
                 .await
             {
                 Ok(items) => items,
+                Err(status) if status.is_server_error() => {
+                    warn!(kind = handler.kind(), %status, "node-manifests: what was declared of this kind could not be read; nothing of it is pruned");
+                    continue;
+                }
                 Err(status) => {
                     // A kind that cannot be listed (create-only, a virtual kind)
                     // has nothing to prune; nothing of it is deleted.

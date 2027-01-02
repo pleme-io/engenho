@@ -1,8 +1,10 @@
 use std::fmt;
+use std::future::poll_fn;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, HttpBody as _};
 use axum::http::{Method, Request, StatusCode, header};
 use engenho_apiserver::{PkiFile, ResourceHandler, RouterState};
 use engenho_gitops::{Claim, Reconciler, owner::OWNER_LABEL};
@@ -98,6 +100,23 @@ impl Payload {
     }
 }
 
+/// A whole body. Each piece is let go of before the next is asked for: a large
+/// list gives the next one only then, so a reader that keeps them all waits for
+/// itself.
+async fn whole(mut body: Body, most: usize) -> Result<Vec<u8>, String> {
+    let mut all = Vec::new();
+    while let Some(piece) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let Ok(piece) = piece.map_err(|why| why.to_string())?.into_data() else {
+            continue;
+        };
+        if all.len() + piece.len() > most {
+            return Err(["the answer is longer than ", &most.to_string(), " bytes"].concat());
+        }
+        all.extend_from_slice(&piece);
+    }
+    Ok(all)
+}
+
 pub(crate) fn message_of(answer: &Value) -> String {
     answer
         .get("message")
@@ -183,9 +202,10 @@ impl Applier {
             Err(never) => match never {},
         };
         let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), RESPONSE_LIMIT)
-            .await
-            .unwrap_or_default();
+        let bytes = match whole(response.into_body(), RESPONSE_LIMIT).await {
+            Ok(bytes) => bytes,
+            Err(why) => return (StatusCode::INTERNAL_SERVER_ERROR, Value::String(why)),
+        };
         (
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
@@ -277,11 +297,10 @@ impl Applier {
         if !status.is_success() {
             return Err(status);
         }
-        Ok(answer
-            .get("items")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default())
+        match answer.get("items") {
+            Some(Value::Array(items)) => Ok(items.clone()),
+            _ => Err(StatusCode::INTERNAL_SERVER_ERROR),
+        }
     }
 
     pub(crate) async fn patch_status(
@@ -426,6 +445,79 @@ pub(crate) mod harness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_large_list_is_read_whole_and_at_once() {
+        const TOKEN: &str = "apply-router-test-admin-token";
+        let (_store, state, dir) = harness::router("a-large-list", TOKEN).await;
+        let applier = Applier::new(dir.path(), state);
+        let maps = applier.handler("v1", "ConfigMap").unwrap();
+        let names: Vec<String> = (0..8)
+            .map(|n| ["large-", &n.to_string()].concat())
+            .collect();
+        for name in &names {
+            let mut body = json!({
+                "apiVersion": "v1", "kind": "ConfigMap",
+                "metadata": { "name": name, "namespace": "default" },
+                "data": { "text": "x".repeat(100 * 1024) }
+            });
+            stamp_owner(&mut body, Reconciler::Nix, &[]);
+            let (status, said) = applier
+                .apply(
+                    TOKEN,
+                    Reconciler::Nix,
+                    maps.as_ref(),
+                    Some("default"),
+                    name,
+                    &body,
+                )
+                .await;
+            assert!(status.is_success(), "{said}");
+        }
+        for _ in 0..2 {
+            let asked = applier.list(TOKEN, maps.as_ref(), Query::Owned(Reconciler::Nix));
+            let items = tokio::time::timeout(std::time::Duration::from_secs(20), asked)
+                .await
+                .expect("the list waits for its own reader")
+                .unwrap();
+            let found: Vec<&str> = items
+                .iter()
+                .filter_map(|item| item["metadata"]["name"].as_str())
+                .collect();
+            assert_eq!(found, names);
+        }
+    }
+
+    /// A body that ends with an error after its first piece.
+    struct Breaks {
+        began: bool,
+    }
+
+    impl hyper::body::Body for Breaks {
+        type Data = hyper::body::Bytes;
+        type Error = std::io::Error;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+            let piece = if self.began {
+                Err(std::io::Error::other("gone"))
+            } else {
+                Ok(hyper::body::Frame::data(Self::Data::from_static(b"{")))
+            };
+            self.began = true;
+            std::task::Poll::Ready(Some(piece))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_that_breaks_or_is_too_long_is_an_error_and_never_an_empty_one() {
+        let said = whole(Body::new(Breaks { began: false }), 64).await;
+        assert!(said.is_err_and(|why| why.contains("gone")));
+        assert!(whole(Body::from("12345"), 4).await.is_err());
+        assert_eq!(whole(Body::from("1234"), 4).await.unwrap(), b"1234");
+    }
 
     #[test]
     fn paths_and_queries_render_once() {
