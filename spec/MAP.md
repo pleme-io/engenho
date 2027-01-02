@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 144 | 104 | 4 | 2 |
+| 145 | 103 | 4 | 2 |
 
 ```mermaid
 flowchart LR
@@ -35,7 +35,7 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 |---|---|---|---|---|---|
 | ⚪ | raise | 0 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
 | ⚪ | close | 0 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
-| ⚪ | bus | 24 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
+| ⚪ | bus | 23 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
 | ⚪ | split | 5 | one system writes faster than one log allows | engenhos in virtual machines | writes rise with the voters, and a control plane we did not write runs on it |
 | ⚪ | span | 29 | many systems answer as one, and change shape while they serve | many systems in virtual machines | a namespace moves, a system splits and two become one, and no change is lost |
 | ⚪ | airgap | 5 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
@@ -647,7 +647,7 @@ flowchart TD
   keep["keep · 2<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 2<br/>a system starts from nothing, and a second is introduced to it"]
-  bind["bind · 23<br/>systems hear each other over packaged NATS, Vector and change capture"]
+  bind["bind · 22<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
@@ -693,7 +693,6 @@ flowchart TD
 
 ### bind: systems hear each other over packaged NATS, Vector and change capture
 
-- ⚪ **the bus hears engenho only through its api**. A packaged pod watches and writes as any client does, with its own account. No bus code enters the binary.
 - ⚪ **a neighbour is read as anything in kubernetes is watched**. All of it, each change, and a mark now and then: no words of our own on the bus.
 - ⚪ **a slow bus never slows a write**. The bus reads behind the store and is never waited for.
 - ⚪ **a change is told again until the bus has stored it**. Change capture moves its place only when the bus says stored.
@@ -1201,6 +1200,7 @@ Each is held by a test of the same name.
 | hands | `nix:x86_64-linux=<closure>,aarch64-darwin=<closure>`: a node takes its own, and one that has none is passed over. |
 | hands | A closure that cannot be had is named, never waited for in silence. |
 | whole | What ships is known by name, and drafts stay out of it. |
+| makers | What carries the words of a system to its neighbours is a pod, installed by its chart. Its account may watch neighbours and write what they say, and nothing else; what it writes is believed by its signature alone. Nothing of it is in engenho, which goes on without it. |
 | makers | One declaration raises a namespace with its limits and its programs. Each carries the mark of the environment and is owned by it, and what stood there under the same name is not touched. When the one object goes, all of it goes. |
 | makers | What was declared and what was seen go in as text, and the next steps come out; the program is loaded with nothing it may reach. The same facts give the same steps through a whole life. |
 | makers | It is installed as any chart is, and its kind comes with it. When it is taken away engenho starts again, the environment still answers, and deleting the one object still takes all of it along. No environment code is in the daemon. |
@@ -1228,7 +1228,7 @@ A crate may use its own layer and the ones it hears.
 | hands | pods running on this machine | engenho-kubelet | ground, settings, truth, seams, judgement |
 | faces | every way to ask: the Kubernetes API, the control API, MCP | engenho-apiserver, engenho-control-server, engenho-control-client, engenho-mcp | ground, settings, truth, seams, judgement |
 | whole | the daemon: every part constructed, started, watched and stopped | engenho-runtime, engenho | ground, settings, truth, seams, judgement, hands, faces |
-| makers | programs that ask engenho as any client does, and ship in no daemon | engenho-environment | ground, seams |
+| makers | programs that ask engenho as any client does, and ship in no daemon | engenho-environment, engenho-bus | ground, seams |
 | bench | oracles, generators and drafts that ship in no daemon | engenho-diff, engenho-oracle, engenho-kube-codegen, engenho-substrate-props, engenho-substrate-incubator, engenho-sui-typescape, engenho-fonte, engenho-fonte-cli | ground, settings, truth, seams, judgement, hands, faces, whole |
 
 ## Documents

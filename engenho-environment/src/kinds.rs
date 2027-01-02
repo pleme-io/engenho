@@ -1,85 +1,13 @@
-//! The kinds a maker has hands for, each carried as the JSON it is.
-//!
-//! An object is handed on whole: a field this crate does not know, such as an
-//! owner, is neither read nor lost.
+//! The kinds a maker has hands for.
 
-use std::borrow::Cow;
-use std::marker::PhantomData;
-
+use engenho_kube_client::known_kind;
+use engenho_kube_client::thing::{Known, Thing};
 use engenho_types::client::{DeleteOptions, DeletePreconditions, KubeClient, ListOptions};
 use engenho_types::error::KubeError;
-use engenho_types::kind::{GroupVersionKind, GroupVersionResource, KubeResource, Scope};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{MARK, roads};
-
-/// Where a kind is served.
-pub trait Known: Clone + Send + Sync + 'static {
-    /// Its group, version and kind.
-    const GVK: GroupVersionKind;
-    /// Its group, version and plural.
-    const GVR: GroupVersionResource;
-    /// Whether it is in a namespace.
-    const SCOPE: Scope;
-}
-
-/// One object of a kind.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(transparent, bound = "")]
-pub struct Thing<K> {
-    value: Value,
-    #[serde(skip)]
-    kind: PhantomData<K>,
-}
-
-impl<K> Thing<K> {
-    /// The object as the API holds it.
-    #[must_use]
-    pub const fn value(&self) -> &Value {
-        &self.value
-    }
-
-    /// The text at a JSON pointer, or none of it.
-    #[must_use]
-    pub fn text(&self, at: &str) -> &str {
-        self.value
-            .pointer(at)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-    }
-
-    fn some(&self, at: &str) -> Option<&str> {
-        Some(self.text(at)).filter(|text| !text.is_empty())
-    }
-}
-
-impl<K> From<Value> for Thing<K> {
-    fn from(value: Value) -> Self {
-        Self {
-            value,
-            kind: PhantomData,
-        }
-    }
-}
-
-impl<K: Known> KubeResource for Thing<K> {
-    const GVK: GroupVersionKind = K::GVK;
-    const GVR: GroupVersionResource = K::GVR;
-    const SCOPE: Scope = K::SCOPE;
-
-    fn name(&self) -> Cow<'_, str> {
-        self.text("/metadata/name").into()
-    }
-
-    fn namespace(&self) -> Option<Cow<'_, str>> {
-        self.some("/metadata/namespace").map(Cow::from)
-    }
-
-    fn resource_version(&self) -> Option<Cow<'_, str>> {
-        self.some("/metadata/resourceVersion").map(Cow::from)
-    }
-}
 
 /// The annotation in which a network policy says whether anything holds it.
 const HELD: &str = "engenho.io/network-policy-enforcement";
@@ -129,29 +57,29 @@ impl<K: Known> From<&Thing<K>> for Found {
         let ready =
             |condition: &Value| condition["type"] == "Ready" && condition["status"] == "True";
         let exit = thing
-            .value
+            .value()
             .pointer("/status/containerStatuses/0/state/terminated/exitCode")
             .and_then(Value::as_i64);
         Self {
             exit,
             open: exit.map(roads::open_by).unwrap_or_default(),
             silent: exit == Some(roads::SILENT.into()),
-            roads: roads_of(&thing.value["spec"]["containers"][0]["command"]),
+            roads: roads_of(&thing.value()["spec"]["containers"][0]["command"]),
             host: thing.some("/status/hostIP").map(str::to_owned),
             address: thing.some("/status/podIP").map(str::to_owned),
             ended: crate::at(thing.text("/status/containerStatuses/0/state/terminated/finishedAt")),
             closes: match K::GVK.kind {
-                "NetworkPolicy" => thing.value["spec"].clone(),
-                "Namespace" => thing.value["metadata"]["annotations"][AIRGAP].clone(),
+                "NetworkPolicy" => thing.value()["spec"].clone(),
+                "Namespace" => thing.value()["metadata"]["annotations"][AIRGAP].clone(),
                 _ => Value::Null,
             },
             kind: K::GVK.kind.to_owned(),
             namespace: thing.some("/metadata/namespace").map(str::to_owned),
             name: thing.text("/metadata/name").to_owned(),
-            ready: thing.value["status"]["conditions"]
+            ready: thing.value()["status"]["conditions"]
                 .as_array()
                 .is_some_and(|all| all.iter().any(ready)),
-            held: thing.value["metadata"]["annotations"][HELD] == "Installed",
+            held: thing.value()["metadata"]["annotations"][HELD] == "Installed",
             going: thing.some("/metadata/deletionTimestamp").is_some(),
             uid: thing.text("/metadata/uid").to_owned(),
         }
@@ -183,7 +111,7 @@ async fn look_for<K: Known, C: KubeClient>(
         ..ListOptions::default()
     };
     let all = client.list::<Thing<K>>(None, &marked).await?;
-    let ours = |thing: &&Thing<K>| thing.value["metadata"]["labels"][MARK] == uid;
+    let ours = |thing: &&Thing<K>| thing.value()["metadata"]["labels"][MARK] == uid;
     found.extend(all.items.iter().filter(ours).map(Found::from));
     Ok(())
 }
@@ -212,31 +140,9 @@ async fn remove_one<K: Known, C: KubeClient>(client: &C, thing: &Found) -> Resul
     }
 }
 
-macro_rules! kind {
-    ($(#[$doc:meta])* $name:ident $group:literal $resource:literal $scope:ident) => {
-        $(#[$doc])*
-        #[derive(Clone, Debug)]
-        pub struct $name;
-
-        impl Known for $name {
-            const GVK: GroupVersionKind = GroupVersionKind {
-                group: $group,
-                version: "v1",
-                kind: stringify!($name),
-            };
-            const GVR: GroupVersionResource = GroupVersionResource {
-                group: $group,
-                version: "v1",
-                resource: $resource,
-            };
-            const SCOPE: Scope = Scope::$scope;
-        }
-    };
-}
-
 macro_rules! made {
     ($($name:ident $group:literal $resource:literal $scope:ident),+ $(,)?) => {
-        $(kind!($name $group $resource $scope);)+
+        $(known_kind!($name $group $resource $scope);)+
 
         /// Every kind a maker makes, which is every kind it looks for.
         pub const MADE: &[&str] = &[$(stringify!($name)),+];
@@ -277,7 +183,7 @@ fn no_hands(kind: &str) -> KubeError {
     KubeError::Encode(["this maker has no hands for the kind ", kind].concat())
 }
 
-kind!(
+known_kind!(
     /// One declaration of a whole environment.
     Environment "engenho.io" "environments" Cluster
 );

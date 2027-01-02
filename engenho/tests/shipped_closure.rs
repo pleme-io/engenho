@@ -93,6 +93,11 @@ const UNSHIPPED: &[(&str, &str)] = &[
         "the differential test harness against a live k3s reference",
     ),
     (
+        "engenho-bus",
+        "what carries words between systems: a pod of its own and a client of \
+         the API, never part of the daemon",
+    ),
+    (
         "engenho-environment",
         "the maker of environments: a pod of its own and a client of the API, \
          never part of the daemon",

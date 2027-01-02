@@ -1,0 +1,6 @@
+apiVersion: v2
+name: engenho-bus
+description: Carries the words of a system to its neighbours over NATS, as a client of its API.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

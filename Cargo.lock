@@ -2076,6 +2076,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "engenho-bus"
+version = "0.53.197"
+dependencies = [
+ "async-nats",
+ "async-trait",
+ "engenho-blue",
+ "engenho-kube-client",
+ "engenho-types",
+ "futures",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "engenho-cluster-config"
 version = "0.53.197"
 dependencies = [

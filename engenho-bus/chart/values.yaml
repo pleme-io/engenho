@@ -1,0 +1,15 @@
+# The carrier's own closure, as `nix:<store path>`. The chart that nix builds
+# carries it; a chart taken from the source has to be told.
+image: ""
+# The NATS servers of this system, each as nats://HOST:PORT or tls://HOST:PORT.
+servers: []
+# How many seconds pass before every word is said again. The road may lose one.
+everySeconds: 5
+# A secret in the namespace of the release, and the key in it that holds a NATS
+# credentials file. Without a name it connects with none.
+credentials:
+  secret: ""
+  key: nats.creds
+resources:
+  requests:
+    memory: 32Mi

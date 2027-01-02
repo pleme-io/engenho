@@ -49,6 +49,7 @@ def stages()
         (n) -> "packages.x86_64-linux.#{n}",
         %w[
           default
+          engenho-bus
           engenho-environment
           engenho-mcp
           engenho-cluster-config-render
@@ -94,6 +95,7 @@ def stages()
           nothing-starts-behind-an-airgap-until-the-closing-is-proven
           a-try-that-could-not-have-succeeded-proves-nothing
           an-airgap-is-tried-from-inside-and-outside-for-as-long-as-it-lives
+          the-bus-hears-engenho-only-through-its-api
           the-binary-we-ship-is-judged-from-outside
         ]
       ),

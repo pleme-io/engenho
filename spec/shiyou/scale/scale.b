@@ -622,7 +622,7 @@ def rungs()
     },
     {
       name: :bind,
-      owes: 23,
+      owes: 22,
       gives: "systems hear each other over packaged NATS, Vector and change capture"
     },
     {
@@ -727,27 +727,21 @@ def owed()
       ],
       [
         :bind,
-        "the bus hears engenho only through its api",
-        "A packaged pod watches and writes as any client does, with its own account. No bus code enters the binary.",
-        []
-      ],
-      [
-        :bind,
         "a neighbour is read as anything in kubernetes is watched",
         "All of it, each change, and a mark now and then: no words of our own on the bus.",
-        ["the bus hears engenho only through its api"]
+        []
       ],
       [
         :bind,
         "a slow bus never slows a write",
         "The bus reads behind the store and is never waited for.",
-        ["the bus hears engenho only through its api"]
+        []
       ],
       [
         :bind,
         "a change is told again until the bus has stored it",
         "Change capture moves its place only when the bus says stored.",
-        ["the bus hears engenho only through its api"]
+        []
       ],
       [
         :bind,
@@ -771,7 +765,7 @@ def owed()
         :bind,
         "engenho signs and checks news and the bus never holds the key",
         "Neighbours and their offers are kinds of ours, and what the bus wrote is not captured again.",
-        ["the bus hears engenho only through its api"]
+        []
       ],
       [
         :bind,
@@ -795,7 +789,7 @@ def owed()
         :bind,
         "each system has its own bus and none is the middle of all",
         "Neighbours link their buses; there is nothing everyone depends on.",
-        ["the bus hears engenho only through its api"]
+        []
       ],
       [
         :bind,
@@ -858,7 +852,7 @@ def owed()
         :bind,
         "logs and numbers leave by vector and never enter the store",
         "They are the most bytes and the least truth.",
-        ["the bus hears engenho only through its api"]
+        []
       ],
       [
         :bind,

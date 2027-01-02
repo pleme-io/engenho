@@ -253,6 +253,16 @@
         pkgs = pkgsFor system;
         maker = environmentBase.packages.${system}.default;
       };
+      # What carries words between systems: a client of the API, in no daemon.
+      busBase = substrate.rust.workspace {
+        src = ./.;
+        inherit prose memberSource;
+        member = "engenho-bus";
+      };
+      busChart = system: import ./nix/bus-chart.nix {
+        pkgs = pkgsFor system;
+        carrier = busBase.packages.${system}.default;
+      };
       mcpSystems = builtins.attrNames base.packages;
       # The secondary members only; `mergeOutputs` below lays them over
       # base's packages per system.
@@ -261,6 +271,8 @@
         engenho-cluster-config-render = renderBase.packages.${system}.default;
         engenho-environment = environmentBase.packages.${system}.default;
         engenho-environment-chart = environmentChart system;
+        engenho-bus = busBase.packages.${system}.default;
+        engenho-bus-chart = busChart system;
       });
 
       # ============================================================
@@ -798,6 +810,14 @@
             package = self.packages.${system}.default;
             maker = environmentBase.packages.${system}.default;
             chart = environmentChart system;
+            inside = "containers";
+          };
+          the-bus-hears-engenho-only-through-its-api = import ./nix/tests/the-bus-hears-engenho-only-through-its-api.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            carrier = busBase.packages.${system}.default;
+            chart = busChart system;
             inside = "containers";
           };
           a-service-finishes-before-engenho-ends = import ./nix/tests/a-service-finishes-before-engenho-ends.nix {

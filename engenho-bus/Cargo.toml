@@ -1,0 +1,31 @@
+[package]
+name = "engenho-bus"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+homepage.workspace     = true
+readme.workspace       = true
+categories.workspace   = true
+keywords.workspace     = true
+description = "What carries news between systems: it reads this system and writes to it through its API alone, as any client does, and hands what it reads to NATS. It is a pod of its own and ships in no daemon."
+
+[dependencies]
+engenho-types       = { workspace = true }
+engenho-blue        = { workspace = true }
+engenho-kube-client = { workspace = true }
+async-nats          = { workspace = true }
+async-trait         = { workspace = true }
+futures             = { workspace = true }
+serde               = { workspace = true }
+serde_json          = { workspace = true }
+thiserror           = { workspace = true }
+tokio               = { workspace = true }
+
+[dev-dependencies]
+engenho-kube-client = { workspace = true, features = ["mock"] }
+
+[lints]
+workspace = true

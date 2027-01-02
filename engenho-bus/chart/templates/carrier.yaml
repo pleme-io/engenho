@@ -1,0 +1,80 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}
+rules:
+  - apiGroups: ["engenho.io"]
+    resources: ["neighbours"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["engenho.io"]
+    resources: ["hellos"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      containers:
+        - name: carrier
+          image: {{ required "image: the carrier's closure, nix:<store path>" .Values.image | quote }}
+          command:
+            - engenho-bus
+            - --every
+            - {{ .Values.everySeconds | quote }}
+            {{- range required "servers: at least one NATS server" .Values.servers }}
+            - --server
+            - {{ . | quote }}
+            {{- end }}
+            {{- if .Values.credentials.secret }}
+            - --credentials
+            - /etc/engenho-bus/{{ .Values.credentials.key }}
+            {{- end }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          {{- if .Values.credentials.secret }}
+          volumeMounts:
+            - name: credentials
+              mountPath: /etc/engenho-bus
+              readOnly: true
+          {{- end }}
+      {{- if .Values.credentials.secret }}
+      volumes:
+        - name: credentials
+          secret:
+            secretName: {{ .Values.credentials.secret }}
+            items:
+              - key: {{ .Values.credentials.key }}
+                path: {{ .Values.credentials.key }}
+      {{- end }}

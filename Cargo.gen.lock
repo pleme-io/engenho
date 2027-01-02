@@ -1,10 +1,11 @@
 {
   "schema_version": 2,
-  "cargo_lock_sha256": "a1a037af046348bb5feb94321086df13e8696f5cfe1599c535625fdbfaf13e0a",
+  "cargo_lock_sha256": "a0f89b2da8367f4926333dd7666c8ab8cdc97680612f0f1020d6e177a2b4a979",
   "manifest_sha256": {
-    "Cargo.toml": "d64ceacac93109ca206b9528ed28a8798ff14a382346c38fe5133b9ed6ee476e",
+    "Cargo.toml": "27480c65d1c7f52925d3252ad87cf46936f3dd86dee38f57010b447facbc31d5",
     "engenho-apiserver/Cargo.toml": "89b501b2a183b07826787ff15380e31638fda56d0f5a0fb2fdfddd94c9779e19",
     "engenho-blue/Cargo.toml": "95d5812ff18bcbd975b8620b6ef05783dd781e937cabd4bb6a20eef929537ba3",
+    "engenho-bus/Cargo.toml": "66de76437576f558400410e05dc9a596f77a3fbea9c5654bbb6b0448df12ee14",
     "engenho-cluster-config-render/Cargo.toml": "bc169ce048b7e7a8cf50095ce64c234d529b0edfdde5df3bcf796262ac4b21f6",
     "engenho-cluster-config/Cargo.toml": "67d1b32c1e60959ca0c4bf33608cce6ad041f7af875ddf541ce45afdf4c02d3b",
     "engenho-cni/Cargo.toml": "f885e491a2490e5d1503fafe0f625ada2c38ade0ccac21ee27a6ab595f368945",
@@ -872,6 +873,332 @@
         ],
         "build_dependencies": [],
         "features": []
+      },
+      "async-nats-0.52.0": {
+        "runtime_dependencies": [
+          {
+            "name": "base64",
+            "package_key": "base64-0.22.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "bytes",
+            "package_key": "bytes-1.12.1",
+            "kind": "normal",
+            "features": [
+              "serde"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "futures_util",
+            "package_key": "futures-util-0.3.34",
+            "kind": "normal",
+            "features": [
+              "sink",
+              "std"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "memchr",
+            "package_key": "memchr-2.8.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "nkeys",
+            "package_key": "nkeys-0.4.5",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "nuid",
+            "package_key": "nuid-0.5.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "pin_project",
+            "package_key": "pin-project-1.1.13",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "portable_atomic",
+            "package_key": "portable-atomic-1.15.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rand",
+            "package_key": "rand-0.10.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "regex",
+            "package_key": "regex-1.13.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "ring",
+            "package_key": "ring-0.17.14",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rustls_native_certs",
+            "package_key": "rustls-native-certs-0.8.5",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rustls_pki_types",
+            "package_key": "rustls-pki-types-1.16.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rustls_webpki",
+            "package_key": "rustls-webpki-0.103.17",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde",
+            "package_key": "serde-1.0.229",
+            "kind": "normal",
+            "features": [
+              "derive"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde_json",
+            "package_key": "serde_json-1.0.157",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde_nanos",
+            "package_key": "serde_nanos-0.1.4",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde_repr",
+            "package_key": "serde_repr-0.1.21",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "host"
+          },
+          {
+            "name": "thiserror",
+            "package_key": "thiserror-2.0.21",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "time",
+            "package_key": "time-0.3.55",
+            "kind": "normal",
+            "features": [
+              "formatting",
+              "parsing",
+              "serde",
+              "serde-well-known"
+            ],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tokio",
+            "package_key": "tokio-1.54.1",
+            "kind": "normal",
+            "features": [
+              "fs",
+              "io-util",
+              "macros",
+              "net",
+              "rt",
+              "sync",
+              "time"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tokio_rustls",
+            "package_key": "tokio-rustls-0.26.6",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tokio_stream",
+            "package_key": "tokio-stream-0.1.19",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tokio_util",
+            "package_key": "tokio-util-0.7.20",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tokio_websockets",
+            "package_key": "tokio-websockets-0.13.3",
+            "kind": "normal",
+            "features": [
+              "client",
+              "rand",
+              "rustls-bring-your-own-connector",
+              "sha1_smol"
+            ],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tracing",
+            "package_key": "tracing-0.1.44",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tryhard",
+            "package_key": "tryhard-0.5.2",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "url",
+            "package_key": "url-2.5.9",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "crypto",
+          "default",
+          "jetstream",
+          "kv",
+          "nkeys",
+          "nuid",
+          "object-store",
+          "ring",
+          "server_2_10",
+          "server_2_11",
+          "server_2_12",
+          "server_2_14",
+          "service",
+          "websockets"
+        ]
       },
       "async-stream-0.3.6": {
         "runtime_dependencies": [
@@ -2901,10 +3228,24 @@
         ]
       },
       "bytes-1.12.1": {
-        "runtime_dependencies": [],
+        "runtime_dependencies": [
+          {
+            "name": "serde",
+            "package_key": "serde-1.0.229",
+            "kind": "normal",
+            "features": [
+              "alloc"
+            ],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          }
+        ],
         "build_dependencies": [],
         "features": [
           "default",
+          "serde",
           "std"
         ]
       },
@@ -4927,10 +5268,22 @@
         ]
       },
       "deranged-0.5.9": {
-        "runtime_dependencies": [],
+        "runtime_dependencies": [
+          {
+            "name": "serde_core",
+            "package_key": "serde_core-1.0.229",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          }
+        ],
         "build_dependencies": [],
         "features": [
-          "default"
+          "default",
+          "serde"
         ]
       },
       "derive_more-1.0.0": {
@@ -5258,6 +5611,16 @@
             "tree": "target"
           },
           {
+            "name": "signature",
+            "package_key": "signature-2.2.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
             "name": "subtle",
             "package_key": "subtle-2.6.1",
             "kind": "normal",
@@ -5282,11 +5645,13 @@
         "features": [
           "alloc",
           "default",
+          "digest",
           "fast",
           "pem",
           "pkcs8",
           "rand_core",
           "serde",
+          "signature",
           "std",
           "zeroize"
         ]
@@ -6027,6 +6392,116 @@
           {
             "name": "serde_json",
             "package_key": "serde_json-1.0.157",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tokio",
+            "package_key": "tokio-1.54.1",
+            "kind": "normal",
+            "features": [
+              "full"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "engenho-bus-0.53.197": {
+        "runtime_dependencies": [
+          {
+            "name": "async_nats",
+            "package_key": "async-nats-0.52.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "async_trait",
+            "package_key": "async-trait-0.1.92",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "host"
+          },
+          {
+            "name": "engenho_blue",
+            "package_key": "engenho-blue-0.53.197",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "engenho_kube_client",
+            "package_key": "engenho-kube-client-0.53.197",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "engenho_types",
+            "package_key": "engenho-types-0.53.197",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "futures",
+            "package_key": "futures-0.3.34",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde",
+            "package_key": "serde-1.0.229",
+            "kind": "normal",
+            "features": [
+              "derive"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "serde_json",
+            "package_key": "serde_json-1.0.157",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "thiserror",
+            "package_key": "thiserror-2.0.21",
             "kind": "normal",
             "features": [],
             "uses_default_features": true,
@@ -11275,6 +11750,7 @@
         ],
         "build_dependencies": [],
         "features": [
+          "custom",
           "js",
           "js-sys",
           "std",
@@ -20101,6 +20577,74 @@
         "build_dependencies": [],
         "features": []
       },
+      "nkeys-0.4.5": {
+        "runtime_dependencies": [
+          {
+            "name": "data_encoding",
+            "package_key": "data-encoding-2.11.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "ed25519",
+            "package_key": "ed25519-2.2.3",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "ed25519_dalek",
+            "package_key": "ed25519-dalek-2.2.0",
+            "kind": "normal",
+            "features": [
+              "digest"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "log",
+            "package_key": "log-0.4.35",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rand",
+            "package_key": "rand-0.8.8",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "signatory",
+            "package_key": "signatory-0.27.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
       "nom-7.1.3": {
         "runtime_dependencies": [
           {
@@ -20162,6 +20706,22 @@
           "default",
           "std"
         ]
+      },
+      "nuid-0.5.0": {
+        "runtime_dependencies": [
+          {
+            "name": "rand",
+            "package_key": "rand-0.8.8",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
       },
       "num-bigint-0.4.8": {
         "runtime_dependencies": [
@@ -25758,6 +26318,22 @@
           "std"
         ]
       },
+      "serde_nanos-0.1.4": {
+        "runtime_dependencies": [
+          {
+            "name": "serde",
+            "package_key": "serde-1.0.229",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
       "serde_norway-0.9.42": {
         "runtime_dependencies": [
           {
@@ -25834,6 +26410,42 @@
               "alloc"
             ],
             "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": []
+      },
+      "serde_repr-0.1.21": {
+        "runtime_dependencies": [
+          {
+            "name": "proc_macro2",
+            "package_key": "proc-macro2-1.0.107",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "quote",
+            "package_key": "quote-1.0.47",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "syn",
+            "package_key": "syn-3.0.10",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
             "optional": false,
             "target": null,
             "tree": "target"
@@ -26050,6 +26662,11 @@
           "default",
           "std"
         ]
+      },
+      "sha1_smol-1.0.1": {
+        "runtime_dependencies": [],
+        "build_dependencies": [],
+        "features": []
       },
       "sha1dc-0.1.5": {
         "runtime_dependencies": [],
@@ -26473,11 +27090,75 @@
         "build_dependencies": [],
         "features": []
       },
+      "signatory-0.27.1": {
+        "runtime_dependencies": [
+          {
+            "name": "pkcs8",
+            "package_key": "pkcs8-0.10.2",
+            "kind": "normal",
+            "features": [
+              "alloc",
+              "pem"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rand_core",
+            "package_key": "rand_core-0.6.4",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "signature",
+            "package_key": "signature-2.2.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "zeroize",
+            "package_key": "zeroize-1.9.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "default",
+          "std"
+        ]
+      },
       "signature-2.2.0": {
-        "runtime_dependencies": [],
+        "runtime_dependencies": [
+          {
+            "name": "digest",
+            "package_key": "digest-0.10.7",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          }
+        ],
         "build_dependencies": [],
         "features": [
           "alloc",
+          "digest",
           "std"
         ]
       },
@@ -29015,6 +29696,16 @@
             "tree": "target"
           },
           {
+            "name": "serde_core",
+            "package_key": "serde_core-1.0.229",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
             "name": "time_core",
             "package_key": "time-core-0.1.9",
             "kind": "normal",
@@ -29042,6 +29733,8 @@
           "formatting",
           "macros",
           "parsing",
+          "serde",
+          "serde-well-known",
           "std"
         ]
       },
@@ -29076,7 +29769,8 @@
         "build_dependencies": [],
         "features": [
           "formatting",
-          "parsing"
+          "parsing",
+          "serde"
         ]
       },
       "tinystr-0.8.5": {
@@ -29255,6 +29949,7 @@
           "signal-hook-registry",
           "socket2",
           "sync",
+          "test-util",
           "time",
           "tokio-macros",
           "windows-sys"
@@ -29513,6 +30208,157 @@
           "default",
           "io",
           "libc"
+        ]
+      },
+      "tokio-websockets-0.13.3": {
+        "runtime_dependencies": [
+          {
+            "name": "base64",
+            "package_key": "base64-0.22.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "bytes",
+            "package_key": "bytes-1.12.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "futures_core",
+            "package_key": "futures-core-0.3.34",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "futures_sink",
+            "package_key": "futures-sink-0.3.34",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "http",
+            "package_key": "http-1.5.0",
+            "kind": "normal",
+            "features": [
+              "std"
+            ],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "httparse",
+            "package_key": "httparse-1.10.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rand",
+            "package_key": "rand-0.10.3",
+            "kind": "normal",
+            "features": [
+              "thread_rng"
+            ],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "rustls_pki_types",
+            "package_key": "rustls-pki-types-1.16.0",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "sha1_smol",
+            "package_key": "sha1_smol-1.0.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "simdutf8",
+            "package_key": "simdutf8-0.1.5",
+            "kind": "normal",
+            "features": [
+              "aarch64_neon",
+              "std"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tokio",
+            "package_key": "tokio-1.54.1",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tokio_rustls",
+            "package_key": "tokio-rustls-0.26.6",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": false,
+            "optional": true,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tokio_util",
+            "package_key": "tokio-util-0.7.20",
+            "kind": "normal",
+            "features": [
+              "codec",
+              "io"
+            ],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
+        "build_dependencies": [],
+        "features": [
+          "client",
+          "rand",
+          "rustls-bring-your-own-connector",
+          "sha1_smol"
         ]
       },
       "toml-0.5.11": {
@@ -30681,6 +31527,38 @@
       },
       "try-lock-0.2.5": {
         "runtime_dependencies": [],
+        "build_dependencies": [],
+        "features": []
+      },
+      "tryhard-0.5.2": {
+        "runtime_dependencies": [
+          {
+            "name": "pin_project_lite",
+            "package_key": "pin-project-lite-0.2.17",
+            "kind": "normal",
+            "features": [],
+            "uses_default_features": true,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          },
+          {
+            "name": "tokio",
+            "package_key": "tokio-1.54.1",
+            "kind": "normal",
+            "features": [
+              "macros",
+              "rt",
+              "sync",
+              "test-util",
+              "time"
+            ],
+            "uses_default_features": false,
+            "optional": false,
+            "target": null,
+            "tree": "target"
+          }
+        ],
         "build_dependencies": [],
         "features": []
       },
@@ -51067,6 +51945,9 @@
       "edition": "2018",
       "proc_macro": true
     },
+    "async-nats-0.52.0": {
+      "edition": "2021"
+    },
     "async-stream-0.3.6": {
       "edition": "2021"
     },
@@ -51540,6 +52421,19 @@
         "name": "engenho_blue",
         "path": "src/lib.rs"
       }
+    },
+    "engenho-bus-0.53.197": {
+      "edition": "2024",
+      "lib_target": {
+        "name": "engenho_bus",
+        "path": "src/lib.rs"
+      },
+      "binaries": [
+        {
+          "name": "engenho-bus",
+          "path": "src/main.rs"
+        }
+      ]
     },
     "engenho-cluster-config-0.53.197": {
       "edition": "2024",
@@ -52560,6 +53454,15 @@
     "nix-nar-0.6.0": {
       "edition": "2021"
     },
+    "nkeys-0.4.5": {
+      "edition": "2021",
+      "binaries": [
+        {
+          "name": "nk",
+          "path": "src/bin/nk/main.rs"
+        }
+      ]
+    },
     "nom-7.1.3": {
       "edition": "2018"
     },
@@ -52573,6 +53476,9 @@
       "edition": "2024"
     },
     "nu-ansi-term-0.50.3": {
+      "edition": "2021"
+    },
+    "nuid-0.5.0": {
       "edition": "2021"
     },
     "num-bigint-0.4.8": {
@@ -53099,11 +54005,18 @@
       "edition": "2021",
       "build_script": "build.rs"
     },
+    "serde_nanos-0.1.4": {
+      "edition": "2018"
+    },
     "serde_norway-0.9.42": {
       "edition": "2021"
     },
     "serde_path_to_error-0.1.20": {
       "edition": "2021"
+    },
+    "serde_repr-0.1.21": {
+      "edition": "2021",
+      "proc_macro": true
     },
     "serde_spanned-0.6.9": {
       "edition": "2021"
@@ -53118,6 +54031,9 @@
       "edition": "2021"
     },
     "sha1-0.10.7": {
+      "edition": "2018"
+    },
+    "sha1_smol-1.0.1": {
       "edition": "2018"
     },
     "sha1dc-0.1.5": {
@@ -53146,6 +54062,9 @@
     },
     "signal-hook-registry-1.4.8": {
       "edition": "2015"
+    },
+    "signatory-0.27.1": {
+      "edition": "2021"
     },
     "signature-2.2.0": {
       "edition": "2021"
@@ -53374,6 +54293,9 @@
     "tokio-util-0.7.20": {
       "edition": "2021"
     },
+    "tokio-websockets-0.13.3": {
+      "edition": "2024"
+    },
     "toml-0.5.11": {
       "edition": "2018"
     },
@@ -53434,6 +54356,9 @@
     },
     "try-lock-0.2.5": {
       "edition": "2015"
+    },
+    "tryhard-0.5.2": {
+      "edition": "2018"
     },
     "tungstenite-0.24.0": {
       "edition": "2018"

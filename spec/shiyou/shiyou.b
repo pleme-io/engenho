@@ -111,7 +111,7 @@ def layers()
     {
       name: :makers,
       gives: "programs that ask engenho as any client does, and ship in no daemon",
-      parts: ["engenho-environment"],
+      parts: %w[engenho-environment engenho-bus],
       hears: %i[ground seams]
     },
     {
@@ -800,6 +800,11 @@ def promises()
         :whole,
         "the closure reaches through the runtime and stops at revoada",
         "What ships is known by name, and drafts stay out of it."
+      ],
+      [
+        :makers,
+        "the bus hears engenho only through its api",
+        "What carries the words of a system to its neighbours is a pod, installed by its chart. Its account may watch neighbours and write what they say, and nothing else; what it writes is believed by its signature alone. Nothing of it is in engenho, which goes on without it."
       ],
       [
         :makers,

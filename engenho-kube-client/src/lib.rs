@@ -31,6 +31,7 @@
 pub mod client;
 pub mod config;
 pub mod connection;
+pub mod thing;
 pub mod url_builder;
 pub mod watcher;
 
@@ -40,5 +41,6 @@ pub mod mock;
 pub use client::ReqwestKubeClient;
 pub use config::{Kubeconfig, emit_kubeconfig, emit_kubeconfig_with_admin};
 pub use connection::Connection;
+pub use thing::Thing;
 pub use url_builder::KubeUrlBuilder;
 pub use watcher::ReqwestWatcher;
