@@ -1,3 +1,6 @@
+---
+kind: decision
+---
 # RECOVERABLE-STATE — no state engenho cannot get back
 
 engenho only has to honour the Kubernetes API facade. Underneath it may use

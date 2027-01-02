@@ -1,3 +1,6 @@
+---
+kind: decision
+---
 # engenho M0→M5 ROADMAP — the complete, distributed k3s replacement
 
 > **Status:** canonical execution spec (2026-06-06). This file is the

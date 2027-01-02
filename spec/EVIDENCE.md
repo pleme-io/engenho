@@ -1,3 +1,6 @@
+---
+kind: receipt
+---
 # Why the spec says what it says
 
 What was measured, what was read, and what is a guess. Read on 2026-12-25.

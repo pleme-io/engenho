@@ -1,3 +1,6 @@
+---
+kind: receipt
+---
 # Container restart, unknown-exit rendering and CrashLoopBackOff: upstream oracle notes
 
 Pinned to kubernetes/kubernetes **v1.34.0**. Every file was fetched raw from

@@ -1,3 +1,10 @@
+---
+kind: howto
+watches:
+  - tools/gate.b
+checked: 2027-01-01
+seal: 3cef4facc842
+---
 # How engenho is changed
 
 🟢 One road, the same for every change. Nothing is compiled on a laptop, and `main` moves only through the gate.

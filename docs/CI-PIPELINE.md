@@ -1,3 +1,9 @@
+---
+kind: reference
+watches: .github/workflows/ci.yml, .github/workflows/release.yml, .github/workflows/deep-test.yml, .github/workflows/test.yml
+checked: 2027-01-02
+seal: 549b5bdb7a44
+---
 # engenho — CI/release pipeline architecture
 
 How a change is built and landed by hand: [`DEVELOPMENT.md`](DEVELOPMENT.md).
@@ -5,7 +11,7 @@ How a change is built and landed by hand: [`DEVELOPMENT.md`](DEVELOPMENT.md).
 > **Prime directive applied:** every workflow file in `.github/workflows/`
 > is a **thin shim** delegating to a substrate reusable workflow at
 > `pleme-io/substrate/.github/workflows/`. Hand-authored composite
-> steps inside `engenho/.github/workflows/` are drift and get
+> steps inside `.github/workflows/` are drift and get
 > refactored into substrate primitives on sight.
 
 ## Why
@@ -21,30 +27,42 @@ Every other pleme-io repo follows the same pattern. Pangea-operator
 ships 3 jobs (binary / image / chart) that are all 5-line shims;
 tatara similarly. Engenho follows the same shape.
 
-## Engenho's two workflows
+## Engenho's workflows
+
+| Workflow | Runs on | What it answers |
+|---|---|---|
+| `test.yml` | every push to `main`, every pull request | the gate: `checks.build` and `checks.tests` through nix, format, `cargo package`, the contracts in `ci/` |
+| `ci.yml` | every push, every pull request | the flake evaluates for each system, and `Cargo.gen.lock` is the lock's |
+| `release.yml` | `v*` tag | binaries, images, chart, one GitHub Release |
+| `deep-test.yml` | `v*` tag, dispatch, daily when switched on | the assurance tier |
+| `mutation.yml` | every push, every pull request, nightly | the mutants of the seam files |
+| `auto-release.yml`, `gen-spec.yml`, `blue-reuse.yml` | every push to `main` | substrate's shims: version and tag, build spec, copies between blue files |
+
+The jobs that compile with cargo on a runner (`clippy`, `replay-backward`, the
+mutants, the coverage of `deep-test.yml`) run only when the repository variable
+`PLEME_RUNNER_CARGO` is `on`. Without it they are skipped, and a skipped job is not
+a green one.
 
 ### `.github/workflows/ci.yml` — every commit
 
-  No longer a substrate shim (4757f50). After `pleme-io/actions/nix-setup`
-  it runs fatal steps only: `checks.<system>.gen-confirm` (the
-  `Cargo.lock` ↔ `Cargo.gen.lock` tie, from the gen that `flake.lock`
-  pins, which plo's store already holds; `nix run github:pleme-io/gen`
-  recompiled gen's moving main after every gen push, 1.7 to 4.6 min of a
-  run), then `nix flake check --no-build --system <s>`, one step per
-  system in `mcpSystems`, which evaluates every check and builds none.
-  One process for all four systems peaked at 12.6 GB and was OOM-killed
-  by plo's build wall (run 47604730514); one system peaks at 2.5 to
-  4.0 GB. Rule `allsys` in `ci/nix-on-runner.tlisp` refuses a nix step
-  with `--all-systems`. It compiles no Rust; `test.yml` is the gate
-  that does.
+  After `pleme-io/actions/nix-setup` it runs fatal steps only:
+  `checks.<system>.gen-confirm` (the `Cargo.lock` ↔ `Cargo.gen.lock` tie, from
+  the gen that `flake.lock` pins), then `nix run .#flake-eval -- SYSTEM 2048
+  checks packages devShells`, one step per system: x86_64-linux, aarch64-linux
+  and aarch64-darwin. `tools/flake_eval.b` evaluates one output at a time in a
+  worker that starts again when it holds more than the limit in MiB. It replaces
+  `nix flake check --no-build`, which holds every output at once: 12.6 GB for
+  four systems in one process (run 47604730514, killed), 2.5 to 4.0 GB for one.
+  Rule `allsys` in `ci/nix-on-runner.tlisp` refuses a nix step with
+  `--all-systems`. It compiles no Rust; `test.yml` is the gate that does.
 
   The flake's checks, per system (flake.nix):
 
   | Check | What building it proves | Built in CI? |
   |---|---|---|
-  | `build` | the `engenho` binary compiles through substrate's buildRustCrate path (`Cargo.gen.lock`) | no |
+  | `build` | the `engenho` binary compiles through substrate's buildRustCrate path (`Cargo.gen.lock`) | yes, in test.yml |
   | `gen-confirm` | `Cargo.gen.lock` matches `Cargo.lock` | yes, in ci.yml |
-  | `tests` | `cargo test --frozen` over a vendor dir built from `Cargo.lock`: every target with every feature, then the doctests. Skips the live-oracle binaries (named in `.config/nextest.toml`) and the five engenho-kubelet tests that realise a closure with a real `nix build`. Needs a ~17 GB target | no; not yet built anywhere |
+  | `tests` | `cargo test --frozen` over a vendor dir built from `Cargo.lock`: every target with every feature, then the doctests. Skips the live-oracle binaries (named in `.config/nextest.toml`) and the five engenho-kubelet tests that realise a closure with a real `nix build`. Needs a ~17 GB target | yes, in test.yml |
   | `typed-config` | the module trio's typed options (asserts at evaluation) | evaluated |
   | `flake-surface` | every output layer's checks survive the merge (asserts at evaluation) | evaluated |
 
@@ -60,8 +78,8 @@ tatara similarly. Engenho follows the same shape.
   `typed-config` is missing from the flake's own output. That part is a
   CI gate, not a type.
 
-  Destination (improvement plan T0.9): once `checks.tests` is built
-  green on rio, `test.yml`'s cargo legs fold into `nix flake check`.
+  The table holds the checks the gate needs. `flake.nix` declares more, for one
+  part each (the CRI backend, the CRD schemas, GitOps, blue's engine component).
 
 ### `.github/workflows/release.yml` — on `v*` tag
 
@@ -89,7 +107,7 @@ tatara similarly. Engenho follows the same shape.
   index `:latest` as well, with nothing checked first. Now
   `release-assets` waits on every publishing job, runs only for a `v*`
   tag, and derives every asset the release promises from release.yml
-  (16 GitHub Release files, 4 arch images, 2 multi-arch indexes,
+  (12 GitHub Release files, 4 arch images, 2 multi-arch indexes,
   1 chart), looking each up: the files in `release-files/`, the OCI refs
   with `docker buildx imagetools inspect --raw`. One missing asset fails
   it, and `promote-latest`, which takes its image list from
@@ -154,7 +172,10 @@ tatara similarly. Engenho follows the same shape.
 
 | Workflow | Source |
 |---|---|
-| `cargo-ci.yml` | pleme-io/substrate/.github/workflows/cargo-ci.yml |
+| `runner-resolve.yml` | pleme-io/substrate/.github/workflows/runner-resolve.yml |
+| `rust-auto-release.yml` | pleme-io/substrate/.github/workflows/rust-auto-release.yml |
+| `reusable-gen-spec.yml` | pleme-io/substrate/.github/workflows/reusable-gen-spec.yml |
+| `blue-reuse.yml` | pleme-io/substrate/.github/workflows/blue-reuse.yml |
 | `rust-binary-release.yml` | pleme-io/substrate/.github/workflows/rust-binary-release.yml |
 | `image-push.yml` | pleme-io/substrate/.github/workflows/image-push.yml |
 | `helm-chart-release.yml` | pleme-io/substrate/.github/workflows/helm-chart-release.yml |
@@ -173,8 +194,7 @@ substrate candidate per the third-site rule.
 | Multi-binary workspace release | 2× `rust-binary-release.yml` calls | `pleme-io/substrate/.github/workflows/rust-workspace-binary-release.yml@main` taking `binaries: [name1, name2, ...]` list (eliminates per-binary job duplication in workspaces like engenho + nexus + tatara) |
 
 These gaps are tracked here for future substrate PRs. They aren't
-blockers — the current 8-job shim works end to end. The proposals
-above just reduce engenho's release.yml from 146 lines to ~40.
+blockers: the release works end to end without them.
 
 ## Reusable actions vs reusable workflows
 
@@ -193,11 +213,13 @@ push + helm chart push would fail with `unauthorized`.
 
 ## What CI exercises
 
-  * `test.yml` runs `cargo nextest run --workspace --all-targets
-    --all-features` with substrate's pinned nextest. Which tests run
-    is set by `.config/nextest.toml`, the same file substrate's release
-    gate reads; the measured count is in CLAUDE.md § Test count.
-  * `nix flake check --no-build --system <s>` (fatal, in ci.yml, one
+  * `test.yml` builds `checks.x86_64-linux.build` and
+    `checks.x86_64-linux.tests` with `pleme-io/actions/nix-flake-check`:
+    `cargo test` over the whole workspace with every target and every
+    feature, then the doctests. The live-oracle binaries it skips are
+    named in `.config/nextest.toml`, the file substrate's release
+    gate reads; the count of 2026-07-27 is in CLAUDE.md § Test count.
+  * `nix run .#flake-eval` (fatal, in ci.yml, one
     step per system) evaluates every check, which runs the
     evaluation-time assertions in `typed-config` and `flake-surface`;
     it compiles no Rust.
@@ -243,7 +265,8 @@ push + helm chart push would fail with `unauthorized`.
     `ci/release-contract.test.tlisp` (job
     `ci-contract-tests`) shows each of its rules firing on a fixture
     with that defect.
-  * `ci/replay-backward.tlisp` (test.yml, job `replay-backward`) is
+  * `ci/replay-backward.tlisp` (test.yml, job `replay-backward`, only with
+    `PLEME_RUNNER_CARGO`) is
     the backward half of the restart oracle's replay case (improvement
     plan T3.1 case 5). It records a raft log with this tree's
     `record_replay_fixture` into `ENGENHO_REPLAY_FIXTURE_DIR`, checks
@@ -259,7 +282,8 @@ push + helm chart push would fail with `unauthorized`.
     exists with full history and credentials.
   * `.github/workflows/mutation.yml` runs `cargo mutants` over the
     files in `ci/seam-files.txt`: every mutant nightly, the changed
-    lines on a push or PR that touches a seam. A surviving mutant fails
+    lines on a push or PR that touches a seam, and only with
+    `PLEME_RUNNER_CARGO`. A surviving mutant fails
     the leg unless `ci/mutants-allowlist.txt` has a row saying why; the
     judge is `ci/mutation-gate.tlisp`. It is hand-authored, like
     test.yml: substrate has no reusable for it, and

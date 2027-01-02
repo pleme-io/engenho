@@ -1,3 +1,6 @@
+---
+kind: receipt
+---
 # How watch clients react to 429, 410 and 504
 
 These notes back the oracle data in `watch-429-clients.json` (68 cases). Sources are client-go and apiserver from `kubernetes/kubernetes@v1.34.0`, `kube-rs/kube@4.2.0`, `backon` v1.3.0–v1.6.0 and `tower` 0.5.2. Each case's `upstream_ref` names the function and line.

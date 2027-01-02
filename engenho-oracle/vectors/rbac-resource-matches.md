@@ -1,3 +1,6 @@
+---
+kind: receipt
+---
 # RBAC `ResourceMatches`: upstream oracle notes (kubernetes v1.34.0)
 
 Fixture: `rbac-resource-matches.json`, 47 cases. 27 come from upstream test tables and 20 are derived from the upstream code.

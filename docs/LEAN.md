@@ -1,3 +1,7 @@
+---
+kind: decision
+checked: 2026-05-21
+---
 # engenho — the lean engineering rationale
 
 > **What engenho ships itself, what it consumes, and why the

@@ -1,3 +1,9 @@
+---
+kind: reference
+watches: engenho-sui-typescape/src/, engenho-fonte/src/sistema.rs
+checked: 2027-01-02
+seal: 8d93a7b32950
+---
 # engenho — the typescape (the typed universe)
 
 > The complete set of typed primitives that make up engenho, and the
@@ -55,20 +61,20 @@ is the one everything else in that domain hangs off.
 ### 1. Identity
 | Type | Where | Shape |
 |---|---|---|
-| `NodeId` | revoada/substrate | `[u8;32]` = ed25519 pubkey (revoada); `String` alias in topology; `to_hex`/`from_hex` |
+| `NodeId` | revoada/substrate | `[u8;32]` = ed25519 pubkey (revoada); a `String` newtype in topology; `to_hex`/`from_hex` |
 | `RaftNodeId` | store | `u64` (compact, serde-friendly) |
 | `Selo` | substrate `selo.rs` | capability token `(subject, capability, expires_at)` BLAKE3-MAC'd |
 
 ### 2. Cluster / topology
 | Type | Where | Shape |
 |---|---|---|
-| `ClusterState` / `ClusterEvent` | `kikai/src/state.rs` | 14-state lifecycle FSM (SM ①) |
+| `ClusterState` / `ClusterEvent` | `kikai/src/state.rs` | 15-state lifecycle FSM (SM ①) |
 | `Role` | `topology.rs` | `Master · Worker · Bootstrap · Observer`; `is_voting()` |
 | `NodeState` | `topology.rs` | `Joining · Standby · Active(Role) · Demoting · Departing · Failed` |
 | `RoleAssignment` | `topology.rs` | committed `Vec<(NodeId, NodeState)>`; `has_majority(reachable)` — a strict majority of the configured voters, counted through the quorum fold (`Tally`); `quorum_witness(reachable)` is the only constructor of the `QuorumWitness` `TopologyReactor` needs before it reacts to a loss |
 | `Transition` | `topology.rs` | `Admit · Promote · Demote · Reassign · Evict` |
 | `RoleAssignment` (cmd) | `engenho-revoada/src/consensus/role_assignment.rs` | `Promote · Demote · Quarantine · Restore` + `Reason` |
-| `RoleAttestationBlock` | revoada/attestation | `{prev_hash, assignment, raft_term, raft_log_index, leader_sig, witness_sigs}` |
+| `RoleAttestationBlock` | revoada/attestation | `{prev_hash, assignment, committed_at_ms, raft_term, raft_log_index, leader, leader_signature, witness_signatures}` |
 
 ### 3. Resource / kind (the faces)
 | Type | Where | Shape |
@@ -79,20 +85,20 @@ is the one everything else in that domain hangs off.
 | `WatchEvent<R>` | watch.rs | `Added · Modified · Deleted · Bookmark · Error` |
 | `WorkloadIntent` + `WorkloadTranslator` | translator.rs | canonical IR; K8s `Deployment` ↔ Nomad `Job` (6 invariants) |
 | `nomad_v1::{Job,TaskGroup,Task}` | nomad_v1.rs | the Nomad face's typed catalog |
-| generated catalog | `generated_v1_34/{core,apps,rbac}` | OpenAPI-emitted; **no hand-authored kinds** |
+| generated catalog | `generated_v1_34/` | OpenAPI-emitted; **no hand-authored kinds** |
 
 ### 4. Store / command
 | Type | Where | Shape |
 |---|---|---|
 | `ResourceKey` / `ResourceValue` | `engenho-store/src/resource.rs` | catalog key/value |
-| `ResourceCommand` | command.rs | `Put · Patch · Delete` + `Reason` |
-| `ResourceOp` | command.rs | `Created · Replaced · Patched · Deleted · NoOp` |
+| `ResourceCommand` | command.rs | `Put · Patch · Delete · Txn · Ceiling` |
+| `ResourceOp` | command.rs | `Created · Replaced · Patched · Deleted · DeletionPending`; or nothing was written: `Conflict · PatchRejected · ApplyConflict · Unheld · Unchanged · NoOp` |
 | `WatchEvent` / `WatchEventKind` | watch.rs | mutation broadcast |
 
 ### 5. Consistency
 | Type | Where | Shape |
 |---|---|---|
-| `ConsistencyTier` / `ConsistencyTierKind` | `engenho-types`, `engenho-config/src/consistency.rs` | `Strong · EventualGossip · DurableStream · Content` (per-resource hint) |
+| `ConsistencyTier` / `ConsistencyTierKind` | `engenho-types/src/consistency_tier.rs`, `engenho-config/src/consistency.rs` | `Strong · EventualGossip · DurableStream · Content` (per-resource hint) |
 
 ### 6. Substrate / shape (the derivation universe)
 | Type | Where | Shape |
@@ -111,14 +117,14 @@ is the one everything else in that domain hangs off.
 |---|---|---|
 | `Sistema` | `engenho-fonte/src/sistema.rs` | `{apps, infra, topology, promessas}` |
 | `AppRef · InfraRef · PromessaRef · TopologyRef` | sistema.rs | typed references |
-| `PromessaKind` | sistema.rs | `Compliance · CostBudget · CustomerKpi · Sla · Security` |
+| `PromessaKind` | sistema.rs | `Availability · Budget · Compliance · Security · CustomerKpi` |
 | `Change · Decision · Outcome` | change.rs | the convergence event pipeline (SM ⑩) |
 
 ### 8. Config
 | Type | Where | Shape |
 |---|---|---|
-| `EngenhoConfig` | `engenho-config/src/lib.rs` | `{cluster, revoada, fabric, scheduler, controllers, consistency, networking, runtime}` (shikumi `TieredConfig`, `deny_unknown_fields`). The retired `teia:` key is still *accepted*, for one release, as an inert `LegacyTeiaSection` — private fields, no accessor, read by nothing — and reported by `deprecations()`. |
-| `Fabric` | `engenho-config/src/fabric.rs` | `InBinary`. One arm, so "this node's fabric is a NATS server" has no representation: `fabric: nats` is refused at parse. NATS is not engenho's fabric ([IMPROVEMENT-PLAN](IMPROVEMENT-PLAN.md) §5.1); the multi-node transport arrives as a second arm here, gated by edge 18. |
+| `EngenhoConfig` | `engenho-config/src/lib.rs` | `{cluster, revoada, fabric, scheduler, controllers, consistency, networking, runtime, control}` (shikumi `TieredConfig`, `deny_unknown_fields`). The retired `teia:` key is still *accepted*, for one release, as an inert `LegacyTeiaSection` — private fields, no accessor, read by nothing — and reported by `deprecations()`. |
+| `Fabric` | `engenho-config/src/fabric.rs` | `InBinary · Quic{bind}`. `InBinary` keeps the store's traffic in the process; `Quic` carries it between nodes, each peer admitted by its pinned key, and needs `cluster.shared`. `fabric: nats` is refused at parse: NATS is not engenho's fabric ([IMPROVEMENT-PLAN](IMPROVEMENT-PLAN.md) §5.1). |
 | `ConfigDeprecation` | fabric.rs | `TeiaSection` — a typed variant a caller or test matches, not log text; carries `key` / `replacement` / `kind` |
 | `TopologyStrategyKind` | revoada.rs | mirrors the 6 strategies |
 | `SchedulerStrategyKind` · `ControllerEnable` | scheduler.rs, controllers.rs | tunables + per-controller toggles |

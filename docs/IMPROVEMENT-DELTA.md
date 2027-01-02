@@ -1,3 +1,7 @@
+---
+kind: receipt
+checked: 2026-09-19
+---
 # engenho improvement plan — the delta
 
 `docs/IMPROVEMENT-PLAN.md` was worked end to end. This file is the other half
@@ -134,7 +138,7 @@ installs in `Runtime::start`, not `main`, because the count is only observable
 through `/metrics` and that does not exist earlier (rt-47); `RaftMesh::terminate`
 now awaits its RPC pump and callers need no change (rt-50); renames must update
 `docs/STATE-MACHINES.md` and `docs/TYPESCAPE.md` in the same change or
-`ci/doc-sources` fails — a standing rule, already enforced (ctrl-13, docs-09);
+`ci/doc-sources.tlisp` fails — a standing rule, already enforced (ctrl-13, docs-09);
 `rust-auto-release` runs default features where `test.yml` runs `--all-features`,
 which the lane itself says needs no change (meta-16); `M0.1-PLAN.md` names the
 pre-rename `TickReport.unschedulable_no_fit` in a dated history row (node-44,
@@ -324,7 +328,7 @@ pushed to `main` in their own repo.
   it is not used. So nothing is harmed by the action being broken today — this
   is a promotion (engenho's proven 466 lines become fleet surface), not a
   repair, and its value only lands when a consumer switches. Not started here
-  because the consumer half is `engenho/ci/` + `mutation.yml`, which a wave-3
+  because the consumer half is `ci/` + `mutation.yml`, which a wave-3
   lane owns while it is in flight.
 
 - **sub-09 — a substrate `image-manifest.yml` reusable.** engenho's multi-arch

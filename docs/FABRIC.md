@@ -1,3 +1,7 @@
+---
+kind: decision
+standing: historical
+---
 # engenho — the NATS fabric layer (FENCED DRAFT)
 
 > ## ⚠ Fenced draft — this is not what engenho does

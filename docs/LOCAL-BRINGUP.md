@@ -1,7 +1,13 @@
+---
+kind: howto
+watches: examples/local/, examples/local/engenho.yaml, examples/local/hello-world.yaml
+checked: 2027-01-02
+seal: 39810d640ca0
+---
 # engenho — local native bring-up (no VM, no k3s)
 
 engenho runs as a single host process: StoreMesh (raft datastore) + apiserver
-(`:6443`, self-signed TLS) + the 18-controller set + scheduler + the
+(`:6443`, self-signed TLS) + the controllers + scheduler + the
 podman-driven kubelet. This is the "run native locally, fully bootstrapped"
 path — `kikai`'s `engenho-local` is a *k3s* VM and is NOT this.
 
@@ -15,12 +21,14 @@ path — `kikai`'s `engenho-local` is a *k3s* VM and is NOT this.
 export ENGENHO_CONFIG=$PWD/examples/local/engenho.yaml
 
 # 2. build + boot the daemon (it writes data_dir/kubeconfig on boot)
-cargo build -p engenho
+nix build
 #    REGISTRY_AUTH_FILE points podman at a CLEAN auth file, bypassing a
 #    broken host ~/.docker/config.json credHelper (e.g. a stale gcloud
-#    docker-helper). Skip it if your host docker config is clean.
+#    docker-helper). Only `kubelet_backend: podman`, the command line, reads
+#    it; the default, `podman_api`, does not. Skip it if your host docker
+#    config is clean.
 printf '{"auths":{}}' > ~/.config/engenho/registry-auth.json
-REGISTRY_AUTH_FILE=~/.config/engenho/registry-auth.json ./target/debug/engenho &
+REGISTRY_AUTH_FILE=~/.config/engenho/registry-auth.json ./result/bin/engenho daemon &
 
 # 3. talk to it
 export KUBECONFIG=~/.local/share/engenho-local/kubeconfig
@@ -41,9 +49,7 @@ the container stdout. The same chain is asserted headlessly by the
 `engenho-runtime` integration tests (no podman needed).
 
 ## Known follow-ups
-- `creationTimestamp` on controller-created objects (RS/Pods/Endpoints) →
-  `kubectl` AGE; the apiserver stamps kubectl-applied objects already.
-- A `kubelet.registry_auth_file` config field so the `REGISTRY_AUTH_FILE`
+- A config field for `PodmanBackend`'s `registry_auth_file`, so the `REGISTRY_AUTH_FILE`
   workaround becomes declarative.
-- FluxCD-API compatibility (CRDs are served; WATCH-streaming + SSA are the
-  remaining gaps before arbitrary Flux configs reconcile) — the north star.
+- Flux kinds: what is served and what is reconciled is in
+  [NATIVE-GITOPS.md](NATIVE-GITOPS.md).

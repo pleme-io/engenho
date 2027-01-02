@@ -1,5 +1,5 @@
 # Local single-node engenho bring-up config.
-# Overlays prescribed_default (kubelet_backend=Podman, TLS self-gen,
+# Overlays prescribed_default (kubelet_backend=podman_api, TLS self-gen,
 # durable, the 18-controller set + scheduler). Discover it via:
 #   ENGENHO_CONFIG=examples/local/engenho.yaml  (or copy to
 #   ~/.config/engenho/engenho.yaml — the XDG tier).

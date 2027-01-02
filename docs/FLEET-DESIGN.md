@@ -1,3 +1,6 @@
+---
+kind: decision
+---
 # engenho everywhere — the whole design
 
 > **Status: design, 2026-09-30.** Nothing here is shipped unless §12 marks the

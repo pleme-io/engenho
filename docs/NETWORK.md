@@ -1,3 +1,12 @@
+---
+kind: explanation
+watches:
+  - nix/tests/a-pod-has-a-network-of-its-own.nix
+  - nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix
+  - nix/tests/what-a-network-policy-forbids-does-not-pass.nix
+checked: 2026-12-31
+seal: 939ca7b5ee70
+---
 # How a pod reaches another, and finds it by name
 
 Every node has its own range of pod addresses, and every other node routes to

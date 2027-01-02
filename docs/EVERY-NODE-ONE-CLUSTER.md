@@ -1,3 +1,6 @@
+---
+kind: decision
+---
 # aldeia: every node, one cluster, eventually consistent behind the Kubernetes face
 
 Status: **plan** (2026-10-08, revision 3). Since then the QUIC mesh and a

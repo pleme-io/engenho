@@ -1,3 +1,7 @@
+---
+kind: decision
+standing: historical
+---
 # engenho — API Surface Review + Multi-Face Generation Plan
 
 > The pleme-io rule (org CLAUDE.md, Pillar 3): **API generation —
