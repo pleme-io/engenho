@@ -519,4 +519,215 @@ mod tests {
             }
         }
     }
+
+    /// Both sides of one tie, by the code that runs. Each beat each side hears
+    /// something or nothing, and looks.
+    mod in_every_order {
+        use super::*;
+        use engenho_store::testing::walk::{Walk, every_state};
+
+        const BEAT: i64 = 10;
+        /// No part of a tie remembers anything for so long.
+        const PAST: i64 = 80;
+        /// An answer is two beats on its way and the next question one more, so
+        /// what is open for fewer than five wears out between two proofs.
+        const SHORT: Life = Life {
+            prove_every: 10,
+            warn: None,
+            open: 50,
+            quiet: 10,
+            closing: 10,
+            proving: 30,
+        };
+
+        /// A word of one side to the other.
+        #[derive(Clone, Debug)]
+        struct Told {
+            question: String,
+            answers: String,
+        }
+
+        #[derive(Clone, Debug, Default)]
+        struct Side {
+            tie: Tie,
+            heard: Option<Told>,
+            /// It went where the spec lets no tie go.
+            astray: bool,
+            /// When the other said the last thing that was new.
+            spoke: Option<i64>,
+        }
+
+        #[derive(Clone, Debug, Default)]
+        struct Pair {
+            now: i64,
+            sides: [Side; 2],
+        }
+
+        #[derive(Clone, Copy, Debug)]
+        enum Comes {
+            Nothing,
+            Fresh,
+            /// A word of long ago, which its carrier tells again.
+            Old,
+            /// The word is taken away.
+            Gone,
+        }
+
+        /// A question says when it was asked, unless they are all the same.
+        fn asks(all_alike: bool, now: i64) -> String {
+            if all_alike {
+                "the same".to_owned()
+            } else {
+                now.to_string()
+            }
+        }
+
+        fn beat(pair: &Pair, comes: [Comes; 2], all_alike: bool) -> Pair {
+            let now = pair.now + BEAT;
+            let sides = [0, 1].map(|us| {
+                let (own, other) = (&pair.sides[us], &pair.sides[1 - us]);
+                let heard = match comes[us] {
+                    Comes::Nothing => own.heard.clone(),
+                    Comes::Gone => None,
+                    Comes::Fresh => other.tie.asked.as_ref().map(|asked| Told {
+                        question: asked.question.clone(),
+                        answers: other
+                            .heard
+                            .as_ref()
+                            .map(|told| told.question.clone())
+                            .unwrap_or_default(),
+                    }),
+                    Comes::Old => Some(Told {
+                        question: asks(all_alike, -1),
+                        answers: asks(all_alike, -1),
+                    }),
+                };
+                let said = heard.as_ref().map_or_else(
+                    || Err("it said nothing".to_owned()),
+                    |told| says(&told.answers),
+                );
+                let tie = own.tie.at(said, SHORT, at(now), || asks(all_alike, now));
+                let new = matches!(comes[us], Comes::Fresh) && heard.is_some();
+                let spoke = if new { Some(pair.now) } else { own.spoke };
+                Side {
+                    astray: !may_follow(own.tie.state, tie.state),
+                    tie,
+                    heard,
+                    spoke,
+                }
+            });
+            Pair { now, sides }
+        }
+
+        fn after_one(pair: &Pair, all_alike: bool) -> Vec<Pair> {
+            let any = [Comes::Nothing, Comes::Fresh, Comes::Old, Comes::Gone];
+            any.iter()
+                .flat_map(|one| any.iter().map(move |two| [*one, *two]))
+                .map(|comes| beat(pair, comes, all_alike))
+                .collect()
+        }
+
+        /// What of a side decides what follows: its state, ages in beats, and
+        /// whether what it heard still asks or answers the newest question.
+        type Seen = (u8, [Option<i64>; 4], Option<(bool, bool)>, bool);
+
+        /// Both sides, whichever is first: they follow one rule.
+        fn seen(pair: &Pair) -> [Seen; 2] {
+            let age = |second: i64| (pair.now - second).min(PAST) / BEAT;
+            let since = |when: Option<Instant>| when.map(|when| age((when - at(0)).num_seconds()));
+            let asks = |side: &Side| side.tie.asked.as_ref().map(|asked| asked.question.clone());
+            let mut both = [0, 1].map(|us| {
+                let side = &pair.sides[us];
+                let other = asks(&pair.sides[1 - us]);
+                let told = side.heard.as_ref().map(|told| {
+                    let (question, answers) = (Some(&told.question), Some(&told.answers));
+                    (question == other.as_ref(), answers == asks(side).as_ref())
+                });
+                let tie = &side.tie;
+                let spoke = side.spoke.filter(|_| tie.proven_at.is_some()).map(age);
+                let ages = [
+                    since(tie.asked.as_ref().map(|asked| asked.at)),
+                    since(tie.proven_at),
+                    since(tie.proving_since),
+                    spoke,
+                ];
+                (tie.state as u8, ages, told, side.astray)
+            });
+            both.sort_unstable();
+            both
+        }
+
+        fn walk() -> Walk<Pair> {
+            every_state(
+                Pair::default(),
+                300_000,
+                seen,
+                |pair| after_one(pair, false),
+                |_| false,
+            )
+        }
+
+        /// A side that is open though the other said nothing new for too long.
+        fn open_on_an_old_word(pair: &Pair) -> bool {
+            let fresh = |side: &Side| {
+                side.spoke
+                    .is_some_and(|said| pair.now - said <= i64::from(SHORT.open))
+            };
+            pair.sides
+                .iter()
+                .any(|side| side.tie.state == State::Open && !fresh(side))
+        }
+
+        #[test]
+        fn a_tie_holds_in_every_order_of_what_both_sides_hear() {
+            let walk = walk();
+            let astray = walk.way_to(|pair| pair.sides.iter().any(|side| side.astray));
+            assert!(astray.is_none(), "{astray:#?}");
+            let stale = walk.way_to(open_on_an_old_word);
+            assert!(stale.is_none(), "{stale:#?}");
+            for state in [
+                State::Apart,
+                State::Proving,
+                State::Open,
+                State::Quiet,
+                State::Closing,
+            ] {
+                let there =
+                    walk.way_to(|pair| pair.sides.iter().any(|side| side.tie.state == state));
+                assert!(there.is_some(), "HARNESS: never {state:?}");
+            }
+            for pair in walk.states() {
+                let mut both = pair.clone();
+                let mut beats = 0;
+                while both.sides.iter().any(|side| side.tie.state != State::Open) {
+                    both = beat(&both, [Comes::Fresh; 2], false);
+                    beats += 1;
+                    assert!(
+                        beats <= 20,
+                        "they hear each other and stay apart: {pair:#?}"
+                    );
+                }
+                let mut alone = pair.clone();
+                for _ in 0..20 {
+                    alone = beat(&alone, [Comes::Old; 2], false);
+                }
+                assert!(
+                    alone
+                        .sides
+                        .iter()
+                        .all(|side| side.tie.state != State::Open && side.tie.proven_at.is_none()),
+                    "only old words came, and they still hold: {pair:#?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_tie_whose_questions_are_all_alike_is_held_by_an_old_word() {
+            let mut pair = Pair::default();
+            for _ in 0..40 {
+                pair = beat(&pair, [Comes::Old; 2], true);
+            }
+            assert!(pair.sides.iter().all(|side| side.tie.state == State::Open));
+        }
+    }
 }

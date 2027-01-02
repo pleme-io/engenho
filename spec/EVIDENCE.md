@@ -144,3 +144,11 @@ network between the voters is not measured.
 ## Beside this
 
 [FLEET-DESIGN](../docs/FLEET-DESIGN.md) · [EVERY-NODE-ONE-CLUSTER](../docs/EVERY-NODE-ONE-CLUSTER.md) · [IMPROVEMENT-PLAN](../docs/IMPROVEMENT-PLAN.md) · back to [the spec](README.md)
+
+## The small protocols, in every order
+
+"Each small protocol is tried in every order" was one debt and is now its parts. Coming back after a lost disk and a
+tie between two systems run today, so their own code is walked (`engenho-store/src/comeback.rs`,
+`engenho-runtime/src/tie.rs`, on `engenho-store/src/testing/walk.rs`). Handing over and splitting are not built, so the
+model walks them (`spec/model.b`), and their debts stay: "a handover cut at any point leaves one home" and "a system is
+split by handing over and its quorum is never cut". Each walk also runs broken rules and must find what they lose.

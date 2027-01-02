@@ -17,6 +17,7 @@ use crate::network::{InProcessNetwork, InProcessRouter, MeshNetwork, RpcRequest}
 use crate::type_config::{RaftNodeId, TypeConfig};
 
 pub mod judge;
+pub mod walk;
 
 pub type Link = (RaftNodeId, RaftNodeId);
 
