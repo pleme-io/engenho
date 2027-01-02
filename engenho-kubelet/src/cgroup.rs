@@ -2299,8 +2299,15 @@ mod tests {
 
     #[test]
     fn a_leaf_its_pod_divided_is_bounded_given_and_goes_whole() {
-        let node = Node::delegated();
-        let (tree, log) = node.adopt();
+        let node = Node::new(
+            "0::/system.slice/engenho-daemon.service\n",
+            "cpu io memory pids",
+            &me(),
+            None,
+        );
+        let (mut kernel, log) = Kernel::on(node.dir.path());
+        kernel.marked = true;
+        let tree = CgroupTree::adopt(Box::new(kernel));
         let tree = tree.unwrap();
         tree.prepare(
             "own",

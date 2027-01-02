@@ -171,6 +171,7 @@ pkgs.testers.runNixOSTest {
   testScript = { nodes, containers, ... }: ''
     import json
     import pathlib
+    import re
     import subprocess
 
     ADDRESS = json.loads('${builtins.toJSON (lib.genAttrs members (name: (nodes // containers).${name}.networking.primaryIPAddress))}')
@@ -275,9 +276,10 @@ pkgs.testers.runNixOSTest {
         at = pathlib.Path(f"{name}.edn")
         at.write_text(text)
         said = subprocess.run(["${pkgs.jre_headless}/bin/java", "-Xmx2g", "-jar", "${judge}/target/elle-cli-0.1.11-standalone.jar", "--model", "cas-register", str(at)], capture_output=True, text=True, timeout=900)
-        verdict = said.stdout.split()[-1:] if said.stdout else []
-        assert verdict in (["true"], ["false"]), f"the judge says nothing of {name}: {said}"
-        return verdict == ["true"]
+        # It notes things beside its verdict, on lines of their own.
+        verdict = re.findall(rf"^{re.escape(str(at))}\s+(true|false)$", said.stdout, re.M)
+        assert len(verdict) == 1, f"the judge says nothing of {name}: {said}"
+        return bool(verdict == ["true"])
 
     with subtest("one order explains all that was said"):
         wrong = []
