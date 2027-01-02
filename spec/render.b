@@ -27,7 +27,7 @@ use(
   ]
 )
 
-use("shiyou/plan", %i[before_real of_wave only_real waves])
+use("shiyou/plan", %i[before_real left_to_a_person of_wave only_real waves])
 
 use(
   "shiyou/scale",
@@ -581,6 +581,14 @@ def planned()
         end,
         waves
       )
+    ),
+    section(
+      "What only a person decides",
+      "No other work waits for it: the last column holds until they answer."
+    ),
+    table(
+      ["about", "when", "until then"],
+      map((a) -> [a[:about], a[:when], a[:until]], left_to_a_person)
     ),
     section("Before the first real machine", "All of these, in this order."),
     bullets(before_real),

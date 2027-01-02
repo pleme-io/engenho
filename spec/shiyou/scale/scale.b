@@ -617,7 +617,7 @@ def rungs()
     },
     {
       name: :inception,
-      owes: 1,
+      owes: 2,
       gives: "a system starts from nothing, and a second is introduced to it"
     },
     {
@@ -711,6 +711,12 @@ def owed()
         :keep,
         "a large value is kept once by its hash",
         "The object names it, and any engenho that has it can give it.",
+        []
+      ],
+      [
+        :inception,
+        "the same chart and the same module make the same system each time",
+        "A whole system is described by its values and options alone: what they render is the same byte for byte, every one of them changes something a test can see, and a system made twice from them agrees.",
         []
       ],
       [
@@ -1362,7 +1368,7 @@ end
 @doc """
 decided: what the operator has settled, newest last.
 
-    length(decided) #=> 18
+    length(decided) #=> 21
 """
 def decided()
   [
@@ -1383,7 +1389,10 @@ def decided()
     "a tie between systems is negotiated and proven once, then proven again and watched for as long as it lasts; by default it wears away",
     "a cloud is first tried from an engenho that already runs: a controller on it raises whole environments, with its decisions in blue and our own Rust under them",
     "an environment may be airgapped by its declaration: closed, proven closed, and an alarm when that is ever disturbed",
-    "what environments are is written in this spec before any of it is built"
+    "what environments are is written in this spec before any of it is built",
+    "the end is one backend without a limit for all that has a kubernetes face, so what makes it grow is built first",
+    "a person is asked only for what nothing else can decide, and no other work waits for the answer",
+    "what runs on a system is delivered as a helm chart and what a machine is as a nix module; every setting of it is a value of the one or an option of the other"
   ]
 end
 

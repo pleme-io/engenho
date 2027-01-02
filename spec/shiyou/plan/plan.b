@@ -1,6 +1,8 @@
 @moduledoc """
 shiyou/plan: the order everything owed is built in, as waves. A wave ends with something a person can see. A debt belongs to the wave that names it in `first`, else to the wave that has its rung, so each belongs to one. `spec/check.b` says when a debt has no wave, or waits for one that comes later.
 
+What makes it grow without a limit comes first: systems that hear each other, then one that writes faster than one log, then many that answer as one. No wave but the last needs a person, so the work goes on while none is there. `left_to_a_person` lists all that a person is needed for, and what holds until they answer.
+
 A real cloud is the last wave: nothing waits for it, and it has no debt, only questions that nothing else can answer.
 
     retsu::first(map((w) -> w[:name], waves)) #=> :raise
@@ -36,12 +38,28 @@ def waves()
         []
       ],
       [
-        :beside,
-        "a whole engenho system is raised in a machine of its own",
-        "a builder that runs a machine inside a machine",
-        "it says who it is, how long it took to its first pod, and is gone",
-        [:boot],
-        ["a whole system stands in a machine of its own and proves itself"]
+        :bus,
+        "systems hear each other",
+        "several systems in virtual machines",
+        "every road between them is cut in turn, and all of them agree again",
+        [:bind],
+        ["a whole system runs again from one seed"]
+      ],
+      [
+        :split,
+        "one system writes faster than one log allows",
+        "engenhos in virtual machines",
+        "writes rise with the voters, and a control plane we did not write runs on it",
+        %i[split etcd_face],
+        []
+      ],
+      [
+        :span,
+        "many systems answer as one, and change shape while they serve",
+        "many systems in virtual machines",
+        "a namespace moves, a system splits and two become one, and no change is lost",
+        %i[span reshape],
+        []
       ],
       [
         :airgap,
@@ -50,6 +68,14 @@ def waves()
         "a road is opened on purpose in every way we know, and each one is told",
         [:environment],
         []
+      ],
+      [
+        :beside,
+        "a whole engenho system is raised in a machine of its own",
+        "a builder that runs a machine inside a machine",
+        "it says who it is, how long it took to its first pod, and is gone",
+        [:boot],
+        ["a whole system stands in a machine of its own and proves itself"]
       ],
       [
         :rehearse,
@@ -66,30 +92,6 @@ def waves()
         ]
       ],
       [
-        :store,
-        "a store that is judged by others, holds more than memory, and comes back",
-        "engenhos in virtual machines",
-        "a judge we did not write finds nothing lost, and a system is made again from git and one key",
-        %i[trial keep inception],
-        []
-      ],
-      [
-        :bus,
-        "systems hear each other",
-        "several systems in virtual machines",
-        "every road between them is cut in turn, and all of them agree again",
-        [:bind],
-        []
-      ],
-      [
-        :together,
-        "machines join by any member, and a Mac holds its pods",
-        "engenhos in virtual machines, and a Mac",
-        "a large system costs its leader no more than a small one",
-        %i[face join reach leave],
-        []
-      ],
-      [
         :grow,
         "a system buys, warms and renews its own machines",
         "the simulated cloud",
@@ -98,19 +100,19 @@ def waves()
         []
       ],
       [
-        :span,
-        "many systems answer as one, and change shape while they serve",
-        "many systems in virtual machines",
-        "a namespace moves, a system splits and two become one, and no change is lost",
-        %i[span reshape],
+        :store,
+        "a store that is judged by others, holds more than memory, and comes back",
+        "engenhos in virtual machines",
+        "a judge we did not write finds nothing lost, and a system is made again from git and one key",
+        %i[trial keep inception],
         []
       ],
       [
-        :split,
-        "one system writes faster than one log allows",
-        "engenhos in virtual machines",
-        "writes rise with the voters, and a control plane we did not write runs on it",
-        %i[split etcd_face],
+        :together,
+        "machines join by any member, and a Mac holds its pods",
+        "engenhos in virtual machines, and a Mac",
+        "a large system costs its leader no more than a small one",
+        %i[face join reach leave],
         []
       ],
       [
@@ -153,6 +155,37 @@ def before_real()
     "the account is our own, and is looked at before and after",
     "a person says yes to that run; a yes is used up by it"
   ]
+end
+
+@doc """
+left_to_a_person: all that only a person decides. `until` is what holds while nobody has answered, so no wave waits for it but the last.
+
+    retsu::first(map((a) -> a[:wave], left_to_a_person)) #=> :real
+"""
+def left_to_a_person()
+  map(
+    (a) -> {about: a[0], when: a[1], until: a[2], wave: a[3]},
+    [
+      [
+        "the first machine in a real cloud, and each run after it",
+        "every wave before it is done",
+        "the simulated cloud answers",
+        :real
+      ],
+      [
+        "who holds the key that opens the sealed copies of a system",
+        "a person wants their own system sealed",
+        "the setting is off, and the tests make keys of their own",
+        nil
+      ],
+      [
+        "a switch that takes a system away from the people who use it",
+        "told before it, and not waited for",
+        "it runs first where nobody notices, and several changes share one switch",
+        nil
+      ]
+    ]
+  )
 end
 
 @doc """
@@ -223,6 +256,11 @@ test "a real cloud is the last wave and nothing is owed in it"
   found = retsu::last(waves)
   assert found[:name] == :real
   assert found[:rungs] == [] and found[:first] == []
+end
+
+test "only the last wave waits for a person"
+  waits = filter((a) -> not a[:wave].nil?, left_to_a_person)
+  assert map((a) -> a[:wave], waits) == [retsu::last(waves)[:name]]
 end
 
 test "a rung belongs to one wave"

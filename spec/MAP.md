@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 144 | 103 | 4 | 2 |
+| 144 | 104 | 4 | 2 |
 
 ```mermaid
 flowchart LR
@@ -35,16 +35,26 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 |---|---|---|---|---|---|
 | ⚪ | raise | 0 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
 | ⚪ | close | 0 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
-| ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
-| ⚪ | airgap | 5 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
-| ⚪ | rehearse | 11 | the whole way to a cloud and back, on the simulated one | the simulated cloud | every step is cut once, and the cloud is empty after each |
-| ⚪ | store | 4 | a store that is judged by others, holds more than memory, and comes back | engenhos in virtual machines | a judge we did not write finds nothing lost, and a system is made again from git and one key |
-| ⚪ | bus | 23 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
-| ⚪ | together | 3 | machines join by any member, and a Mac holds its pods | engenhos in virtual machines, and a Mac | a large system costs its leader no more than a small one |
-| ⚪ | grow | 19 | a system buys, warms and renews its own machines | the simulated cloud | a day of load is played, and no pod waits longer than its pool allows |
-| ⚪ | span | 29 | many systems answer as one, and change shape while they serve | many systems in virtual machines | a namespace moves, a system splits and two become one, and no change is lost |
+| ⚪ | bus | 24 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
 | ⚪ | split | 5 | one system writes faster than one log allows | engenhos in virtual machines | writes rise with the voters, and a control plane we did not write runs on it |
+| ⚪ | span | 29 | many systems answer as one, and change shape while they serve | many systems in virtual machines | a namespace moves, a system splits and two become one, and no change is lost |
+| ⚪ | airgap | 5 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
+| ⚪ | beside | 4 | a whole engenho system is raised in a machine of its own | a builder that runs a machine inside a machine | it says who it is, how long it took to its first pod, and is gone |
+| ⚪ | rehearse | 11 | the whole way to a cloud and back, on the simulated one | the simulated cloud | every step is cut once, and the cloud is empty after each |
+| ⚪ | grow | 19 | a system buys, warms and renews its own machines | the simulated cloud | a day of load is played, and no pod waits longer than its pool allows |
+| ⚪ | store | 4 | a store that is judged by others, holds more than memory, and comes back | engenhos in virtual machines | a judge we did not write finds nothing lost, and a system is made again from git and one key |
+| ⚪ | together | 3 | machines join by any member, and a Mac holds its pods | engenhos in virtual machines, and a Mac | a large system costs its leader no more than a small one |
 | 🔴 | real | 0 | one engenho starts in our own account, and is gone at its time | a real cloud, by a person's word for that run | the answers to what only a real cloud knows |
+
+## What only a person decides
+
+No other work waits for it: the last column holds until they answer.
+
+| about | when | until then |
+|---|---|---|
+| the first machine in a real cloud, and each run after it | every wave before it is done | the simulated cloud answers |
+| who holds the key that opens the sealed copies of a system | a person wants their own system sealed | the setting is off, and the tests make keys of their own |
+| a switch that takes a system away from the people who use it | told before it, and not waited for | it runs first where nobody notices, and several changes share one switch |
 
 ## Before the first real machine
 
@@ -636,7 +646,7 @@ flowchart TD
   trial["trial · 1<br/>what clients saw under faults is judged, and a rare failure can be played again"]
   keep["keep · 2<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
-  inception["inception · 1<br/>a system starts from nothing, and a second is introduced to it"]
+  inception["inception · 2<br/>a system starts from nothing, and a second is introduced to it"]
   bind["bind · 23<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
@@ -678,6 +688,7 @@ flowchart TD
 
 ### inception: a system starts from nothing, and a second is introduced to it
 
+- ⚪ **the same chart and the same module make the same system each time**. A whole system is described by its values and options alone: what they render is the same byte for byte, every one of them changes something a test can see, and a system made twice from them agrees.
 - ⚪ **what binds systems is carried and needs no network to start**. The bus comes by hash, its charts already rendered, since engenho has no Helm engine of its own yet.
 
 ### bind: systems hear each other over packaged NATS, Vector and change capture
@@ -857,6 +868,9 @@ By the operator, newest last.
 - a cloud is first tried from an engenho that already runs: a controller on it raises whole environments, with its decisions in blue and our own Rust under them
 - an environment may be airgapped by its declaration: closed, proven closed, and an alarm when that is ever disturbed
 - what environments are is written in this spec before any of it is built
+- the end is one backend without a limit for all that has a kubernetes face, so what makes it grow is built first
+- a person is asked only for what nothing else can decide, and no other work waits for the answer
+- what runs on a system is delivered as a helm chart and what a machine is as a nix module; every setting of it is a value of the one or an option of the other
 
 ## For the operator
 
