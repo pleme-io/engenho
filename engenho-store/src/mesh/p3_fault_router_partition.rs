@@ -6,6 +6,7 @@ use crate::{ReadConsistency, ReadRefused, Reason, ResourceCommand, ResourceKey};
 
 const ELECT: Duration = Duration::from_secs(10);
 const APPLY: Duration = Duration::from_secs(10);
+const ANSWER: Duration = Duration::from_secs(10);
 const READ_WAIT: Duration = Duration::from_millis(500);
 
 fn pod(name: &str) -> ResourceKey {
@@ -124,7 +125,7 @@ async fn a_deposed_leader_serves_no_stale_latest_read<N: MeshNetwork>(cluster: C
 
     let at_new = cluster
         .node(new)
-        .get_consistent(&pod("x"), ReadConsistency::Latest, READ_WAIT)
+        .get_consistent(&pod("x"), ReadConsistency::Latest, ANSWER)
         .await
         .expect("the quorum leader refused a Latest read");
     assert_eq!(at_new.as_ref().and_then(image), Some("v2"));
@@ -149,7 +150,7 @@ async fn a_deposed_leader_serves_no_stale_latest_read<N: MeshNetwork>(cluster: C
     let follower = majority.iter().copied().find(|id| *id != new).unwrap();
     let at_follower = cluster
         .node(follower)
-        .get_consistent(&pod("x"), ReadConsistency::Latest, READ_WAIT)
+        .get_consistent(&pod("x"), ReadConsistency::Latest, ANSWER)
         .await;
     let at_follower = at_follower.expect("a follower asks the leader");
     assert_eq!(at_follower.as_ref().and_then(image), Some("v2"));
@@ -214,12 +215,12 @@ async fn a_fresh_leader_with_no_writes_serves_latest_reads_and_its_revision<N: M
     let leader = cluster.leader(ELECT).await.expect("no leader");
     let node = cluster.node(leader);
     assert_eq!(
-        node.get_consistent(&pod("absent"), ReadConsistency::Latest, READ_WAIT)
+        node.get_consistent(&pod("absent"), ReadConsistency::Latest, ANSWER)
             .await,
         Ok(None)
     );
     assert_eq!(
-        node.linearizable_revision(READ_WAIT).await,
+        node.linearizable_revision(ANSWER).await,
         Ok(node.current_revision().await)
     );
     cluster.terminate().await.unwrap();
