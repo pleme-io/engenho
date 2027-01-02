@@ -1012,7 +1012,7 @@ fn remove_empty(fs: &dyn CgroupFs, dir: &Path) -> io::Result<()> {
     }
     for part in all.iter().rev() {
         match fs.remove_dir(part) {
-            Err(e) if part != dir && e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             done => done?,
         }
     }
@@ -1172,6 +1172,9 @@ mod tests {
         /// Report every cgroup delegated, for a host whose filesystem takes
         /// no `user.` attribute (the Nix build sandbox).
         marked: bool,
+        /// A cgroup that is still listed and answers with this when it is
+        /// looked at.
+        fails: Option<(PathBuf, io::ErrorKind)>,
     }
 
     impl Kernel {
@@ -1201,9 +1204,17 @@ mod tests {
                     log: Arc::clone(&log),
                     lie: None,
                     marked: false,
+                    fails: None,
                 },
                 log,
             )
+        }
+
+        fn failing(&self, dir: &Path) -> io::Result<()> {
+            match &self.fails {
+                Some((part, kind)) if part == dir => Err((*kind).into()),
+                _ => Ok(()),
+            }
         }
 
         fn on_disk(&self, path: &Path) -> PathBuf {
@@ -1238,6 +1249,7 @@ mod tests {
 
     impl CgroupFs for Kernel {
         fn read(&self, path: &Path) -> io::Result<String> {
+            self.failing(path.parent().expect("a cgroup file has a directory"))?;
             match self.lie {
                 Some((file, value)) if path.file_name() == Some(OsStr::new(file)) => {
                     Ok(value.to_string())
@@ -1322,6 +1334,11 @@ mod tests {
             if !self.on_disk(path).exists() {
                 return Err(rustix::io::Errno::NOENT.into());
             }
+            self.failing(path).inspect_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound {
+                    std::fs::remove_dir_all(self.on_disk(path)).unwrap();
+                }
+            })?;
             if !self.procs_in(path).trim().is_empty() || !self.host.subdirs(path)?.is_empty() {
                 return Err(busy());
             }
@@ -2341,6 +2358,40 @@ mod tests {
         assert!(tree.occupants("own").unwrap().is_empty());
         tree.release("own").unwrap();
         assert!(!node.path(leaf.to_str().unwrap()).exists());
+    }
+
+    #[test]
+    fn a_part_that_went_meanwhile_is_passed_over_and_any_other_trouble_is_said() {
+        let node = Node::new("", "", "", None);
+        let (mut kernel, _) = Kernel::on(node.dir.path());
+        let leaf = unit("own");
+        let (gone, held) = (leaf.join("gone"), leaf.join("held"));
+        for dir in [&leaf, &gone, &held] {
+            kernel.create_dir(dir).unwrap();
+        }
+        kernel.write(&held.join(PROCS), "4242").unwrap();
+
+        kernel.fails = Some((gone.clone(), io::ErrorKind::NotFound));
+        assert_eq!(occupants_of(&kernel, &leaf).unwrap(), [4242]);
+        kernel.fails = Some((gone.clone(), io::ErrorKind::PermissionDenied));
+        assert!(occupants_of(&kernel, &leaf).is_err());
+        kernel.fails = Some((leaf.clone(), io::ErrorKind::NotFound));
+        assert!(occupants_of(&kernel, &leaf).is_err(), "it is no part");
+
+        kernel.write(&unit(PROCS), "4242").unwrap();
+        kernel.fails = Some((gone.clone(), io::ErrorKind::PermissionDenied));
+        let refused = remove_empty(&kernel, &leaf).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        kernel.fails = Some((gone, io::ErrorKind::NotFound));
+        remove_empty(&kernel, &leaf).unwrap();
+        assert!(!kernel.on_disk(&leaf).exists());
+    }
+
+    #[test]
+    fn only_a_cgroup_that_is_there_is_given_away() {
+        let node = Node::new("", "", "", None);
+        let fs = HostFs::at(HostRoot::at(node.dir.path()));
+        assert!(fs.give(&unit("nobody-made-it"), 30_000, 30_000).is_err());
     }
 
     #[test]
