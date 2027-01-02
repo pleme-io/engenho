@@ -122,6 +122,7 @@ const IMAGE: Limits = Limits {
     memory_mib: 280.0,
     memory_kib_per_object: 56.0,
     kib_written_per_write: 2048.0,
+    write_p99_ms: 120.0,
     write_max_ms: 10_000.0,
     start_us_per_object: 250.0,
     ..RECORDS
@@ -448,6 +449,37 @@ fn a_machine_that_was_held_up_is_not_a_slow_store() {
         ..stalled
     };
     assert_eq!(said(&good), Verdict::Good);
+}
+
+#[test]
+fn a_store_that_writes_all_it_holds_is_held_to_what_that_costs() {
+    let measured = StoreSize {
+        shape: "image".into(),
+        objects: 100_000,
+        object_bytes: 1219,
+        fill_seconds: 208.4,
+        write_p50_ms: 1.87,
+        write_p99_ms: 36.36,
+        write_max_ms: 4253.0,
+        writes_per_second: 526.9,
+        kib_written_per_write: Some(1315.4),
+        get_us: 26.4,
+        list_ms: 2591.9,
+        memory_mib: Some(2381.1),
+        memory_peak_mib: Some(4208.2),
+        disk_mib: 233.9,
+        start_ms: 7811.8,
+        objects_after_start: 100_000,
+        machine_late_ms: 2.8,
+    };
+    let said = |s: &StoreSize, shape| s.verdict(limits(shape), Held::ToItsTimesToo);
+    assert_eq!(said(&measured, "image"), Verdict::Good);
+    assert!(matches!(said(&measured, "records"), Verdict::Worse(_)));
+    let slower = StoreSize {
+        write_p99_ms: 240.0,
+        ..measured
+    };
+    assert!(matches!(said(&slower, "image"), Verdict::Worse(_)));
 }
 
 #[test]
