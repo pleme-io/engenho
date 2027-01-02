@@ -1,6 +1,6 @@
 # Clients write and read one value at a time through the Kubernetes door and the
 # etcd door of three engenhos, while each of them in turn is killed, stands
-# still and hears nobody. What each was told, and when, goes to a judge that is
+# still and hears nobody, and then all are killed at once. What each was told, and when, goes to a judge that is
 # not ours: Knossos, as elle-cli packs it, looks for one order that explains it.
 { pkgs, module, package, inside ? "machines" }:
 let
@@ -153,6 +153,8 @@ let
 
   member = name: { nodes, containers, ... }: {
     imports = [ module (parts.memberOf { system = "judged"; inherit members name; nodes = nodes // containers; }) ];
+    # Each is killed twice, and systemd gives up after a few.
+    systemd.services.engenho-daemon.startLimitIntervalSec = lib.mkForce 0;
     services.engenho = {
       inherit package;
       config.runtime = { kubeletBackend = "fake"; etcdListenAddr = "0.0.0.0:2379"; };
@@ -218,13 +220,21 @@ pkgs.testers.runNixOSTest {
         client.succeed(f"mkdir -p /root/said; cat > /root/said/{name}.edn <<'END'\n{lines}\nEND")
         client.succeed(f"echo {name} > /root/register.new; mv /root/register.new /root/register")
 
+    def signal(m, what):
+        """To its main process alone: machines on one kernel may share the cgroup."""
+        m.succeed(f"kill -{what} $(systemctl show -p MainPID --value engenho-daemon.service)")
+
     def killed(m):
-        m.succeed("systemctl kill -s KILL engenho-daemon.service")
+        signal(m, "KILL")
+
+    def all_killed(_):
+        for m in ALL.values():
+            signal(m, "KILL")
 
     def stands_still(m):
-        m.succeed("systemctl kill -s STOP engenho-daemon.service")
+        signal(m, "STOP")
         client.sleep(5)
-        m.succeed("systemctl kill -s CONT engenho-daemon.service")
+        signal(m, "CONT")
 
     def hears_nobody(m):
         rules = [f"{chain} {side} {ADDRESS[other]} -j DROP" for other in ALL if ALL[other] is not m for chain, side in (("INPUT", "-s"), ("OUTPUT", "-d"))]
@@ -250,6 +260,14 @@ pkgs.testers.runNixOSTest {
                 client.sleep(3)
                 client.succeed(": > /root/register")
                 whole(machine, 3)
+    with subtest("all lose their power at once"):
+        register("all-killed")
+        tried.append("all-killed")
+        client.sleep(2)
+        all_killed(ant)
+        client.sleep(3)
+        client.succeed(": > /root/register")
+        whole(ant, 3)
     client.succeed("touch /root/enough")
     client.wait_until_fails("systemctl is-active clients.service", timeout=60)
 
