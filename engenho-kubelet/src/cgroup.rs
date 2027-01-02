@@ -1000,10 +1000,17 @@ fn occupants_of(fs: &dyn CgroupFs, dir: &Path) -> Result<Vec<u32>, CgroupError> 
 /// Remove `dir` and the cgroups below it. One that holds a process keeps them
 /// all: an empty one below it is still its pod's.
 fn remove_empty(fs: &dyn CgroupFs, dir: &Path) -> io::Result<()> {
+    let Err(stays) = fs.remove_dir(dir) else {
+        return Ok(());
+    };
+    let all = parts(fs, dir);
+    if all.len() == 1 {
+        return Err(stays);
+    }
     if occupants_of(fs, dir).is_ok_and(|held| !held.is_empty()) {
         return Err(rustix::io::Errno::BUSY.into());
     }
-    for part in parts(fs, dir).iter().rev() {
+    for part in all.iter().rev() {
         match fs.remove_dir(part) {
             Err(e) if part != dir && e.kind() == io::ErrorKind::NotFound => {}
             done => done?,

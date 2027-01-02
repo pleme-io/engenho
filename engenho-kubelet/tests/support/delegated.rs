@@ -55,6 +55,9 @@ impl CgroupFs for DirectoryCgroupfs {
     fn open_procs(&self, path: &Path) -> std::io::Result<std::fs::File> {
         self.host.open_procs(path)
     }
+    fn give(&self, path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+        self.host.give(path, uid, gid)
+    }
 }
 
 pub fn delegated_unit(root: &Path) -> PathBuf {
