@@ -285,6 +285,11 @@ async fn who_formed_a_system_comes_back_to_it_while_another_leads() {
     for joined in [&two, &three] {
         until_votes(&one, joined, true).await;
     }
+    // Who votes is known to all before one of them goes.
+    let at = one.write("three-voters").await;
+    for joined in [&two, &three] {
+        assert!(joined.serves("three-voters", at).await);
+    }
     let (bind, id) = (one.mesh(), one.id());
     let Node { runtime, dir } = one;
     runtime.shutdown().await.unwrap();
