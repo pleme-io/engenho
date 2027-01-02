@@ -661,6 +661,12 @@
             module = self.nixosModules.engenho;
             package = self.packages.${system}.default;
           };
+          the-binary-we-ship-is-judged-from-outside = import ./nix/tests/the-binary-we-ship-is-judged-from-outside.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            inside = "containers";
+          };
           a-machine-under-test-is-a-pod-of-engenho = import ./nix/tests/a-machine-under-test-is-a-pod-of-engenho.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;

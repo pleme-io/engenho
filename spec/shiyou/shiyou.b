@@ -473,6 +473,11 @@ def promises()
       ],
       [
         :engenho,
+        "the binary we ship is judged from outside",
+        "Clients ask through the Kubernetes and the etcd door while each member is killed, stands still and hears nobody. Knossos, which we did not write, finds one order that explains every answer."
+      ],
+      [
+        :engenho,
         "a machine under test is a pod of engenho",
         "An engenho runs in a pod of another one, bounds its own pods and comes back after a kill. It answers as the same engenho does on a machine the builder makes."
       ],
