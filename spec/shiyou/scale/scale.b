@@ -602,7 +602,7 @@ def rungs()
   [
     {
       name: :trial,
-      owes: 2,
+      owes: 1,
       gives: "what clients saw under faults is judged, and a rare failure can be played again"
     },
     {
@@ -699,12 +699,6 @@ def owed()
         :trial,
         "a whole system runs again from one seed",
         "Network, clock and disk are ours in the run, so a rare failure is played again until it is understood.",
-        []
-      ],
-      [
-        :trial,
-        "the binary we ship is judged from outside",
-        "Clients on the Kubernetes and etcd doors, faults on real machines, and a judge that we did not write.",
         []
       ],
       [

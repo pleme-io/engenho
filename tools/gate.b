@@ -92,6 +92,7 @@ def stages()
           a-second-environment-on-one-host-meets-nothing-of-the-first
           an-airgap-is-off-until-it-is-asked-for-and-then-closed-before-anything-starts
           nothing-starts-behind-an-airgap-until-the-closing-is-proven
+          the-binary-we-ship-is-judged-from-outside
         ]
       ),
       says: "whole systems on the kernel of the builder"
