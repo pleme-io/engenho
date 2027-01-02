@@ -119,8 +119,10 @@ pub struct AuditRequest<'a> {
     pub path: &'a str,
     /// The resource, for a resource request.
     pub object: Option<ObjectRef<'a>>,
-    /// Who asked. `None` when authentication refused the request.
+    /// Whom it ran as. `None` when authentication refused the request.
     pub user: Option<&'a UserInfo>,
+    /// Who asked, where that is somebody else.
+    pub asked_by: Option<&'a UserInfo>,
     /// What authorization said. `None` when it never ran.
     pub authorization: Option<Authorization>,
     /// Whether the request could be classified at all.
@@ -185,6 +187,8 @@ pub struct Event<'a> {
     verb: &'a str,
     user: EventUser<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    impersonated_user: Option<EventUser<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     object_ref: Option<ObjectRef<'a>>,
     response_status: ResponseStatus,
     request_received_timestamp: String,
@@ -195,6 +199,14 @@ pub struct Event<'a> {
 
 fn timestamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
+fn of_user(user: Option<&UserInfo>) -> EventUser<'_> {
+    EventUser {
+        username: user.map(|u| u.username.as_str()),
+        uid: user.map(|u| u.uid.as_str()),
+        groups: user.map(|u| u.groups.as_slice()),
+    }
 }
 
 /// Render one audit event.
@@ -219,11 +231,8 @@ pub fn event<'a>(
         stage: req.stage,
         request_uri: req.path,
         verb: req.verb,
-        user: EventUser {
-            username: req.user.map(|u| u.username.as_str()),
-            uid: req.user.map(|u| u.uid.as_str()),
-            groups: req.user.map(|u| u.groups.as_slice()),
-        },
+        user: of_user(req.asked_by.or(req.user)),
+        impersonated_user: req.asked_by.map(|_| of_user(req.user)),
         object_ref: req.object,
         response_status: ResponseStatus {
             code: req.response_code,
@@ -606,6 +615,7 @@ mod tests {
             path: "/api/v1/namespaces/default/things/x",
             object: Some(object),
             user: Some(user),
+            asked_by: None,
             authorization: Some(Authorization::Allow),
             classified: true,
             response_code: 200,

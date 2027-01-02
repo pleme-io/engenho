@@ -696,3 +696,42 @@ async fn create_serviceaccounts_does_not_grant_the_token_subresource() {
 
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_is_taken_for_whom_it_asks_and_never_for_its_sender() {
+    let (base, server) = boot_rbac_server().await;
+    let http = reqwest::Client::new();
+    let asks = async |path: &str, token: Option<&str>, headers: &[(&str, &str)]| {
+        let mut request = http.get([base.as_str(), path].concat());
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let answer = request.send().await.unwrap();
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    };
+    let admin = Some(ADMIN_TOKEN);
+    let pods = "/api/v1/namespaces/default/pods";
+    let secrets = "/api/v1/namespaces/default/secrets";
+    let other = [("Impersonate-User", "test-user")];
+
+    assert_eq!(asks(secrets, admin, &[]).await.0, 200);
+    assert_eq!(asks(pods, admin, &other).await.0, 200);
+    let (status, said) = asks(secrets, admin, &other).await;
+    assert_eq!(status, 403, "{said}");
+    assert!(said.contains("test-user"), "{said}");
+
+    let masters = [
+        ("Impersonate-User", "anyone"),
+        ("Impersonate-Group", "system:masters"),
+    ];
+    let (status, said) = asks(secrets, None, &masters).await;
+    assert_eq!(status, 403, "{said}");
+    assert!(said.contains("impersonate"), "{said}");
+    let (status, said) = asks(secrets, admin, &masters[1..]).await;
+    assert_eq!(status, 400, "{said}");
+    assert_eq!(asks(secrets, admin, &masters).await.0, 200);
+    server.shutdown().await;
+}

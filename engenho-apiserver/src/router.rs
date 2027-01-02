@@ -569,6 +569,7 @@ pub fn build(state: RouterState) -> Router {
     // is what runs. The always-allow check is the first branch inside the
     // authz middleware after the lookup (health/version are pre-authz so they
     // work with an unseeded RBAC store).
+    let may_be_another = authorizer.clone();
     let router = router.layer(axum::middleware::from_fn(
         move |req: axum::http::Request<Body>, next: axum::middleware::Next| {
             let authorizer = authorizer.clone();
@@ -586,8 +587,8 @@ pub fn build(state: RouterState) -> Router {
     let router = router
         .layer(axum::middleware::from_fn(
             move |req: axum::http::Request<Body>, next: axum::middleware::Next| {
-                let authenticator = authenticator.clone();
-                async move { authn_middleware(authenticator, req, next).await }
+                let (authenticator, authorizer) = (authenticator.clone(), may_be_another.clone());
+                async move { authn_middleware(authenticator, authorizer, req, next).await }
             },
         ))
         .layer(axum::middleware::from_fn(request_info_middleware));
@@ -650,6 +651,9 @@ async fn audit_middleware(
         path: &path,
         object,
         user: extensions.get::<UserInfo>(),
+        asked_by: extensions
+            .get::<crate::somebody_else::AskedBy>()
+            .map(|by| &by.0),
         authorization: extensions.get::<crate::audit::Authorization>().copied(),
         classified: info.is_some(),
         response_code,
@@ -843,6 +847,7 @@ where
 /// no-credential request resolves to anonymous and proceeds.
 async fn authn_middleware(
     authenticator: Arc<crate::authn::ChainAuthenticator>,
+    authorizer: Arc<dyn crate::authz::Authorizer>,
     mut req: axum::http::Request<Body>,
     next: axum::middleware::Next,
 ) -> Response {
@@ -857,9 +862,28 @@ async fn authn_middleware(
     };
     match authenticator.admit(&creds).await {
         Ok(user_info) => {
-            req.extensions_mut().insert(user_info.clone());
+            let asked =
+                crate::somebody_else::asked(req.headers(), &user_info, authorizer.as_ref()).await;
+            let runs_as = match asked {
+                Ok(other) => other,
+                Err(why) => {
+                    let mut response = why.into_response();
+                    response.extensions_mut().insert(user_info);
+                    return response;
+                }
+            };
+            crate::somebody_else::forget(req.headers_mut());
+            req.extensions_mut()
+                .insert(runs_as.clone().unwrap_or_else(|| user_info.clone()));
             let mut response = next.run(req).await;
-            response.extensions_mut().insert(user_info);
+            if let Some(other) = runs_as {
+                response
+                    .extensions_mut()
+                    .insert(crate::somebody_else::AskedBy(user_info));
+                response.extensions_mut().insert(other);
+            } else {
+                response.extensions_mut().insert(user_info);
+            }
             if creds.client_cert.is_none() && creds.bearer.is_none() {
                 return response;
             }
