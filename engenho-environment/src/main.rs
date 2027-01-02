@@ -1,8 +1,9 @@
 //! `engenho-environment`: raise the environments of the system whose pod this
 //! is, one look every `--every` seconds, each with the `--edge` that was asked
 //! for. `engenho-environment kind` prints the definition of the kind instead,
-//! and `engenho-environment try` tries the `--road`s from where it runs: it
-//! ends with 0 when every one is shut.
+//! and `engenho-environment try` tries the `--road`s from where it runs, once
+//! something answered at `--first`: it ends with 0 when every one is shut.
+//! `engenho-environment answer` is what answers, at the port `--inside`.
 
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
@@ -24,11 +25,19 @@ fn seconds(text: &str) -> Result<u64, String> {
         .ok_or_else(|| "--every and --within are a number of seconds, at least 1".to_owned())
 }
 
+fn port(text: &str) -> Result<u16, String> {
+    text.parse()
+        .ok()
+        .filter(|port| *port > 0)
+        .ok_or_else(|| "--inside is a port".to_owned())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Settings {
     every: Duration,
     edge: Edge,
     tries: Tries,
+    first: Option<String>,
 }
 
 fn settings(asked: &[&str]) -> Result<Settings, String> {
@@ -36,6 +45,7 @@ fn settings(asked: &[&str]) -> Result<Settings, String> {
         every: Duration::from_secs(EVERY_SECONDS),
         edge: Edge::default(),
         tries: Tries::default(),
+        first: None,
     };
     for pair in asked.chunks(2) {
         match pair {
@@ -43,6 +53,9 @@ fn settings(asked: &[&str]) -> Result<Settings, String> {
             ["--edge", text] => said.edge = text.parse()?,
             ["--image", text] => said.tries.image = (*text).to_owned(),
             ["--within", text] => said.tries.within = seconds(text)?,
+            ["--inside", text] => said.tries.inside = port(text)?,
+            ["--unshown", text] => said.tries.unshown = text.parse()?,
+            ["--first", text] => said.first = Some((*text).to_owned()),
             ["--road", text] => {
                 let road = text
                     .parse()
@@ -52,8 +65,10 @@ fn settings(asked: &[&str]) -> Result<Settings, String> {
             _ => {
                 return Err(
                     "usage: engenho-environment [--every SECONDS] [--edge closed|open] \
-                     [--image IMAGE] [--within SECONDS] [--road SIDE=END]... | kind \
-                     | try [--within SECONDS] [--road SIDE=END]..."
+                     [--image IMAGE] [--within SECONDS] [--inside PORT] \
+                     [--unshown tell|wait] [--road SIDE=END]... | kind \
+                     | try [--within SECONDS] [--first NAME:PORT] [--road SIDE=END]... \
+                     | answer [--inside PORT]"
                         .to_owned(),
                 );
             }
@@ -62,7 +77,10 @@ fn settings(asked: &[&str]) -> Result<Settings, String> {
     Ok(said)
 }
 
-async fn work(Settings { every, edge, tries }: Settings) -> Result<(), MakerError> {
+async fn work(said: Settings) -> Result<(), MakerError> {
+    let Settings {
+        every, edge, tries, ..
+    } = said;
     let client = ReqwestKubeClient::new(Connection::in_pod()?);
     let maker = Maker::new(client, Rules::load()?)
         .with_edge(edge)
@@ -88,11 +106,23 @@ async fn kind() -> Result<(), MakerError> {
 }
 
 /// A name that is still being asked for must not hold the end of the program.
-async fn try_roads(Settings { tries, .. }: Settings) -> ! {
+async fn try_roads(Settings { tries, first, .. }: Settings) -> ! {
     let host = std::env::var("HOST_IP").ok();
     let within = Duration::from_secs(tries.within);
+    if let Some(door) = first {
+        if !roads::answers(&door, within).await {
+            say("no road is tried", &"nothing inside answers");
+            std::process::exit(roads::SILENT.into())
+        }
+        println!("{door}: answers");
+    }
     match roads::tried(&tries.roads, within, host.as_deref()).await {
-        Ok(open) => std::process::exit(roads::code_of(&open).into()),
+        Ok(tried) => {
+            for one in &tried {
+                println!("{}: {}", one.road, one.word());
+            }
+            std::process::exit(roads::code_of(&roads::open_of(&tried)).into())
+        }
         Err(why) => {
             say("a road can not be tried", &why);
             std::process::exit(1)
@@ -105,6 +135,19 @@ async fn main() -> ExitCode {
     let asked: Vec<String> = std::env::args().skip(1).collect();
     let done = match asked.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["kind"] => kind().await,
+        ["answer", ref asked @ ..] => match settings(asked) {
+            Ok(said) => match roads::answer(said.tries.inside).await {
+                Ok(never) => match never {},
+                Err(why) => {
+                    say("it can not answer", &why);
+                    return ExitCode::FAILURE;
+                }
+            },
+            Err(why) => {
+                say("its settings", &why);
+                return ExitCode::from(2);
+            }
+        },
         ["try", ref asked @ ..] => match settings(asked) {
             Ok(said) => try_roads(said).await,
             Err(why) => {
@@ -131,6 +174,8 @@ async fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use engenho_environment::Unshown;
+
     use super::*;
 
     #[test]
@@ -148,6 +193,19 @@ mod tests {
         let two = ["--road", "world=1.1.1.1:443", "--road", "host=:6443"];
         assert_eq!(roads(&two), Ok(2));
         assert!(roads(&["--road", "world"]).is_err());
+    }
+
+    #[test]
+    fn what_answers_first_and_what_a_useless_try_does_are_said() {
+        let said = |asked: &[&str]| {
+            settings(asked).map(|said| (said.first, said.tries.inside, said.tries.unshown))
+        };
+        assert_eq!(said(&[]), Ok((None, 8099, Unshown::Tell)));
+        let all = ["--first", "a:1", "--inside", "9", "--unshown", "wait"];
+        assert_eq!(said(&all), Ok((Some("a:1".into()), 9, Unshown::Wait)));
+        for wrong in [["--inside", "0"], ["--inside", "x"], ["--unshown", "pass"]] {
+            assert!(said(&wrong).is_err(), "{wrong:?}");
+        }
     }
 
     #[test]

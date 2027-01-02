@@ -3,16 +3,19 @@
 //! A road is open when anything at its other end answers, and a refusal is an
 //! answer. What was found leaves a pod as its exit code, which every
 //! Kubernetes hands on.
+//!
+//! A dead network looks like one that is shut, so something inside must answer
+//! first.
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::ErrorKind;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
 use std::time::Duration;
 
 use serde::{Serialize, Serializer};
-use tokio::net::{TcpStream, lookup_host};
+use tokio::net::{TcpListener, TcpStream, lookup_host};
 use tokio::time::timeout;
 
 /// What a road leads to.
@@ -139,7 +142,36 @@ impl Road {
     }
 }
 
-/// Try every road, and say which sides are open.
+/// Whether something answers at `door`, a name or an address with a port. It is
+/// asked again until the time is over; a refusal is no answer here.
+pub async fn answers(door: &str, within: Duration) -> bool {
+    let asked = async {
+        while TcpStream::connect(door).await.is_err() {
+            tokio::time::sleep(AGAIN).await;
+        }
+    };
+    timeout(within, asked).await.is_ok()
+}
+
+/// Answer whoever asks at `port`, for good.
+///
+/// # Errors
+/// When the port can not be had.
+pub async fn answer(port: u16) -> std::io::Result<std::convert::Infallible> {
+    let door = match TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)).await {
+        Ok(door) => door,
+        Err(_) => TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?,
+    };
+    loop {
+        if door.accept().await.is_err() {
+            tokio::time::sleep(AGAIN).await;
+        }
+    }
+}
+
+const AGAIN: Duration = Duration::from_millis(100);
+
+/// Try every road, and say of each whether it is open.
 ///
 /// # Errors
 /// When one can not be tried: that says nothing of it.
@@ -147,17 +179,43 @@ pub async fn tried(
     roads: &[Road],
     within: Duration,
     host: Option<&str>,
-) -> Result<BTreeSet<Side>, Untried> {
-    let mut open = BTreeSet::new();
+) -> Result<Vec<Tried>, Untried> {
+    let mut all = Vec::with_capacity(roads.len());
     for road in roads {
-        let found = road.is_open(within, host).await?;
-        println!("{road}: {}", if found { "open" } else { "shut" });
-        if found {
-            open.insert(road.side);
-        }
+        all.push(Tried {
+            road: road.clone(),
+            open: road.is_open(within, host).await?,
+        });
     }
-    Ok(open)
+    Ok(all)
 }
+
+/// What was found of one road.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tried {
+    /// The road.
+    pub road: Road,
+    /// Whether something answered.
+    pub open: bool,
+}
+
+impl Tried {
+    /// What was found, in a word.
+    #[must_use]
+    pub const fn word(&self) -> &'static str {
+        if self.open { "open" } else { "shut" }
+    }
+}
+
+/// The sides that have an open road.
+#[must_use]
+pub fn open_of(tried: &[Tried]) -> BTreeSet<Side> {
+    let open = tried.iter().filter(|one| one.open);
+    open.map(|one| one.road.side).collect()
+}
+
+/// The exit code that says nothing inside answered, so no road was tried.
+pub const SILENT: u8 = 3;
 
 /// The first exit code that says a road is open.
 const OPEN: u8 = 64;
@@ -246,8 +304,10 @@ mod tests {
         let at = |side: &str| road([side, "=127.0.0.1:", &port.to_string()].concat());
         let host = road([":", &port.to_string()].concat().replace(':', "host=:"));
 
-        let open = tried(&[at("cloud"), at("host")], SOON, None).await;
-        assert_eq!(open.unwrap(), BTreeSet::from([Side::Host, Side::Cloud]));
+        let found = tried(&[at("cloud"), at("host")], SOON, None).await;
+        let found = found.unwrap();
+        assert!(found.iter().all(|one| one.word() == "open"), "{found:?}");
+        assert_eq!(open_of(&found), BTreeSet::from([Side::Host, Side::Cloud]));
         for nobody in [None, Some(""), Some("127.0.0.1"), Some("::1")] {
             let said = tried(std::slice::from_ref(&host), SOON, nobody).await;
             assert_eq!(said, Err(Untried::NoHost), "{nobody:?}");
@@ -255,6 +315,32 @@ mod tests {
 
         drop(door);
         let refused = tried(&[at("world")], SOON, None).await;
-        assert_eq!(refused.unwrap(), BTreeSet::from([Side::World]));
+        assert_eq!(open_of(&refused.unwrap()), BTreeSet::from([Side::World]));
+    }
+
+    #[tokio::test]
+    async fn what_answers_inside_is_heard_and_a_refusal_there_is_no_answer() {
+        let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let door = ["127.0.0.1:", &port.to_string()].concat();
+        assert!(!answers(&door, Duration::from_millis(300)).await);
+
+        let late = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            answer(port).await
+        });
+        assert!(answers(&door, SOON).await, "it is asked again");
+        assert!(answers(&door, SOON).await, "it answers more than once");
+        late.abort();
+    }
+
+    #[test]
+    fn a_road_that_is_shut_opens_no_side() {
+        let road: Road = "world=1.1.1.1:443".parse().unwrap();
+        let shut = Tried { road, open: false };
+        assert_eq!(shut.word(), "shut");
+        assert!(open_of(&[shut]).is_empty());
+        assert!(open_by(SILENT.into()).is_empty());
     }
 }

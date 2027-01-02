@@ -1,6 +1,6 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
-use engenho_environment::{Edge, Facts, Found, Hand, MARK, Next, Rules, Tries};
+use engenho_environment::{Edge, Facts, Found, Hand, MARK, Next, Rules, Tries, Unshown};
 use serde_json::{Value, json};
 
 fn declared(contents: &Value) -> Value {
@@ -31,6 +31,17 @@ async fn ask(rules: &Rules, facts: &Facts) -> Next {
     next
 }
 
+fn roads_of(pod: &Value) -> Vec<String> {
+    let words = pod["spec"]["containers"][0]["command"].as_array();
+    let words: Vec<&str> = words
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let pairs = words.windows(2).filter(|pair| pair[0] == "--road");
+    pairs.map(|pair| pair[1].to_owned()).collect()
+}
+
 /// Do what was said in a world that is only a list.
 fn done(facts: &mut Facts, next: &Next) {
     for hand in &next.hands {
@@ -47,8 +58,18 @@ fn done(facts: &mut Facts, next: &Next) {
                     going: false,
                     exit: None,
                     open: Vec::new(),
+                    silent: false,
+                    roads: roads_of(object),
+                    host: Some("192.0.2.1".into()),
                     uid: String::new(),
                 });
+            }
+            Hand::Try { roads, .. } => {
+                let tried = roads
+                    .iter()
+                    .map(|road| json!({ "road": road, "outside": "open" }));
+                let tried: Vec<Value> = tried.collect();
+                facts.environment["status"]["airgap"] = json!({ "tried": tried });
             }
             Hand::Remove { kind, .. } => {
                 if kind == "Namespace" {
@@ -226,6 +247,9 @@ async fn a_state_that_takes_too_long_ends_and_a_ready_one_does_not() {
             going: false,
             exit: None,
             open: Vec::new(),
+            silent: false,
+            roads: Vec::new(),
+            host: None,
             uid: String::new(),
         }];
         let next = ask(&rules, &facts).await;
@@ -287,11 +311,13 @@ fn airgapped() -> Facts {
             "world=1.1.1.1:443".parse().unwrap(),
             "host=:6443".parse().unwrap(),
         ],
+        ..Tries::default()
     };
     facts
 }
 
-/// Go on until nothing is left to do but wait, with an edge that is held.
+/// Go on until nothing is left to do but wait, with an edge that is held and
+/// something inside that answers.
 async fn until_it_waits(rules: &Rules, facts: &mut Facts) -> Next {
     for _ in 0..20 {
         let next = ask(rules, facts).await;
@@ -301,6 +327,7 @@ async fn until_it_waits(rules: &Rules, facts: &mut Facts) -> Next {
         }
         for thing in &mut facts.found {
             thing.held = thing.kind == "NetworkPolicy";
+            thing.ready |= (thing.kind.as_str(), thing.name.as_str()) == ("Pod", "answers");
         }
     }
     panic!("it never waits");
@@ -316,6 +343,7 @@ fn ended(facts: &mut Facts, exit: i64) {
     let pod = pod.unwrap();
     pod.exit = Some(exit);
     pod.open = engenho_environment::roads::open_by(exit);
+    pod.silent = exit == i64::from(engenho_environment::roads::SILENT);
 }
 
 #[tokio::test]
@@ -324,12 +352,12 @@ async fn nothing_is_made_behind_an_airgap_while_a_road_is_open_or_was_not_tried(
     let mut facts = airgapped();
     let next = until_it_waits(&rules, &mut facts).await;
     assert_eq!(next.step, "it waits until its roads were tried");
-    assert_eq!(pods(&facts), ["roads"]);
+    assert_eq!(pods(&facts), ["answers", "roads"]);
 
     ended(&mut facts, 64 | 1 | 4);
     let next = until_it_waits(&rules, &mut facts).await;
     assert_eq!(next.step, "a road is open: world, host");
-    assert_eq!(pods(&facts), ["roads"]);
+    assert_eq!(pods(&facts), ["answers", "roads"]);
 
     ended(&mut facts, 1);
     let next = ask(&rules, &facts).await;
@@ -337,6 +365,9 @@ async fn nothing_is_made_behind_an_airgap_while_a_road_is_open_or_was_not_tried(
     assert!(matches!(&next.hands[..], [Hand::Remove { name, .. }] if name == "roads"));
 
     ended(&mut facts, 0);
+    let next = ask(&rules, &facts).await;
+    assert_eq!(next.step, "its roads are tried from where they are open");
+    done(&mut facts, &next);
     let next = ask(&rules, &facts).await;
     assert_eq!(next.step, "what it holds is started");
     let [Hand::Make { object }] = &next.hands[..] else {
@@ -350,6 +381,8 @@ async fn nothing_is_made_behind_an_airgap_while_a_road_is_open_or_was_not_tried(
             "try",
             "--within",
             "7",
+            "--first",
+            "answers:8099",
             "--road",
             "world=1.1.1.1:443",
             "--road",
@@ -367,9 +400,11 @@ async fn an_airgap_whose_roads_nobody_can_try_is_refused_and_one_without_roads_s
     let next = ask(&rules, &facts).await;
     assert_eq!((next.state.as_str(), next.hands.len()), ("removing", 0));
 
-    let mut facts = airgapped();
-    facts.environment["spec"]["contents"]["closures"][0]["name"] = json!("roads");
-    assert_eq!(ask(&rules, &facts).await.state, "removing");
+    for taken in ["roads", "answers"] {
+        let mut facts = airgapped();
+        facts.environment["spec"]["contents"]["closures"][0]["name"] = json!(taken);
+        assert_eq!(ask(&rules, &facts).await.state, "removing", "{taken}");
+    }
 
     let mut facts = airgapped();
     facts.tries.roads.clear();
@@ -380,5 +415,88 @@ async fn an_airgap_whose_roads_nobody_can_try_is_refused_and_one_without_roads_s
     assert_eq!(
         next.step,
         "all it holds is ready, and nobody tried its roads"
+    );
+}
+
+#[tokio::test]
+async fn no_road_is_tried_before_something_inside_answers() {
+    let rules = Rules::load().unwrap();
+    let mut facts = airgapped();
+    let mut most = Value::Null;
+    loop {
+        let next = ask(&rules, &facts).await;
+        for hand in &next.hands {
+            if let Hand::Make { object } = hand
+                && object["kind"] == "ResourceQuota"
+            {
+                most = object["spec"]["hard"]["requests.memory"].clone();
+            }
+        }
+        done(&mut facts, &next);
+        if next.step == "it waits until something inside it answers" {
+            break;
+        }
+        let edge = |thing: &&mut Found| thing.kind == "NetworkPolicy";
+        if let Some(edge) = facts.found.iter_mut().find(edge) {
+            edge.held = true;
+        }
+        assert!(next.step != "its roads are tried", "{next:?}");
+    }
+    assert_eq!(pods(&facts), ["answers"]);
+    assert_eq!(
+        most, "528Mi",
+        "what answers does not eat what was asked for"
+    );
+
+    until_it_waits_for_roads(&rules, &mut facts).await;
+    ended(&mut facts, 3);
+    let next = ask(&rules, &facts).await;
+    assert_eq!(
+        next.step,
+        "nothing inside it answered, so its roads were not tried"
+    );
+    assert!(matches!(&next.hands[..], [Hand::Remove { name, .. }] if name == "roads"));
+}
+
+async fn until_it_waits_for_roads(rules: &Rules, facts: &mut Facts) {
+    facts.found.iter_mut().for_each(|thing| thing.ready = true);
+    let next = until_it_waits(rules, facts).await;
+    assert_eq!(next.step, "it waits until its roads were tried");
+}
+
+#[tokio::test]
+async fn a_road_that_was_shut_outside_too_is_told_or_waited_for() {
+    let rules = Rules::load().unwrap();
+    let mut facts = airgapped();
+    until_it_waits(&rules, &mut facts).await;
+    ended(&mut facts, 0);
+    let next = ask(&rules, &facts).await;
+    let [Hand::Try { roads, host }] = &next.hands[..] else {
+        panic!("{next:?}");
+    };
+    assert_eq!(roads[..], ["world=1.1.1.1:443", "host=:6443"]);
+    assert_eq!(host.as_deref(), Some("192.0.2.1"), "the same machine");
+
+    facts.environment["status"]["airgap"] = json!({ "tried": [
+        { "road": roads[0], "outside": "shut" },
+        { "road": roads[1], "outside": "open" }
+    ] });
+    facts.tries.unshown = Unshown::Wait;
+    let next = ask(&rules, &facts).await;
+    assert_eq!(
+        next.step,
+        "no try of world=1.1.1.1:443 could have succeeded"
+    );
+    assert!(matches!(&next.hands[..], [Hand::Try { .. }]), "{next:?}");
+    assert_eq!(next.state, "proving");
+
+    facts.tries.unshown = Unshown::Tell;
+    until_it_waits(&rules, &mut facts).await;
+    assert_eq!(pods(&facts), ["answers", "roads", "web"]);
+    facts.found.iter_mut().for_each(|thing| thing.ready = true);
+    let next = ask(&rules, &facts).await;
+    assert_eq!(
+        next.step,
+        "all it holds is ready, and no try of world=1.1.1.1:443 could have succeeded"
     );
 }

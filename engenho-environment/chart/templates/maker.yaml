@@ -16,7 +16,7 @@ rules:
     resources: ["environments/status"]
     verbs: ["patch"]
   - apiGroups: [""]
-    resources: ["namespaces", "pods", "resourcequotas"]
+    resources: ["namespaces", "pods", "resourcequotas", "services"]
     verbs: ["list", "create", "delete"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
@@ -66,6 +66,10 @@ spec:
             - {{ .Values.image | quote }}
             - --within
             - {{ .Values.airgap.withinSeconds | quote }}
+            - --inside
+            - {{ .Values.airgap.insidePort | quote }}
+            - --unshown
+            - {{ .Values.airgap.unshown | quote }}
             {{- range $side, $ends := .Values.airgap.roads }}
             {{- range $ends }}
             - --road

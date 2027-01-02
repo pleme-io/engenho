@@ -20,8 +20,8 @@ use engenho_types::time::{epoch_to_rfc3339_utc, parse_rfc3339_system_time};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use kinds::{Environment, Found, Pod, Thing};
-pub use roads::Road;
+pub use kinds::{Environment, Found, NetworkPolicy, Pod, Thing};
+pub use roads::{Road, Tried};
 
 const FILES: &[(&str, &str)] = &[(
     "environment/environment.b",
@@ -44,6 +44,9 @@ pub enum MakerError {
     /// The environment lacks what the API gives every object it stores.
     #[error("the environment has no {0}")]
     Lacks(&'static str),
+    /// A road could not be tried from outside.
+    #[error(transparent)]
+    Untried(#[from] roads::Untried),
 }
 
 /// One thing a hand does.
@@ -63,6 +66,13 @@ pub enum Hand {
         namespace: Option<String>,
         /// What it is called there.
         name: String,
+    },
+    /// Try these roads from where this maker runs, which nothing closes.
+    Try {
+        /// The roads, as they were tried inside.
+        roads: Vec<String>,
+        /// The machine on which they were tried.
+        host: Option<String>,
     },
 }
 
@@ -114,6 +124,34 @@ pub struct Tries {
     pub within: u64,
     /// The roads. With none, an airgap is closed and nobody tried it.
     pub roads: Vec<Road>,
+    /// The port at which something inside answers before a road is tried.
+    pub inside: u16,
+    /// What follows when a road is shut even where nothing closes it.
+    pub unshown: Unshown,
+}
+
+/// What follows when a road that is shut inside was shut outside too, so the
+/// try of it proves nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Unshown {
+    /// The environment goes on, and says which road that is.
+    #[default]
+    Tell,
+    /// Nothing starts until every road was seen open from outside.
+    Wait,
+}
+
+impl std::str::FromStr for Unshown {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "tell" => Ok(Self::Tell),
+            "wait" => Ok(Self::Wait),
+            _ => Err("--unshown is tell or wait"),
+        }
+    }
 }
 
 impl Default for Tries {
@@ -122,6 +160,8 @@ impl Default for Tries {
             image: String::new(),
             within: 3,
             roads: Vec::new(),
+            inside: 8099,
+            unshown: Unshown::default(),
         }
     }
 }
@@ -268,20 +308,29 @@ impl<C: KubeClient> Maker<C> {
             tries: self.tries.clone(),
         };
         let next = self.rules.next(&facts).await?;
-        let mut trouble = None;
+        let mut did = Did::default();
         for hand in &next.hands {
-            if let Err(why) = self.act(hand, &facts.found).await {
-                trouble = Some(why.to_string());
+            if let Err(why) = self.act(hand, &facts.found, &mut did).await {
+                did.trouble = Some(why.to_string());
                 break;
             }
         }
-        self.tell(&environment, &facts, &next, trouble).await?;
+        self.tell(&environment, &facts, &next, did).await?;
         Ok(next)
     }
 
-    async fn act(&self, hand: &Hand, found: &[Found]) -> Result<(), KubeError> {
+    async fn act(&self, hand: &Hand, found: &[Found], did: &mut Did) -> Result<(), MakerError> {
         match hand {
-            Hand::Make { object } => kinds::make(&self.client, object).await,
+            Hand::Make { object } => Ok(kinds::make(&self.client, object).await?),
+            Hand::Try { roads, host } => {
+                let roads = roads
+                    .iter()
+                    .map(|road| road.parse())
+                    .collect::<Result<Vec<Road>, _>>()?;
+                let within = Duration::from_secs(self.tries.within);
+                did.tried = Some(roads::tried(&roads, within, host.as_deref()).await?);
+                Ok(())
+            }
             Hand::Remove {
                 kind,
                 namespace,
@@ -291,7 +340,7 @@ impl<C: KubeClient> Maker<C> {
                     (&thing.kind, &thing.namespace, &thing.name) == (kind, namespace, name)
                 });
                 match thing {
-                    Some(thing) => kinds::remove(&self.client, thing).await,
+                    Some(thing) => Ok(kinds::remove(&self.client, thing).await?),
                     None => Ok(()),
                 }
             }
@@ -304,7 +353,7 @@ impl<C: KubeClient> Maker<C> {
         environment: &Thing<Environment>,
         facts: &Facts,
         next: &Next,
-        trouble: Option<String>,
+        did: Did,
     ) -> Result<(), KubeError> {
         let since = match environment.text("/status/since") {
             since if !since.is_empty() && facts.state == next.state => since.to_owned(),
@@ -324,15 +373,22 @@ impl<C: KubeClient> Maker<C> {
                 "left": made.len(),
             })
         });
-        let status = json!({
+        let mut status = json!({
             "state": next.state,
             "since": since,
             "step": next.step,
-            "trouble": trouble,
+            "trouble": did.trouble,
             "until": facts.until_text,
             "made": made,
             "looked": looked,
         });
+        if let Some(tried) = did.tried {
+            let tried: Vec<Value> = tried
+                .iter()
+                .map(|one| json!({"road": one.road, "outside": one.word()}))
+                .collect();
+            status["airgap"] = json!({ "tried": tried });
+        }
         let held = &environment.value()["status"];
         let news = status
             .as_object()
@@ -348,6 +404,13 @@ impl<C: KubeClient> Maker<C> {
         }
         Ok(())
     }
+}
+
+/// What came of the hands of one step.
+#[derive(Default)]
+struct Did {
+    trouble: Option<String>,
+    tried: Option<Vec<Tried>>,
 }
 
 fn without_nulls(mut object: Value) -> Value {

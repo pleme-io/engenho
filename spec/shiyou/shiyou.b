@@ -848,6 +848,11 @@ def promises()
       ],
       [
         :makers,
+        "a try that could not have succeeded proves nothing",
+        "A pod inside answers before a road is tried, and where it is not heard nothing starts. Roads that were found shut are tried again by the maker, whom nothing closes: one that is shut there too is named by the environment, or is waited for when the chart's `airgap.unshown` is `wait`."
+      ],
+      [
+        :makers,
         "an environment that was removed left nothing and says what it looked for",
         "It is gone when its mark was found nowhere, twice. It says which kinds it looked for and how many are left, and the whole API is read to check that."
       ]

@@ -139,10 +139,14 @@ end
 inside: The metadata of a thing in the environment's namespace.
 """
 def inside(environment, name)
+  labelled(environment, name, marks_of(environment))
+end
+
+def labelled(environment, name, labels)
   {
     "name" => name,
     "namespace" => space_of(environment),
-    "labels" => marks_of(environment),
+    "labels" => labels,
     "ownerReferences" => [owner_of(environment)]
   }
 end
@@ -214,20 +218,33 @@ def stands(facts)
     "all it holds is ready, and nothing here holds its edge"
   elsif airgapped?(field(facts, "environment", {})) and not tries?(facts)
     "all it holds is ready, and nobody tried its roads"
+  elsif length(unshown(facts)) != 0
+    "all it holds is ready, and no try of #{join(unshown(facts), ", ")} could have succeeded"
   else
     "all it holds is ready"
   end
 end
 
-def most(environment)
+@doc """
+most: The limit of all that stands in an environment. What answers inside it is the maker's own, so its memory is added to what was asked for.
+
+    most({"tries" => {}})["spec"]["hard"]["requests.memory"] #=> "1024Mi"
+"""
+def most(facts)
+  environment = field(facts, "environment", {})
   asked = field(spec_of(environment), "most", {})
+  ours = if tries?(facts)
+    16
+  else
+    0
+  end
   {
     "apiVersion" => "v1",
     "kind" => "ResourceQuota",
     "metadata" => inside(environment, "most"),
     "spec" => {
       "hard" => {
-        "requests.memory" => "#{field(asked, "memoryMiB", limits[0][1])}Mi"
+        "requests.memory" => "#{field(asked, "memoryMiB", limits[0][1]) + ours}Mi"
       }
     }
   }
@@ -240,6 +257,72 @@ roads: What the pod that tries the roads is called, and the first step of every 
 """
 def roads()
   "roads"
+end
+
+@doc """
+answers: What the pod and the service are called that answer inside an environment whose roads are tried.
+
+    answers #=> "answers"
+"""
+def answers()
+  "answers"
+end
+
+def door_of(facts)
+  field(tries_of(facts), "inside", 8099)
+end
+
+def answering()
+  {"engenho.io/answers" => "yes"}
+end
+
+@doc """
+door: The name inside by which what answers is found. Who tries the roads asks it first: where nothing answers, no road proves anything.
+"""
+def door(facts)
+  {
+    "apiVersion" => "v1",
+    "kind" => "Service",
+    "metadata" => inside(field(facts, "environment", {}), answers),
+    "spec" => {
+      "selector" => answering,
+      "ports" => [{"port" => door_of(facts), "targetPort" => door_of(facts)}]
+    }
+  }
+end
+
+@doc """
+answerer: The pod that answers inside an environment for as long as it stands.
+"""
+def answerer(facts)
+  environment = field(facts, "environment", {})
+  {
+    "apiVersion" => "v1",
+    "kind" => "Pod",
+    "metadata" => labelled(
+      environment,
+      answers,
+      {
+        mark => field(meta_of(environment), "uid", ""),
+        "engenho.io/answers" => "yes"
+      }
+    ),
+    "spec" => {
+      "containers" => [
+        {
+          "name" => answers,
+          "image" => field(tries_of(facts), "image", ""),
+          "command" => [
+            "engenho-environment",
+            "answer",
+            "--inside",
+            "#{door_of(facts)}"
+          ],
+          "resources" => {"requests" => {"memory" => "16Mi"}}
+        }
+      ]
+    }
+  }
 end
 
 def tries_of(facts)
@@ -257,9 +340,9 @@ def tries?(facts)
 end
 
 @doc """
-trying: The program that tries every road from where it stands, and ends with 0 when all are shut.
+trying: The program that tries every road from where it stands, once something inside has answered it, and ends with 0 when all are shut.
 
-    trying({"tries" => {"roads" => ["host=:6443"]}}, "16Mi")["command"] #=> ["engenho-environment", "try", "--within", "3", "--road", "host=:6443"]
+    trying({"tries" => {"roads" => ["host=:6443"]}}, "16Mi")["command"] #=> ["engenho-environment", "try", "--within", "3", "--first", "answers:8099", "--road", "host=:6443"]
 """
 def trying(facts, memory)
   tries = tries_of(facts)
@@ -272,7 +355,9 @@ def trying(facts, memory)
           "engenho-environment",
           "try",
           "--within",
-          "#{field(tries, "within", 3)}"
+          "#{field(tries, "within", 3)}",
+          "--first",
+          "#{answers}:#{door_of(facts)}"
         ],
         map((road) -> ["--road", road], field(tries, "roads", []))
       ]
@@ -534,6 +619,8 @@ def untryable(facts)
       "this maker was not told its own image, so it can not try a road"
     elsif member?(roads, names)
       "behind an airgap the name #{roads} is taken"
+    elsif member?(answers, names)
+      "behind an airgap the name #{answers} is taken"
     end
   end
 end
@@ -572,13 +659,84 @@ def kept(stood, otherwise)
 end
 
 @doc """
-unproven: What is done while the roads are not proven shut, or nil when they are. A try that said nothing is made again; one that found a road open is told.
+outside: What the maker found when it tried the same roads from where they were left open, or nil when it did not try yet.
+
+    outside({}) #=> nil
+"""
+def outside(facts)
+  status = field(field(facts, "environment", {}), "status", {})
+  field(field(status, "airgap", {}), "tried", nil)
+end
+
+@doc """
+unshown: The roads that were shut even where they were left open. That such a road is shut inside says nothing.
+
+    unshown({"environment" => {"status" => {"airgap" => {"tried" => [{"road" => "world=1.1.1.1:443", "outside" => "shut"}]}}}}) #=> ["world=1.1.1.1:443"]
+    unshown({}) #=> []
+"""
+def unshown(facts)
+  tried = outside(facts)
+  if tried.nil?
+    []
+  else
+    map(
+      (road) -> field(road, "road", ""),
+      filter((road) -> field(road, "outside", "shut") != "open", tried)
+    )
+  end
+end
+
+def try_outside(found)
+  {
+    "does" => "try",
+    "roads" => field(found, "roads", []),
+    "host" => field(found, "host", nil)
+  }
+end
+
+@doc """
+unanswered: What is done until something inside answers, or nil when it does.
+"""
+def unanswered(facts, waits)
+  parts = [["Service", door(facts)], ["Pod", answerer(facts)]]
+  absent = filter((part) -> seen(facts, part[0], answers).nil?, parts)
+  if length(absent) != 0
+    answer(
+      waits,
+      "something that answers is put inside it",
+      map((part) -> make(part[1]), absent)
+    )
+  elsif not field(seen(facts, "Pod", answers), "ready", false)
+    answer(waits, "it waits until something inside it answers", [])
+  end
+end
+
+@doc """
+unproven: What is done while the roads are not proven shut, or nil when they are. Something inside must answer first, and each road is tried once more from where it was left open, since a try that could not have succeeded proves nothing. A try that said nothing is made again; one that found a road open is told.
 """
 def unproven(facts, waits)
   found = seen(facts, "Pod", roads)
   exit = field(found, "exit", nil)
   open = field(found, "open", [])
-  if not tries?(facts) or exit == 0
+  if not tries?(facts)
+    nil
+  elsif unanswered(facts, waits) != nil
+    unanswered(facts, waits)
+  elsif exit == 0 and outside(facts).nil?
+    answer(
+      waits,
+      "its roads are tried from where they are open",
+      [try_outside(found)]
+    )
+  elsif exit == 0 and
+      length(unshown(facts)) != 0 and
+      field(tries_of(facts), "unshown", "tell") == "wait"
+    answer(
+      waits,
+      "no try of #{join(unshown(facts), ", ")} could have succeeded",
+      [try_outside(found)]
+    )
+  elsif exit == 0
     nil
   elsif found.nil?
     answer(waits, "its roads are tried", [make(trier(facts))])
@@ -586,6 +744,12 @@ def unproven(facts, waits)
     answer(waits, "a road is open: #{join(open, ", ")}", [])
   elsif exit.nil?
     answer(waits, "it waits until its roads were tried", [])
+  elsif field(found, "silent", false)
+    answer(
+      waits,
+      "nothing inside it answered, so its roads were not tried",
+      map(remove, staying([found]))
+    )
   else
     answer(waits, "its roads could not be tried", map(remove, staying([found])))
   end
@@ -629,7 +793,7 @@ def raising(facts)
     answer(
       kept(stood, "making"),
       "its limits are put in place",
-      [make(most(environment))]
+      [make(most(facts))]
     )
   elsif airgapped?(environment) and not edge_held?(facts)
     answer(kept(stood, "making"), "it waits until a kernel holds its edge", [])
@@ -806,6 +970,22 @@ def shown()
       "step" => text("The one thing it waits for, or why it ended."),
       "trouble" => text("What the last hand could not do, or absent."),
       "until" => text("When it ends."),
+      "airgap" => record_of(
+        [],
+        {
+          "tried" => list_of(
+            record_of(
+              %w[road outside],
+              {
+                "road" => text("The road."),
+                "outside" => text("Whether it was open or shut where nothing closes it. One that was shut there too proves nothing.")
+              }
+            ),
+            64,
+            "The roads that were found shut inside, and then tried from outside."
+          )
+        }
+      ),
       "made" => list_of(
         record_of(
           %w[kind name],

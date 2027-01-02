@@ -36,7 +36,7 @@ pkgs.testers.runNixOSTest {
         assert trier["status"]["phase"] == "Succeeded", trier
         said = host.succeed(K + "-n env-shut logs roads")
         print(said)
-        assert len(said.splitlines()) == 5 and said.count(": shut") == 5, said
+        assert len(said.splitlines()) == 6 and said.count(": shut") == 5, said
         at = trier["status"]["hostIP"]
         assert at == ADDRESS and "host=:6443" in said, (at, said)
         for pod in ("web", "asks"):
@@ -48,11 +48,11 @@ pkgs.testers.runNixOSTest {
         host.succeed(K + "apply -f ${airgapped "leaks"}")
         until(K + "get environment leaks -o jsonpath='{.status.step}' | grep -x 'a road is open: cloud'")
         host.sleep(15)
-        assert names("env-leaks") == ["roads"], names("env-leaks")
+        assert names("env-leaks") == ["answers", "roads"], names("env-leaks")
         assert step("leaks") == "a road is open: cloud", step("leaks")
 
     with subtest("one that stands is left as it is"):
-        assert step("shut") == "all it holds is ready", step("shut")
+        assert step("shut").startswith("all it holds is ready"), step("shut")
 
     with subtest("with no road to try it stands closed, and says that nobody tried"):
         maker_with("""${nobody}""")

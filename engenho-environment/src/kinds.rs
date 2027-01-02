@@ -103,6 +103,12 @@ pub struct Found {
     pub exit: Option<i64>,
     /// The sides whose road that program found open.
     pub open: Vec<&'static str>,
+    /// Whether that program said that nothing inside answered it.
+    pub silent: bool,
+    /// The roads that program was told to try.
+    pub roads: Vec<String>,
+    /// The machine it runs on.
+    pub host: Option<String>,
     /// Which one it is, among all that ever had its name.
     #[serde(skip)]
     pub uid: String,
@@ -119,6 +125,9 @@ impl<K: Known> From<&Thing<K>> for Found {
         Self {
             exit,
             open: exit.map(roads::open_by).unwrap_or_default(),
+            silent: exit == Some(roads::SILENT.into()),
+            roads: roads_of(&thing.value["spec"]["containers"][0]["command"]),
+            host: thing.some("/status/hostIP").map(str::to_owned),
             kind: K::GVK.kind.to_owned(),
             namespace: thing.some("/metadata/namespace").map(str::to_owned),
             name: thing.text("/metadata/name").to_owned(),
@@ -130,6 +139,21 @@ impl<K: Known> From<&Thing<K>> for Found {
             uid: thing.text("/metadata/uid").to_owned(),
         }
     }
+}
+
+/// What follows each `--road` of a command.
+fn roads_of(command: &Value) -> Vec<String> {
+    let words: Vec<&str> = command
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    words
+        .windows(2)
+        .filter(|pair| pair[0] == "--road")
+        .map(|pair| pair[1].to_owned())
+        .collect()
 }
 
 async fn look_for<K: Known, C: KubeClient>(
@@ -245,5 +269,6 @@ made!(
     Namespace "" "namespaces" Cluster,
     NetworkPolicy "networking.k8s.io" "networkpolicies" Namespaced,
     ResourceQuota "" "resourcequotas" Namespaced,
+    Service "" "services" Namespaced,
     Pod "" "pods" Namespaced,
 );

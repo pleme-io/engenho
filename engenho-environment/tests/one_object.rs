@@ -179,7 +179,7 @@ async fn an_environment_that_was_removed_left_nothing_and_says_what_it_looked_fo
         gone["status"]["looked"],
         json!({
             "mark": ([MARK, "=", uid].concat()),
-            "kinds": ["Namespace", "NetworkPolicy", "ResourceQuota", "Pod"],
+            "kinds": ["Namespace", "NetworkPolicy", "ResourceQuota", "Service", "Pod"],
             "left": 0
         })
     );

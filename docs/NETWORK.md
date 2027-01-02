@@ -152,6 +152,7 @@ Proof: `nix/tests/a-pod-on-one-machine-reaches-a-pod-on-another.nix`,
 `nix/tests/a-second-environment-on-one-host-meets-nothing-of-the-first.nix`,
 `nix/tests/an-airgap-is-off-until-it-is-asked-for-and-then-closed-before-anything-starts.nix`,
 `nix/tests/nothing-starts-behind-an-airgap-until-the-closing-is-proven.nix`,
+`nix/tests/a-try-that-could-not-have-succeeded-proves-nothing.nix`,
 `nix/tests/a-plugin-of-the-machine-links-a-pod.nix`, and
 `a_service_name_resolves_on_every_node` in `engenho/tests/joins_a_system.rs`.
 

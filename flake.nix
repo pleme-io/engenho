@@ -784,6 +784,14 @@
             chart = environmentChart system;
             inside = "containers";
           };
+          a-try-that-could-not-have-succeeded-proves-nothing = import ./nix/tests/a-try-that-could-not-have-succeeded-proves-nothing.nix {
+            pkgs = pkgsFor system;
+            module = self.nixosModules.engenho;
+            package = self.packages.${system}.default;
+            maker = environmentBase.packages.${system}.default;
+            chart = environmentChart system;
+            inside = "containers";
+          };
           a-service-finishes-before-engenho-ends = import ./nix/tests/a-service-finishes-before-engenho-ends.nix {
             pkgs = pkgsFor system;
             module = self.nixosModules.engenho;

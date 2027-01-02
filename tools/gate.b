@@ -92,6 +92,7 @@ def stages()
           a-second-environment-on-one-host-meets-nothing-of-the-first
           an-airgap-is-off-until-it-is-asked-for-and-then-closed-before-anything-starts
           nothing-starts-behind-an-airgap-until-the-closing-is-proven
+          a-try-that-could-not-have-succeeded-proves-nothing
           the-binary-we-ship-is-judged-from-outside
         ]
       ),

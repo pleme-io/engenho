@@ -97,8 +97,9 @@ rec {
     def get(space, what):
         return json.loads(host.succeed(K + f"-n {space} get {what} -o json"))
 
+    # A machine under test has no world, and an airgapped environment says so.
     def stands(name):
-        until(K + f"get environment {name} -o jsonpath='{{.status.step}}' | grep -x 'all it holds is ready'")
+        until(K + f"get environment {name} -o jsonpath='{{.status.step}}' | grep -xE 'all it holds is ready(, and no try of .* could have succeeded)?'")
         host.succeed(K + f"-n env-{name} label pod web app=web")
         host.succeed(K + f"-n env-{name} apply -f ${service}")
 
