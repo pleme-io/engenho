@@ -99,7 +99,9 @@ impl Witness {
 enum Verdict {
     Good,
     Worse(Vec<String>),
-    /// Only times were over, on a machine that was held up itself.
+    /// What was over depends on how fast the machine is, and it was held up
+    /// itself: times, and the most memory, since a store holds what its disk
+    /// has not taken yet.
     MeasureAgain(Vec<String>),
 }
 
@@ -167,7 +169,7 @@ impl StoreSize {
         if worse.is_empty() {
             Verdict::Good
         } else if self.machine_late_ms > HELD_UP_MS
-            && self.worse_than(limits, Held::ToItsCounts).is_empty()
+            && self.kib_written_per_write <= Some(limits.kib_written_per_write)
         {
             Verdict::MeasureAgain(worse)
         } else {
@@ -486,6 +488,19 @@ fn a_machine_that_was_held_up_is_not_a_slow_store() {
         matches!(said(&heavy), Verdict::Worse(_)),
         "what is counted is judged on any machine"
     );
+    let waits_for_its_disk = StoreSize {
+        memory_peak_mib: Some(900.6),
+        ..stalled.clone()
+    };
+    assert!(matches!(
+        said(&waits_for_its_disk),
+        Verdict::MeasureAgain(_)
+    ));
+    let holds_too_much = StoreSize {
+        machine_late_ms: 0.3,
+        ..waits_for_its_disk
+    };
+    assert!(matches!(said(&holds_too_much), Verdict::Worse(_)));
     let good = StoreSize {
         write_p99_ms: 4.0,
         write_max_ms: 6.0,
