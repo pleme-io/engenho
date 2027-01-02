@@ -218,7 +218,7 @@ own placement requirements. It is deliberately not designed here.
 | the keys: CA, admin token, account tokens, Secrets | beside the copies, sealed | `runtime.store_keys_sealed_to` |
 | the one key that opens them | its holder, never the machine | `runtime.store_keys_opened_with` |
 
-1. **Before.** Name each holder with an `age` recipient: `store_keys_sealed_to: { ana: age1... }`. A recipient is no secret.
+1. **Before.** Name each holder with an `age` recipient: `store_keys_sealed_to: [{ who: ana, recipient: age1... }]`. A recipient is no secret.
    The names lie in clear beside the copies, in `keys/who-can-open-them.json`.
 2. **The day it happens.** Give a new machine the same config, the place of the copies, and the file with the key for that
    one start. It takes the keys back, then the newest copy. Old kubeconfigs and tokens work on.

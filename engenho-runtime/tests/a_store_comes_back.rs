@@ -141,7 +141,10 @@ async fn a_system_is_made_again_from_git_and_one_sealed_key() {
         let mut cfg = config(data_dir, &far);
         cfg.runtime.tls.enabled = true;
         cfg.runtime.node_manifests_dir = git.clone();
-        cfg.runtime.store_keys_sealed_to = [("ana".to_owned(), recipient.clone())].into();
+        cfg.runtime.store_keys_sealed_to = vec![engenho_config::KeyHolder {
+            who: "ana".into(),
+            recipient: recipient.clone(),
+        }];
         cfg.runtime.store_keys_opened_with = with.map(Path::to_path_buf);
         cfg
     };

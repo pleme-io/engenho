@@ -22,7 +22,7 @@ const WHERE: &str = "keys";
 const ENDS: &str = ".age";
 const WHO: &str = "keys/who-can-open-them.json";
 
-/// Who may open them: a name, and that one's `age` recipient.
+/// Who may open them: an `age` recipient, and what its holder is called.
 pub(crate) type Holders = BTreeMap<String, String>;
 
 /// Each file, by the name it has in the sealed bundle. What another member
@@ -60,7 +60,7 @@ fn bundle(data_dir: &Path) -> io::Result<Vec<u8>> {
 
 fn seal(holders: &Holders, bytes: &[u8]) -> io::Result<Vec<u8>> {
     let mut to = Vec::new();
-    for (who, recipient) in holders {
+    for (recipient, who) in holders {
         let recipient: age::x25519::Recipient = recipient.parse().map_err(|why| {
             no([
                 "runtime.store_keys_sealed_to: what ",
@@ -240,8 +240,8 @@ mod tests {
         let place = Directory(far.clone());
         let data = machine(tmp.path());
         let holders: Holders = [
-            ("one".into(), one.recipient.clone()),
-            ("two".into(), two.recipient),
+            (one.recipient.clone(), "one".into()),
+            (two.recipient, "two".into()),
         ]
         .into();
         assert!(keep(&place, &data, &holders, 1).await.unwrap());
@@ -273,7 +273,7 @@ mod tests {
         assert!(why.to_string().contains("does not open the keys"), "{why}");
         assert!(!new.exists());
 
-        let only: Holders = [("one".into(), one.recipient)].into();
+        let only: Holders = [(one.recipient, "one".into())].into();
         assert!(
             keep(&place, &data, &only, 3).await.unwrap(),
             "other holders"
@@ -288,7 +288,7 @@ mod tests {
         let far = tmp.path().join("far");
         std::fs::create_dir(&far).unwrap();
         let place = Directory(far);
-        let holders: Holders = [("one".into(), one.recipient)].into();
+        let holders: Holders = [(one.recipient, "one".into())].into();
         keep(&place, &machine(tmp.path()), &holders, 1)
             .await
             .unwrap();
@@ -307,7 +307,7 @@ mod tests {
     #[tokio::test]
     async fn a_holder_who_gave_no_recipient_is_named() {
         let tmp = tempfile::tempdir().unwrap();
-        let holders: Holders = [("ana".into(), "not a key".into())].into();
+        let holders: Holders = [("not a key".into(), "ana".into())].into();
         let data = machine(tmp.path());
         let why = keep(&Directory(tmp.path().into()), &data, &holders, 1)
             .await

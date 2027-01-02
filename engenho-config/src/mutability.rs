@@ -466,6 +466,10 @@ mod tests {
             endpoint: None,
             handler: None,
         }];
+        config.runtime.store_keys_sealed_to = vec![crate::KeyHolder {
+            who: "ana".into(),
+            recipient: "age1".into(),
+        }];
         let tls = &mut config.runtime.tls;
         tls.ca_cert_path = Some(PathBuf::from("/ca.crt"));
         tls.ca_key_path = Some(PathBuf::from("/ca.key"));

@@ -1142,7 +1142,10 @@ in
         store_copies_kept = cfg.runtime.storeCopiesKept;
         store_copy_piece_mib = cfg.runtime.storeCopyPieceMib;
         store_comes_back = cfg.runtime.storeComesBack;
-        store_keys_sealed_to = cfg.runtime.storeKeysSealedTo;
+        store_keys_sealed_to =
+          if cfg.runtime.storeKeysSealedTo == null
+          then null
+          else lib.mapAttrsToList (who: recipient: { inherit who recipient; }) cfg.runtime.storeKeysSealedTo;
         store_keys_opened_with = cfg.runtime.storeKeysOpenedWith;
         store_warn_free_mib = cfg.runtime.storeWarnFreeMib;
         light_room = cfg.runtime.lightRoom;

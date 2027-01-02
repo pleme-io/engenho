@@ -20,7 +20,6 @@
 //! parsed config's choice reaches the kubelet as-is, with no second enum to
 //! convert to and no mapping to drift (I39).
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -120,6 +119,16 @@ impl KubeletBackendKind {
 
 #[allow(missing_docs)]
 pub const RESERVED_RUNTIME_CLASSES: &[&str] = &["wasm"];
+
+/// One who may open what is sealed to them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyHolder {
+    /// What they are called, for whoever looks for them.
+    pub who: String,
+    /// Their `age` recipient, which is no secret.
+    pub recipient: String,
+}
 
 #[allow(missing_docs)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -977,11 +986,10 @@ pub struct RuntimeConfig {
     /// on from the newest copy instead.
     #[serde(default = "store_comes_back")]
     pub store_comes_back: bool,
-    /// Who may open this machine's keys: a name, and that one's `age`
-    /// recipient. With one or more, the keys a copy needs lie beside the
+    /// Who may open this machine's keys. With one or more, the keys a copy needs lie beside the
     /// copies, sealed to these. None, the default: they stay here alone.
     #[serde(default)]
-    pub store_keys_sealed_to: BTreeMap<String, String>,
+    pub store_keys_sealed_to: Vec<KeyHolder>,
     /// The file with an `age` key that opens them, for a machine that holds
     /// nothing and goes on from a copy.
     #[serde(default)]
@@ -1327,7 +1335,7 @@ impl TieredConfig for RuntimeConfig {
             store_copies_kept: store_copies_kept(),
             store_copy_piece_mib: store_copy_piece_mib(),
             store_comes_back: store_comes_back(),
-            store_keys_sealed_to: BTreeMap::new(),
+            store_keys_sealed_to: Vec::new(),
             store_keys_opened_with: None,
             store_warn_free_mib: store_warn_free_mib(),
             light_room: light_room(),
@@ -1453,7 +1461,7 @@ impl TieredConfig for RuntimeConfig {
             store_copies_kept: store_copies_kept(),
             store_copy_piece_mib: store_copy_piece_mib(),
             store_comes_back: store_comes_back(),
-            store_keys_sealed_to: BTreeMap::new(),
+            store_keys_sealed_to: Vec::new(),
             store_keys_opened_with: None,
             store_warn_free_mib: store_warn_free_mib(),
             light_room: light_room(),
@@ -1979,7 +1987,7 @@ mod tests {
             store_copies_kept: store_copies_kept(),
             store_copy_piece_mib: store_copy_piece_mib(),
             store_comes_back: store_comes_back(),
-            store_keys_sealed_to: BTreeMap::new(),
+            store_keys_sealed_to: Vec::new(),
             store_keys_opened_with: None,
             store_warn_free_mib: store_warn_free_mib(),
             light_room: light_room(),

@@ -444,7 +444,10 @@ impl BootConfig {
                 keep: *store_copies_kept as usize,
                 piece_bytes: (*store_copy_piece_mib as usize) << 20,
                 comes_back: *store_comes_back,
-                keys_sealed_to: store_keys_sealed_to.clone(),
+                keys_sealed_to: store_keys_sealed_to
+                    .iter()
+                    .map(|holder| (holder.recipient.clone(), holder.who.clone()))
+                    .collect(),
                 keys_opened_with: store_keys_opened_with.clone(),
             }),
             store_room: engenho_store::RoomKept {

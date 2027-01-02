@@ -99,7 +99,7 @@ impl Copying {
     async fn keep_keys(&self, to: &Copies, place: &Directory, now: u64) -> std::io::Result<()> {
         let holders = &to.keys_sealed_to;
         if !holders.is_empty() && sealed_keys::keep(place, &self.data_dir, holders, now).await? {
-            let who: Vec<&str> = holders.keys().map(String::as_str).collect();
+            let who: Vec<&str> = holders.values().map(String::as_str).collect();
             tracing::info!(who = %who.join(", "), "the keys of this machine lie beside the copies, sealed to these");
         }
         Ok(())
