@@ -98,12 +98,16 @@ fn condition(way: &Way, other: &str) -> String {
     said
 }
 
+/// The rules of each chain that is engenho's, in order, as the kernel lists them.
+type Rules = BTreeMap<String, Vec<String>>;
+
 /// What the kernel holds of engenho's, read from `iptables -S`.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Held {
     root: bool,
     stamp: Option<String>,
     chains: BTreeSet<String>,
+    rules: Rules,
     /// Where in each of [`DOORS`] the chain is entered, counted from 1.
     hooks: BTreeMap<String, Vec<usize>>,
 }
@@ -112,8 +116,16 @@ impl Held {
     fn read(listed: &str) -> Self {
         let mut held = Self::default();
         let mut seen = BTreeMap::<&str, usize>::new();
+        let ours =
+            |chain: &str| chain == ROOT || chain.starts_with(ARRIVES) || chain.starts_with(LEAVES);
         for line in listed.lines() {
             let words: Vec<&str> = line.split_whitespace().collect();
+            if let ["-A", chain, ..] = words.as_slice()
+                && ours(chain)
+            {
+                let rules = held.rules.entry((*chain).to_owned()).or_default();
+                rules.push(line.to_owned());
+            }
             match words.as_slice() {
                 ["-N", chain] if *chain == ROOT => held.root = true,
                 ["-N", chain] if chain.starts_with(ARRIVES) || chain.starts_with(LEAVES) => {
@@ -138,7 +150,19 @@ impl Held {
 
 /// The filter of a Linux kernel, spoken to through `iptables`.
 #[derive(Default)]
-pub struct KernelFilter;
+pub struct KernelFilter {
+    /// The rules as the kernel listed them after they were last written. The
+    /// stamp says which they should be, and not that they still are.
+    left: Mutex<Option<Rules>>,
+}
+
+/// The chains whose rules are not as they were left.
+fn touched<'a>(left: &'a Rules, held: &'a Rules) -> BTreeSet<&'a str> {
+    let all = left.keys().chain(held.keys());
+    all.filter(|chain| left.get(*chain) != held.get(*chain))
+        .map(String::as_str)
+        .collect()
+}
 
 impl KernelFilter {
     async fn listed() -> Result<Held, WallError> {
@@ -151,6 +175,10 @@ impl KernelFilter {
         run("iptables", &["-w", WAIT, "-D", door, &at], None)
             .await
             .map(drop)
+    }
+
+    fn left(&self) -> std::sync::MutexGuard<'_, Option<Rules>> {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn restore(script: &str) -> Result<(), WallError> {
@@ -218,6 +246,7 @@ impl PacketFilter for KernelFilter {
     async fn settle(&self, wanted: Option<&NodeRules>) -> Result<bool, WallError> {
         let held = Self::listed().await?;
         let Some(rules) = wanted else {
+            *self.left() = None;
             if !held.root {
                 return Ok(false);
             }
@@ -240,9 +269,21 @@ impl PacketFilter for KernelFilter {
         };
         bridge_is_seen(BRIDGE, FROM_BRIDGES).await?;
         let (script, stamp) = script(rules, &held);
-        let written = held.stamp.as_ref() != Some(&stamp);
+        let as_left = match &*self.left() {
+            None => false,
+            Some(left) => {
+                let touched = touched(left, &held.rules);
+                if !touched.is_empty() {
+                    tracing::warn!(chains = ?touched, "somebody else changed the rules that hold the pods; they are written again");
+                }
+                touched.is_empty()
+            }
+        };
+        let written = !as_left || held.stamp.as_ref() != Some(&stamp);
         if written {
             Self::restore(&script).await?;
+            let now = Self::listed().await?.rules;
+            *self.left() = Some(now);
         }
         let mut entered = true;
         for door in DOORS {
@@ -572,9 +613,40 @@ mod tests {
                 root: true,
                 stamp: Some("engenho policy 0123".into()),
                 chains: BTreeSet::from(["ENGENHO-IN-10.0.0.1".to_owned()]),
+                rules: Rules::from([(
+                    "ENGENHO-POLICY".into(),
+                    vec![
+                        "-A ENGENHO-POLICY -m comment --comment \"engenho policy 0123\"".into(),
+                        "-A ENGENHO-POLICY -d 10.0.0.1/32 -j ENGENHO-IN-10.0.0.1".into(),
+                    ],
+                )]),
                 hooks: BTreeMap::from([("FORWARD".into(), vec![2]), ("INPUT".into(), vec![1])]),
             }
         );
+    }
+
+    #[test]
+    fn a_chain_that_was_emptied_or_added_to_under_the_same_stamp_is_seen() {
+        let listed = "-N ENGENHO-POLICY\n-N ENGENHO-IN-10.0.0.1\n\
+                      -A ENGENHO-POLICY -m comment --comment \"engenho policy 0123\"\n\
+                      -A ENGENHO-IN-10.0.0.1 -s 10.0.0.2/32 -j RETURN\n\
+                      -A ENGENHO-IN-10.0.0.1 -j DROP\n-A FORWARD -j DOCKER\n";
+        let left = Held::read(listed);
+        let shut = "-A ENGENHO-IN-10.0.0.1 -j DROP\n";
+        let open = "-A ENGENHO-IN-10.0.0.1 -j RETURN\n";
+        for changed in [
+            listed.replace(shut, ""),
+            listed.replace(shut, &[open, shut].concat()),
+        ] {
+            let held = Held::read(&changed);
+            assert_eq!(held.stamp, left.stamp);
+            assert_eq!(
+                touched(&left.rules, &held.rules),
+                BTreeSet::from(["ENGENHO-IN-10.0.0.1"])
+            );
+        }
+        let others = Held::read(&listed.replace("DOCKER", "OTHER"));
+        assert!(touched(&left.rules, &others.rules).is_empty());
     }
 
     #[tokio::test]

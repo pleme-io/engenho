@@ -225,6 +225,13 @@ pkgs.testers.runNixOSTest {
         vip = get("service/server")["spec"]["clusterIP"]
         only(("friend", "far-friend"), vip)
 
+    with subtest("rules that somebody empties or adds to are written again"):
+        for how in (f"-F ENGENHO-IN-{server}", f"-I ENGENHO-IN-{server} -j RETURN"):
+            ant.succeed(f"iptables -w {how}")
+            stops("stranger", f"{server}:8080")
+        ant.succeed("journalctl -u engenho-daemon.service | grep 'somebody else changed the rules'")
+        passes("friend", f"{server}:8080")
+
     with subtest("a pod that changes what it is called is judged by its new name"):
         ant.succeed(K + "label pod far-stranger role=friend")
         passes("far-stranger", f"{server}:8080")

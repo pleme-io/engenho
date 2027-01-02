@@ -597,7 +597,7 @@ fn walls(
             range,
             names,
         }),
-        std::sync::Arc::new(KernelFilter),
+        std::sync::Arc::new(KernelFilter::default()),
     ))
 }
 

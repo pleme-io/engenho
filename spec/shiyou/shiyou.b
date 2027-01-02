@@ -344,7 +344,7 @@ def promises()
       [
         :hands,
         "what a network policy forbids does not pass",
-        "Where `networking.policy` is `enforce`, the rules of a pod with a network of its own are in the kernel before its first program runs, and follow the policies, pods and namespaces afterwards. The setting starts as `computed`, and then the policy says that nothing holds it."
+        "Where `networking.policy` is `enforce`, the rules of a pod with a network of its own are in the kernel before its first program runs, and follow the policies, pods and namespaces afterwards. Rules that somebody else empties or adds to are written again, and the log says so. The setting starts as `computed`, and then the policy says that nothing holds it."
       ],
       [
         :truth,
