@@ -4,7 +4,7 @@ Rendered from `spec/shiyou` by `blue run spec/render.b`. Do not edit it: change 
 
 | 🟢 kept | ⚪ owed | 🔴 in the way today | ❓ for the operator |
 |---|---|---|---|
-| 145 | 103 | 4 | 2 |
+| 146 | 102 | 4 | 2 |
 
 ```mermaid
 flowchart LR
@@ -35,7 +35,7 @@ Everything owed, in the order it is built. A wave ends when a person can see it.
 |---|---|---|---|---|---|
 | ⚪ | raise | 0 | one declaration raises a namespace and takes it down | one engenho | the maker is killed at every step, and at the end nothing is left |
 | ⚪ | close | 0 | a pod reaches what it declared and nothing else | two engenhos in virtual machines | a packet that is not allowed does not arrive, on one machine and between two |
-| ⚪ | bus | 23 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
+| ⚪ | bus | 22 | systems hear each other | several systems in virtual machines | every road between them is cut in turn, and all of them agree again |
 | ⚪ | split | 5 | one system writes faster than one log allows | engenhos in virtual machines | writes rise with the voters, and a control plane we did not write runs on it |
 | ⚪ | span | 29 | many systems answer as one, and change shape while they serve | many systems in virtual machines | a namespace moves, a system splits and two become one, and no change is lost |
 | ⚪ | airgap | 5 | an environment is closed, proven closed, and told when it is not | the same builder | a road is opened on purpose in every way we know, and each one is told |
@@ -647,7 +647,7 @@ flowchart TD
   keep["keep · 2<br/>a store holds far more than its memory, and comes back from a copy"]
   face["face · 0<br/>a program written for Kubernetes finds what it was promised"]
   inception["inception · 2<br/>a system starts from nothing, and a second is introduced to it"]
-  bind["bind · 22<br/>systems hear each other over packaged NATS, Vector and change capture"]
+  bind["bind · 21<br/>systems hear each other over packaged NATS, Vector and change capture"]
   boot["boot · 3<br/>one engenho starts on EC2 from our image, and how long it took is known"]
   join["join · 3<br/>a second machine joins with the binary we ship"]
   reach["reach · 1<br/>pods on two machines are one system to each other"]
@@ -710,7 +710,6 @@ flowchart TD
 - ⚪ **an offer that is used is not ended before its notice**. This is what two systems may lean on in each other, and nothing more.
 - ⚪ **a secret never leaves by the bus**. The class of a thing decides it, before any policy is asked.
 - ⚪ **news is told by its maker alone and never passed on**. So nothing can go round, and nothing held grows with systems that are far away.
-- ⚪ **what a neighbour costs does not grow with how many systems there are**. A system holds its own neighbours and what they offer, never a list of every system, so there may be any number.
 - ⚪ **a thousand systems cost each one no more than ten do**. Measured on the bench: what each holds, says and waits for.
 - ⚪ **an older system reads the news of a newer one**. News says its shape, and what is not known is passed over, never guessed.
 - ⚪ **logs and numbers leave by vector and never enter the store**. They are the most bytes and the least truth.
@@ -1201,6 +1200,7 @@ Each is held by a test of the same name.
 | hands | A closure that cannot be had is named, never waited for in silence. |
 | whole | What ships is known by name, and drafts stay out of it. |
 | makers | What carries the words of a system to its neighbours is a pod, installed by its chart. Its account may watch neighbours and write what they say, and nothing else; what it writes is believed by its signature alone. Nothing of it is in engenho, which goes on without it. |
+| makers | A system listens at one place, hears those it named and holds one word for each of them. Nowhere is there a list of all. Counted in a world of 5 systems and in one of 60, it is the same. |
 | makers | One declaration raises a namespace with its limits and its programs. Each carries the mark of the environment and is owned by it, and what stood there under the same name is not touched. When the one object goes, all of it goes. |
 | makers | What was declared and what was seen go in as text, and the next steps come out; the program is loaded with nothing it may reach. The same facts give the same steps through a whole life. |
 | makers | It is installed as any chart is, and its kind comes with it. When it is taken away engenho starts again, the environment still answers, and deleting the one object still takes all of it along. No environment code is in the daemon. |

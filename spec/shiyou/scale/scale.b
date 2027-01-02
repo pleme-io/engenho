@@ -622,7 +622,7 @@ def rungs()
     },
     {
       name: :bind,
-      owes: 22,
+      owes: 21,
       gives: "systems hear each other over packaged NATS, Vector and change capture"
     },
     {
@@ -829,18 +829,9 @@ def owed()
       ],
       [
         :bind,
-        "what a neighbour costs does not grow with how many systems there are",
-        "A system holds its own neighbours and what they offer, never a list of every system, so there may be any number.",
-        []
-      ],
-      [
-        :bind,
         "a thousand systems cost each one no more than ten do",
         "Measured on the bench: what each holds, says and waits for.",
-        [
-          "a bench runs many systems and breaks any road between them",
-          "what a neighbour costs does not grow with how many systems there are"
-        ]
+        ["a bench runs many systems and breaks any road between them"]
       ],
       [
         :bind,
@@ -1132,7 +1123,7 @@ def owed()
         :span,
         "every namespace has one home and any system can name it",
         "It is known by the system that made it and its name, so no two systems ever have to agree on a name.",
-        ["what a neighbour costs does not grow with how many systems there are"]
+        []
       ],
       [
         :span,

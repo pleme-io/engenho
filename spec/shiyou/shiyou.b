@@ -808,6 +808,11 @@ def promises()
       ],
       [
         :makers,
+        "what a neighbour costs does not grow with how many systems there are",
+        "A system listens at one place, hears those it named and holds one word for each of them. Nowhere is there a list of all. Counted in a world of 5 systems and in one of 60, it is the same."
+      ],
+      [
+        :makers,
         "an environment is one object and all of it is found from it",
         "One declaration raises a namespace with its limits and its programs. Each carries the mark of the environment and is owned by it, and what stood there under the same name is not touched. When the one object goes, all of it goes."
       ],
