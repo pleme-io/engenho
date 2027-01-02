@@ -574,7 +574,11 @@ def landlock_rules(facts, own, scratch)
       safe_devices
     ),
     map((p) -> rule(p, writing), append(scratch, writable, writes)),
-    map((p) -> rule(p, ["resolve-unix"]), reached)
+    map((p) -> rule(p, ["resolve-unix"]), reached),
+    map(
+      (p) -> rule(p, writing),
+      named_if(field(facts, "resources", nil) != nil, ["/sys/fs/cgroup"])
+    )
   )
   filter((r) -> length(r["rights"]) != 0, all)
 end
@@ -1297,6 +1301,45 @@ def open_reason(facts)
 end
 
 @doc """
+resources_annotation: The pod annotation by which a pod asks to divide the resources it was given. Its one value is `divide`.
+
+    resources_annotation #=> "kakoi.pleme.io/resources"
+"""
+def resources_annotation()
+  "kakoi.pleme.io/resources"
+end
+
+@doc """
+undivided: Why a pod that asks to divide its resources may not start here, or nil. It is refused in every mode, since it would otherwise run with limits it can not set. Its own users keep the limits it was given out of its reach: inside it is root, and they belong to somebody else.
+
+    undivided({}) #=> nil
+    undivided({"resources" => "share"}) #=> "the annotation kakoi.pleme.io/resources takes the value divide, not share"
+    undivided({"resources" => "divide", "mode" => "audit"}) #=> "this pod asks to divide its resources (kakoi.pleme.io/resources), and this node encloses no pod"
+    undivided({"resources" => "divide", "can_enforce" => true}) #=> "this pod asks to divide its resources (kakoi.pleme.io/resources), and it has no users of its own, so it could raise its own limits: set hostUsers: false on a node that gives some"
+"""
+def undivided(facts)
+  word = field(facts, "resources", nil)
+  asks = "this pod asks to divide its resources (#{resources_annotation})"
+  bounds = field(facts, "bounds", [])
+  if word.nil?
+    nil
+  elsif word != "divide"
+    "the annotation #{resources_annotation} takes the value divide, not #{word}"
+  elsif field(facts, "runtime_gate", false)
+    "#{asks}, and the container runtime that runs it is not told to let it"
+  elsif field(facts, "mode", "enforce") != "enforce" or
+      not field(facts, "can_enforce", false)
+    "#{asks}, and this node encloses no pod"
+  elsif granted?(facts)
+    "#{asks}, and its root grant keeps no enclosure"
+  elsif own_users(facts).nil?
+    "#{asks}, and it has no users of its own, so it could raise its own limits: set hostUsers: false on a node that gives some"
+  elsif not member?("memory", bounds) or not member?("pids", bounds)
+    "#{asks}, and this node holds its pods to none (runtime.native_cgroups)"
+  end
+end
+
+@doc """
 refusal: Why this container may not start under an enforcing node, or nil.
 
     refusal({"declared" => {"run_as_user" => 0}}) #=> "this pod asks for runAsUser 0 and names no grant: add the annotation kakoi.pleme.io/root with its reason"
@@ -1461,6 +1504,7 @@ def verdict_text(refused, ids, confine, warnings, facts?)
       "users" => if confine
         own_users(facts)
       end,
+      "divides" => confine and field(facts, "resources", nil) != nil,
       "narrowed" => if confine
         narrowed(access, own)
       else
@@ -1631,10 +1675,13 @@ def enclose(facts_text)
   end
   outside = outside_range(field(facts, "declared", {}))
   unenforced = unheld(facts, open_reason(facts))
+  undivided_why = undivided(facts)
   if outside != nil
     verdict_text(outside, [nil, nil], false, [])
   elsif unenforced != nil
     verdict_text(unenforced, [nil, nil], false, [])
+  elsif undivided_why != nil
+    verdict_text(undivided_why, [nil, nil], false, [])
   elsif mode == "off"
     verdict_text(nil, declared_only(facts), false, [], facts)
   elsif seatbelt_held?(facts)
@@ -1865,7 +1912,8 @@ def enforced(extra)
     "grant" => field(extra, "grant", nil),
     "namespace" => field(extra, "namespace", ""),
     "users" => field(extra, "users", nil),
-    "users_each" => field(extra, "users_each", 65536)
+    "users_each" => field(extra, "users_each", 65536),
+    "resources" => field(extra, "resources", nil)
   }
 end
 
@@ -1885,6 +1933,29 @@ def asking_users(declared, users, each, grant)
       }
     )
   )
+end
+
+test "a pod divides its resources only with users of its own, and writes no other cgroup"
+  asking = {
+    "namespace" => "shop",
+    "resources" => "divide",
+    "users" => {"first" => 1_000_000, "count" => 655_360},
+    "declared" => {"not_applied" => ["hostUsers"], "run_as_user" => 0}
+  }
+  cgroups = fn(verdict)
+    filter((r) -> r["path"] == "/sys/fs/cgroup", verdict.landlock["rules"])
+  end
+  given = answer(enforced(asking))
+  assert given.refused.nil?
+  assert given.divides
+  assert length(cgroups(given)) == 1
+  assert member?("make-dir", cgroups(given)[0]["rights"])
+  plain = answer(enforced({"declared" => {}}))
+  assert not plain.divides
+  assert length(cgroups(plain)) == 0
+  without_users = answer(enforced({"resources" => "divide", "declared" => {}}))
+  assert contains?(without_users.refused, "hostUsers: false")
+  assert not without_users.divides
 end
 
 test "a pod with users of its own is root without a grant, and only where the machine gives it some"

@@ -35,6 +35,10 @@ pub(crate) const NETWORK_FILE: (&str, &str) = (
 /// enforced; its one value is `enforce`.
 pub const NETWORK_ANNOTATION: &str = "kakoi.pleme.io/network";
 
+/// The pod annotation by which a pod asks to divide the resources it was given;
+/// its one value is `divide`.
+pub const RESOURCES_ANNOTATION: &str = "kakoi.pleme.io/resources";
+
 /// The pod annotation that carries the blue `access` value; it only narrows.
 pub const ACCESS_ANNOTATION: &str = "kakoi.pleme.io/access";
 
@@ -91,6 +95,7 @@ struct Facts<'a> {
     access_invalid: bool,
     network: Option<&'a str>,
     airgap: Option<&'a str>,
+    resources: Option<&'a str>,
     declared: Declared<'a>,
 }
 
@@ -281,6 +286,9 @@ pub struct Verdict {
     /// The users it has of its own; `None` leaves it the machine's.
     #[serde(default)]
     pub users: Option<Users>,
+    /// It holds a tree of its own below its cgroup, and writes it.
+    #[serde(default)]
+    pub divides: bool,
     /// Volumes that stay read-only, because the pod's access does not write them.
     #[serde(default)]
     pub narrowed: Vec<String>,
@@ -365,6 +373,7 @@ impl Kakoi {
             access,
             network,
             airgap,
+            divide,
             mounts: _,
             slice: _,
             host_pid,
@@ -409,6 +418,7 @@ impl Kakoi {
             access: parsed.and_then(Result::ok),
             network: network.as_deref(),
             airgap: airgap.as_deref(),
+            resources: divide.as_deref(),
             declared: Declared {
                 run_as_user: *run_as_user,
                 run_as_group: *run_as_group,
@@ -1260,6 +1270,25 @@ pub fn enter_on_exec(
                     MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
                     c"hidepid=invisible",
                 )?;
+                if v.divides {
+                    // The kernel puts no filesystem twice on one place, and the
+                    // machine's own lies there: an empty one goes between.
+                    rustix::mount::mount(
+                        tmpfs,
+                        c"/sys/fs/cgroup",
+                        tmpfs,
+                        MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
+                        c"mode=755,size=4k",
+                    )?;
+                    // Seen from its own namespace, this shows its cgroup as the top.
+                    rustix::mount::mount(
+                        c"cgroup2",
+                        c"/sys/fs/cgroup",
+                        c"cgroup2",
+                        MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
+                        empty,
+                    )?;
+                }
                 for lid in &mut lids {
                     lid.close()?;
                 }

@@ -65,6 +65,8 @@ A `runAsUser` at pod level now reaches its containers, as Kubernetes specifies. 
 | `runAsUser` from 1 to 999 | kept, with a warning that it shares that account with any host service running as it | kept |
 | `runAsUser` or `runAsGroup` in `runtime.native_accounts` (100000 to 165535) | refused, unless it is its own namespace's account, since the range belongs to the namespaces that hash to it | kept |
 | `hostUsers: false`, where `runtime.native_users` names ids for it | runs with users of its own: `runAsUser: 0` needs no grant, and that root is an unprivileged id outside, the same for every pod of the namespace. It stays enclosed, with no capability. `fsGroup` and what the pod is given are its own; a volume that is kept needs `fsGroup` | the grant wins: it has the machine's users |
+| `kakoi.pleme.io/resources: divide`, with users of its own | its cgroup is its own to divide: it makes up to 1024 cgroups below it, 16 deep, and bounds them. The limits it was given belong to the machine's root, so it can not raise them. `/sys/fs/cgroup` shows it nothing else. A command run in it stays outside that tree | refused, by name |
+| `kakoi.pleme.io/resources: divide` on any other pod, or on a node that bounds none | refused in every mode, by name | the same |
 | `hostUsers: false` on any other machine | runs with the machine's users, and a `ConfinementNotEnforced` event says so. This is the default | the same |
 | `fsGroup`, `supplementalGroups`, `procMount` other than `Default`, `appArmorProfile`, `seLinuxOptions`, `shareProcessNamespace` | runs, and a `ConfinementNotEnforced` event names each, since this node does not apply it | the same |
 

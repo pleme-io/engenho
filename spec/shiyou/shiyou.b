@@ -468,6 +468,11 @@ def promises()
       ],
       [
         :engenho,
+        "a pod divides the resources it was given",
+        "One that carries `kakoi.pleme.io/resources: divide` and has users of its own holds a tree below its limits, so an engenho inside it can limit its own pods. It can not raise what it was given."
+      ],
+      [
+        :engenho,
         "a machine that leaves is drained first and forgotten after",
         "Deleting its Node starts it: its pods go under their budgets, then its daemons, then its membership; it learns that it left, stops what still runs, and its key opens nothing again."
       ],

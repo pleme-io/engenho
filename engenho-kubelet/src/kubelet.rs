@@ -6878,6 +6878,11 @@ impl Kubelet {
             desired["hostIP"] = json!(at);
             desired["hostIPs"] = json!([{ "ip": at }]);
         }
+        crate::since::dated(
+            &mut desired,
+            parent,
+            &engenho_types::time::now_rfc3339_utc(),
+        );
         if write_status_cas(&self.store, key, parent, &desired)
             .await?
             .changed()
