@@ -2063,6 +2063,18 @@ impl StoreMesh {
         }
     }
 
+    /// Wait until somebody leads, this member or another, and this one holds
+    /// what was committed by then. A system that has more members goes on
+    /// without the one that formed it, so nobody waits to lead it himself.
+    pub async fn wait_until_led(&self, timeout: Duration) -> bool {
+        let led = async {
+            while self.linearizable_revision(timeout).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(timeout, led).await.is_ok()
+    }
+
     /// Wait for the state-machine apply index to reach `target`
     /// or `timeout` elapses.
     pub async fn wait_for_applied(&self, target: u64, timeout: Duration) -> bool {
