@@ -153,6 +153,14 @@ pub trait EtcdReadStore: EtcdRevision {
     /// vector, which a caller cannot tell from an empty keyspace.
     async fn range_at(&self, prefix: &str) -> Result<RangeAt, StoreGone>;
 
+    /// Hold everything that was committed before this was called. A `Range`
+    /// that is not `serializable` is promised that, whichever member it asks.
+    ///
+    /// # Errors
+    ///
+    /// The store is gone, or most of the voters could not be asked.
+    async fn hold_the_newest(&self) -> Result<(), Status>;
+
     /// The keys of [`Self::range_at`] alone, for a caller that reports no
     /// revision with them.
     ///
@@ -189,6 +197,9 @@ impl<S: EtcdReadStore> etcdserverpb::kv_server::Kv for ReadOnlyKv<S> {
     ) -> Result<Response<RangeResponse>, Status> {
         let req = request.into_inner();
         let shape = crate::kv::range_shape(&req.key, &req.range_end);
+        if !req.serializable {
+            self.store.hold_the_newest().await?;
+        }
         // Every shape is answered the same way: one scan under the prefix
         // all its keys share, then the shape's own membership test. An
         // interval or a `--from-key` range is served, not refused — refusing
@@ -266,6 +277,8 @@ mod tests {
         kvs: Vec<crate::pb::mvccpb::KeyValue>,
         /// Set to answer as a store that has been dropped.
         gone: bool,
+        /// Most of the voters do not answer.
+        cut_off: bool,
         /// The revision `range_at` reports its keys were read at. The live
         /// revision is always 42; a lower value is a store that has moved on
         /// since the keys were read.
@@ -294,6 +307,7 @@ mod tests {
                     })
                     .collect(),
                 gone: false,
+                cut_off: false,
                 read_at: 42,
             }
         }
@@ -312,6 +326,14 @@ mod tests {
 
     #[tonic::async_trait]
     impl EtcdReadStore for FakeStore {
+        async fn hold_the_newest(&self) -> Result<(), Status> {
+            self.live()?;
+            if self.cut_off {
+                return Err(Status::unavailable("most of the voters do not answer"));
+            }
+            Ok(())
+        }
+
         async fn range_at(&self, prefix: &str) -> Result<RangeAt, StoreGone> {
             self.live()?;
             Ok(RangeAt {
@@ -522,6 +544,25 @@ mod tests {
             .expect_err("a gone store must not answer a Range");
         assert_eq!(e.code(), tonic::Code::Unavailable);
         assert_eq!(e.message(), StoreGone.to_string());
+    }
+
+    /// etcd promises the newest to whoever does not say `serializable`, and a
+    /// member that is cut off can not know it.
+    #[tokio::test]
+    async fn a_member_that_is_cut_off_answers_only_who_takes_what_it_holds() {
+        let mut s = svc(&[("default", "a")]);
+        s.store.cut_off = true;
+        let newest = prefix_req("/registry/");
+        let held = RangeRequest {
+            serializable: true,
+            ..newest.clone()
+        };
+        let e = s
+            .range(Request::new(newest))
+            .await
+            .expect_err("it may be old");
+        assert_eq!(e.code(), tonic::Code::Unavailable);
+        assert_eq!(range_of(&s, held).await.count, 1);
     }
 
     #[tokio::test]

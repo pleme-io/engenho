@@ -237,7 +237,18 @@ impl EtcdReadStore for MeshEtcdStore {
     async fn range_at(&self, prefix: &str) -> Result<RangeAt, StoreGone> {
         self.range_under(prefix).await
     }
+
+    async fn hold_the_newest(&self) -> Result<(), tonic::Status> {
+        self.live()?
+            .linearizable_revision(ASKED_WITHIN)
+            .await
+            .map(|_| ())
+            .map_err(|why| tonic::Status::unavailable(why.to_string()))
+    }
 }
+
+/// How long a `Range` waits for the voters to say that it reads the newest.
+const ASKED_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[tonic::async_trait]
 impl EtcdStatusStore for MeshEtcdStore {
